@@ -760,6 +760,12 @@ class MainWindow(QMainWindow):
         a = QAction(text, self)
         a.setProperty('vd_key', key)
         if icon_name:
+            from .icons import PARTAGE_VOULU, command_icon, free_variant
+            icon_name = command_icon(key, icon_name)    # sa variante quand elle partageait l'icône d'une autre (28/11)
+            taken = self.__dict__.setdefault('_icon_keys', {})                      # icône → sa commande
+            if taken.setdefault(icon_name, key) != key and key not in PARTAGE_VOULU:   # déjà prise (plugin, machine)
+                icon_name = free_variant(key, icon_name, text)
+                taken.setdefault(icon_name, key)
             a.setIcon(icon(icon_name))
             a.setProperty('vd_icon', icon_name)        # icône refaite au changement de thème
         if shortcut:
@@ -3245,6 +3251,16 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, d11)
         d11.setVisible(False)
         self.dock_color = d11
+        # « Dessins semblables » (demande du 28/11 : « recherche de forme devient un élément affichable en colonne ») :
+        # un panneau de colonne (à droite d'office), son contenu fait la première fois qu'il paraît ; masqué tant qu'on
+        # ne le demande pas (Fichier › Formes)
+        d12 = QDockWidget(tr('Dessins semblables'), self)
+        d12.setObjectName('formes')
+        d12.setProperty('vd_court', tr('Formes'))        # le libellé de son onglet
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d12)
+        d12.setVisible(False)
+        d12.visibilityChanged.connect(lambda on: self.shape_panel() if on else None)   # remis par la session aussi
+        self.dock_shapes = d12
         from .fao_guard import Guard                     # formes à la base d'un parcours : l'alarme (17/11, 0 h 15)
         self.fao_guard = Guard(self)
         self.cam_panel.ops.itemSelectionChanged.connect(lambda: self.program_panel.follow_op())
@@ -3872,6 +3888,9 @@ class MainWindow(QMainWindow):
         self.work_activity()
         if getattr(self.canvas, 'cross_marks', None):
             self.canvas.cross_marks = []                  # repères d'intersections périmés
+        palette = getattr(self, 'color_panel', None)
+        if palette is not None:                          # une couleur du nuancier en attente : son outil au 1er tracé
+            palette.doc_changed()
         if self.panel3d is not None:
             self.panel3d.stale = True
             if self.view_mode() == '3d':
@@ -6952,7 +6971,9 @@ class MainWindow(QMainWindow):
         au-dessus de lui, passe en onglet à côté (un grand panneau sous Dimensions dépasserait l'écran). Le panneau
         prend d'abord son onglet dans le groupe de sa colonne, s'il était seul (demande du 25/11) ; Dimensions rangé à
         part par l'utilisateur (sorti des onglets, au-dessus ou au-dessous d'un autre) est laissé, Dimensions déjà en
-        onglets aussi : le panneau rangé au-dessous d'un autre ne l'emmène pas hors de son groupe (demande du 27/11)."""
+        onglets aussi : le panneau rangé au-dessous d'un autre ne l'emmène pas hors de son groupe (demande du 27/11).
+        Le panneau lui-même dans une pile (« Au-dessus de / Au-dessous de », revenu près de son repère) : Dimensions
+        laissé aussi — sinon un second groupe d'onglets au-dessus du premier (28/11)."""
         if d is None or d.isFloating() or d.isHidden():
             return
         from PySide6.QtWidgets import QDockWidget
@@ -6963,8 +6984,9 @@ class MainWindow(QMainWindow):
         if dims is not None and dims is not d and not dims.isHidden() and not dims.isFloating() \
                 and self.dockWidgetArea(dims) == self.dockWidgetArea(d) and dims not in self.tabifiedDockWidgets(d) \
                 and not self.tabifiedDockWidgets(dims) \
-                and not (cols is not None and 'dims' in (cols.split_names() | cols.chosen())):   # rangé à part
-            self.tabifyDockWidget(d, dims)
+                and not (cols is not None and 'dims' in (cols.split_names() | cols.chosen())) \
+                and not (cols is not None and d.objectName() in cols.split_names() and cols._alone_block(d)):
+            self.tabifyDockWidget(d, dims)               # (ni Dimensions rangé à part, ni le panneau dans une pile)
         d.raise_()
 
     def dock_as_window(self, dock, key: str = ''):
@@ -11158,9 +11180,13 @@ class MainWindow(QMainWindow):
         p = pathlib.Path(path)
         for _ in range(3):
             try:                                         # dans le fil de calcul : un gros dessin ne fige plus
-                run(self, tr('BAT : {0}').format(p.name), proof.write, self.canvas.doc, p, info,
-                    items=list(self.canvas.selection))
-                self.statusBar().showMessage(tr('BAT écrit : {0}').format(p), 6000)
+                got = run(self, tr('BAT : {0}').format(p.name), proof.write, self.canvas.doc, p, info,
+                          items=list(self.canvas.selection))
+                if getattr(info, 'quote_page', False) and isinstance(got, dict) and not got.get('devis'):
+                    self.statusBar().showMessage(tr('BAT écrit sans la page du devis (aucun devis disponible) : '
+                                                    '{0}').format(p), 10000)
+                else:
+                    self.statusBar().showMessage(tr('BAT écrit : {0}').format(p), 6000)
                 if getattr(info, 'open_folder', False):  # son dossier ouvert, le PDF montré
                     from . import reveal as RV
                     RV.reveal(p)
@@ -11378,12 +11404,21 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr('Rien à imprimer : le dessin est vide.'), 5000)
             return False
 
+        quote = None
+        if info is not None and getattr(info, 'quote_page', False):    # 28/11 : la page du devis, calculée une fois
+            from ..io import proof
+            from .progress import Cancelled, run
+            try:
+                quote = run(self, tr('Devis'), proof.quote_page_of, self.canvas.doc, info, sel)
+            except Cancelled:
+                return False
+
         def paint(pr) -> None:
             if info is None:
                 chosen = items if items is not None else (sel if opts['selection'] else None)
                 printing.print_drawing(target, pr, opts, items=chosen or None)
             else:
-                printing.print_proof(self.canvas.doc, info, pr, items=sel)
+                printing.print_proof(self.canvas.doc, info, pr, items=sel, quote=quote)
         if exec_dialog and value(self.settings, 'impression/apercu'):
             # aperçu avant d'imprimer : format, orientation, échelle vus ; son bouton imprime
             from PySide6.QtPrintSupport import QPrintPreviewDialog
@@ -11674,6 +11709,13 @@ class MainWindow(QMainWindow):
             chat = dock.widget() if dock is not None else None
             if chat is not None and hasattr(chat, 'shutdown'):
                 chat.shutdown()                          # la demande en cours s'arrête, plus aucun outil
+            panel = getattr(self, '_shape_panel', None)
+            if panel is not None:                        # Dessins semblables : ses changements retenus s'il est montré
+                from shiboken6 import isValid            # (masqué : déjà faits ; ne pas écraser ceux d'une autre
+                if isValid(panel):                       # fenêtre avec des réglages périmés)
+                    if not self.dock_shapes.isHidden():
+                        panel.save()
+                    panel._closed = True                 # plus rien d'écrit (Qt masque ses panneaux à la fin, 1185)
             job = getattr(self, '_shape_job', None)
             if job is not None and job.running:          # l'index des formes : le fichier en cours fini, l'index gardé
                 job.cancel()
@@ -18422,21 +18464,38 @@ class MainWindow(QMainWindow):
             return None
         return self.compare_with(other, pathlib.Path(path).name)
 
-    def shape_search_dialog(self, page: str = 'recherche', exec_dialog: bool = True):
-        """Dessins semblables et dossiers indexés (demande du 27/11) : la fenêtre non modale (`ui.shape_search`),
-        reprise si elle est ouverte, à l'onglet `page` ('recherche', 'ressemblance', 'index') ; rendue sans être
-        montrée si `exec_dialog` est faux."""
+    def shape_panel(self):
+        """Le contenu du panneau « Dessins semblables » (`ui.shape_search`), fait une seule fois, la première fois
+        qu'il paraît ou qu'on le demande ; il défile en hauteur dans sa colonne."""
         from shiboken6 import isValid
-        from .shape_search import ShapeSearchDialog
-        dlg = getattr(self, '_shape_dlg', None)
-        if dlg is None or not isValid(dlg):
-            dlg = self._shape_dlg = ShapeSearchDialog(self)
-        dlg.show_page(page)
+        p = getattr(self, '_shape_panel', None)
+        if p is None or not isValid(p):
+            from .fit import VScroll
+            from .shape_search import ShapeSearchPanel
+            p = self._shape_panel = ShapeSearchPanel(self, docked=self.dock_shapes)
+            self.dock_shapes.setWidget(VScroll(p))
+        return p
+
+    def shape_search_dialog(self, page: str = 'recherche', exec_dialog: bool = True):
+        """Dessins semblables et dossiers indexés (demandes du 27/11 et du 28/11) : le panneau de colonne
+        (`shape_panel`), à l'onglet `page` ('recherche', 'ressemblance', 'index'), montré et mis devant — la première
+        fois en onglet dans la colonne de droite, ensuite à la place qu'on lui a donnée ; seulement rendu si
+        `exec_dialog` est faux. Masqué jusque-là, il relit ses réglages (une autre fenêtre a pu les changer). Rend son
+        contenu."""
+        d = self.dock_shapes
+        p = self.shape_panel()
+        if d.isHidden():
+            p.reload()
+        p.show_page(page)
         if exec_dialog:
-            dlg.show()
-            dlg.raise_()
-            dlg.activateWindow()
-        return dlg
+            cols = getattr(self, 'columns', None)
+            if cols is not None and not d.isFloating() \
+                    and not self.settings.value('panneaux_colonnes/place/formes', ''):
+                cols.move(d, cols.side(d) or 'droite')   # la première fois : en onglet dans sa colonne, retenu
+            else:
+                d.setVisible(True)
+                d.raise_()
+        return p
 
     def compare_with(self, other, name: str = ''):
         """Comparaison du dessin affiché avec le document `other`, montrée en

@@ -86,6 +86,9 @@ class ProofInfo:
     prices: bool = True              # prix du devis par gravure (si un plugin en donne un)
     #: les prix sur une page à part, après la page technique (si un plugin en donne une ; question 29)
     price_page: bool = True
+    #: la page du devis (`io.quote_page`, sa mise en page gardée) en page 2 du PDF, à la place de la page des prix
+    #: (demande du 28/11) ; sans devis disponible : le BAT sans elle
+    quote_page: bool = False
     company: str = ''                # en-tête : nom de l'entreprise
     logo: str = ''                   # en-tête, à gauche : fichier du logo, image (PNG, JPEG…) ou dessin (SVG, PDF, DXF…)
     logo2: str = ''                  # en-tête, à droite : second logo (celui du client…)
@@ -156,7 +159,7 @@ LAYOUT_FIELDS = ('content', 'fit_selection', 'page', 'orientation', 'scale_mode'
                  'company', 'logo', 'fill_mode', 'title_color', 'theme_all', 'decimals', 'keep_zeros', 'logo2',
                  'show_bruts', 'watermark', 'watermark_text', 'watermark_color', 'as_image', 'image_dpi',
                  'open_folder', 'watermark_kind', 'watermark_logo', 'watermark_size', 'watermark_angle', 'watermark_gap',
-                 'watermark_strength', 'watermark_layout', 'price_page')
+                 'watermark_strength', 'watermark_layout', 'price_page', 'quote_page')
 #: hauteur du logo dans l'en-tête de la page (mm) ; largeur au plus
 LOGO_H, LOGO_W = 10.0, 45.0
 _LOGOS: dict = {}
@@ -320,14 +323,16 @@ def accent(info: 'ProofInfo') -> tuple | None:
     return _rgb(c) if c else None
 
 
-def _logo_prims(prims: list, path: str, x: float, top: float, right: bool = False) -> float:
-    """Le logo dans sa place de l'en-tête, en haut à `top`, depuis `x` (ou jusqu'à `x` si `right`). Rend sa largeur,
-    0 s'il n'y a pas de logo."""
+def _logo_prims(prims: list, path: str, x: float, top: float, right: bool = False, h: float | None = None,
+                wmax: float | None = None) -> float:
+    """Le logo dans sa place de l'en-tête, en haut à `top`, depuis `x` (ou jusqu'à `x` si `right`), haut de `h` mm
+    et large de `wmax` mm au plus (d'office : `LOGO_H`, `LOGO_W`). Rend sa largeur, 0 s'il n'y a pas de logo."""
+    lh, lw = (LOGO_H if h is None else h), (LOGO_W if wmax is None else wmax)
     vec = logo_vector(path) if path else None
     if vec is not None:
         closed, opened, b = vec
         bw, bh = b[2] - b[0], b[3] - b[1]
-        k = min(LOGO_W / bw, LOGO_H / bh)
+        k = min(lw / bw, lh / bh)
         w = bw * k
         x0 = x - w if right else x
         m = Affine(k, 0, 0, k, x0 - b[0] * k, top - bh * k - b[1] * k)
@@ -339,8 +344,8 @@ def _logo_prims(prims: list, path: str, x: float, top: float, right: bool = Fals
     if lg is None:
         return 0.0
     img, ratio = lg
-    h = LOGO_H
-    w = min(LOGO_W, h * ratio)
+    h = lh
+    w = min(lw, h * ratio)
     h = w / ratio if ratio else h
     prims.append(Prim(Path([]), image=img, matrix=Affine(w, 0, 0, -h, x - w if right else x, top)))
     return w
@@ -1449,12 +1454,18 @@ def image_streams(item) -> tuple[int, int, bytes, bytes | None] | None:
             zlib.compress(alpha.tobytes(), 9) if (alpha != 255).any() else None)
 
 
-def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: str = '', more=()) -> bytes:
-    """PDF (W × H points) : la page de `content_ops`, puis une page par liste d'opérations de `more` (la page des
-    prix), les images (XObject /ImN, communes à toutes les pages) et les infos."""
+def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: str = '', more=(),
+              sizes=()) -> bytes:
+    """PDF (W × H points) : la page de `content_ops`, puis une page par liste d'opérations de `more` (la page du
+    devis, celle des prix), les images (XObject /ImN, communes à toutes les pages) et les infos. `sizes` : le format
+    (points) de chaque page de `more` qui a le sien (None ou absent : W × H)."""
     objs: list[bytes] = [b'<< /Type /Catalog /Pages 2 0 R >>', b'']
     at = []
-    for ops in [content_ops, *more]:
+    sizes = list(sizes or ())
+    dims = {}                                            # objet de la page → son format, s'il n'est pas W × H
+    for n, ops in enumerate([content_ops, *more]):
+        if 0 < n <= len(sizes) and sizes[n - 1]:
+            dims[len(objs)] = sizes[n - 1]
         at.append(len(objs))
         objs.append(b'')                                 # la page, écrite une fois les images numérotées
         content = zlib.compress('\n'.join(ops).encode('ascii'), 6)   # 9 : 2 × plus lent pour 2 % de moins
@@ -1477,7 +1488,8 @@ def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: s
     # /Resources est obligatoire, même sans rien à déclarer : sans elle Inkscape 1.3 s'arrête à l'ouverture
     res = f'/Resources << /XObject << {" ".join(xobj)} >> >> ' if xobj else '/Resources << /ProcSet [/PDF] >> '
     for i in at:                                         # objet i + 1 : la page ; i + 2 : son contenu
-        objs[i] = (f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_f(W)} {_f(H)}] {res}'
+        pw, ph = dims.get(i, (W, H))
+        objs[i] = (f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_f(pw)} {_f(ph)}] {res}'
                    f'/Contents {i + 2} 0 R >>').encode()
     title = ''.join(ch for ch in title if 32 <= ord(ch) < 127 and ch not in '()\\')
     objs.append(f'<< /Producer (VectorDrive) /Title ({title}) >>'.encode())
@@ -1562,13 +1574,27 @@ def free_name(path) -> pathlib.Path:
     return p.parent / f'{base} ({k}){p.suffix}'
 
 
-def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> None:
+def quote_page_of(doc: Document, info: ProofInfo, items=None):
+    """La page du devis du BAT (`io.quote_page.QuotePage`) quand « Joindre le devis en page 2 » est coché et qu'un
+    devis est disponible ; sinon None (jamais d'erreur : le BAT se fait sans elle)."""
+    if not getattr(info, 'quote_page', False):
+        return None
+    try:
+        from . import quote_page
+        return quote_page.bat_page(doc, info, items)
+    except Exception:                                # noqa: BLE001 — devis en défaut : le BAT sans sa page
+        return None
+
+
+def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dict:
+    """Écrit le BAT. Rend {'pages' : nombre de pages, 'devis' : vrai si la page du devis y est}."""
     from .pdf import path_ops
     from ..core.text import ensure_outlines
     info = info or ProofInfo()
     ensure_outlines(doc)                             # textes jamais affichés : présents sur le BAT
     prims, PW, PH = build(doc, info, items)          # sans les prix s'ils ont leur page
-    pages = price_pages(doc, info, items)            # question 29 : les prix sur une page à part
+    quote = quote_page_of(doc, info, items)          # 28/11 : la page du devis en page 2…
+    pages = [] if quote is not None else price_pages(doc, info, items)   # … sinon les prix sur une page à part
     m = Affine.scaling(1 / PT_MM)
     ops = ['1 J 1 j']
     images = []
@@ -1581,13 +1607,18 @@ def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> Non
             prims = [pr for pr in prims if pr.layer != 'dessin']
     shared: dict = {}                                    # la même image (filigrane répété) : un seul objet
     _page_ops(prims, m, ops, images, shared)
-    more = []
+    more, sizes = [], []
+    if quote is not None:                                # la page du devis, à son format
+        more.append(['1 J 1 j'])
+        _page_ops(quote.prims, m, more[-1], images, shared)
+        sizes.append((quote.width / PT_MM, quote.height / PT_MM))
     for t, lines in pages:
         for page in price_page_prims(info, t, lines, PW, PH):
             more.append(['1 J 1 j'])
             _page_ops(page, m, more[-1], images, shared)
     title = 'BAT ' + (info.reference if info.reference else pathlib.Path(path).stem)
-    pathlib.Path(path).write_bytes(pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more))
+    pathlib.Path(path).write_bytes(pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more, sizes))
+    return {'pages': 1 + len(more), 'devis': quote is not None}
 
 
 def _page_ops(prims: list, m, ops: list, images: list, shared: dict) -> None:

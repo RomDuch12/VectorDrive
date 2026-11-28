@@ -2,14 +2,20 @@
 user_full_parametrable : Indexage manuel de certains dossiers pour accélérer par la suite. Assistant IA peut accèder à
 cet index. »).
 
-Une fenêtre non modale, trois onglets :
+Un panneau de colonne (demande du 28/11 : « recherche de forme devient un élément affichable en colonne » ; avant :
+une fenêtre non modale), trois onglets :
 - Recherche : d'après la sélection (sinon le dessin entier), un fichier, ou des critères (dimensions, contours, texte
   contenu, nom) → les dessins de l'index classés par ressemblance, avec leur score et leur croquis ; double clic :
   ouvert ;
 - Ressemblance : invariances (taille, rotation, miroir, emplacement), poids de chaque critère, exigence, seuil,
   nombre de résultats ;
 - Index : les dossiers choisis (ajout, retrait), les formats, les réglages de l'indexation, « Mettre à jour
-  l'index » à la main, dans un fil de calcul (avancement, Annuler) : on continue de travailler pendant ce temps.
+  l'index » à la main, dans un fil de calcul (avancement, Annuler) : on continue de travailler pendant ce temps,
+  panneau masqué compris.
+
+Dans une colonne étroite (sous `FOLD_PX`), la mise en page se replie : libellés au-dessus de leur champ, aperçu sous
+les résultats, colonnes Dimensions, Contours et Dossier retirées des résultats (dites sous l'aperçu) ; aucune taille
+mini n'élargit la colonne.
 
 Tous les réglages sont retenus (`formes/…`) ; la liste des dossiers est aussi celle où l'assistant IA peut lire
 (`agent.folder_tools`)."""
@@ -21,10 +27,10 @@ import pathlib
 
 from PySide6.QtCore import QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
-                               QMessageBox, QProgressBar, QPushButton, QSpinBox, QTabWidget, QTreeWidget,
-                               QTreeWidgetItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+                               QListWidget, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSpinBox,
+                               QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import shape_index as SI
 from ..i18n import tr
@@ -38,6 +44,16 @@ KEY_CRITERIA = 'formes/criteres'
 #: taille des croquis de la liste, de l'aperçu (px)
 ICON_PX = 48
 PREVIEW_PX = 160
+#: l'aperçu dans une colonne étroite : au plus le tiers de sa largeur, au moins (px)
+PREVIEW_MIN = 64
+#: sous cette largeur (px), la mise en page se replie (colonne étroite)
+FOLD_PX = 440
+#: la largeur mini d'un champ numérique : il se rétrécit avec la colonne (px)
+SPIN_MIN = 56
+#: les colonnes des résultats retirées dans une colonne étroite (dites sous l'aperçu) : Dimensions, Contours, Dossier
+WIDE_COLUMNS = (2, 3, 4)
+#: la plus grande taille d'un widget, pour Qt (QWIDGETSIZE_MAX)
+NO_MAX = 16777215
 #: les critères : clé → (libellé, bulle)
 CRITERIA_LABELS = {
     'contour': ('Silhouette', 'Le plus grand contour fermé (sinon le plus long ouvert), comparé point à point'),
@@ -116,6 +132,7 @@ def _spin(lo, hi, val, dec=2, suffix='', tip=''):
     b.setRange(lo, hi)
     b.setDecimals(dec)
     b.setValue(val)
+    b.setMinimumWidth(SPIN_MIN)                          # (la largeur de « 1000000,0 mm » élargirait la colonne)
     if suffix:
         b.setSuffix(suffix)
     if tip:
@@ -127,26 +144,86 @@ def _ispin(lo, hi, val, tip=''):
     b = QSpinBox()
     b.setRange(lo, hi)
     b.setValue(int(val))
+    b.setMinimumWidth(SPIN_MIN)
     if tip:
         b.setToolTip(tip)
     return b
 
 
-class ShapeSearchDialog(QDialog):
-    """La fenêtre ; `win` : la fenêtre principale (réglages, dessin, sélection, ouverture d'un fichier)."""
+def _form() -> QFormLayout:
+    """Un formulaire dont les libellés passent au-dessus de leur champ quand la place manque (colonne étroite)."""
+    form = QFormLayout()
+    form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+    return form
+
+
+def _section(title: str) -> tuple:
+    """(cadre, sa mise en page) : un titre en gras, qui passe à la ligne quand la place manque, au-dessus du contenu —
+    le titre d'un cadre Qt (QGroupBox) ne passe jamais à la ligne : sa largeur élargirait la colonne."""
+    box = QWidget()
+    col = QVBoxLayout(box)
+    col.setContentsMargins(0, 4, 0, 0)
+    head = QLabel(title)
+    head.setWordWrap(True)
+    head.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+    head.setStyleSheet('font-weight: bold;')
+    col.addWidget(head)
+    return box, col
+
+
+class _CheckText(QLabel):
+    """Le libellé d'une case, à la ligne quand la place manque ; un clic coche ou décoche la case."""
+
+    def __init__(self, box, text: str):
+        super().__init__(text)
+        self.box = box
+        self.setWordWrap(True)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+    def mouseReleaseEvent(self, ev) -> None:              # noqa: N802 (API Qt)
+        if ev.button() == Qt.MouseButton.LeftButton and self.box.isEnabled() \
+                and self.rect().contains(ev.position().toPoint()):
+            self.box.toggle()
+        super().mouseReleaseEvent(ev)
+
+
+def _check(text: str, tip: str = '') -> QCheckBox:
+    """Une case dont le libellé passe à la ligne quand la place manque (celui d'une case Qt ne passe jamais à la
+    ligne : sa largeur élargirait la colonne) ; sa rangée (la case, son libellé) : `_vd_row`."""
+    box = QCheckBox()
+    box.setAccessibleName(text)
+    label = _CheckText(box, text)
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.addWidget(box, 0, Qt.AlignmentFlag.AlignTop)
+    row.addWidget(label, 1)
+    for w in (box, label):
+        w.setToolTip(tip)
+    box._vd_row, box._vd_label = row, label
+    return box
+
+
+class ShapeSearchPanel(QWidget):
+    """Le contenu du panneau ; `win` : la fenêtre principale (réglages, dessin, sélection, ouverture d'un fichier) ;
+    `docked` : le panneau de colonne qui le porte (masqué : tous les réglages retenus)."""
 
     PAGES = ('recherche', 'ressemblance', 'index')
 
-    def __init__(self, win):
+    def __init__(self, win, docked=None):
         super().__init__(win)
-        from .fit import release
-        release(self)
         self.win = win
         self.settings = win.settings
+        self.docked = docked
+        self.narrow = None                               # la mise en page repliée (colonne étroite) ou non
+        self._folds = []                                 # les rangées mises en colonne quand la place manque
+        self._dirty_keys = set()                         # les réglages changés ici, pas encore écrits (leurs clés)
+        self._loading = False                            # les champs remplis d'après les réglages : pas un changement
+        self._closed = False                             # la fenêtre fermée : plus rien d'écrit
         self.setWindowTitle(tr('Dessins semblables'))
-        self.setModal(False)
         col = QVBoxLayout(self)
+        col.setContentsMargins(2, 2, 2, 2)
         self.tabs = QTabWidget()
+        self.tabs.setUsesScrollButtons(True)             # les onglets ne réclament pas la largeur de leurs titres
         col.addWidget(self.tabs)
         self.tabs.addTab(self._search_page(), tr('Recherche'))
         self.tabs.addTab(self._match_page(), tr('Ressemblance'))
@@ -154,8 +231,12 @@ class ShapeSearchDialog(QDialog):
         self.timer = QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(lambda: self._poll())
-        self.finished.connect(lambda _r=0: self.save())
+        if docked is not None:                           # masqué : retenu ; montré : relu
+            docked.visibilityChanged.connect(self._dock_shown)
+        self._fold(True)                                 # replié d'abord : jamais plus large que sa colonne
+        self._watch()
         self._load()
+        QTimer.singleShot(0, self, self._show_summary)   # l'index lu après coup (remis par la session : au lancement)
         self._poll()
         if self.job() is not None and self.job().running:
             self.timer.start()
@@ -164,9 +245,11 @@ class ShapeSearchDialog(QDialog):
     def _search_page(self) -> QWidget:
         page = QWidget()
         col = QVBoxLayout(page)
-        row = QHBoxLayout()
+        row = self._fold_row()                           # étroite : le libellé au-dessus de la liste
         row.addWidget(QLabel(tr('Chercher d’après')))
         self.source = QComboBox()
+        self.source.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.source.setMinimumContentsLength(12)         # pas la largeur de son plus long choix
         self.source.addItem(tr('La sélection (sinon le dessin entier)'), 'selection')
         self.source.addItem(tr('Un fichier'), 'fichier')
         self.source.addItem(tr('Des critères'), 'criteres')
@@ -180,16 +263,20 @@ class ShapeSearchDialog(QDialog):
         self.file.setPlaceholderText(tr('Le dessin dont chercher les semblables'))
         browse = QPushButton(tr('Parcourir…'))
         browse.clicked.connect(lambda _=False: self.browse_file())
+        self._enter_clicks(browse)
         fr.addWidget(self.file, 1)
         fr.addWidget(browse)
         col.addWidget(self.file_row)
-        self.crit = QGroupBox(tr('Critères (0 : sans borne)'))
-        g = QGridLayout(self.crit)
+        self.crit, cc = _section(tr('Critères (0 : sans borne)'))
+        g = QGridLayout()
+        cc.addLayout(g)
         self.c_wmin, self.c_wmax = _spin(0, 1e6, 0, 1, ' mm'), _spin(0, 1e6, 0, 1, ' mm')
         self.c_hmin, self.c_hmax = _spin(0, 1e6, 0, 1, ' mm'), _spin(0, 1e6, 0, 1, ' mm')
         self.c_nmin, self.c_nmax = _ispin(0, 1000000, 0), _ispin(0, 1000000, 0)
-        g.addWidget(QLabel(tr('Au moins')), 0, 1)
-        g.addWidget(QLabel(tr('Au plus')), 0, 2)
+        for c, text in ((1, tr('Au moins')), (2, tr('Au plus'))):
+            head = QLabel(text)
+            head.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # la colonne : ses champs
+            g.addWidget(head, 0, c)
         for r, (label, a, b) in enumerate(((tr('Largeur'), self.c_wmin, self.c_wmax),
                                            (tr('Hauteur'), self.c_hmin, self.c_hmax),
                                            (tr('Contours'), self.c_nmin, self.c_nmax)), 1):
@@ -207,14 +294,15 @@ class ShapeSearchDialog(QDialog):
         col.addWidget(self.crit)
         row = QHBoxLayout()
         self.go = QPushButton(tr('Chercher'))
-        self.go.setDefault(True)
-        self.go.clicked.connect(lambda _=False: self.search())
+        self.go.clicked.connect(lambda _=False: self.search())      # (Entrée dans un champ : `keyPressEvent`)
+        self._enter_clicks(self.go)
         row.addWidget(self.go)
         self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # un long message
         row.addWidget(self.status, 1)
         col.addLayout(row)
-        body = QHBoxLayout()
+        self.body = body = QBoxLayout(QBoxLayout.Direction.LeftToRight)   # étroite : l'aperçu sous les résultats
         self.results = QTreeWidget()
         self.results.setRootIsDecorated(False)
         self.results.setHeaderLabels([tr('Score'), tr('Fichier'), tr('Dimensions'), tr('Contours'), tr('Dossier')])
@@ -223,21 +311,31 @@ class ShapeSearchDialog(QDialog):
         self.results.setToolTip(tr('Double clic : ouvrir le dessin'))
         self.results.itemDoubleClicked.connect(lambda it, _c=0: self.open_result(it))
         self.results.currentItemChanged.connect(lambda cur, _p=None: self._preview(cur))
+        head = self.results.header()
+        head.setStretchLastSection(False)
+        head.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        head.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)     # le nom prend la largeur laissée
+        self.results.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.results.customContextMenuRequested.connect(lambda pos: self.results_menu(pos))
         body.addWidget(self.results, 1)
-        side = QVBoxLayout()
+        self.side = side = QBoxLayout(QBoxLayout.Direction.TopToBottom)  # étroite : l'aperçu à côté de son texte
         self.preview = QLabel()
         self.preview.setFixedSize(PREVIEW_PX, PREVIEW_PX)
         self.preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.preview.setStyleSheet('background: white; border: 1px solid #b0b0b0;')
-        side.addWidget(self.preview)
+        side.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignTop)
+        info = QVBoxLayout()
         self.details = QLabel()
         self.details.setWordWrap(True)
-        self.details.setFixedWidth(PREVIEW_PX)
+        self.details.setMaximumWidth(PREVIEW_PX)
+        self.details.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # un long chemin
         self.details.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        side.addWidget(self.details, 1)
+        info.addWidget(self.details, 1)
         open_b = QPushButton(tr('Ouvrir'))
         open_b.clicked.connect(lambda _=False: self.open_result(self.results.currentItem()))
-        side.addWidget(open_b)
+        self._enter_clicks(open_b)
+        info.addWidget(open_b)
+        side.addLayout(info, 1)
         body.addLayout(side)
         col.addLayout(body, 1)
         return page
@@ -246,17 +344,17 @@ class ShapeSearchDialog(QDialog):
     def _match_page(self) -> QWidget:
         page = QWidget()
         col = QVBoxLayout(page)
-        inv = QGroupBox(tr('Ne comptent pas'))
-        v = QVBoxLayout(inv)
-        self.inv = {'scale': QCheckBox(tr('La taille : agrandie ou réduite, reconnue')),
-                    'rotation': QCheckBox(tr('L’orientation : tournée, reconnue')),
-                    'mirror': QCheckBox(tr('Le sens : retournée en miroir, reconnue')),
-                    'position': QCheckBox(tr('L’emplacement sur la plaque'))}
+        inv, v = _section(tr('Ne comptent pas'))
+        self.inv = {'scale': _check(tr('La taille : agrandie ou réduite, reconnue')),
+                    'rotation': _check(tr('L’orientation : tournée, reconnue')),
+                    'mirror': _check(tr('Le sens : retournée en miroir, reconnue')),
+                    'position': _check(tr('L’emplacement sur la plaque'))}
         for b in self.inv.values():
-            v.addWidget(b)
+            v.addLayout(b._vd_row)
         col.addWidget(inv)
-        wg = QGroupBox(tr('Poids des critères (0 : ignoré)'))
-        form = QFormLayout(wg)
+        wg, wv = _section(tr('Poids des critères (0 : ignoré)'))
+        form = _form()
+        wv.addLayout(form)
         self.weights = {}
         for c in SI.CRITERIA:
             label, tip = CRITERIA_LABELS[c]
@@ -264,7 +362,7 @@ class ShapeSearchDialog(QDialog):
             self.weights[c] = b
             form.addRow(tr(label), b)
         col.addWidget(wg)
-        form = QFormLayout()
+        form = _form()
         self.severity = _spin(0.25, 10, SI.Match().severity, 2,
                               tip=tr('Chaque ressemblance élevée à cette puissance : 1, indulgent ; plus haut, '
                                      'seules les formes très proches gardent un score élevé'))
@@ -285,13 +383,14 @@ class ShapeSearchDialog(QDialog):
     def _index_page(self) -> QWidget:
         page = QWidget()
         col = QVBoxLayout(page)
-        box = QGroupBox(tr('Dossiers indexés (sous-dossiers compris)'))
-        v = QVBoxLayout(box)
+        box, v = _section(tr('Dossiers indexés (sous-dossiers compris)'))
         self.folder_list = QListWidget()
+        self.folder_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.folder_list.customContextMenuRequested.connect(lambda pos: self.folders_menu(pos))
         self.folder_list.setToolTip(tr('L’assistant IA peut aussi lire ces dossiers (lecture seule), si l’option '
                                        '« Il lit les dossiers indexés » est cochée (F10 › Assistant)'))
         v.addWidget(self.folder_list)
-        row = QHBoxLayout()
+        row = self._fold_row()                           # étroite : les boutons l'un sous l'autre
         add = QPushButton(tr('Ajouter un dossier…'))
         add.clicked.connect(lambda _=False: self.add_folder())
         rem = QPushButton(tr('Retirer'))
@@ -301,7 +400,7 @@ class ShapeSearchDialog(QDialog):
         row.addStretch(1)
         v.addLayout(row)
         col.addWidget(box)
-        form = QFormLayout()
+        form = _form()
         self.formats = QLineEdit()
         self.formats.setToolTip(tr('Extensions séparées par des espaces. Jamais les images ni les formats lus par un '
                                    'autre logiciel (DWG, CorelDRAW…)'))
@@ -309,9 +408,9 @@ class ShapeSearchDialog(QDialog):
         P = SI.Params()
         self.p_min = _spin(0, 1000, P.min_size, 2, ' mm', tr('Un contour plus petit (diagonale) est ignoré'))
         self.p_rel = _spin(0, 50, P.min_rel, 2, ' %', tr('De même, en part de la taille du dessin'))
-        self.p_texts = QCheckBox(tr('Compter les contours des textes'))
-        self.p_texts.setToolTip(tr('Leurs mots sont toujours retenus pour la recherche par texte'))
-        self.p_hidden = QCheckBox(tr('Compter les objets et calques masqués'))
+        self.p_texts = _check(tr('Compter les contours des textes'),
+                              tr('Leurs mots sont toujours retenus pour la recherche par texte'))
+        self.p_hidden = _check(tr('Compter les objets et calques masqués'))
         self.p_points = _ispin(16, 512, P.points, tr('Points de la silhouette comparée : plus, plus fin et plus '
                                                      'lent'))
         self.p_prec = _spin(0.01, 5, P.precision, 2, ' %', tr('Écart toléré à l’aplatissement des courbes, en part '
@@ -320,13 +419,13 @@ class ShapeSearchDialog(QDialog):
                                                          'contours seulement'))
         form.addRow(tr('Taille mini des contours'), self.p_min)
         form.addRow(tr('Taille mini relative'), self.p_rel)
-        form.addRow(self.p_texts)
-        form.addRow(self.p_hidden)
+        form.addRow(self.p_texts._vd_row)
+        form.addRow(self.p_hidden._vd_row)
         form.addRow(tr('Finesse de la silhouette'), self.p_points)
         form.addRow(tr('Précision des courbes'), self.p_prec)
         form.addRow(tr('Contours au plus (trous)'), self.p_max)
         col.addLayout(form)
-        row = QHBoxLayout()
+        row = self._fold_row()
         self.update_b = QPushButton(tr('Mettre à jour l’index'))
         self.update_b.setToolTip(tr('Seuls les fichiers neufs ou changés (taille, date) sont lus ; tous, si les '
                                     'réglages de l’indexation ont changé'))
@@ -343,12 +442,55 @@ class ShapeSearchDialog(QDialog):
         col.addWidget(self.bar)
         self.index_status = QLabel()
         self.index_status.setWordWrap(True)
+        self.index_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)   # chemins longs
         col.addWidget(self.index_status)
         col.addStretch(1)
         return page
 
     # --- réglages ----------------------------------------------------------------------------------------
+    @property
+    def _dirty(self) -> bool:
+        """Des réglages changés ici, pas encore écrits."""
+        return bool(self._dirty_keys)
+
     def _load(self) -> None:
+        self.settings.sync()                             # (ceux qu'une autre fenêtre du programme vient d'écrire)
+        self._loading = True
+        try:
+            self._fill()
+        finally:
+            self._loading = False
+        self._dirty_keys.clear()
+
+    def _watch(self) -> None:
+        """Chaque champ retenu, changé à la main, note la clé de son réglage : seules ces clés sont écrites (des
+        réglages périmés n'écrasent pas ceux qu'une autre fenêtre a changés)."""
+        def hook(signal, key):
+            signal.connect(lambda *_a, k=key: self._touched(k))
+        for b in self.inv.values():
+            hook(b.toggled, KEY_MATCH)
+        for b in list(self.weights.values()) + [self.severity, self.threshold, self.limit]:
+            hook(b.valueChanged, KEY_MATCH)
+        for b in (self.p_min, self.p_rel, self.p_points, self.p_prec, self.p_max):
+            hook(b.valueChanged, KEY_PARAMS)
+        for b in (self.p_texts, self.p_hidden):
+            hook(b.toggled, KEY_PARAMS)
+        hook(self.formats.textChanged, KEY_EXTS)
+        for b in (self.c_wmin, self.c_wmax, self.c_hmin, self.c_hmax, self.c_nmin, self.c_nmax):
+            hook(b.valueChanged, KEY_CRITERIA)
+        for e in (self.c_text, self.c_name):
+            hook(e.textChanged, KEY_CRITERIA)
+        hook(self.source.currentIndexChanged, KEY_SOURCE)
+
+    def _touched(self, key: str) -> None:
+        if not self._loading:
+            self._dirty_keys.add(key)
+
+    def _show_folders(self, paths) -> None:
+        self.folder_list.clear()
+        self.folder_list.addItems(paths)
+
+    def _fill(self) -> None:
         s = self.settings
         k = self.source.findData(str(s.value(KEY_SOURCE, 'selection') or 'selection'))
         self.source.setCurrentIndex(max(0, k))
@@ -362,8 +504,7 @@ class ShapeSearchDialog(QDialog):
         self.p_prec.setValue(P.precision)
         self.p_max.setValue(P.max_contours)
         self.formats.setText(' '.join(exts(s)))
-        self.folder_list.clear()
-        self.folder_list.addItems(folders(s))
+        self._show_folders(folders(s))
         c = _json(s, KEY_CRITERIA, {})
         for key, w in (('wmin', self.c_wmin), ('wmax', self.c_wmax), ('hmin', self.c_hmin), ('hmax', self.c_hmax)):
             w.setValue(float(c.get(key, 0) or 0) if isinstance(c.get(key, 0), (int, float)) else 0.0)
@@ -372,7 +513,6 @@ class ShapeSearchDialog(QDialog):
         self.c_text.setText(str(c.get('texte', '') or ''))
         self.c_name.setText(str(c.get('nom', '') or ''))
         self._source_changed()
-        self._show_summary()
 
     def _show_match(self, m: SI.Match) -> None:
         for f, b in self.inv.items():
@@ -401,24 +541,136 @@ class ShapeSearchDialog(QDialog):
     def current_folders(self) -> list:
         return [self.folder_list.item(i).text() for i in range(self.folder_list.count())]
 
-    def save(self) -> None:
-        """Tous les réglages de la fenêtre retenus."""
+    def save(self) -> bool:
+        """Les réglages changés ici retenus — ceux-là seulement (`_dirty_keys`) ; les dossiers sont écrits à chaque
+        ajout ou retrait. Rend vrai si quelque chose a été écrit."""
+        if not self._dirty_keys:
+            return False
         import dataclasses
-        s = self.settings
-        s.setValue(KEY_SOURCE, self.source.currentData())
-        s.setValue(KEY_MATCH, json.dumps(dataclasses.asdict(self.current_match())))
-        s.setValue(KEY_PARAMS, json.dumps(dataclasses.asdict(self.current_params())))
-        s.setValue(KEY_EXTS, ' '.join(self.current_exts()))
-        set_folders(s, self.current_folders())
-        s.setValue(KEY_CRITERIA, json.dumps({'wmin': self.c_wmin.value(), 'wmax': self.c_wmax.value(),
-                                             'hmin': self.c_hmin.value(), 'hmax': self.c_hmax.value(),
-                                             'nmin': self.c_nmin.value(), 'nmax': self.c_nmax.value(),
-                                             'texte': self.c_text.text(), 'nom': self.c_name.text()},
-                                            ensure_ascii=False))
+        value = {KEY_SOURCE: lambda: self.source.currentData(),
+                 KEY_MATCH: lambda: json.dumps(dataclasses.asdict(self.current_match())),
+                 KEY_PARAMS: lambda: json.dumps(dataclasses.asdict(self.current_params())),
+                 KEY_EXTS: lambda: ' '.join(self.current_exts()),
+                 KEY_CRITERIA: lambda: self._criteria_json()}
+        for key in sorted(self._dirty_keys):
+            self.settings.setValue(key, value[key]())
+        self._dirty_keys.clear()
+        return True
+
+    def _criteria_json(self) -> str:
+        return json.dumps({'wmin': self.c_wmin.value(), 'wmax': self.c_wmax.value(),
+                           'hmin': self.c_hmin.value(), 'hmax': self.c_hmax.value(),
+                           'nmin': self.c_nmin.value(), 'nmax': self.c_nmax.value(),
+                           'texte': self.c_text.text(), 'nom': self.c_name.text()}, ensure_ascii=False)
 
     def show_page(self, page: str) -> None:
         if page in self.PAGES:
             self.tabs.setCurrentIndex(self.PAGES.index(page))
+
+    def reload(self) -> None:
+        """Les réglages relus (le panneau remontré : une autre fenêtre a pu les changer), sauf s'il en a de changés
+        à écrire ; les résultats gardés."""
+        if not self._dirty:
+            self._load()
+        self._show_summary()
+        self._poll()
+        if self.job() is not None and self.job().running:
+            self.timer.start()
+
+    def _dock_shown(self, on: bool) -> None:
+        """Masqué (✕, Masquer, un autre onglet devant) : ses changements écrits ; montré : les réglages relus (l'index
+        lu après coup). Plus rien une fois la fenêtre fermée."""
+        if self._closed:
+            return
+        try:
+            if not on:
+                self.save()
+            elif not self._dirty:
+                self._load()
+                QTimer.singleShot(0, self, self._show_summary)
+        except Exception:                                # noqa: BLE001 — (la fenêtre en cours de destruction)
+            pass
+
+    @staticmethod
+    def _enter_clicks(button) -> None:
+        """Entrée sur ce bouton (le focus dessus) le clique, au lieu de relancer la recherche."""
+        button.setAutoDefault(True)
+
+    def keyPressEvent(self, ev) -> None:                  # noqa: N802 (API Qt)
+        """Entrée dans un champ de l'onglet Recherche (un nombre des critères compris) : chercher — le bouton par
+        défaut d'une fenêtre de dialogue ne joue pas dans un panneau."""
+        if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.tabs.currentIndex() == 0 \
+                and not self.results.hasFocus():
+            ev.accept()
+            self.search()
+            return
+        super().keyPressEvent(ev)
+
+    # --- la mise en page, à la largeur de la colonne ---------------------------------------------------------
+    def _fold_row(self) -> QBoxLayout:
+        row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._folds.append(row)
+        return row
+
+    def _fold(self, narrow: bool | None = None) -> None:
+        """La mise en page à la largeur du panneau. Étroite (sous `FOLD_PX`, et d'office avant d'être montré : il
+        n'élargit jamais sa colonne) : libellés au-dessus de leur liste, l'aperçu sous les résultats (à côté de son
+        texte, au plus le tiers de la largeur), les colonnes Dimensions, Contours et Dossier retirées des résultats
+        (dites sous l'aperçu). Large : comme l'était la fenêtre."""
+        if narrow is None:
+            narrow = self.width() < FOLD_PX
+        D = QBoxLayout.Direction
+        if narrow != self.narrow:
+            self.narrow = narrow
+            for row in self._folds:
+                row.setDirection(D.TopToBottom if narrow else D.LeftToRight)
+            self.body.setDirection(D.TopToBottom if narrow else D.LeftToRight)
+            self.side.setDirection(D.LeftToRight if narrow else D.TopToBottom)
+            for c in WIDE_COLUMNS:
+                self.results.setColumnHidden(c, narrow)
+            self.details.setMaximumWidth(NO_MAX if narrow else PREVIEW_PX)
+        px = max(PREVIEW_MIN, min(PREVIEW_PX, (self.width() - 24) // 3)) if narrow else PREVIEW_PX
+        if px != self.preview.minimumWidth():
+            self.preview.setFixedSize(px, px)
+            self._preview(self.results.currentItem())     # le croquis redessiné à sa taille
+
+    def resizeEvent(self, ev) -> None:                    # noqa: N802 (API Qt)
+        super().resizeEvent(ev)
+        self._fold()
+
+    def results_menu(self, pos, exec_menu: bool = True):
+        """Clic droit sur un résultat : l'ouvrir, et « Disposition › » ; ailleurs, le menu du panneau (demande du
+        28/11). Rend le menu (None : hors d'une colonne, sans résultat)."""
+        from .columns import add_layout_menu, panel_menu
+        it = self.results.itemAt(pos)
+        if it is None:
+            m = panel_menu(self.results)
+        else:
+            m = QMenu(self)
+            m.addAction(tr('Ouvrir'), lambda: self.open_result(it))
+            add_layout_menu(m, self.results)
+        if m is not None and exec_menu:
+            m.exec(self.results.viewport().mapToGlobal(pos))
+            m.deleteLater()
+        return m
+
+    def folders_menu(self, pos, exec_menu: bool = True):
+        """Clic droit sur un dossier indexé : en ajouter un, le retirer, et « Disposition › » ; ailleurs, le menu du
+        panneau. Rend le menu (None : hors d'une colonne, sans dossier)."""
+        from .columns import add_layout_menu, panel_menu
+        it = self.folder_list.itemAt(pos)
+        if it is None:
+            m = panel_menu(self.folder_list)
+        else:
+            self.folder_list.setCurrentItem(it)
+            m = QMenu(self)
+            m.addAction(tr('Ajouter un dossier…'), lambda: self.add_folder())
+            m.addAction(tr('Retirer'), lambda: self.remove_folder())
+            add_layout_menu(m, self.folder_list)
+        if m is not None and exec_menu:
+            m.exec(self.folder_list.viewport().mapToGlobal(pos))
+            m.deleteLater()
+        return m
 
     def _source_changed(self) -> None:
         src = self.source.currentData()
@@ -432,10 +684,13 @@ class ShapeSearchDialog(QDialog):
             if not path:
                 return False
         path = os.path.abspath(path)
-        if any(os.path.normcase(path) == os.path.normcase(f) for f in self.current_folders()):
+        self.settings.sync()
+        now = folders(self.settings)                     # (ceux d'une autre fenêtre compris)
+        if any(os.path.normcase(path) == os.path.normcase(f) for f in now):
+            self._show_folders(now)
             return False
-        self.folder_list.addItem(path)
-        set_folders(self.settings, self.current_folders())
+        set_folders(self.settings, now + [path])
+        self._show_folders(folders(self.settings))
         self._show_summary()
         return True
 
@@ -443,8 +698,10 @@ class ShapeSearchDialog(QDialog):
         row = self.folder_list.currentRow()
         if row < 0:
             return False
-        self.folder_list.takeItem(row)
-        set_folders(self.settings, self.current_folders())
+        gone = os.path.normcase(self.folder_list.item(row).text())
+        self.settings.sync()                             # (ceux d'une autre fenêtre compris)
+        set_folders(self.settings, [f for f in folders(self.settings) if os.path.normcase(f) != gone])
+        self._show_folders(folders(self.settings))
         self._show_summary()
         return True
 
@@ -623,8 +880,10 @@ class ShapeSearchDialog(QDialog):
             self.details.clear()
             return
         rec = it.data(1, Qt.ItemDataRole.UserRole) or {}
-        self.preview.setPixmap(sketch_pixmap(rec.get('sketch'), PREVIEW_PX))
-        lines = [pathlib.Path(rec.get('path', '')).name]
+        self.preview.setPixmap(sketch_pixmap(rec.get('sketch'), self.preview.minimumWidth()))
+        p = pathlib.Path(rec.get('path', ''))
+        lines = [p.name, tr('{0} mm, {1} contours').format(it.text(2), rec.get('contours', 0)),
+                 tr('Dossier : {0}').format(p.parent)]   # (leurs colonnes retirées dans une colonne étroite)
         if rec.get('layers'):
             lines.append(tr('Calques : {0}').format(', '.join(L['name'] for L in rec['layers'][:8])))
         if rec.get('texts'):

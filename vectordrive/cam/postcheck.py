@@ -106,7 +106,8 @@ def skip_reason(toolpaths, setup, texts) -> str:
     import re
     if getattr(setup, 'laser_tiles', False):
         return 'laser en morceaux (pièce recentrée pour chaque morceau)'
-    if any(re.search(r'(?m)(?:^|\s)A[=\s]?[-+]?\d', t) for t in texts):
+    # un mot A, sauf l'angle d'une dépouille d'électroérosion à fil (G51 / G52 A… sur la même ligne)
+    if any(re.search(r'(?m)^(?!.*G5[12](?![\d.])).*?(?:^|\s)A[=\s]?[-+]?\d', t) for t in texts):
         return 'axe rotatif'
     if any(c in t for t in texts for c in CYCLES):
         return 'cycles exécutés par la machine (trous, poches, texte) écrits tels quels'

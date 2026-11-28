@@ -14,6 +14,12 @@
   son onglet le temps qu'il revienne (`_lonely_targets`, `_rejoin`) ; le repère masqué puis remontré prend son onglet
   (round 1162). « En onglet avec › » et « Sortir des onglets » ne sont plus au menu ; leurs réglages d'avant (`seul/`,
   `onglet/`) sont remis à ce modèle une fois par poste (`MODEL_KEY`).
+- Demande du 28/11 (« l'assemblage de plusieurs casse le système d'onglet ») : la règle, partout — un panneau est dans
+  le groupe d'onglets de sa colonne, ou dans une pile au-dessus de ce groupe, juste au-dessus ou au-dessous de son
+  repère. Un repère peut en avoir plusieurs (le dernier rangé contre lui), une chaîne est gardée (A au-dessus de B,
+  B au-dessus de C) ; `settle` remet chaque pile dans l'ordre (`_stacked`). Les paires sont refaites à la première
+  fenêtre montrée, entre panneaux montrés (`_rejoin_all`) ; un panneau caché attend dans les onglets, et revient près
+  de son repère à son retour ou à celui du repère (`_call_back`).
 - Un panneau envoyé dans une colonne y prend son onglet, dans le groupe d'onglets de la colonne — jamais avec un
   panneau rangé à part ; sa colonne est retenue. Un panneau masqué, montré par son bouton, sa commande ou le menu de Qt,
   y prend aussi son onglet : il n'est jamais empilé avec un autre, sauf « Au-dessus de » / « Au-dessous de » choisi
@@ -65,7 +71,8 @@ TAB_MODES = ('court', 'entier')
 #: icône d'onglet des panneaux du cœur, par nom de panneau
 TAB_ICONS = {'dims': 'tab_dims', 'layers': 'tab_layers', 'symbols': 'tab_library', 'fao': 'tab_paths',
              'fao_liste': 'tab_ops', 'programme': 'tab_program', 'polices': 'tab_fonts',
-             'assistant': 'tab_assistant', 'couleur': 'themes', 'programme_texte': 'tab_program'}
+             'assistant': 'tab_assistant', 'couleur': 'contour_color', 'programme_texte': 'tab_program_text',
+             'formes': 'command_search'}
 #: mots de liaison jamais laissés au bout d'un libellé court tiré d'un titre
 LINK_WORDS = frozenset(('et', 'de', 'du', 'des', 'la', 'le', 'les', 'à', 'au', 'aux', 'en', 'pour', 'sur', 'ou',
                         '—', '-', '&', 'and', 'of', 'the', 'or', 'for'))
@@ -111,7 +118,7 @@ def tab_icon(dock):
 AREAS = {'gauche': Qt.DockWidgetArea.LeftDockWidgetArea, 'droite': Qt.DockWidgetArea.RightDockWidgetArea}
 #: panneaux montrés seulement à la demande (F3, le tableau des panneaux, leur commande) : une colonne rouverte sans
 #: rien de retenu pour elle ne les fait pas paraître ; montrés puis cachés avec leur colonne, ils reviennent avec elle
-ON_DEMAND = ('polices', 'accrochages', 'historique', 'assistant', 'couleur')
+ON_DEMAND = ('polices', 'accrochages', 'historique', 'assistant', 'couleur', 'formes')
 KEY = 'panneaux_colonnes'
 #: réglage : le rangement d'office de Dimensions (F2) et Calques, décidé une fois par poste - 'dessus' (poste neuf,
 #: depuis 0.928.0 : Dimensions au-dessus de Calques, réponse du 17/11 à la question 36) ou 'onglet' (poste déjà servi :
@@ -187,6 +194,7 @@ class Columns(QObject):
         self._dress_due = False
         self._settling = False                           # la colonne refaite : pas de nouveau tour
         self._settle_due = False
+        self._started = False                            # `settle_all` déjà passé une fois (28/11)
         self._sep_down = False                           # un séparateur de colonnes tiré à la souris (25/11)
         self._freeing = False                            # `free_program` en cours (`put_text_dock` la rappelle)
         self._adopt_new()
@@ -333,9 +341,11 @@ class Columns(QObject):
     def _partners_alone(self, name: str, keep=()) -> None:
         """Ceux rangés au-dessus ou au-dessous de `name` (sauf `keep`) ne le sont plus : `name` vient de prendre son
         onglet. Depuis le 27/11 (un seul modèle : son onglet, ou au-dessus / au-dessous d'un autre), ils reprennent
-        aussi le leur (`_release`) ; avant, ils restaient à part, seuls (`seul/`)."""
+        aussi le leur (`_release`) ; avant, ils restaient à part, seuls (`seul/`). Un panneau encore masqué garde son
+        choix (comme `_joined`, 28/11) : remontré, il revient près de `name`."""
         st = self._st()
-        gone = [k for k, target in self._shares().items() if target == name and k not in keep]
+        hidden = {d.objectName() for d in self.docks() if d.isHidden()}
+        gone = [k for k, target in self._shares().items() if target == name and k not in keep and k not in hidden]
         for k in gone:
             st.remove(f'{KEY}/partage/{k}')
             st.remove(f'{KEY}/seul/{k}')
@@ -512,12 +522,8 @@ class Columns(QObject):
                     and not self._program_pair(d, other):   # (avec la fenêtre Programme à parties : plus, 25/11)
                 if other not in self.win.tabifiedDockWidgets(d):
                     self.tab_with(d, other, remember=False, show=False)
-        for d in self.docks():                           # au-dessus ou au-dessous d'un autre panneau
-            want, _sep, where = str(st.value(f'{KEY}/partage/{d.objectName()}', '') or '').partition('|')
-            other = next((o for o in self.docks() if o.objectName() == want), None) if want else None
-            if other is not None and other is not d and self.side(other) is not None \
-                    and self.side(other) == self.side(d):
-                self.split_with(d, other, where != 'dessus', remember=False, show=False)
+        # « Au-dessus de / Au-dessous de » : refaits à la première fenêtre montrée (`settle_all` → `_rejoin_all`),
+        # entre panneaux montrés — fenêtre jamais montrée, Qt cassait le groupe d'onglets en sortant le repère (28/11)
         self._f2_with_layers()
         self._cad_names = [n for n in str(self._st().value(f'{KEY}/rangees_cad', '') or '').split(',') if n]
         self._settle_due = True                          # les onglets en bas : à la première fois montrée
@@ -599,17 +605,31 @@ class Columns(QObject):
         mates = self.win.tabifiedDockWidgets(dock)
         return not (mates and self.host_ok(mates))
 
+    def _alone_block(self, dock) -> bool:
+        """`dock` est-il montré, ancré, son propre bloc — pas même un onglet montré seul d'un groupe aux autres
+        panneaux cachés (`tabifiedDockWidgets` ne les compte pas ; Qt y ferait un onglet d'un panneau partagé sous lui,
+        28/11) ?"""
+        return self._apart(dock) and not self._in_tabs(dock)
+
     def partner(self, dock) -> tuple:
         """('dessus' | 'dessous', autre) : `dock` partage la hauteur de sa colonne avec `autre`, au-dessus ou au-dessous
         de lui — son choix retenu, celui de l'autre vu de son côté (le repère d'un « Au-dessous de » est au-dessus), ou
         Dimensions d'office au-dessus de Calques (poste neuf) ; (None, None) : avec personne. La vraie disposition
         compte (une session remise, un panneau glissé à la souris) : les deux montrés, hors des onglets, et leur ordre
-        celui de la colonne — un partenaire masqué ou mis en onglets n'est pas coché au menu."""
+        celui de la colonne — un partenaire masqué ou mis en onglets n'est pas coché au menu. Le premier de
+        `partners`."""
+        found = self.partners(dock)
+        return found[0] if found else (None, None)
+
+    def partners(self, dock) -> list:
+        """[('dessus' | 'dessous', autre)] : tous ceux avec qui `dock` partage la hauteur de sa colonne (`partner`) —
+        son choix d'abord, puis ceux rangés par rapport à lui (un repère peut en avoir un au-dessus et un au-dessous,
+        28/11) ; tous cochés au menu."""
         here = self.side(dock)
         if here is None or not self._apart(dock):
-            return None, None
+            return []
         by = {d.objectName(): d for d in self.docks()}
-        name, shares = dock.objectName(), self._shares_where()
+        name, shares, out = dock.objectName(), self._shares_where(), []
 
         def real(other):                                 # au-dessus ou au-dessous de lui, à l'écran
             try:
@@ -622,18 +642,18 @@ class Columns(QObject):
             target, where = shares[name]
             other = by.get(target)
             if other is not None and other is not dock and self.side(other) == here and self._apart(other):
-                return real(other) or where, other
-        for k, (target, where) in shares.items():
+                out.append((real(other) or where, other))
+        for k, (target, where) in sorted(shares.items()):
             other = by.get(k)
             if target == name and other is not None and other is not dock and self.side(other) == here \
                     and self._apart(other):
-                return real(other) or ('dessous' if where == 'dessus' else 'dessus'), other
+                out.append((real(other) or ('dessous' if where == 'dessus' else 'dessus'), other))
         st, layers = self._st(), by.get('layers')
-        if name == 'dims' and str(st.value(F2_KEY, '') or '') == 'dessus' and not st.value(f'{KEY}/onglet/dims', '') \
-                and layers is not None and not layers.isHidden() and self.side(layers) == here \
-                and layers not in self.win.tabifiedDockWidgets(dock):
-            return 'dessus', layers
-        return None, None
+        if not out and name == 'dims' and str(st.value(F2_KEY, '') or '') == 'dessus' \
+                and not st.value(f'{KEY}/onglet/dims', '') and layers is not None and not layers.isHidden() \
+                and self.side(layers) == here and layers not in self.win.tabifiedDockWidgets(dock):
+            out.append(('dessus', layers))
+        return out
 
     def state(self, dock) -> tuple:
         """La disposition du panneau dans le modèle du 27/11 : ('gauche' | 'droite', None) — son onglet dans le groupe
@@ -692,22 +712,77 @@ class Columns(QObject):
             done.add(target)
             self.settle(side)
 
-    def _rejoin(self, dock) -> None:
+    def _rejoin(self, dock) -> bool:
         """`dock`, rangé au-dessus ou au-dessous d'un autre (`partage/`), vient d'être remontré : si son repère a pris
         son onglet pendant qu'il était masqué (`_lonely_targets`), ou lui-même est revenu dans des onglets, il retourne
-        au-dessus ou au-dessous de lui (demande du 27/11)."""
+        au-dessus ou au-dessous de lui (demande du 27/11) — seulement si les deux sont de la même colonne. Rend vrai
+        s'il a été replacé."""
         try:
             if self._busy or self._settling or dock.isHidden() or dock.isFloating() or not self.win.isVisible():
-                return
+                return False
         except RuntimeError:
-            return
+            return False
         target, _sep, where = str(self._st().value(f'{KEY}/partage/{dock.objectName()}', '') or '').partition('|')
         other = next((d for d in self.docks() if d.objectName() == target), None) if target else None
         if other is None or other is dock or other.isHidden() or other.isFloating() or self.side(other) is None:
-            return
-        if self._apart(dock) and self._apart(other) and self.side(dock) == self.side(other):
-            return                                       # déjà à sa place
+            return False
+        if self.side(dock) != self.side(other):
+            return False                                 # l'un a changé de colonne : la paire n'est pas refaite
+        if self._alone_block(dock) and self._alone_block(other):
+            return False                                 # déjà à sa place
         self.split_with(dock, other, where != 'dessus', remember=False)
+        return True
+
+    def _rejoin_all(self, first: bool = False) -> None:
+        """À la première fenêtre montrée : chaque « Au-dessus de / Au-dessous de » retenu refait entre panneaux montrés
+        (`_rejoin`) — dans l'ordre des noms, une chaîne et deux panneaux d'un même repère compris (28/11). Un panneau
+        caché, ou son repère caché : il attend dans les onglets ; à son retour (ou à celui du repère, `_call_back`), la
+        paire se refait. Fenêtre cachée ou réduite : rien (comme `_lonely_targets`). Au lancement (`first`), un panneau
+        montré à part dont le repère est caché (la disposition d'une session remise, la FAO fermée) prend son onglet,
+        son choix gardé : le repère montré, il revient près de lui — sauf si un panneau montré est rangé par rapport à
+        lui (laissé comme il est)."""
+        try:
+            if not self.win.isVisible() or self.win.isMinimized():
+                return
+        except RuntimeError:
+            return
+        shares = self._shares()
+        by = {d.objectName(): d for d in self.docks()}
+        for name in sorted(shares):
+            d = by.get(name)
+            if d is not None and not d.isHidden():
+                self._rejoin(d)
+        if not first:
+            return
+        for name, target in sorted(shares.items()):
+            d, other = by.get(name), by.get(target)
+            side = self.side(d) if d is not None else None
+            if side is None or other is None or not other.isHidden() or self._datron(d) or not self._alone_block(d) \
+                    or self.side(other) != side:
+                continue
+            if any(t == name and by.get(k) is not None and not by[k].isHidden() for k, t in shares.items()):
+                continue
+            group = self.main_group(side, without=d)
+            if group:                                    # (les onglets de devant le restent, comme `_lonely_targets`)
+                front = [x for x in group if self.in_front(x)]
+                self._quiet(lambda g=group[0], x=d, f=front: (self.win.tabifyDockWidget(g, x), x.setVisible(True),
+                                                              [m.raise_() for m in f]))
+
+    def _call_back(self, dock) -> bool:
+        """`dock` vient d'être montré : ceux rangés au-dessus ou au-dessous de lui qui l'attendaient dans les onglets
+        (montrés pendant qu'il était caché : au lancement, la FAO fermée…) reviennent près de lui (28/11) ; `dock` ne
+        prend alors pas son onglet. Un partenaire resté à part (son repère masqué puis remontré, round 1162) n'est pas
+        concerné. Rend vrai si l'un d'eux est revenu."""
+        name, back = dock.objectName(), False
+        for k, target in sorted(self._shares().items()):
+            d = next((x for x in self.docks() if x.objectName() == k), None)
+            try:
+                if target != name or d is None or d is dock or d.isHidden() or d.isFloating() or self._alone_block(d):
+                    continue
+            except RuntimeError:
+                continue
+            back = self._rejoin(d) or back
+        return back
 
     def _release(self, names) -> None:
         """Ceux de `names` qui ne partagent plus la hauteur avec personne — leur partenaire remis en onglet, envoyé
@@ -737,13 +812,19 @@ class Columns(QObject):
     def set_alone(self, dock, side: str) -> None:
         """« Seul à gauche » / « Seul à droite » (demande du 27/11) : le panneau montré (la FAO ouverte pour ses
         panneaux, comme par le tableau), son onglet dans le groupe d'onglets de cette colonne — plus au-dessus ni
-        au-dessous d'un autre (`move`, retenu)."""
+        au-dessous d'un autre (`move`, retenu) ; déjà dans ses onglets mais encore en attente de son repère caché
+        (`partage/` gardé, 28/11) : ce choix oublié."""
         if side not in AREAS:
             return
         if dock.isHidden() or dock.isFloating() or self.side(dock) != side:
             self.show_in(dock, side, True)
-        if self.state(dock)[0] != side:
+        if self.state(dock)[0] != side or self._waiting(dock):
             self.move(dock, side)
+
+    def _waiting(self, dock) -> bool:
+        """`dock` a un « Au-dessus de / Au-dessous de » retenu (`partage/`) mais attend dans les onglets (son repère
+        caché, 28/11) ?"""
+        return self._st().contains(f'{KEY}/partage/{dock.objectName()}') and self.state(dock)[0] in SIDES
 
     # --- FAO et Opérations rendus à leurs onglets, une fois par poste (demande du 27/11) ------------------------------
     def fao_migrated(self) -> bool:
@@ -949,10 +1030,12 @@ class Columns(QObject):
     def _joined(self, dock, group) -> None:
         """`dock` remontré a pris son onglet : ce qui le rangeait à part ne le ressort pas au lancement suivant — un
         panneau rangé au-dessus ou au-dessous de lui reste à part, seul ; Dimensions d'office au-dessus de Calques
-        est retenu en onglet."""
+        est retenu en onglet. Un panneau rangé par rapport à lui encore masqué garde son choix (28/11) : remontré, il
+        revient près de lui (`_rejoin`) au lieu de rester seul hors des onglets."""
         st, name = self._st(), dock.objectName()
+        by = {d.objectName(): d for d in self.docks()}
         for k, target in self._shares().items():
-            if target == name:
+            if target == name and not (by.get(k) is not None and by[k].isHidden()):
                 st.remove(f'{KEY}/partage/{k}')
                 st.setValue(f'{KEY}/seul/{k}', True)
         if name == 'dims' and str(st.value(F2_KEY, '') or '') == 'dessus' and not st.value(f'{KEY}/onglet/dims', ''):
@@ -1012,21 +1095,34 @@ class Columns(QObject):
             return False
         blocks = self.blocks(side)
         main = self.main_group(side)
-        if len(blocks) < 2 or not main or set(map(id, blocks[-1])) == set(map(id, main)):
+        if len(blocks) < 2:
+            return False
+
+        def key(b):
+            return frozenset(map(id, b))
+        # au-dessus du groupe, chaque pile (« Au-dessus de / Au-dessous de », chaînes comprises) dans l'ordre choisi
+        # (28/11 : avant, seul le groupe était remis en bas — une pile pouvait se trouver coupée ou à l'envers) ; une
+        # colonne sans groupe d'onglets aussi (rien que des panneaux seuls, sans la colonne Datron)
+        order = self._stacked([b for b in blocks if key(b) != key(main)]) + ([main] if main else [])
+        if [key(b) for b in blocks] == [key(b) for b in order]:
             return False
         if self._side_by_side(blocks):                   # rangés côte à côte à la souris : laissés comme ils sont
             return False
-        k = next(i for i, b in enumerate(blocks) if set(map(id, b)) == set(map(id, main)))
-        above, below = blocks[:k], blocks[k + 1:]
-        if above and len(above[-1]) == 1 and all(len(b) == 1 for b in below):
-            return self._lift(above[-1][0], [b[0] for b in below])
-        order = [b for b in blocks if set(map(id, b)) != set(map(id, main))] + [main]
+        if not main and not all(len(b) == 1 and self.host_ok(b) for b in blocks):
+            return False
+        j = 0                                            # le haut de la colonne déjà dans l'ordre : gardé
+        while key(blocks[j]) == key(order[j]):
+            j += 1
+        tail = order[j:-1] if main else order[j:]
+        if j and len(order[j - 1]) == 1 and all(len(b) == 1 for b in tail) and not self._in_tabs(order[j - 1][0]):
+            return self._lift(order[j - 1][0], [b[0] for b in tail])   # le groupe d'onglets pas touché
+        # (l'ancre encore l'onglet montré seul d'un groupe aux autres cachés : Qt y ferait des onglets — refaite)
         heights = [max(1, b[0].height()) for b in order]   # celle de l'onglet de devant
         front = [b[0] for b in order]
         placed = self.placed()
         # les panneaux cachés de la colonne (la FAO fermée…) : leur onglet dans le groupe, pour quand ils reviennent
         asleep = [d for d in self.column(side) if d.isHidden() and d.objectName() not in placed
-                  and not self._datron(d)]                # (ni la colonne Datron cachée : jamais en onglet, 25/11)
+                  and not self._datron(d)] if main else []   # (ni la colonne Datron cachée : jamais en onglet, 25/11)
 
         def do():
             for b in order:
@@ -1050,6 +1146,54 @@ class Columns(QObject):
         finally:
             self._settling = False
         return True
+
+    def _stacked(self, rest: list) -> list:
+        """Les blocs `rest` (hors du groupe d'onglets, de haut en bas) remis dans l'ordre des piles (28/11) : chaque
+        panneau seul rangé au-dessus ou au-dessous d'un autre panneau seul de la colonne (`partage/`) est juste
+        au-dessus ou au-dessous de lui — avec ceux rangés par rapport à lui (une chaîne) ; deux panneaux du même côté
+        d'un même repère : le plus proche de lui est celui qui y est déjà (le dernier rangé, `split_with` le met contre
+        lui). Les piles, et les blocs hors de toute pile, gardent leur ordre (celui de leur premier panneau)."""
+        # (indexés par panneau, pas par nom : deux panneaux de plugin du même nom ne se confondent pas)
+        single = {id(b[0]): b for b in rest if len(b) == 1}
+        by_name = {b[0].objectName(): id(b[0]) for b in rest if len(b) == 1}
+        shares = self._shares_where()
+        parent = {}
+        for n, b in single.items():
+            target, where = shares.get(b[0].objectName(), (None, None))
+            if target in by_name and by_name[target] != n:
+                parent[n] = (by_name[target], where)
+        kids: dict = {}
+        for b in rest:                                   # (dans l'ordre de la colonne)
+            n = id(b[0]) if len(b) == 1 else None
+            if n in parent:
+                kids.setdefault(parent[n][0], []).append((n, parent[n][1]))
+
+        def root(n):
+            seen = {n}
+            while n in parent and parent[n][0] not in seen:   # (une boucle, jamais écrite : arrêtée)
+                n = parent[n][0]
+                seen.add(n)
+            return n
+
+        def expand(n, seen):
+            seen.add(n)
+            mine = [(k, w) for k, w in kids.get(n, []) if k not in seen]
+            out = []
+            for k, _w in [x for x in mine if x[1] == 'dessus']:
+                out += expand(k, seen)
+            out.append(single[n])
+            for k, _w in [x for x in mine if x[1] == 'dessous']:
+                out += expand(k, seen)
+            return out
+        out, seen = [], set()
+        for b in rest:
+            n = id(b[0]) if len(b) == 1 else None
+            if n is None:
+                out.append(b)
+            elif n not in seen:
+                r = root(n)
+                out += expand(r if r not in seen else n, seen)
+        return out
 
     def _lift(self, anchor, docks: list) -> bool:
         """Les panneaux seuls `docks`, sous le groupe d'onglets, remis juste sous `anchor` (seul, au-dessus du groupe) :
@@ -1097,15 +1241,14 @@ class Columns(QObject):
         """D'office, sur un poste neuf, Dimensions (F2) au-dessus de Calques, les deux montrés (réponse du 17/11 à la
         question 36 : les panneaux rangés comme à leur création, Calques devant dans son groupe d'onglets) ; sur un poste déjà servi (`USED_KEYS`), dans le même groupe d'onglets
         de leur colonne, Dimensions devant, comme avant. Rien de cela s'ils ont été séparés (« Sortir des onglets »
-        sur l'un ou l'autre), rangés par rapport à un autre ou repère d'un autre (27/11), si Dimensions est en
-        onglet avec un autre panneau ou s'ils sont dans deux colonnes."""
+        sur l'un ou l'autre), si Dimensions est en onglet avec un autre panneau ou s'ils sont dans deux colonnes."""
         st = self._st()
         first = str(st.value(F2_KEY, '') or '') not in ('dessus', 'onglet')
         mode = self.f2_mode()
-        shared = self.split_names()                      # rangés par rapport à un autre, ou son repère (27/11)
+        # (rangés par rapport à un autre, ou repère d'un autre : la paire est refaite ensuite, à la première fenêtre
+        # montrée, si les deux sont montrés — `_rejoin_all`, 28/11 ; avant, Dimensions restait seul hors des onglets)
         if st.value(f'{KEY}/onglet/dims', '') or any(
-                str(st.value(f'{KEY}/seul/{n}', '')).lower() in ('1', 'true') or n in shared
-                for n in ('dims', 'layers')):
+                str(st.value(f'{KEY}/seul/{n}', '')).lower() in ('1', 'true') for n in ('dims', 'layers')):
             return
         dims = next((d for d in self.docks() if d.objectName() == 'dims'), None)
         layers = next((d for d in self.docks() if d.objectName() == 'layers'), None)
@@ -1263,12 +1406,27 @@ class Columns(QObject):
             ov.set_active(False)                         # du plein écran translucide : de retour d'abord
         front = [d for d in self.column(side) if self.in_front(d)] if not show else []
         hidden = dock.isHidden()
+        # `other` déjà hors des onglets (le repère d'un autre, rangé lui-même par rapport à un autre) : laissé à sa
+        # place, `dock` juste sous lui ; `settle` met chaque pile dans l'ordre choisi (avant : `other` remis au bas de
+        # la colonne, loin de ceux déjà rangés par rapport à lui — 28/11). Pas s'il est encore l'onglet montré seul
+        # d'un groupe aux autres panneaux cachés : Qt y ferait de `dock` un onglet (`_alone_block`)
+        stay = self._alone_block(other) and not self._datron(other)
 
         def do():
             first, second = (other, dock) if below else (dock, other)
             shown = not other.isHidden()
             self.win.removeDockWidget(dock)              # hors de ses onglets
             dock.setFloating(False)
+            if stay:
+                self.win.splitDockWidget(other, dock, Qt.Orientation.Vertical)
+                if not below:                            # [X, other, dock, K] → [X, dock, other, K] : sans `settle`
+                    self.win.removeDockWidget(other)     # (qui n'y touche pas à côté de la colonne Datron…)
+                    self.win.splitDockWidget(dock, other, Qt.Orientation.Vertical)
+                    other.setVisible(shown)
+                dock.setVisible(True if show else not hidden)
+                if show:
+                    dock.raise_()
+                return
             # les deux remis à neuf : Qt garde sinon un groupe d'onglets d'un seul panneau, où le partage donnerait un
             # onglet (une colonne qui n'a que ce groupe, par exemple)
             self.win.removeDockWidget(other)
@@ -1290,10 +1448,12 @@ class Columns(QObject):
             st.setValue(f'{KEY}/partage/{name}', f'{other.objectName()}|{"dessous" if below else "dessus"}')
             st.remove(f'{KEY}/onglet/{name}')
             st.remove(f'{KEY}/seul/{name}')
-            st.remove(f'{KEY}/partage/{other.objectName()}')   # l'autre n'est plus rangé par rapport à un troisième
-            self._unsplit_from(name)                     # ni un troisième par rapport à lui
+            # ceux rangés par rapport à lui ne le sont plus (leur onglet) ; `other` garde sa place, même au-dessus ou
+            # au-dessous d'un troisième : une chaîne (28/11 ; avant, `other` oubliait la sienne). Pas de boucle : si
+            # `other` était rangé par rapport à lui (ou à l'un d'eux), c'est défait ici
+            self._unsplit_from(name)
             st.setValue(f'{KEY}/place/{name}', side)
-            # son repère d'avant, celui de l'autre, ceux rangés par rapport à lui : plus partagés, leur onglet (27/11)
+            # son repère d'avant, ceux rangés par rapport à lui : plus partagés, leur onglet (27/11)
             self._release(before - self.split_names() - {name, other.objectName()})
         if show:
             self.settle(side)                            # le groupe d'onglets sous eux
@@ -1375,11 +1535,15 @@ class Columns(QObject):
                 return False
         except RuntimeError:                             # panneau ou fenêtre détruits entre-temps
             return False
+        dock._vd_join_due = False                        # (regardé : le regard programmé à son Show n'a plus lieu)
         side = self.side(dock)
         if side is None or dock is getattr(self.win, 'dock_program_text', None):
             return False
         if dock.objectName() in self.chosen():
             self._rejoin(dock)                           # rangé à part : de retour près de son repère (27/11)
+            self._call_back(dock)                        # (le milieu d'une chaîne : ceux qui l'attendaient aussi)
+            return False
+        if self._call_back(dock):                        # ceux qui l'attendaient : près de lui (28/11)
             return False
         return self._take_tab(dock, side)
 
@@ -1441,7 +1605,10 @@ class Columns(QObject):
             try:
                 if d.objectName() in shares and not d.isHidden():
                     self._rejoin(d)                      # « Au-dessus de / Au-dessous de » : à sa place (27/11)
+                    self._call_back(d)
                     continue
+                if not d.isHidden() and not d.isFloating() and self._call_back(d):
+                    continue                             # ceux qui l'attendaient : près de lui (28/11)
                 if d is getattr(self.win, 'dock_program', None) and self._datron(d):
                     self.free_program()                  # remontrée encore en onglet (rangée cachée) : elle en sort
                 if d.isHidden() or d.isFloating() or d.objectName() in placed or self._datron(d):
@@ -1476,10 +1643,11 @@ class Columns(QObject):
         else:
             was_hidden = dock.isHidden()
             self._quiet(lambda: (dock.setVisible(True), dock.raise_()))
-            if was_hidden and dock.objectName() not in self.chosen():
-                self._take_tab(dock, side)               # revenu : son onglet dans le groupe (demande du 25/11)
-            elif was_hidden:
+            if was_hidden and dock.objectName() in self.chosen():
                 self._rejoin(dock)                       # rangé à part : de retour près de son repère (27/11)
+                self._call_back(dock)                    # (ceux qui l'attendaient : près de lui, 28/11)
+            elif was_hidden and not self._call_back(dock):
+                self._take_tab(dock, side)               # revenu : son onglet dans le groupe (demande du 25/11)
             self.settle(side)
 
     # --- montrer, cacher une colonne -----------------------------------------------------------------------------
@@ -1627,7 +1795,9 @@ class Columns(QObject):
         """Les entrées du modèle du 27/11 dans le menu `m` : « Seul à gauche », « Seul à droite », « Au-dessus de › »,
         « Au-dessous de › » (les panneaux montrés dans les colonnes, ceux de la sienne d'abord), « Masquer » ; l'état du
         panneau coché (`state`), son entrée grisée (il y est déjà)."""
-        kind, other = self.state(dock)
+        kind, _other = self.state(dock)
+        marks = {(w, id(o)) for w, o in self.partners(dock)}   # un repère : tous ses partenaires cochés (28/11)
+        waiting = self._waiting(dock)                    # dans les onglets, son choix gardé : « Seul à … » l'oublie
         tips = (tr('Son onglet dans le groupe d’onglets de la colonne de gauche'),
                 tr('Son onglet dans le groupe d’onglets de la colonne de droite'))
         for side, label, tip in zip(SIDES, (tr('Seul à gauche'), tr('Seul à droite')), tips):
@@ -1635,7 +1805,7 @@ class Columns(QObject):
             a.setObjectName(f'seul_{side}')
             a.setCheckable(True)
             a.setChecked(kind == side)
-            a.setEnabled(kind != side)
+            a.setEnabled(kind != side or waiting)
             a.setToolTip(tip)
             a.triggered.connect(lambda _=False, s=side: self.set_alone(dock, s))
         here = self.side(dock)
@@ -1651,7 +1821,7 @@ class Columns(QObject):
             for d in near:
                 a = sub.addAction(full_title(d))
                 a.setCheckable(True)
-                a.setChecked(d is other and kind == ('dessous' if below else 'dessus'))
+                a.setChecked((('dessous' if below else 'dessus'), id(d)) in marks)
                 a.triggered.connect(lambda _=False, o=d, b=below: self.split_with(dock, o, b))
         fao = dock is getattr(self.win, 'dock_cam', None)   # la palette masquée ferme la FAO : dit
         a = m.addAction(tr('Masquer (ferme la FAO)') if fao else tr('Masquer'))
@@ -1783,8 +1953,13 @@ class Columns(QObject):
                     QTimer.singleShot(0, self, self._lonely_targets)
             elif t == QEvent.Type.Show and getattr(obj, '_vd_was_hidden', False):
                 obj._vd_was_hidden = False
-                if not (self._busy or self._settling):   # montré par nos fonctions : déjà à sa place
-                    QTimer.singleShot(0, lambda d=obj: self._join_group(d))
+                # montré par nos fonctions : déjà à sa place ; regardé une fois : déjà regardé d'ici là (la FAO ouverte
+                # donne toute la hauteur aux opérations, `dock_full_height`), plus rien — un second regard le prenait
+                # pour un repère remontré et défaisait la paire que le premier venait de refaire (28/11)
+                if not (self._busy or self._settling):
+                    obj._vd_join_due = True
+                    QTimer.singleShot(0, lambda d=obj: self._join_group(d) if getattr(d, '_vd_join_due', False)
+                                      else None)
             elif t == QEvent.Type.ShowToParent and not obj.isVisible():
                 obj._vd_was_hidden = False               # montré fenêtre cachée (disposition du lancement) : laissé
             return False
@@ -1824,6 +1999,10 @@ class Columns(QObject):
             self._fao_layout_once()                      # (une fois par poste, 27/11)
             self._model_layout_once()                    # (le modèle du 27/11, une fois par poste)
             self._lonely_targets()                       # un repère resté seul, son partenaire masqué : son onglet
+            first = not self._started
+            if self.win.isVisible() and not self.win.isMinimized():
+                self._started = True                     # (fenêtre réduite : le lancement pas encore passé)
+            self._rejoin_all(first)                      # « Au-dessus de / Au-dessous de » retenus (28/11)
             for side in SIDES:
                 self.settle(side)
         except RuntimeError:                             # fenêtre détruite entre-temps

@@ -339,7 +339,7 @@ class Post(unittest.TestCase):
     def test_constant_taper_codes(self):
         tp, _op, s = run(drawing(square(40, 15, 20, 20)), inclinaison='constante', angle=-1.5)
         text = robocut().write([tp], s).text
-        self.assertIn('G01 G41 D1 G52 A1.500 X40.000 Y15.000', text)
+        self.assertIn('G01 G41 D1 G52 T1.500 X40.000 Y15.000', text)        # T : l'usage Robocut (rfanuc)
         self.assertIn('G01 G40 G50 X42.121 Y17.121', text)
         self.assertIn('(DEPOUILLE 1.500 DEG A DROITE DU SENS DE COUPE, U/V 0.786)', text)
         self.assertNotIn(' U', text.split('G90', 1)[1])                          # la commande calcule U/V
@@ -529,7 +529,7 @@ class Review(unittest.TestCase):
         self.assertTrue(any('35' in w for w in blocking(tp.warnings)), tp.warnings)
         self.assertBlocked(robocut().write([tp], s), 'inclinaison la plus forte', s)
         tp, _op, s = run(drawing(square(40, 15, 20, 20)), inclinaison='constante', angle=35, angle_max=40)
-        self.assertIn('G51 A35.000', robocut().write([tp], s).text)
+        self.assertIn('G51 T35.000', robocut().write([tp], s).text)
         self.assertNotIn('angle_max', robocut().OPTIONS)
 
 

@@ -14,7 +14,9 @@ ignoré. Cycles de perçage G81–G89 (modaux, G80 ou un G0–G3 les arrêtent) 
 à chaque position, descente rapide au plan R, avance jusqu'au fond Z, retour
 au plan R (G99) ou à la cote de départ (G98, par défaut) — débourrages Q et
 temporisations non détaillés. Arcs G18 (XZ) et G19 (YZ) : découpés en petits
-segments (vus en 3D).
+segments (vus en 3D). Électroérosion à fil : la dépouille G51 / G52 (angle
+sous T ou A, G50 l'annule) n'est pas un changement d'outil ; elle est relue
+(`tp.tapers`) et dite, les mouvements restant ceux du plan de programmation.
 
 Aussi : Heidenhain en dialogue texte clair (BEGIN PGM… : L, CC, C, CR,
 FMAX, cotes incrémentales IX…), et les langages des plugins
@@ -547,6 +549,7 @@ def read_iso(text: str, name: str = 'Programme ISO', ij_abs=None) -> Toolpath:
     """Parcours d'un programme ISO (G-code) ; `ij_abs` : centres d'arcs I J
     absolus (True), relatifs (False), ou reconnus arc par arc (None)."""
     tp = Toolpath(op_id='', tool_id='', name=name, source='nc')
+    tp.tapers = []                                        # dépouilles du fil : [(rang du mouvement, côté, angle °)]
     x = y = z = 0.0
     ij_mode = ij_abs                                      # G90.1 / G91.1, ou appris des arcs tranchés
     ij_seen_abs = undecided = False
@@ -576,7 +579,15 @@ def read_iso(text: str, name: str = 'Programme ISO', ij_abs=None) -> Toolpath:
         fw = next((v for letter, v in words if letter == 'F'), None)
         if fw is not None:
             feed = float(fw) * scale
-        tw = next((v for letter, v in words if letter == 'T'), None)
+        gs = {round(float(v), 3) for letter, v in words if letter == 'G'}
+        ms = {round(float(v), 3) for letter, v in words if letter == 'M'}
+        taper = (51.0 in gs or 52.0 in gs) and 6.0 not in ms   # électroérosion à fil : dépouille, angle sous T
+        if taper or (50.0 in gs and tp.tapers):           # (Robocut) ou A — pas un outil ; G50 : annulée ; un
+            #                                               changement d'outil (M06) n'est jamais une dépouille
+            aw = next((v for letter, v in words if letter in 'TA'), None) if taper else None
+            tp.tapers.append((len(tp.moves), 'gauche' if 51.0 in gs else 'droite' if taper else '',
+                              abs(float(aw)) if aw is not None else 0.0))
+        tw = None if taper else next((v for letter, v in words if letter == 'T'), None)
         sw = next((v for letter, v in words if letter == 'S'), None)
         if tw is not None:                                # changement d'outil : un parcours par outil
             note = re.findall(r'\(([^)]*)\)', raw)
@@ -707,6 +718,10 @@ def read_iso(text: str, name: str = 'Programme ISO', ij_abs=None) -> Toolpath:
                                                           # les centres absolus suivent bien mieux l'ensemble
     if ij_seen_abs:
         tp.warnings.append('programme ISO : centres des arcs (I J) en cotes absolues, comme la Cielle')
+    tilts = list(dict.fromkeys(f'{a:g}° à {side}' for _i, side, a in tp.tapers if side and a > 0))
+    if tilts:
+        tp.warnings.append('programme ISO : électroérosion à fil, dépouille ' + ', '.join(tilts) + ' (G51 / G52) : '
+                           'mouvements du plan de programmation, le fil incliné n\'est pas dessiné')
     if relative_cycles:
         tp.warnings.append(f'programme ISO : {cycles} cycle(s) de perçage en cotes relatives (G91), tracés en '
                            'cotes absolues : à vérifier')

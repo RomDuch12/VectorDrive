@@ -479,6 +479,8 @@ class Window(unittest.TestCase):
         w.canvas.invalidate()
 
     def forget(self):
+        self.w.dock_shapes.hide()                        # (masqué : retenu ; avant que les réglages soient retirés)
+        app.processEvents()
         for k in (self.SS.KEY_FOLDERS, self.SS.KEY_EXTS, self.SS.KEY_PARAMS, self.SS.KEY_MATCH, self.SS.KEY_SOURCE,
                   self.SS.KEY_CRITERIA, 'assistant/outils_dossiers'):
             self.w.settings.remove(k)
@@ -487,12 +489,10 @@ class Window(unittest.TestCase):
             job.cancel()
             job.wait(10)
             self.w._shape_job = None
-        dlg = getattr(self.w, '_shape_dlg', None)
-        from shiboken6 import isValid
-        if dlg is not None and isValid(dlg):
-            dlg.timer.stop()
-            dlg.deleteLater()
-        self.w._shape_dlg = None
+        p = getattr(self.w, '_shape_panel', None)        # le panneau (gardé d'un essai à l'autre) : rien à écrire,
+        if p is not None:                                # les réglages retirés relus
+            p._dirty_keys.clear()
+            p._load()
         app.processEvents()
 
     def allow(self, *folders):
@@ -525,10 +525,11 @@ class Window(unittest.TestCase):
     def test_dialog_built_without_exec_and_settings_kept(self):
         w = self.w
         d = w.shape_search_dialog('index', exec_dialog=False)
-        self.assertFalse(d.isVisible())
+        self.assertFalse(w.dock_shapes.isVisible())
         self.assertEqual(d.tabs.count(), 3)
         self.assertEqual(d.tabs.currentIndex(), 2)
         self.assertIs(w.shape_search_dialog('recherche', exec_dialog=False), d, 'reprise')
+        self.assertEqual(d.tabs.currentIndex(), 0)
         self.assertEqual(set(d.weights), set(self.S.CRITERIA), 'chaque poids réglable')
         self.assertEqual(set(d.inv), {'scale', 'rotation', 'mirror', 'position'})
         self.assertTrue(d.add_folder(str(self.root)))
@@ -551,10 +552,13 @@ class Window(unittest.TestCase):
         self.assertEqual((p.min_size, p.texts, p.points), (2.5, True, 96))
         self.assertEqual(self.SS.exts(w.settings), ('.dxf', '.svg'))
         d.c_name.setText('plaque')
-        d.done(0)                                        # fermée : tout retenu
+        w.dock_shapes.setVisible(True)
+        app.processEvents()
+        w.columns.close(w.dock_shapes)                   # le panneau masqué : tout retenu
+        app.processEvents()
         self.assertEqual(json.loads(w.settings.value(self.SS.KEY_CRITERIA))['nom'], 'plaque')
-        w._shape_dlg = None                              # (détruite après la fermeture)
-        d2 = w.shape_search_dialog(exec_dialog=False)
+        d2 = self.SS.ShapeSearchPanel(w)                 # un panneau neuf (une autre fenêtre) : tout relu
+        self.addCleanup(d2.deleteLater)
         self.assertIsNot(d2, d)
         self.assertFalse(d2.inv['rotation'].isChecked(), 'retenu')
         self.assertEqual(d2.weights['holes'].value(), 7)

@@ -192,7 +192,8 @@ class TestParams(unittest.TestCase):
             'VECTORDRIVE_TOOLS': str(root / 'outils' / 'tools.json'),
             'VECTORDRIVE_CAM_TEMPLATES': str(root / 'modeles_fao'),
             'VECTORDRIVE_DOC_TEMPLATES': str(root / 'modeles_dessin'),
-            'VECTORDRIVE_THEMES': str(root / 'themes')})
+            'VECTORDRIVE_THEMES': str(root / 'themes'),
+            'VECTORDRIVE_BIBLIOTHEQUE': str(root / 'bibliotheque')})   # pas celle que d'autres essais remplissent
 
     def test_export_import_roundtrip(self):
         from PySide6.QtCore import QSettings

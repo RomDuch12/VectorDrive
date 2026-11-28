@@ -188,7 +188,8 @@ class BatDialog(QDialog):
                            ('legend', 'Légende des outils'), ('mono', 'Noir et blanc'),
                            ('fill', 'Coloriage (contours fermés remplis)'),
                            ('dims_each', 'Une cote par gravure'), ('show_bruts', 'Bruts des ensembles, cotés à part'),
-                           ('prices', 'Prix du devis par gravure'), ('price_page', 'Prix sur une page à part')):
+                           ('prices', 'Prix du devis par gravure'), ('price_page', 'Prix sur une page à part'),
+                           ('quote_page', 'Joindre le devis en page 2')):
             c = QCheckBox(tr(label))
             c.setChecked(bool(getattr(info, key)))
             c.toggled.connect(self._later)
@@ -204,6 +205,20 @@ class BatDialog(QDialog):
         self.checks['price_page'].setEnabled(bool(REGISTRY.bat_pages) and self.checks['prices'].isChecked())
         self.checks['prices'].toggled.connect(
             lambda on: self.checks['price_page'].setEnabled(bool(REGISTRY.bat_pages) and on))
+        # 28/11 : la page du devis (sa mise en page : « Mise en page du devis… ») en page 2 ; sans devis, c'est dit
+        self.checks['quote_page'].setToolTip(tr('La page du devis (mise en page réglable, gardée) après la page '
+                                                'technique, à la place de la page des prix'))
+        self.quote_btn = QPushButton(tr('Mise en page du devis…'))
+        self.quote_btn.setToolTip(tr('En-tête, colonnes, totaux, TVA, conditions, police, couleurs, marges… de la '
+                                     'page du devis ; modèles enregistrés'))
+        self.quote_btn.clicked.connect(lambda _=False: self.quote_layout())
+        f2.addRow(self.quote_btn)
+        self.quote_note = QLabel()
+        self.quote_note.setWordWrap(True)
+        f2.addRow(self.quote_note)
+        #: le devis calculé pour « Mise en page du devis… » (une seule fois : le plugin mesure les gravures)
+        self.quote_data, self._quote_done = None, False
+        self.checks['quote_page'].toggled.connect(lambda _on: self.check_quote())
         self.fill_mode = self._combo([('contour', tr('Couleur des contours (pleins et vides alternés)')),
                                       ('noir', tr('Logo en noir (contours fermés : pleins et vides alternés)')),
                                       ('teinte', tr('Teinte claire de la couleur de l\'outil'))],
@@ -383,8 +398,66 @@ class BatDialog(QDialog):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.refresh)
+        self.check_quote()
         self.refresh()
         self.fit_to_screen()
+
+    def check_quote(self):
+        """« Joindre le devis en page 2 » coché : un devis est-il réglé ? Le dit sous la case, sans calculer le devis
+        (sondes des plugins, `quote_page.quote_ready`) ; sans devis, le BAT se fait quand même, sans cette page. Rend
+        vrai, faux, ou None (un plugin sans sonde : su à l'écriture)."""
+        from ..io import quote_page as QP
+        on = self.checks['quote_page'].isChecked()
+        ready = QP.quote_ready() if on else False
+        if not on:
+            self.quote_note.setText('')
+        elif ready is False:
+            self.quote_note.setText(tr('Aucun devis disponible : le BAT sera écrit sans la page du devis (faire '
+                                       'd’abord le devis du dessin).'))
+        elif ready:
+            self.quote_note.setText(tr('Un devis est réglé : il sera la page 2 du PDF.'))
+        else:
+            self.quote_note.setText(tr('Le devis sera la page 2 du PDF s’il est réglé (vu à l’écriture du BAT).'))
+        self.quote_note.setStyleSheet('color: #c92a2a;' if on and ready is False else '')
+        self.quote_note.setVisible(on)
+        return ready
+
+    def quote_layout(self, exec_dialog: bool = True):
+        """La fenêtre de mise en page du devis, sur le devis du dessin (calculé une seule fois, avec avancement ;
+        sans devis : un exemple). Numéro, date, référence et client qu'on y règle sont gardés dans le dessin et repris
+        en page 2 du BAT. Rend la fenêtre."""
+        from ..io import quote_page as QP
+        from .progress import Cancelled, run
+        from .quote_page_dialog import open_quote_page
+        if not self._quote_done:
+            errors: list = []
+            try:
+                self.quote_data = run(self, tr('Devis'), QP.quote_for, self.doc, self.info, self.items, errors)
+                self._quote_done = True
+            except Cancelled:
+                self.quote_data = None
+            if errors:                                   # devis d'un plugin illisible : dit, la fenêtre s'ouvre
+                self.quote_note.setText('\n'.join(errors))
+                self.quote_note.setVisible(True)
+        win = self.parent()
+        dlg = open_quote_page(self, self.quote_data, getattr(win, 'settings', None), exec_dialog=exec_dialog,
+                              doc=self.doc)
+        if exec_dialog:
+            self.quote_kept(dlg)
+        return dlg
+
+    def quote_kept(self, dlg) -> None:
+        """La fenêtre du devis fermée : le devis gardé suit ce qui y a été tapé ; le dessin modifié si elle y a
+        changé numéro, date, référence ou client."""
+        from ..io import quote_page as QP
+        if self.quote_data is not None:
+            self.quote_data.update({k: v for k, v in QP.doc_fields(self.doc).items() if v.strip()})
+        win = self.parent()
+        if getattr(dlg, 'doc_changed', False) and win is not None and hasattr(win, 'modified'):
+            win.modified = True
+            if hasattr(win, '_title'):
+                win._title()
+        self.check_quote()
 
     def fit_to_screen(self) -> tuple:
         """Taille de la fenêtre à l'ouverture : celle de tous ses réglages quand l'écran les contient ; sinon la

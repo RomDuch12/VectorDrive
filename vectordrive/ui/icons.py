@@ -30,6 +30,11 @@ TEINTES_SOMBRE = {'paper': '', 'blue': '#6aa9ff', 'green': '#5fd07d', 'gold': '#
                   'grey': '#98a4b8'}
 _PAL: dict[str, QColor] = {}        # palette de l'icône en cours de dessin : nom → couleur
 _cache: dict[tuple, QIcon] = {}
+_PIX: dict[tuple, QPixmap] = {}     # le dessin de chaque icône du cache (même clé)
+_PALETTES: list = []                # les palettes du cache, de la plus ancienne à la plus récente
+_LETTRES: dict = {}                 # texte → (tracé, cadre) dans la police monotrait intégrée
+_CHARGES: dict = {}                 # palette → ses tons calculés (`_charge`)
+_EN_COURS: tuple = ()               # la palette du dessin en cours (`_peint`)
 ICONS: dict = {}                    # nom → fonction de dessin (rempli famille par famille, plus bas)
 
 
@@ -74,6 +79,11 @@ def _charge(pal: tuple[str, ...]) -> None:
     """Pose la palette `pal` (voir `_palette`) pour les fonctions de dessin, avec les tons dérivés : `x_f` l'aplat
     doux de la teinte x (vers le blanc sur fond clair, vers le fond sur fond sombre), `shade` le papier ombré."""
     global _INK, _ACCENT
+    if pal in _CHARGES:                                  # déjà calculée : reprise (copies, un dessin les retouche)
+        _PAL.clear()
+        _PAL.update({k: QColor(v) for k, v in _CHARGES[pal].items()})
+        _INK, _ACCENT = _PAL['ink'], _PAL['accent']
+        return
     from . import themes as T
     ink, acc, bg = pal[:3]
     sombre = T.luminance(ink) > T.luminance(bg)
@@ -86,27 +96,60 @@ def _charge(pal: tuple[str, ...]) -> None:
         _PAL[k + '_f'] = QColor(T.mix(v, T.mix(bg, '#000000', 0.25), 0.5) if sombre else T.mix(v, '#ffffff', 0.58))
     _PAL['shade'] = QColor(T.mix(_PAL['paper'].name(), ink, 0.22))
     _INK, _ACCENT = _PAL['ink'], _PAL['accent']
+    _CHARGES[pal] = {k: QColor(v) for k, v in _PAL.items()}
 
 
-def _icon(draw) -> QIcon:
-    _charge(_palette())
-    pm = QPixmap(64, 64)
-    pm.fill(Qt.GlobalColor.transparent)
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.RenderHint.Antialiasing)
-    _st(p)
-    draw(p)
-    p.end()
-    return QIcon(pm)
+def _peint(draw, pal=None) -> QPixmap:
+    """Le dessin 64 × 64 de la fonction `draw` à la palette `pal` (d'office : celle du thème appliqué)."""
+    global _EN_COURS
+    avant, _EN_COURS = _EN_COURS, pal or _palette()     # la palette du dessin en cours (une variante y prend sa base)
+    try:
+        _charge(_EN_COURS)
+        pm = QPixmap(64, 64)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        _st(p)
+        draw(p)
+        p.end()
+    finally:
+        _EN_COURS = avant
+    return pm
+
+
+def _icon(draw, pal=None) -> QIcon:
+    return QIcon(_peint(draw, pal))
 
 
 def icon(name: str) -> QIcon:
     """L'icône `name` aux couleurs du thème appliqué (gardée : refaite si la palette change) ; nom inconnu : la
     feuille blanche."""
-    key = (name,) + _palette()
-    if key not in _cache:
-        _cache[key] = _icon(ICONS.get(name, _new))
+    return _icone(name, _palette())
+
+
+def _icone(name: str, pal: tuple) -> QIcon:
+    """L'icône `name` à la palette `pal`, du cache ou dessinée (son dessin gardé à côté, dans `_PIX`)."""
+    key = (name,) + pal
+    if key not in _cache or key not in _PIX:
+        if pal not in _PALETTES:
+            _PALETTES.append(pal)
+            while len(_PALETTES) > 3:                    # trois palettes gardées : clair, sombre et un thème à soi
+                old = _PALETTES.pop(0)
+                _CHARGES.pop(old, None)
+                for k in [k for k in _cache if k[1:] == old]:
+                    _cache.pop(k, None)
+                    _PIX.pop(k, None)
+        pm = _PIX[key] = _peint(ICONS.get(name, _new), pal)
+        _cache[key] = QIcon(pm)
     return _cache[key]
+
+
+def _dessin(name: str) -> QPixmap:
+    """Le dessin 64 × 64 de l'icône `name` à la palette du dessin en cours (celle du thème hors d'un dessin)."""
+    pal = _EN_COURS or _palette()
+    _icone(name, pal)
+    _charge(pal)                                         # la base dessinée, la palette de la variante remise
+    return _PIX[(name,) + pal]
 
 
 # --- plume et aplat ------------------------------------------------------------------------------------------------
@@ -413,13 +456,17 @@ def _pointille(p, x, y, w, h, c='grey', ep=3.0, rad=0.0, fill=None):
 def _lettres(p, s, size=32, rect=(2, 6, 60, 46), c=None, w=None):
     """Lettres au trait (police monotrait intégrée VD Géo), centrées dans `rect`, capitales de 0,68 × `size` px : sans
     police du système (le rendu hors écran n'en a pas), du même trait que les autres icônes."""
-    from ..core import text as TX
-    from .canvas import to_qpath
-    try:
-        path = TX.layout(s, 'VD Géo', 1.0)
-        x0, y0, x1, y1 = path.bbox()
-    except Exception:                                    # police intégrée illisible : l'icône sans ses lettres
+    if s not in _LETTRES:                                # tracé gardé : une icône est refaite à chaque thème
+        from ..core import text as TX
+        from .canvas import to_qpath
+        try:
+            path = TX.layout(s, 'VD Géo', 1.0)
+            _LETTRES[s] = (to_qpath(path), path.bbox())
+        except Exception:                                # police intégrée illisible : l'icône sans ses lettres
+            _LETTRES[s] = None
+    if _LETTRES[s] is None:
         return
+    qpath, (x0, y0, x1, y1) = _LETTRES[s]
     cap = size * 0.68
     x, y, wd, h = rect
     t = QTransform(cap, 0, 0, -cap, x + (wd - (x1 - x0) * cap) / 2 - x0 * cap, y + h / 2 + cap * (y0 + y1) / 2)
@@ -427,7 +474,7 @@ def _lettres(p, s, size=32, rect=(2, 6, 60, 46), c=None, w=None):
     if c is not None or w is not None:
         _plume(p, c or 'ink', w or _W)
     p.setBrush(Qt.BrushStyle.NoBrush)
-    p.drawPath(t.map(to_qpath(path)))
+    p.drawPath(t.map(qpath))
     p.restore()
 
 
@@ -776,12 +823,12 @@ ICONS.update({'undo': _undo, 'redo': _redo, 'copy': _copy, 'paste': _paste, 'cut
 # === vue ============================================================================================================
 def _zoom(kind):
     def d(p):
-        _loupe(p)
+        _loupe(p, verre={'in': 'green', 'out': 'red'}.get(kind, 'blue_f'))
         if kind == 'fit':
             _st(p, 'paper', 'accent', 3.2)
             _r(p, 16, 17, 18, 16, 1.5)
             return
-        _plume(p, 'ink', 4.5)
+        _plume(p, 'bg', 5)
         _l(p, 17, 25, 33, 25)
         if kind == 'in':
             _l(p, 25, 17, 25, 33)
@@ -907,8 +954,11 @@ def _view_plane(kind):
     def d(p):
         _l(p, 8, 6, 8, 56, 58, 56)
         _st(p, 'green_f' if kind == 'yz' else 'blue_f')
-        _r(p, 18, 34, 32, 16, 2)
-        _lettres(p, kind.upper(), 22, (16, 6, 40, 24), 'accent', 3.2)
+        if kind == 'yz':
+            _r(p, 40, 14, 14, 36, 2)
+        else:
+            _r(p, 18, 34, 32, 16, 2)
+        _lettres(p, kind.upper(), 22, (12, 6, 26, 24) if kind == 'yz' else (16, 6, 40, 24), 'accent', 3.2)
     return d
 
 
@@ -923,6 +973,8 @@ def _eye(kind):
 def _freeze(kind):
     def d(p):
         _cadenas(p, kind == 'unfreeze', 'gold' if kind == 'freeze' else 'green')
+        if kind == 'freeze':
+            _pastille(p, '*', 50, 50, 12, 'blue')
     return d
 
 
@@ -1583,7 +1635,7 @@ def _bool(kind):
             _st(p, None, 'grey', 2.6, [2, 2])
             p.drawRect(a)
             p.drawEllipse(b)
-        _st(p, 'blue_f')
+        _st(p, 'gold_f' if kind == 'xor' else 'blue_f')
         p.drawPath(res)
     return d
 
@@ -1669,6 +1721,11 @@ def _order(kind):
             _fleche(p, 11, 60, 11, 42, 'green', 4.5, 11)
         elif kind == 'backward':
             _fleche(p, 11, 42, 11, 60, 'red', 4.5, 11)
+        else:                                               # tout devant / tout derrière : jusqu'à la butée
+            c, (y0, y1, yb) = ('green', (21, 7, 3)) if dessus else ('red', (5, 19, 23))
+            _fleche(p, 50, y0, 50, y1, c, 4.5, 10)
+            _plume(p, c, 4.5)
+            _l(p, 42, yb, 58, yb)
     return d
 
 
@@ -2034,7 +2091,7 @@ def _join(p):
 
 def _to_curves(p):
     """Convertir en courbes : la lettre et ses points."""
-    _lettre_pleine(p, 'A', 66, (4, 6, 56, 52))
+    _lettre_pleine(p, 'A', 66, (4, 6, 56, 52), 'paper')
     for x, y in ((13, 53), (32, 9), (51, 53)):
         _noeud(p, x, y, r=4.2)
 
@@ -2059,10 +2116,15 @@ def _node_icon(kind):
             _plume(p, 'ink', 4.5)
             _d(p, 'M', 6, 52, 'C', 14, 22, 24, 22, 32, 22, 'C', 40, 22, 50, 22, 58, 52)
             a = 20 if kind == 'node_symmetric' else 10
-            _plume(p, 'accent', 3)
+            sym = kind == 'node_symmetric'
+            c = 'green' if sym else 'accent'
+            _plume(p, c, 4 if sym else 3)
             _l(p, 32 - a, 22, 52, 22)
-            _noeud(p, 32 - a, 22, rond=True, r=3.8)
-            _noeud(p, 52, 22, rond=True, r=3.8)
+            _noeud(p, 32 - a, 22, c, rond=True, r=4.6 if sym else 3.8, fill=c if sym else 'paper')
+            _noeud(p, 52, 22, c, rond=True, r=4.6 if sym else 3.8, fill=c if sym else 'paper')
+            if sym:                                         # l'axe de la symétrie
+                _plume(p, 'green', 2.6, [1.5, 1.5])
+                _l(p, 32, 30, 32, 60)
             _noeud(p, 32, 22, 'ink', 5)
         else:
             horiz = kind == 'node_align_h'
@@ -2127,7 +2189,7 @@ def _chain(p):
     _l(p, 7, 46, 24, 20)
     _l(p, 40, 20, 57, 46)
     _plume(p, 'green', 4.5)
-    _l(p, 24, 20, 40, 20)
+    _d(p, 'M', 24, 20, 'Q', 32, 2, 40, 20)
     _noeud(p, 24, 20, 'green', 4.4, rond=True)
     _noeud(p, 40, 20, 'green', 4.4, rond=True)
 
@@ -2174,7 +2236,8 @@ def _snap_kind(kind):
     def d(p):
         _plume(p, 'blue', 4.5)
         _l(p, 7, 51, 57, 13)
-        _st(p, 'paper', 'accent', 3.6)
+        _st(p, {'node': 'gold', 'middle': 'green', 'center': 'blue_f', 'tangent': 'grey_f',
+                'nearest': 'red_f'}.get(kind, 'paper'), 'accent', 3.6)
         if kind == 'node':
             _r(p, 22, 22, 20, 20, 1.5)
         elif kind == 'middle':
@@ -2192,15 +2255,19 @@ def _snap_kind(kind):
         elif kind == 'extension':
             _plume(p, 'accent', 3.6, [1.6, 1.8])
             _l(p, 32, 32, 57, 13)
-            _noeud(p, 32, 32, r=5)
+            _noeud(p, 32, 32, r=6, fill='accent')
         elif kind == 'tangent':
             _o(p, 32, 37, 11)
             _plume(p, 'accent', 3.6)
             _l(p, 14, 26, 50, 26)
-        elif kind == 'centroid':
-            _o(p, 32, 32, 11)
-            _l(p, 32, 15, 32, 49)
-            _l(p, 15, 32, 49, 32)
+        elif kind == 'centroid':                             # le centre de gravité : deux quarts pleins
+            _o(p, 32, 32, 12)
+            _st(p, 'accent', None)
+            p.drawPie(QRectF(20, 20, 24, 24), 0, 90 * 16)
+            p.drawPie(QRectF(20, 20, 24, 24), 180 * 16, 90 * 16)
+            _st(p, None, 'accent', 3.6)
+            _l(p, 32, 14, 32, 50)
+            _l(p, 14, 32, 50, 32)
         elif kind == 'intersection':
             _plume(p, 'blue', 4.5)
             _l(p, 8, 14, 56, 50)
@@ -2208,7 +2275,7 @@ def _snap_kind(kind):
         elif kind == 'guide':
             _plume(p, 'accent', 3.6, [1.8, 1.8])
             _l(p, 32, 4, 32, 60)
-            _st(p, 'paper', 'accent', 3.6)
+            _st(p, 'gold_f', 'accent', 3.6)
             _o(p, 32, 32, 7)
         elif kind == 'nearest':
             _pg(p, 21, 22, 43, 22, 21, 42, 43, 42)
@@ -2493,7 +2560,7 @@ def _wrap_cone(p):
 def _wrap_emboss(p):
     """Relief sur cylindre : la lettre posée sur son pourtour."""
     _cylindre(p)
-    _plume(p, 'accent', 4.5)
+    _plume(p, 'gold', 5.5)
     _l(p, 26, 43, 35, 21, 44, 43)
     _l(p, 30, 36, 40, 36)
 
@@ -2605,12 +2672,12 @@ def _compare(p):
 
 def _compare_next(p):
     _sheets(p)
-    _pointe(p, 53, 38, 1, 0, 17, 'accent', 0.75)
+    _pointe(p, 53, 38, 1, 0, 17, 'green', 0.75)
 
 
 def _compare_prev(p):
     _sheets(p)
-    _pointe(p, 33, 38, -1, 0, 17, 'accent', 0.75)
+    _pointe(p, 33, 38, -1, 0, 17, 'blue', 0.75)
 
 
 def _compare_close(p):
@@ -2656,8 +2723,9 @@ def _tab_library(p):
 
 
 def _tab_fonts(p):
-    """Polices : le A."""
-    _lettre_pleine(p, 'A', 66, (4, 6, 56, 52), 'accent_f')
+    """Polices : « Aa », la capitale pleine et la minuscule au trait."""
+    _lettre_pleine(p, 'A', 52, (0, 4, 40, 50), 'accent_f')
+    _lettres(p, 'a', 40, (36, 22, 27, 34), 'blue', 4.5)
 
 
 def _tab_panel(p):
@@ -2867,8 +2935,8 @@ def _font_recognize(p):
 
 
 def _find_replace(p):
-    """Rechercher / remplacer : la loupe sur une lettre."""
-    _loupe(p)
+    """Rechercher / remplacer : la loupe (verre or) sur une lettre."""
+    _loupe(p, verre='gold_f')
     _lettres(p, 'A', 24, (12, 12, 26, 26), 'ink', 3.6)
 
 
@@ -2895,7 +2963,7 @@ def _text_styles(p):
 
 def _text_preset_save(p):
     """Enregistrer le préréglage : la disquette, la lettre sur l'étiquette."""
-    _disquette(p)
+    _disquette(p, c='accent')
     _st(p, 'paper', 'ink', _FIN)
     _r(p, 16, 34, 32, 23)
     _lettres(p, 'A', 20, (16, 34, 32, 23), 'accent', 3.6)
@@ -3085,10 +3153,14 @@ def _news(p):
 
 
 def _command_search(p):
-    """Chercher une commande : la loupe et l'invite."""
-    _loupe(p)
-    _plume(p, 'ink', 4)
-    _l(p, 19, 18, 27, 25, 19, 32)
+    """Chercher une commande : le champ de saisie et son invite, la petite loupe devant."""
+    _st(p, 'paper')
+    _r(p, 3, 7, 52, 27, 5)
+    _plume(p, 'accent', 4.2)
+    _l(p, 10, 13, 17, 20.5, 10, 28)
+    _plume(p, 'ink', 4.2)
+    _l(p, 23, 28, 35, 28)
+    _loupe(p, 39, 41, 11, bout=60)
 
 
 def _options(p):
@@ -3131,3 +3203,540 @@ ICONS.update({'library': _library, 'keyboard': _keyboard, 'save_symbol': _save_s
               'texture': _texture, 'halftone': _halftone, 'check': _check, 'news': _news,
               'command_search': _command_search, 'options': _options, 'about': _about, 'update': _update,
               'assistant_ia': _assistant, 'tab_assistant': _assistant})
+
+
+# === variantes : une icône par commande (demande du 28/11) ==========================================================
+#: places de la marque : les quatre coins, puis le milieu des bords (une grande famille)
+_COINS = {'br': (49.0, 49.0), 'tl': (15.0, 15.0), 'tr': (49.0, 15.0), 'bl': (15.0, 49.0), 'r': (49.0, 32.0),
+          'b': (32.0, 49.0), 'l': (15.0, 32.0), 't': (32.0, 15.0)}
+
+
+def _marque(p, g, c='accent', coin='br'):
+    """Marque d'une variante, à la place `coin` (voir `_COINS`) : une puce pleine détourée d'une réserve, son signe
+    de la couleur du fond — '+', '-', 'x', 'ok', 'i', '*' (comme `_pastille`), une flèche ('→', '←', '↑', '↓', '↻'),
+    '…', '≡' (une liste), '•' (la puce seule), '↖' (le pointeur : à la souris, la sélection), '⚙' (réglages), sinon
+    une ou deux lettres ou chiffres."""
+    cx, cy = _COINS[coin]
+    r = 14.0
+    if g in ('+', '-', 'x', 'ok', 'i', '*'):
+        _pastille(p, g, cx, cy, r, c)
+        return
+    _perce(p, lambda q: (_st(q, 'ink', 'ink', 1), _o(q, cx, cy, r + 3.2)))
+    p.save()
+    _st(p, c, c, 1)
+    _o(p, cx, cy, r)
+    s = r * 0.56
+    _st(p, None, 'bg', 3.4)
+    fl = {'→': (-1, 0, 1, 0), '←': (1, 0, -1, 0), '↑': (0, 1, 0, -1), '↓': (0, -1, 0, 1)}
+    if g in fl:
+        x1, y1, x2, y2 = fl[g]
+        _fleche(p, cx + x1 * s, cy + y1 * s, cx + x2 * s * 1.1, cy + y2 * s * 1.1, 'bg', 3.4, 8)
+    elif g == '↻':                                          # l'arc de 120° à 30° (sens trigonométrique, y vers le
+        _a(p, cx, cy, s, 120, 270)                          # bas), la pointe à son bout, dans le sens du tracé
+        a = math.radians(30)
+        _pointe(p, cx + s * math.cos(a) - 1.5, cy - s * math.sin(a) - 2.5, -math.sin(a), -math.cos(a), 7, 'bg')
+    elif g == '…':
+        for k in (-1, 0, 1):
+            _dot(p, cx + k * s * 0.8, cy + s * 0.25, 2.4, 'bg')
+    elif g == '≡':
+        for k in (-1, 0, 1):
+            _l(p, cx - s, cy + k * s * 0.75, cx + s, cy + k * s * 0.75)
+    elif g == '•':
+        _dot(p, cx, cy, r * 0.36, 'bg')
+    elif g == '↖':
+        _st(p, 'bg', 'bg', 1.5)
+        _pg(p, cx - s * 0.6, cy - s, cx - s * 0.6, cy + s * 0.65, cx - s * 0.18, cy + s * 0.28, cx + s * 0.2,
+            cy + s * 1.05, cx + s * 0.5, cy + s * 0.9, cx + s * 0.12, cy + s * 0.15, cx + s * 0.65, cy + s * 0.15)
+    elif g == '⚙':
+        _st(p, 'bg', None)
+        _pg(p, *_regpoly(cx, cy, s * 1.05, 8, 90, s * 0.7))
+        _dot(p, cx, cy, s * 0.32, c)
+    elif len(g) < 2:
+        _lettres(p, g, 26, (cx - r, cy - r, 2 * r, 2 * r), 'bg', 3.2)
+    else:                                                   # deux signes : chacun dans sa moitié, pour ne pas se
+        for k, ch in enumerate(g[:2]):                      # toucher (« In » se lirait « h »)
+            _lettres(p, ch, 17, (cx - r + 3 + k * (r - 3), cy - r, r - 3, 2 * r), 'bg', 2.6)
+    p.restore()
+
+
+def _variante(base, g, c='accent', coin='br'):
+    """L'icône `base` (la famille) et la marque `g` de la couleur `c` à la place `coin` (voir `_marque`)."""
+    def d(p):
+        p.drawPixmap(0, 0, _dessin(base))                   # le dessin gardé de la base, puis la marque
+        _marque(p, g, c, coin)
+    return d
+
+
+#: commande → (icône de base, marque, couleur, place) : chaque commande qui prenait l'icône d'une autre (commande
+#: voisine, autre onglet du ruban, page d'options, outil à la souris) a la sienne, de la même famille ; la marque dit ce
+#: qui change (… sous un autre nom, ≡ liste ou plusieurs, • au point, ↖ à la souris ou la sélection, ⚙ réglages, ↻
+#: refaire, flèches, + / ✓ en vert, − / × en rouge), sinon l'initiale de son libellé ; deux variantes d'une base n'ont
+#: jamais la même couleur à la même place (le rouge et l'or comptent pour l'accent), ni la même marque à la même
+#: place : les couleurs d'abord, dans le coin le plus libre de la base, puis les autres coins, puis le milieu des
+#: bords. Le nom de l'icône est celui de la commande.
+VARIANTES = {
+    # align_bottom (gardée par align_bottom)
+    'align_bottom_out': ('align_bottom', 'E', 'accent', 'tr'),
+    'align_plate_bottom': ('align_bottom', 'P', 'blue', 'tr'), 'cam3d_rest': ('align_bottom', 'Po', 'green', 'tr'),
+    # align_center (gardée par align_center)
+    'solid_align3d': ('align_center', 'A', 'accent', 'br'),
+    # align_hcenter (gardée par align_hcenter)
+    'text_align_center': ('align_hcenter', 'C', 'accent', 'br'),
+    # align_left (gardée par align_left)
+    'align_left_out': ('align_left', 'E', 'accent', 'br'), 'align_plate_left': ('align_left', 'P', 'blue', 'br'),
+    'text_align_left': ('align_left', 'G', 'green', 'br'),
+    # align_right (gardée par align_right)
+    'align_right_out': ('align_right', 'E', 'accent', 'bl'), 'align_plate_right': ('align_right', 'P', 'blue', 'bl'),
+    'text_align_right': ('align_right', 'D', 'green', 'bl'),
+    # align_top (gardée par align_top)
+    'align_top_out': ('align_top', 'E', 'accent', 'br'), 'align_plate_top': ('align_top', 'P', 'blue', 'br'),
+    'cam3d_face_up': ('align_top', 'F', 'green', 'br'),
+    # approximate (gardée par approximate)
+    'node_simplify': ('approximate', 'S', 'accent', 'bl'), 'smooth_curve': ('approximate', 'C', 'blue', 'bl'),
+    'tool_smooth': ('approximate', '↖', 'green', 'bl'),
+    # arc (gardée par tool_arc)
+    'tool_portion_arc': ('arc', 'T', 'accent', 'tr'), 'tool_extend_arc': ('arc', 'E', 'blue', 'tr'),
+    'tangent_arc': ('arc', 'Ta', 'green', 'tr'),
+    # area (gardée par area)
+    'cad_massprop': ('area', 'P', 'accent', 'tl'), 'measure_volume': ('area', 'M', 'blue', 'tl'),
+    'cam3d_zone': ('area', 'Z', 'green', 'tl'),
+    # assistant_ia (gardée par assistant_ia)
+    'options_assistant': ('assistant_ia', '⚙', 'accent', 'br'),
+    # axis_h (gardée par tool_axis_h)
+    'tool_align_points': ('axis_h', 'A', 'accent', 'tr'),
+    # barcode (gardée par barcode)
+    'code_plate': ('barcode', 'P', 'accent', 'br'),
+    # bbox_frame (gardée par bbox_frame)
+    'fit_frame': ('bbox_frame', 'A', 'accent', 'br'), 'bbox_frame_options': ('bbox_frame', 'C', 'blue', 'br'),
+    # bend_path (gardée par bend_path)
+    'tool_leads': ('bend_path', '↖', 'accent', 'bl'),
+    # bezier (gardée par tool_bezier)
+    'tool_spline': ('bezier', 'C', 'accent', 'br'), 'tool_shaper': ('bezier', 'Cr', 'blue', 'br'),
+    'options_dessin': ('bezier', '⚙', 'green', 'br'),
+    # blend (gardée par blend)
+    'typeart_mode_remplacer': ('blend', 'R', 'accent', 'tl'), 'typeart_mode_ajouter': ('blend', '+', 'green', 'tl'),
+    'typeart_mode_soustraire': ('blend', '-', 'red', 'br'), 'typeart_mode_maximum': ('blend', '↑', 'blue', 'tl'),
+    'typeart_mode_minimum': ('blend', '↓', 'ink', 'tl'), 'typeart_mode_moyenne': ('blend', 'M', 'blue', 'br'),
+    'relief_merge': ('blend', 'C', 'green', 'br'), 'galbe_smooth': ('blend', 'L', 'ink', 'br'),
+    'relief_z_align': ('blend', 'Re', 'accent', 'tr'), 'relief_dynamic': ('blend', 'A', 'blue', 'tr'),
+    'relief_volume': ('blend', 'Aj', 'green', 'tr'), 'relief_invert': ('blend', 'I', 'ink', 'tr'),
+    'relief_slice': ('blend', 'T', 'accent', 'bl'), 'relief_raise': ('blend', 'RD', 'blue', 'bl'),
+    'relief_basrelief': ('blend', 'B', 'green', 'bl'), 'relief_fill': ('blend', 'RT', 'ink', 'bl'),
+    'relief_border': ('blend', 'Bo', 'accent', 'l'), 'relief_facets': ('blend', 'F', 'blue', 'l'),
+    'relief_level': ('blend', 'Al', 'green', 'l'), 'relief_punch': ('blend', 'Ma', 'ink', 'l'),
+    'relief_tool': ('blend', 'Ad', 'accent', 't'), 'tool_sculpt': ('blend', '↖', 'blue', 't'),
+    'sculpt_brush': ('blend', 'P', 'green', 't'), 'tool_liquify': ('blend', 'Li', 'ink', 't'),
+    'liquify_options': ('blend', 'Ré', 'accent', 'r'), 'interpolate': ('blend', 'In', 'blue', 'r'),
+    'solid_loft': ('blend', 'L3', 'green', 'r'), 'solid_smooth': ('blend', 'LM', 'ink', 'r'),
+    'step_tangent': ('blend', 'Fa', 'accent', 'b'),
+    # bounding (gardée par bat_brut)
+    'solid_bounding': ('bounding', 'V', 'accent', 'tr'),
+    # cam (gardée par cam_panel)
+    'cam_new_relief': ('cam', 'C', 'accent', 'tr'), 'cam_new_gamme_relief': ('cam', 'G', 'blue', 'tr'),
+    'cam_new_finition': ('cam', 'F', 'green', 'tr'), 'rest_preview': ('cam', 'R', 'ink', 'tr'),
+    'cam_merge': ('cam', 'Fu', 'accent', 'tl'), 'cam3d_rough': ('cam', 'E', 'blue', 'tl'),
+    'options_fao': ('cam', '⚙', 'green', 'tl'), 'cam_new_chanfrein': ('cam', 'Eb', 'ink', 'tl'),
+    'cam_new_decoupe': ('cam', 'D', 'accent', 'br'), 'cam_new_decoupe3d': ('cam', 'Dé', 'blue', 'br'),
+    'cam_new_finition25d': ('cam', 'Fi', 'green', 'br'), 'cam_new_gamme': ('cam', 'Ga', 'ink', 'br'),
+    'cam_new_gravure': ('cam', 'Gr', 'accent', 'bl'), 'cam_new_gravure3d': ('cam', 'G3', 'blue', 'bl'),
+    'cam_new_instruction': ('cam', 'I', 'green', 'bl'), 'cam_new_laser': ('cam', 'L', 'ink', 'bl'),
+    'cam_new_laser_decoupe': ('cam', 'DL', 'accent', 'r'), 'cam_new_laser_gravure': ('cam', 'GL', 'blue', 'r'),
+    'cam_new_percage': ('cam', 'P', 'green', 'r'), 'cam_new_percage_fraise': ('cam', 'Pe', 'ink', 'r'),
+    'cam_new_prismatique': ('cam', 'Pr', 'accent', 'l'), 'cam_new_reste': ('cam', 'Re', 'blue', 'l'),
+    'cam_new_surfacage': ('cam', 'S', 'green', 'l'), 'cam_new_taraudage': ('cam', 'T', 'ink', 'l'),
+    'cam_new_texte_machine': ('cam', 'Te', 'accent', 't'), 'cam_new_trace': ('cam', 'Tr', 'blue', 't'),
+    # cam_compute (gardée par cam_compute)
+    'cam_simulate': ('cam_compute', 'S', 'accent', 'br'), 'cam3d_auto': ('cam_compute', 'A', 'blue', 'br'),
+    # cam_post (gardée par cam_post)
+    'cam_program': ('cam_post', 'P', 'accent', 'tr'),
+    # center_plate (gardée par center_plate)
+    'center_origin': ('center_plate', 'O', 'accent', 'br'), 'center_plate_h': ('center_plate', 'H', 'blue', 'br'),
+    'center_plate_v': ('center_plate', 'V', 'green', 'br'),
+    # chamfer (gardée par chamfer)
+    'tool_chamfer2': ('chamfer', '↖', 'accent', 'br'),
+    # clear_guides (gardée par clear_guides)
+    'clear_history': ('clear_guides', 'x', 'red', 'tr'), 'guides_dialog': ('clear_guides', '≡', 'blue', 'tr'),
+    'object_to_guides': ('clear_guides', '→', 'green', 'tr'), 'cam_clear': ('clear_guides', 'P', 'ink', 'tr'),
+    # clip (gardée par clip)
+    'tool_knife_line': ('clip', '↖', 'accent', 'bl'), 'typeart_mode_limit': ('clip', 'L', 'blue', 'bl'),
+    'knife': ('clip', 'C', 'green', 'bl'), 'cam3d_clamping': ('clip', 'B', 'ink', 'bl'),
+    # clock (gardée par work_time)
+    'solid_history': ('clock', 'H', 'accent', 'tr'),
+    # combine (gardée par combine)
+    'tool_shape_builder': ('combine', '↖', 'accent', 'br'), 'step_combine': ('combine', 'R', 'blue', 'br'),
+    'cam3d_to_volumes': ('combine', 'V', 'green', 'br'),
+    # command_search (gardée par command_search)
+    'shape_search': ('command_search', 'F', 'accent', 'tr'), 'palette_align': ('command_search', 'A', 'blue', 'tr'),
+    'palette_effects': ('command_search', 'E', 'green', 'tr'),
+    'palette_shapes': ('command_search', 'Fo', 'ink', 'tr'),
+    'palette_trades': ('command_search', 'M', 'accent', 'bl'),
+    'palette_transform': ('command_search', 'T', 'blue', 'bl'),
+    'palette_typeart': ('command_search', '3', 'green', 'bl'),
+    # compare (gardée par compare)
+    'solid_compare': ('compare', 'D', 'accent', 'bl'),
+    # contour_move (gardée par tool_contour_move)
+    'point_from': ('contour_move', 'D', 'accent', 'br'), 'relief_slices': ('contour_move', 'T', 'blue', 'br'),
+    'cam3d_body': ('contour_move', 'C', 'green', 'br'),
+    # copy (gardée par copy)
+    'relief_extract': ('copy', 'E', 'accent', 'tr'), 'copy_base': ('copy', '•', 'blue', 'tr'),
+    # cut (gardée par cut)
+    'tool_cut_portion': ('cut', '↖', 'accent', 'tr'), 'solid_slice': ('cut', 'C', 'blue', 'tr'),
+    'cut_base': ('cut', '•', 'green', 'tr'),
+    # cut_pattern (gardée par crop_marks)
+    'stepgen_moule': ('cut_pattern', 'E', 'accent', 'br'), 'tool_tabs': ('cut_pattern', '↖', 'blue', 'br'),
+    'cut_cercles': ('cut_pattern', 'C', 'green', 'br'), 'cut_octogones': ('cut_pattern', 'O', 'ink', 'br'),
+    'cut_portions': ('cut_pattern', 'P', 'accent', 'bl'), 'cut_rectangles': ('cut_pattern', 'R', 'blue', 'bl'),
+    'cut_triangles': ('cut_pattern', 'T', 'green', 'bl'), 'cut_rondelle': ('cut_pattern', 'Ro', 'ink', 'bl'),
+    # dedupe (gardée par dedupe)
+    'overkill': ('dedupe', 'N', 'accent', 'bl'), 'remove_dup_points': ('dedupe', 'P', 'blue', 'bl'),
+    'remove_aligned': ('dedupe', 'Po', 'green', 'bl'),
+    # delete (gardée par delete)
+    'tool_eraser': ('delete', '↖', 'accent', 'br'), 'relief_keep': ('delete', 'ok', 'green', 'br'),
+    'purge': ('delete', 'P', 'blue', 'br'), 'cam3d_op_remove': ('delete', 'x', 'red', 'tr'),
+    'doc_close': ('delete', 'O', 'ink', 'br'),
+    # dial (gardée par dial)
+    'anim_3d': ('dial', 'A', 'accent', 'br'), 'sym_cyclic': ('dial', 'S', 'blue', 'br'),
+    'graduation': ('dial', 'R', 'green', 'br'), 'dup_circular': ('dial', 'D', 'ink', 'br'),
+    'cam3d_mechanisms': ('dial', 'M', 'accent', 'tr'), 'revolution': ('dial', 'C', 'blue', 'tr'),
+    # difference (gardée par bool_difference)
+    'pf_divide': ('difference', 'D', 'accent', 'br'), 'pf_trim': ('difference', 'Dé', 'blue', 'br'),
+    'pf_merge': ('difference', 'F', 'green', 'br'), 'pf_crop': ('difference', 'R', 'ink', 'br'),
+    'pf_minus_back': ('difference', 'S', 'accent', 'tr'), 'solid_subtract': ('difference', 'So', 'blue', 'tr'),
+    # direction (gardée par direction)
+    'show_starts': ('direction', '•', 'accent', 'br'), 'arrow': ('direction', 'F', 'blue', 'br'),
+    'tool_start_point': ('direction', '↖', 'green', 'br'), 'reverse': ('direction', 'I', 'ink', 'br'),
+    'step_parallel': ('direction', 'Fa', 'accent', 'bl'),
+    # distribute_h (gardée par distribute_h)
+    'space_h': ('distribute_h', 'E', 'accent', 'br'),
+    # distribute_v (gardée par distribute_v)
+    'space_v': ('distribute_v', 'E', 'accent', 'br'), 'solid_presspull': ('distribute_v', 'T', 'blue', 'br'),
+    'solid_move_z': ('distribute_v', 'D', 'green', 'br'),
+    # double_line (gardée par double_line)
+    'solid_polysolid': ('double_line', 'M', 'accent', 'br'),
+    # draft_analysis (gardée par solid_draft)
+    'solid_analysis': ('draft_analysis', 'A', 'accent', 'tr'),
+    # duplicate (gardée par duplicate)
+    'link_copy': ('duplicate', '•', 'accent', 'tr'), 'tool_dup_free': ('duplicate', '↖', 'blue', 'tr'),
+    'solid_array_z': ('duplicate', 'R', 'green', 'tr'), 'step_pattern': ('duplicate', 'Ré', 'ink', 'tr'),
+    'cam3d_op_duplicate': ('duplicate', 'U', 'accent', 'bl'),
+    # duplicate_scaled (gardée par duplicate_scaled)
+    'tool_scale_ref': ('duplicate_scaled', '↖', 'accent', 'br'),
+    # ellipse (gardée par tool_ellipse)
+    'tool_circle3': ('ellipse', 'C', 'accent', 'br'), 'form_slot': ('ellipse', 'O', 'blue', 'br'),
+    'form_ring': ('ellipse', 'A', 'green', 'br'), 'form_sector': ('ellipse', 'S', 'ink', 'br'),
+    'to_circles': ('ellipse', 'Ce', 'accent', 'bl'), 'convert_curves': ('ellipse', 'Co', 'blue', 'bl'),
+    'solid_cylinder': ('ellipse', 'Cy', 'green', 'bl'), 'solid_sphere': ('ellipse', 'Sp', 'ink', 'bl'),
+    'solid_torus': ('ellipse', 'T', 'accent', 'tr'),
+    # engrave_preview (gardée par engrave_preview)
+    'file_previews': ('engrave_preview', 'A', 'accent', 'br'), 'shell_thumbs': ('engrave_preview', 'V', 'blue', 'br'),
+    # envelope (gardée par envelope)
+    'fx_zigzag': ('envelope', 'Z', 'accent', 'br'), 'fx_roughen': ('envelope', 'R', 'blue', 'br'),
+    'fx_pucker': ('envelope', 'C', 'green', 'br'), 'fx_twist': ('envelope', 'T', 'ink', 'br'),
+    'relief_warp': ('envelope', 'G', 'accent', 'bl'), 'envelope_curves': ('envelope', 'Co', 'blue', 'bl'),
+    'tool_stretch': ('envelope', '↖', 'green', 'bl'),
+    # explode (gardée par explode)
+    'step_bodies': ('explode', 'C', 'accent', 'tl'),
+    # export (gardée par export)
+    'shell_menu': ('export', 'M', 'accent', 'tr'), 'batch': ('export', '≡', 'blue', 'tr'),
+    'export_stl': ('export', '3', 'green', 'tr'), 'settings_export': ('export', '⚙', 'ink', 'tr'),
+    # fill (gardée par fill)
+    'tool_blob': ('fill', '↖', 'accent', 'br'), 'tool_boundary': ('fill', 'C', 'blue', 'br'),
+    'cam3d_pocket': ('fill', 'P', 'green', 'br'), 'cam3d_colors': ('fill', 'Co', 'ink', 'br'),
+    'cam3d_part_color': ('fill', 'CP', 'accent', 'tr'),
+    # fill_plate (gardée par fill_plate)
+    'relief_copy_linear': ('fill_plate', 'L', 'accent', 'br'),
+    'relief_copy_circular': ('fill_plate', 'C', 'blue', 'br'),
+    'relief_copy_curve': ('fill_plate', 'P', 'green', 'br'),
+    # fillet (gardée par fillet)
+    'tool_fillet2': ('fillet', '↖', 'accent', 'br'), 'tool_corners': ('fillet', 'C', 'blue', 'br'),
+    'solid_round': ('fillet', 'A', 'green', 'br'), 'solid_edges': ('fillet', 'Ch', 'ink', 'br'),
+    # grid (gardée par grid)
+    'dup_linear': ('grid', 'D', 'accent', 'br'), 'scrap_lines': ('grid', 'Dé', 'blue', 'br'),
+    'cam_panels': ('grid', 'P', 'green', 'br'), 'table': ('grid', 'T', 'ink', 'br'),
+    'laser_coupon': ('grid', 'C', 'accent', 'tr'),
+    # group (gardée par group)
+    'step_body_faces': ('group', 'F', 'accent', 'bl'), 'cam3d_bodies': ('group', 'C', 'blue', 'bl'),
+    # hatch (gardée par hatch)
+    'texture_create': ('hatch', 'C', 'accent', 'br'), 'scribble': ('hatch', 'G', 'blue', 'br'),
+    'solid_section': ('hatch', 'S', 'green', 'br'), 'cam3d_sweep': ('hatch', 'B', 'ink', 'br'),
+    # hide (gardée par hide)
+    'isolate': ('hide', '•', 'accent', 'br'),
+    # holes (gardée par holes)
+    'cad_center_marks': ('holes', 'R', 'accent', 'br'), 'stepgen_visserie': ('holes', 'V', 'blue', 'br'),
+    'step_screw': ('holes', 'Vi', 'green', 'br'), 'cam3d_holes': ('holes', '→', 'ink', 'br'),
+    # import (gardée par import)
+    'solid_import': ('import', 'V', 'accent', 'tl'), 'settings_import': ('import', '⚙', 'blue', 'tl'),
+    # intersect (gardée par bool_intersect)
+    'solid_intersect': ('intersect', 'I', 'accent', 'tr'), 'solid_interfere': ('intersect', 'In', 'blue', 'tr'),
+    # invert (gardée par invert)
+    'step_invert': ('invert', 'S', 'accent', 'bl'),
+    # lasso (gardée par tool_lasso)
+    'cam3d_pick_contours': ('lasso', 'C', 'accent', 'br'),
+    # layer_tabs (gardée par layer_tabs)
+    'cam3d_surface2d': ('layer_tabs', 'S', 'accent', 'tr'),
+    # line (gardée par tool_line)
+    'tangents': ('line', 'T', 'accent', 'br'), 'open_contour': ('line', 'O', 'blue', 'br'),
+    # marker (gardée par tool_marker)
+    'point_xy': ('marker', 'P', 'accent', 'br'),
+    # measure (gardée par dims)
+    'tool_dim': ('measure', '↖', 'accent', 'tr'), 'sketch_edit': ('measure', 'E', 'blue', 'tr'),
+    'perimeter': ('measure', 'P', 'green', 'tr'), 'smart_dims': ('measure', 'C', 'ink', 'tr'),
+    'quick_dims': ('measure', 'Co', 'accent', 'tl'), 'solid_massprop': ('measure', 'Pr', 'blue', 'tl'),
+    'solid_clearance': ('measure', 'J', 'green', 'tl'), 'step_measure': ('measure', 'M', 'ink', 'tl'),
+    'cam3d_pick_off': ('measure', 'Po', 'accent', 'br'),
+    # mirror_v (gardée par mirror_v)
+    'solid_mirror_z': ('mirror_v', 'S', 'accent', 'br'),
+    # nesting (gardée par nesting)
+    'copy_nest': ('nesting', 'C', 'accent', 'br'), 'nest_into': ('nesting', 'D', 'blue', 'br'),
+    'copy_into_shape': ('nesting', 'Co', 'green', 'br'), 'plate_remnant': ('nesting', 'R', 'ink', 'br'),
+    'nest_report': ('nesting', '≡', 'accent', 'bl'),
+    # new (gardée par new)
+    'new_from_template': ('new', 'M', 'accent', 'tr'),
+    # news (gardée par news)
+    'cam3d_ops_list': ('news', 'L', 'accent', 'br'),
+    # node (gardée par tool_node)
+    'node_start': ('node', 'D', 'accent', 'tr'),
+    # node_align_h (gardée par node_align_h)
+    'node_average': ('node_align_h', 'M', 'accent', 'br'),
+    # node_angle (gardée par node_angle)
+    'tool_portion_angle': ('node_angle', '↖', 'accent', 'tr'),
+    # node_curve (gardée par node_curve)
+    'node_off_curve': ('node_curve', 'H', 'accent', 'tr'), 'node_arc': ('node_curve', 'P', 'blue', 'tr'),
+    'tool_portion_curve': ('node_curve', '↖', 'green', 'tr'),
+    # node_refine (gardée par node_refine)
+    'node_add': ('node_refine', 'A', 'accent', 'tr'),
+    # node_segment (gardée par node_segment)
+    'tool_portion_segment': ('node_segment', '↖', 'accent', 'tr'),
+    # node_smooth (gardée par node_smooth)
+    'show_nodes': ('node_smooth', '•', 'accent', 'br'), 'node_on_curve': ('node_smooth', 'P', 'blue', 'br'),
+    # normalize (gardée par normalize)
+    'cam3d_reset_colors': ('normalize', 'C', 'accent', 'br'),
+    # offset (gardée par offset)
+    'solid_shell': ('offset', 'C', 'accent', 'br'), 'solid_move_faces': ('offset', 'D', 'blue', 'br'),
+    'solid_offset': ('offset', 'V', 'green', 'br'), 'cam3d_levels': ('offset', 'N', 'ink', 'br'),
+    # open (gardée par open)
+    'shape_index': ('open', '≡', 'accent', 'tr'), 'step_depot': ('open', 'P', 'blue', 'tr'),
+    'cam_open_nc': ('open', 'L', 'green', 'tr'), 'options_fichiers': ('open', '⚙', 'ink', 'tr'),
+    'recent_1': ('open', '1', 'accent', 'br'), 'recent_2': ('open', '2', 'blue', 'br'),
+    'recent_3': ('open', '3', 'green', 'br'), 'recent_4': ('open', '4', 'ink', 'br'),
+    'reopen_tab': ('open', '↻', 'accent', 'tl'),
+    # options (gardée par options)
+    'step_depot_folder': ('options', 'D', 'accent', 'br'), 'cam3d_op_edit': ('options', 'M', 'blue', 'br'),
+    'options_general': ('options', 'G', 'green', 'br'), 'shortcuts': ('options', 'R', 'ink', 'br'),
+    'mouse_settings': ('options', '↖', 'accent', 'tr'),
+    # order_backward (gardée par order_backward)
+    'group_reverse': ('order_backward', '↻', 'accent', 'tr'), 'cam3d_op_down': ('order_backward', '↓', 'blue', 'tr'),
+    # order_forward (gardée par order_forward)
+    'cam3d_op_up': ('order_forward', '↑', 'accent', 'tr'),
+    # origin (gardée par origin_visible)
+    'origin_set': ('origin', '↖', 'accent', 'tr'),
+    # paste (gardée par paste)
+    'paste_at': ('paste', '•', 'accent', 'tr'),
+    # pdf (gardée par proof)
+    'options_bat': ('pdf', '⚙', 'accent', 'tr'),
+    # plate (gardée par plate)
+    'zoom_plate': ('plate', '+', 'green', 'br'), 'stepgen_drawing': ('plate', 'P', 'accent', 'br'),
+    'cam3d_stock': ('plate', 'B', 'blue', 'br'),
+    # polygon (gardée par tool_polygon)
+    'close_contour': ('polygon', 'F', 'accent', 'tr'), 'solid_wedge': ('polygon', 'C', 'blue', 'tr'),
+    'solid_pyramid': ('polygon', 'P', 'green', 'tr'),
+    # polyline (gardée par tool_polyline)
+    'tool_polycurve': ('polyline', 'P', 'accent', 'br'), 'tool_dline': ('polyline', 'L', 'blue', 'br'),
+    'tool_breakline': ('polyline', 'Li', 'green', 'br'), 'cam_to_drawing': ('polyline', 'Pa', 'ink', 'br'),
+    'cam3d_contours': ('polyline', 'C', 'accent', 'tl'),
+    # print (gardée par print)
+    'print_selection': ('print', '↖', 'accent', 'tr'), 'setup_sheet': ('print', 'F', 'blue', 'tr'),
+    'options_impression': ('print', '⚙', 'green', 'tr'),
+    # punch (gardée par punch)
+    'tool_punchout': ('punch', '↖', 'accent', 'br'), 'punchout_options': ('punch', 'R', 'blue', 'br'),
+    'stepgen_bridage': ('punch', 'B', 'green', 'br'), 'step_part_hole': ('punch', 'P', 'ink', 'br'),
+    # rect (gardée par tool_rect)
+    'solid_box': ('rect', 'P', 'accent', 'bl'), 'stepgen_brut': ('rect', 'B', 'blue', 'bl'),
+    # redo (gardée par redo)
+    'redo_list': ('redo', '≡', 'accent', 'br'),
+    # remove_contours (gardée par remove_contours)
+    'tool_contour_erase': ('remove_contours', '↖', 'accent', 'tr'),
+    'cam3d_clear': ('remove_contours', 'E', 'blue', 'tr'),
+    # remove_loops (gardée par remove_loops)
+    'solid_delete_faces': ('remove_loops', 'S', 'accent', 'tl'),
+    'cam3d_path_remove': ('remove_loops', 'Su', 'blue', 'tl'),
+    # replace_font (gardée par replace_font)
+    'add_svg_font': ('replace_font', 'A', 'accent', 'tr'), 'font_editor': ('replace_font', 'E', 'blue', 'tr'),
+    # ribbon (gardée par ribbon_editor)
+    'ribbon_collapse': ('ribbon', '↑', 'accent', 'br'), 'options_plugins': ('ribbon', '⚙', 'blue', 'br'),
+    'ui_mode': ('ribbon', 'S', 'green', 'br'),
+    # rotate (gardée par rot_free)
+    'rot90': ('rotate', '9', 'accent', 'br'), 'rot-90': ('rotate', '−', 'blue', 'br'),
+    'rotate_mouse': ('rotate', 'S', 'green', 'br'), 'tool_rotate_ref': ('rotate', '↖', 'ink', 'br'),
+    'solid_revolve': ('rotate', 'R', 'accent', 'tl'), 'solid_rotate3d': ('rotate', '3', 'blue', 'tl'),
+    'solid_permute': ('rotate', 'P', 'green', 'tl'), 'stepgen_turned': ('rotate', 'Pi', 'ink', 'tl'),
+    'sym_point': ('rotate', 'Sy', 'accent', 'tr'),
+    # ruler (gardée par tool_measure)
+    'tool_measure_rect': ('ruler', 'D', 'accent', 'br'), 'cad_divide': ('ruler', 'Di', 'blue', 'br'),
+    'cad_measure': ('ruler', 'R', 'green', 'br'), 'tool_relief_probe': ('ruler', 'S', 'ink', 'br'),
+    # save (gardée par save)
+    'saveas': ('save', '…', 'accent', 'tr'), 'save_as_template': ('save', 'M', 'blue', 'tr'),
+    'options_dossiers': ('save', '⚙', 'green', 'tr'),
+    # segment (gardée par segment)
+    'cad_lengthen': ('segment', 'A', 'accent', 'bl'),
+    # select (gardée par tool_select)
+    'move_by': ('select', 'D', 'accent', 'tr'),
+    # select_all (gardée par select_all)
+    'link_master': ('select_all', 'S', 'accent', 'bl'),
+    # select_filter (gardée par select_filter)
+    'cam3d_pick_faces': ('select_filter', 'F', 'accent', 'bl'),
+    # select_same_shape (gardée par select_same_shape)
+    'step_similar': ('select_same_shape', 'F', 'accent', 'br'),
+    # select_same_tool (gardée par select_same_tool)
+    'contour_color_tool': ('select_same_tool', 'C', 'accent', 'br'),
+    'tool_colors': ('select_same_tool', '↖', 'blue', 'br'),
+    # shadow (gardée par shadow)
+    'galbe': ('shadow', 'G', 'accent', 'tr'), 'typeart_sweep': ('shadow', 'B', 'blue', 'tr'),
+    'typeart_dome': ('shadow', 'D', 'green', 'tr'), 'typeart_extrude': ('shadow', 'E', 'ink', 'tr'),
+    'typeart_revolution': ('shadow', 'R', 'accent', 'bl'), 'typeart_plane': ('shadow', 'F', 'blue', 'bl'),
+    'typeart_sweep_two': ('shadow', 'Ba', 'green', 'bl'), 'relief_prism': ('shadow', 'P', 'ink', 'bl'),
+    'relief_place': ('shadow', 'Po', 'accent', 'br'), 'relief_wrap': ('shadow', 'En', 'blue', 'br'),
+    'relief_photo': ('shadow', 'I', 'green', 'br'), 'relief_model3d': ('shadow', 'M', 'ink', 'br'),
+    'relief_primitive': ('shadow', 'Pr', 'accent', 'tl'), 'relief_revolution': ('shadow', 'Dô', 'blue', 'tl'),
+    'relief_bilinear': ('shadow', 'S', 'green', 'tl'), 'solid_extrude': ('shadow', 'Ex', 'ink', 'tl'),
+    'solid_to_relief': ('shadow', 'V', 'accent', 'r'), 'relief_to_solid': ('shadow', 'Vo', 'blue', 'r'),
+    'relief_box': ('shadow', 'Pa', 'green', 'r'), 'relief_cone': ('shadow', 'C', 'ink', 'r'),
+    'relief_cylinder': ('shadow', 'Cy', 'accent', 'l'), 'relief_ellipsoid': ('shadow', 'El', 'blue', 'l'),
+    'relief_sphere': ('shadow', 'Sp', 'green', 'l'), 'relief_torus': ('shadow', 'T', 'ink', 'l'),
+    'typeart_sweep_simple': ('shadow', 'BS', 'accent', 't'), 'typeart_sweep_tube': ('shadow', 'BT', 'blue', 't'),
+    # shape_script (gardée par shape_script)
+    'script_1': ('shape_script', '1', 'accent', 'tr'), 'script_10': ('shape_script', '10', 'blue', 'tr'),
+    'script_2': ('shape_script', '2', 'green', 'tr'), 'script_3': ('shape_script', '3', 'ink', 'tr'),
+    'script_4': ('shape_script', '4', 'accent', 'br'), 'script_5': ('shape_script', '5', 'blue', 'br'),
+    'script_6': ('shape_script', '6', 'green', 'br'), 'script_7': ('shape_script', '7', 'ink', 'br'),
+    'script_8': ('shape_script', '8', 'accent', 'bl'), 'script_9': ('shape_script', '9', 'blue', 'bl'),
+    # show_all (gardée par show_all)
+    'drag_preview': ('show_all', '↖', 'accent', 'br'), 'unisolate': ('show_all', 'x', 'red', 'bl'),
+    'cam3d_show_bodies': ('show_all', 'M', 'blue', 'br'),
+    # snap (gardée par snap)
+    'snap_window': ('snap', '≡', 'accent', 'tl'),
+    # snap_center (gardée par snap_center)
+    'snap_quadrant': ('snap_center', 'Q', 'accent', 'br'), 'step_coaxial': ('snap_center', 'F', 'blue', 'br'),
+    # snap_guide (gardée par snap_guide)
+    'snap_tracking': ('snap_guide', 'R', 'accent', 'br'), 'snap_polar': ('snap_guide', 'Re', 'blue', 'br'),
+    # snap_middle (gardée par snap_middle)
+    'point_m2p': ('snap_middle', 'M', 'accent', 'tl'),
+    # snap_node (gardée par snap_node)
+    'snap_intuitive': ('snap_node', 'A', 'accent', 'br'),
+    # star (gardée par tool_star)
+    'form_gear': ('star', 'E', 'accent', 'tr'), 'solid_cone': ('star', 'C', 'blue', 'tr'),
+    'stepgen_transmission': ('star', 'T', 'green', 'tr'), 'favorites': ('star', '*', 'gold', 'tl'),
+    # stroke (gardée par stroke)
+    'var_stroke': ('stroke', 'L', 'accent', 'br'), 'tool_width': ('stroke', '↖', 'blue', 'br'),
+    'nib_stroke': ('stroke', 'P', 'green', 'br'), 'solid_sweep': ('stroke', 'B', 'ink', 'br'),
+    'cam3d_edge_color': ('stroke', 'C', 'accent', 'tl'),
+    # text (gardée par tool_text)
+    'notes_visible': ('text', 'N', 'accent', 'tr'), 'note': ('text', 'No', 'blue', 'tr'),
+    'spacing_fixed': ('text', 'C', 'green', 'tr'), 'spacing_prop': ('text', 'P', 'ink', 'tr'),
+    'spacing_typo': ('text', 'T', 'accent', 'tl'), 'spacing_tight_kern': ('text', 'S', 'blue', 'tl'),
+    'spacing_tight': ('text', 'Se', 'green', 'tl'), 'text_italic': ('text', 'I', 'ink', 'tl'),
+    'text_underline': ('text', 'So', 'accent', 'br'), 'text_style_options': ('text', 'It', 'blue', 'br'),
+    'typographic': ('text', 'Po', 'green', 'br'), 'plate_text': ('text', 'M', 'ink', 'br'),
+    'text_kern_cycle': ('text', 'Cr', 'accent', 'bl'),
+    # text_box (gardée par text_box)
+    'text_flow': ('text_box', 'F', 'accent', 'br'),
+    # text_columns (gardée par text_columns)
+    'text_table': ('text_columns', 'R', 'accent', 'br'),
+    # text_letters (gardée par text_letters)
+    'tool_letters': ('text_letters', '↖', 'accent', 'br'),
+    # text_path (gardée par text_path)
+    'text_move_on_path': ('text_path', 'D', 'accent', 'tr'),
+    # texture (gardée par texture)
+    'relief_seamless': ('texture', 'R', 'accent', 'br'), 'relief_fractal': ('texture', 'T', 'blue', 'br'),
+    'relief_weave': ('texture', 'Ti', 'green', 'br'), 'relief_tile': ('texture', 'Re', 'ink', 'br'),
+    # themes (gardée par themes)
+    'contour_color': ('themes', 'C', 'accent', 'br'), 'theme_editor': ('themes', 'P', 'blue', 'br'),
+    'colour_blind': ('themes', 'D', 'green', 'br'), 'cam3d_body_colors': ('themes', 'Co', 'ink', 'br'),
+    'options_apparence': ('themes', '⚙', 'accent', 'tr'),
+    # tools (gardée par tool_library)
+    'stepgen_edit': ('tools', 'M', 'accent', 'br'), 'special_tool': ('tools', 'S', 'blue', 'br'),
+    'cam3d_op_tool': ('tools', 'U', 'green', 'br'), 'tools_table': ('tools', '≡', 'ink', 'br'),
+    'cam_machines': ('tools', 'Ma', 'accent', 'tr'),
+    # trace (gardée par trace)
+    'image_edit': ('trace', 'E', 'accent', 'br'),
+    # uncombine (gardée par uncombine)
+    'solid_separate': ('uncombine', 'S', 'accent', 'tr'), 'explode_step': ('uncombine', 'E', 'blue', 'tr'),
+    # undo (gardée par undo)
+    'undo_list': ('undo', '≡', 'accent', 'bl'), 'text_back': ('undo', '←', 'blue', 'bl'),
+    # ungroup (gardée par ungroup)
+    'link_cut': ('ungroup', 'D', 'accent', 'bl'),
+    # union (gardée par bool_union)
+    'solid_union': ('union', 'U', 'accent', 'bl'),
+    # update (gardée par update)
+    'options_maj': ('update', '⚙', 'accent', 'br'), 'app_update': ('update', '↓', 'blue', 'br'),
+    'cam3d_op_recompute': ('update', '↻', 'green', 'br'),
+    # variables (gardée par variables)
+    'doc_info': ('variables', 'i', 'blue', 'br'),
+    # view_2d (gardée par view_2d)
+    'solid_flatshot': ('view_2d', 'V', 'accent', 'br'), 'cam_paths_2d': ('view_2d', 'T', 'blue', 'br'),
+    'options_affichage': ('view_2d', '⚙', 'green', 'br'),
+    # view_3d (gardée par view_3d)
+    'view_engraver': ('view_3d', 'V', 'accent', 'br'), 'view_iso': ('view_3d', 'Vu', 'blue', 'br'),
+    'view_light': ('view_3d', 'E', 'green', 'br'), 'stepgen': ('view_3d', 'G', 'ink', 'br'),
+    'cam_view_nc': ('view_3d', 'Vi', 'accent', 'tr'), 'place_model3d': ('view_3d', 'P', 'blue', 'tr'),
+    'cam_paths_3d': ('view_3d', 'T', 'green', 'tr'), 'cam_sim_3d': ('view_3d', 'S', 'ink', 'tr'),
+    'options_performances': ('view_3d', '⚙', 'accent', 'bl'),
+    # wrap_cone (gardée par cam_wrap_cone)
+    'wrap_drawing_cone': ('wrap_cone', 'E', 'accent', 'bl'),
+    # wrap_cylinder (gardée par cam_wrap_cylinder)
+    'cam_local_projection': ('wrap_cylinder', 'P', 'accent', 'br'),
+    'cam_project': ('wrap_cylinder', 'Pr', 'blue', 'br'), 'wrap_drawing_cyl': ('wrap_cylinder', 'E', 'green', 'br'),
+    # zoom_fit (gardée par zoom_fit)
+    'zoom_sel': ('zoom_fit', '↖', 'accent', 'tr'), 'refresh': ('zoom_fit', '↻', 'blue', 'tr'),
+    'full_screen': ('zoom_fit', 'P', 'green', 'tr'), 'full_screen_taskbar': ('zoom_fit', 'B', 'ink', 'tr'),
+    'overlay_paths': ('zoom_fit', 'O', 'accent', 'bl'), 'overlay_palette': ('zoom_fit', 'C', 'blue', 'bl'),
+    # zoom_in (gardée par zoom_in)
+    'tool_zoom': ('zoom_in', '↖', 'accent', 'tr'),
+    # zoom_out (gardée par zoom_out)
+    'zoom_prev': ('zoom_out', '←', 'accent', 'tr'),
+    # onglets de colonnes (`columns.TAB_ICONS`)
+    'tab_program_text': ('tab_program', 'T', 'accent', 'br'),
+}
+ICONS.update({k: _variante(*v) for k, v in VARIANTES.items() if k not in ICONS})
+
+
+def command_icon(key: str, name: str | None) -> str | None:
+    """L'icône de la commande `key` : sa variante (`VARIANTES`) quand elle est faite sur l'icône `name` demandée,
+    sinon `name` (une commande qui change d'icône n'est pas masquée par une variante d'une autre base)."""
+    return key if name and VARIANTES.get(key, ('',))[0] == name else name
+
+
+#: commandes qui partagent l'icône d'une autre, voulu : la bibliothèque dans sa fenêtre (celle du panneau), le
+#: va-et-vient 2D / 3D (la vue où il mène)
+PARTAGE_VOULU = frozenset(('library_big', 'view_toggle'))
+_COULEURS = ('accent', 'blue', 'green', 'gold', 'ink')
+_A_LA_VOLEE: dict = {}              # variantes faites à la volée : nom → spécification (comme `VARIANTES`)
+
+
+def free_variant(key: str, base: str, label: str = '') -> str:
+    """Une variante faite à la volée pour la commande `key` (d'un plugin, une machine…) dont l'icône `base` est déjà
+    celle d'une autre commande : la base, l'initiale de `label` (deux signes si une autre variante de la base l'a
+    déjà), la première couleur et le premier coin qu'aucune autre variante de la base ne prend ; gardée, enregistrée
+    dans `ICONS` sous le nom de la commande. Rend son nom (`base` s'il n'y a rien à dessiner)."""
+    if key in _A_LA_VOLEE:
+        return key
+    spec = VARIANTES.get(base) or _A_LA_VOLEE.get(base)
+    base = spec[0] if spec else base                     # une variante demandée : partir de sa base
+    if base not in ICONS or key in ICONS:                # le nom de la commande est déjà celui d'une icône
+        return base
+    autres = [v for v in list(VARIANTES.values()) + list(_A_LA_VOLEE.values()) if v[0] == base]
+    teinte = {'red': 'accent', 'gold': 'accent'}       # trop proches pour être les seules différences
+    pris = {(teinte.get(v[2], v[2]), v[3]) for v in autres}
+    lettres = {v[1] for v in autres}
+    import unicodedata
+    mot = unicodedata.normalize('NFD', label.replace('&', ''))
+    mot = ''.join(ch for ch in mot if ch.isascii() and ch.isalnum()) or key.replace('_', '')
+    g = mot[:1].upper()
+    if g in lettres:
+        g = mot[:2].upper() if len(mot) > 1 else g
+    places = {(v[1], v[3]) for v in autres}
+    choix = next(((c, coin) for coin in _COINS for c in _COULEURS
+                  if (teinte.get(c, c), coin) not in pris and (g, coin) not in places), ('ink', 't'))
+    _A_LA_VOLEE[key] = (base, g) + choix
+    ICONS[key] = _variante(base, g, *choix)
+    return key

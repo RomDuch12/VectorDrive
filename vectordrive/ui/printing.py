@@ -296,8 +296,14 @@ def paint_prims(p: QPainter, prims, base: QTransform, min_pen: float = 0.0) -> N
         p.drawPath(q)
 
 
-def print_proof(doc, info, printer: QPrinter, items=None) -> None:
-    """Page BAT (format et orientation choisis) : mêmes primitives que l'épreuve PDF."""
+#: `print_proof` sans devis donné : il le calcule lui-même
+ASK_QUOTE = object()
+
+
+def print_proof(doc, info, printer: QPrinter, items=None, quote=ASK_QUOTE) -> None:
+    """Page BAT (format et orientation choisis) : mêmes primitives que l'épreuve PDF. `quote` : la page du devis
+    (`proof.quote_page_of`, calculée une fois par l'appelant : l'aperçu repeint souvent) ou None ; non donnée, elle
+    est calculée ici."""
     from ..io import proof
     prims, PW, PH = proof.build(doc, info, items)
     from PySide6.QtCore import QSizeF
@@ -312,7 +318,19 @@ def print_proof(doc, info, printer: QPrinter, items=None) -> None:
     p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
     tf = _mm_transform(printer, PW, PH)
     paint_prims(p, prims, tf)
-    for title, lines in proof.price_pages(doc, info, items):     # question 29 : la page des prix
+    if quote is ASK_QUOTE:                                       # 28/11 : la page du devis en page 2, à son format
+        quote = proof.quote_page_of(doc, info, items)
+    if quote is not None:
+        qid = {(round(w), round(h)): v for v, (w, h) in
+               (('A4', (210, 297)), ('A3', (297, 420)), ('A5', (148, 210)), ('Letter', (216, 279)))}
+        key = (round(min(quote.width, quote.height)), round(max(quote.width, quote.height)))
+        printer.setPageSize(QPageSize(ids[qid[key]]) if key in qid
+                            else QPageSize(QSizeF(key[0], key[1]), QPageSize.Unit.Millimeter))
+        printer.setPageOrientation(QPageLayout.Orientation.Landscape if quote.width > quote.height
+                                   else QPageLayout.Orientation.Portrait)
+        printer.newPage()
+        paint_prims(p, quote.prims, _mm_transform(printer, quote.width, quote.height))
+    for title, lines in ([] if quote is not None else proof.price_pages(doc, info, items)):   # question 29
         for page in proof.price_page_prims(info, title, lines, PW, PH):
             printer.newPage()
             paint_prims(p, page, tf)

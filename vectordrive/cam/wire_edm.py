@@ -979,6 +979,9 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
     T, note = thickness_of(doc, setup, p)
     notes.append(note)
     mode = p['inclinaison']
+    if mode == 'aucune' and abs(p['angle']) > 1e-9:      # fil droit et un angle resté : lequel ? (pièce au rebut)
+        notes.append(f'{BLOCKING} : dépouille de {p["angle"]:g}° donnée avec l\'inclinaison « Aucune (fil droit) » : '
+                     'choisir « Dépouille constante » ou remettre l\'angle à 0')
     hb = mode == 'haut_bas'
     H = p['guides']
     if H <= 0:

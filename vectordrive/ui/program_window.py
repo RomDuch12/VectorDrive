@@ -205,6 +205,9 @@ class ProgramPanel(QWidget):
                 ('all', tr('Tout en marche'), tr('Des opérations actives ont tous leurs parcours à l’arrêt, donc '
                                                  'hors du programme : les remettre en marche'), self.show_all),
                 ('copy', tr('Copier'), tr('Copier le programme montré'), self.copy),
+                ('png', tr('PNG…'), tr('Écrire l’image du programme en PNG : la légende des opérations et de '
+                                       'leurs outils, le brut, les parcours à la couleur de leur '
+                                       'outil'), lambda: self.export_png()),
                 ('save', tr('Enregistrer…'), tr('Écrire le programme machine dans un fichier'), self.save)):
             b = self.buttons[key] = QPushButton(text)
             b.setToolTip(tip)
@@ -1093,6 +1096,15 @@ class ProgramPanel(QWidget):
     def copy(self) -> None:
         QApplication.clipboard().setText(self.text.toPlainText())
         self.status.setText(tr('Programme copié'))
+
+    def export_png(self, path: str | None = None) -> str:
+        """L'image du programme en PNG, comme NeoDrive l'exporte (demande du 28/11) : `path`, sinon demandé ;
+        rend le chemin écrit ('' : rien)."""
+        from ..cam import program_png
+        out = program_png.export(self.win, path)
+        if out:
+            self.status.setText(tr('Image du programme écrite : {0}').format(out))
+        return out
 
     def save(self) -> None:
         """Le programme écrit dans un fichier : le post-traitement du panneau FAO (contrôles, journal, dossier)."""

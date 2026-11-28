@@ -8,6 +8,11 @@ fenetre de selection beaucoup plus avancee que l'actuelle » ; réponse : « Rou
   100 %), et le **code hexadécimal** (#RRVVBB, #RVB accepté). Tous suivent la couleur, quelle que soit la façon de la
   changer.
 - **L'aperçu avant / après** : la couleur de départ et la nouvelle, côte à côte ; un clic sur la couleur de départ y revient.
+- **La pipette « Prendre à l'écran »** (demande du 28/11 : « new color (pick on screen […]) ») : la fenêtre devient
+  transparente, chaque écran est capturé une fois et sa capture figée montrée en plein écran par une fenêtre sans cadre
+  (`EyeOverlay`, avec une loupe) : la couleur pointée suit le pointeur, un clic la prend, Échap, le clic droit ou une
+  autre application activée reviennent à la couleur d'avant ; tout se referme et la fenêtre revient. Les clics ne
+  partent jamais à une autre application (la prise de la souris ne traverse pas les processus sous Windows).
 
 Il remplace la fenêtre de couleur de Qt pour les couleurs des outils (panneau Couleur : double clic ou clic droit ;
 tableau des outils) et la couleur propre des objets (Édition › Couleur…). `get_color` : la fenêtre, puis la couleur
@@ -16,9 +21,9 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QRegularExpression, Qt, Signal
-from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QLinearGradient, QPainter, QPen, QRadialGradient,
-                           QRegularExpressionValidator)
+from PySide6.QtCore import QPointF, QRect, QRectF, QRegularExpression, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QCursor, QGuiApplication, QLinearGradient, QPainter, QPen,
+                           QRadialGradient, QRegularExpressionValidator)
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QPushButton, QSizePolicy, QSlider, QSpinBox, QVBoxLayout, QWidget)
 
@@ -162,8 +167,112 @@ def channel_labels() -> dict:
             ('cmjn', 'k'): tr('Noir')}
 
 
+def capture_screen(screen):
+    """La capture d'un écran entier (QPixmap), ou None."""
+    pm = screen.grabWindow(0)
+    return None if pm.isNull() else pm
+
+
+class EyeOverlay(QWidget):
+    """La pipette sur un écran : une fenêtre sans cadre, plein écran, au-dessus de tout, qui montre la capture figée
+    de cet écran ; la loupe grossit les points autour du pointeur et donne le code du point pointé."""
+
+    LOUPE, ZOOM = 11, 9                                  # 11 × 11 points, grossis 9 fois
+
+    def __init__(self, picker, screen, pixmap):
+        super().__init__(picker, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
+                         | Qt.WindowType.WindowStaysOnTopHint)
+        self.picker, self.pixmap = picker, pixmap
+        self.image = pixmap.toImage()
+        self.area = screen.geometry()
+        self.at = None                                   # le pointeur (coordonnées de la fenêtre)
+        self.winId()                                     # la fenêtre native, posée sur son écran avant sa géométrie
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.setScreen(screen)
+        self.setGeometry(self.area)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+    def _size(self) -> tuple:
+        """La taille réelle de la fenêtre (celle de l'écran tant qu'elle n'est pas faite)."""
+        return (self.width() or self.area.width()), (self.height() or self.area.height())
+
+    def _pixel(self, pos) -> tuple:
+        w, h = self._size()
+        return int(pos.x() * self.image.width() / max(1, w)), int(pos.y() * self.image.height() / max(1, h))
+
+    def color_at(self, pos) -> QColor | None:
+        """La couleur de la capture au point `pos` de la fenêtre (échelle de l'écran comprise), ou None."""
+        img = self.image
+        if img.isNull():
+            return None
+        x, y = self._pixel(pos)
+        if not (0 <= x < img.width() and 0 <= y < img.height()):
+            return None
+        c = img.pixelColor(x, y)
+        return QColor(c.red(), c.green(), c.blue())
+
+    def closeEvent(self, ev):                            # noqa: N802 (API Qt)
+        self.picker.stop_eyedropper(False)               # Alt+F4 : la pipette annulée, le sélecteur revient
+        super().closeEvent(ev)
+
+    def hideEvent(self, ev):                             # noqa: N802 (API Qt)
+        if not ev.spontaneous():                         # cachée par le programme : annulée (sans effet si posée)
+            self.picker.stop_eyedropper(False)
+        super().hideEvent(ev)
+
+    def paintEvent(self, _ev):                           # noqa: N802 (API Qt)
+        p = QPainter(self)
+        p.drawPixmap(self.rect(), self.pixmap)
+        if self.at is None or self.image.isNull():
+            return
+        n, z = self.LOUPE, self.ZOOM
+        cx, cy = self._pixel(self.at)
+        size = n * z
+        x, y = int(self.at.x()) + 24, int(self.at.y()) + 24
+        if x + size > self.width():
+            x = int(self.at.x()) - 24 - size
+        if y + size + 22 > self.height():
+            y = int(self.at.y()) - 24 - size - 22
+        p.drawImage(QRect(x, y, size, size), self.image, QRect(cx - n // 2, cy - n // 2, n, n))
+        p.setPen(QPen(QColor('black'), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(QRect(x, y, size, size))
+        p.setPen(QPen(QColor('white'), 1))
+        p.drawRect(QRect(x + (n // 2) * z, y + (n // 2) * z, z, z))
+        c = self.color_at(self.at)
+        if c is not None:
+            p.fillRect(QRect(x, y + size, size, 22), QColor(30, 30, 30))
+            p.drawText(QRect(x, y + size, size, 22), Qt.AlignmentFlag.AlignCenter, c.name())
+
+    def mouseMoveEvent(self, ev):                        # noqa: N802 (API Qt)
+        self.at = ev.position()
+        c = self.color_at(self.at)
+        if c is not None:
+            self.picker.eyedropper_preview(c)
+        self.update()
+
+    def mousePressEvent(self, ev):                       # noqa: N802 (API Qt)
+        if ev.button() == Qt.MouseButton.LeftButton:
+            self.picker.stop_eyedropper(True, self.color_at(ev.position()))
+        else:
+            self.picker.stop_eyedropper(False)
+
+    def keyPressEvent(self, ev):                         # noqa: N802 (API Qt)
+        if ev.key() == Qt.Key.Key_Escape:
+            self.picker.stop_eyedropper(False)
+        elif ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.picker.stop_eyedropper(True)
+
+
 class ColorPicker(QDialog):
-    """La fenêtre : roue, barre de luminosité, curseurs RVB / TSV / CMJN, code hexadécimal, avant / après."""
+    """La fenêtre : roue, barre de luminosité, curseurs RVB / TSV / CMJN, code hexadécimal, avant / après, pipette."""
+
+    #: la pipette capture chaque écran par cette fonction (QScreen → QPixmap ou None) ; None : `capture_screen`
+    #: (essais : une fonction à la place de la vraie capture)
+    screen_capture = None
 
     def __init__(self, initial, parent=None, title: str = ''):
         super().__init__(parent)
@@ -174,6 +283,14 @@ class ColorPicker(QDialog):
         self.before = QColor(start)
         self.h, self.s, self.v = self._hsv_of(start, 0.0)
         self._busy = False
+        self.picking = False                             # la pipette en main
+        self.overlays: list = []                         # ses fenêtres, une par écran
+        self._eye_before = None                          # la couleur d'avant la pipette (Échap y revient)
+        self._eye_capture = None
+        self._eye_opacity = 1.0
+        self._eye_timer = QTimer(self)                   # le temps que la fenêtre devenue transparente quitte l'écran
+        self._eye_timer.setSingleShot(True)
+        self._eye_timer.timeout.connect(self._eye_open)
         self.spins: dict = {}
         self.sliders: dict = {}
         root = QVBoxLayout(self)
@@ -212,6 +329,15 @@ class ColorPicker(QDialog):
         self.hex.textEdited.connect(self._hex)
         hexrow.addWidget(self.hex, 1)
         side.addLayout(hexrow)
+        self.eye_btn = QPushButton(tr('Prendre à l’écran'))
+        self.eye_btn.setToolTip(tr('Pipette : la couleur sous le pointeur, n’importe où à l’écran ; un clic la prend, '
+                                   'Échap ou clic droit revient à la couleur d’avant'))
+        self.eye_btn.clicked.connect(lambda _=False: self.start_eyedropper())
+        side.addWidget(self.eye_btn)
+        self.eye_note = QLabel()                         # la pipette n'a pas pu capturer l'écran
+        self.eye_note.setWordWrap(True)
+        self.eye_note.hide()
+        side.addWidget(self.eye_note)
         side.addStretch(1)
         top.addLayout(side)
         root.addLayout(top, 1)
@@ -328,6 +454,99 @@ class ColorPicker(QDialog):
             t = '#' + t
         if len(t) in (4, 7) and QColor(t).isValid():
             self.set_color(QColor(t), 'hex')
+
+    # --- la pipette (demande du 28/11)
+    def start_eyedropper(self, capture=None, delay: int = 150) -> None:
+        """La pipette en main : la fenêtre transparente, puis (après `delay` ms, le temps qu'elle quitte l'écran) une
+        capture figée de chaque écran montrée en plein écran (`EyeOverlay`). `capture` : QScreen → QPixmap (d'office
+        `screen_capture` de la classe, sinon `capture_screen`)."""
+        if self.picking:
+            return
+        self._eye_capture = capture or type(self).screen_capture or capture_screen
+        self._eye_before = QColor(self.color())
+        self.picking = True
+        self.eye_note.hide()
+        self.eye_btn.setDown(True)
+        self._eye_opacity = self.windowOpacity() or 1.0
+        self.setWindowOpacity(0.0)                       # pas cachée : cacher la fenêtre finirait sa boucle modale
+        QGuiApplication.instance().applicationStateChanged.connect(self._eye_state)
+        if delay > 0:
+            self._eye_timer.start(int(delay))
+        else:
+            self._eye_open()
+
+    def _eye_open(self) -> None:
+        """Les captures et leurs fenêtres ; un écran dont la capture échoue (ou une erreur) annule toute la pipette,
+        dit sous le bouton : aucun écran ne reste découvert."""
+        if not self.picking or self.overlays:
+            return
+        try:
+            shots = []
+            for screen in QGuiApplication.screens():
+                pm = self._eye_capture(screen)
+                if pm is None or pm.isNull():
+                    raise RuntimeError(screen.name())
+                shots.append((screen, pm))
+            if not shots:
+                raise RuntimeError('')
+            for screen, pm in shots:
+                ov = EyeOverlay(self, screen, pm)
+                self.overlays.append(ov)
+                ov.show()
+            here = QCursor.pos()
+            ov = next((o for o in self.overlays if o.area.contains(here)), self.overlays[0])
+            ov.raise_()
+            ov.activateWindow()
+            ov.setFocus()
+        except Exception:                                # capture refusée : la pipette posée, rien de changé
+            self.stop_eyedropper(False)
+            self.eye_note.setText(tr('Capture de l’écran impossible : pipette annulée'))
+            self.eye_note.show()
+
+    def eyedropper_preview(self, c) -> None:
+        """La couleur pointée par la pipette, montrée (pas encore prise)."""
+        self.set_color(QColor(c), 'pipette')
+
+    def _eye_state(self, state) -> None:
+        if state != Qt.ApplicationState.ApplicationActive:     # une autre application activée : annulée
+            self.stop_eyedropper(False)
+
+    def stop_eyedropper(self, keep: bool = True, color=None) -> None:
+        """La pipette posée : ses fenêtres fermées, la fenêtre revenue ; `keep` : `color` prise (None : la dernière
+        pointée), sinon retour à la couleur d'avant la pipette."""
+        if not self.picking:
+            return
+        self.picking = False
+        self._eye_timer.stop()
+        try:
+            QGuiApplication.instance().applicationStateChanged.disconnect(self._eye_state)
+        except (RuntimeError, TypeError):
+            pass
+        for ov in self.overlays:
+            ov.hide()
+            ov.deleteLater()
+        self.overlays = []
+        self.setWindowOpacity(self._eye_opacity)
+        self.eye_btn.setDown(False)
+        if keep and color is not None and QColor(color).isValid():
+            self.set_color(QColor(color), 'pipette')
+        elif not keep and self._eye_before is not None:
+            self.set_color(self._eye_before, 'pipette')
+        self._eye_before = None
+        if self.isVisible():
+            self.raise_()
+            self.activateWindow()
+
+    def keyPressEvent(self, ev):                         # noqa: N802 (API Qt)
+        if self.picking:                                 # Échap : la pipette seule, la fenêtre reste
+            if ev.key() == Qt.Key.Key_Escape:
+                self.stop_eyedropper(False)
+            return
+        super().keyPressEvent(ev)
+
+    def hideEvent(self, ev):                             # noqa: N802 (API Qt)
+        self.stop_eyedropper(False)
+        super().hideEvent(ev)
 
 
 def get_color(initial, parent=None, title: str = '') -> QColor | None:

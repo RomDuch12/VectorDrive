@@ -139,6 +139,10 @@ class Registry:
     bat_prices: list = field(default_factory=list)           # fonction(objets) → prix écrit (BAT), ou None
     #: page des prix du BAT (question 29) : fonction(dessin, gravures, réglage du BAT) → (titre, [lignes]) ou None
     bat_pages: list = field(default_factory=list)
+    #: devis pour sa page PDF et la page 2 du BAT (28/11) : fonction(dessin, gravures, réglage du BAT) → dict ou None
+    quotes: list = field(default_factory=list)
+    #: sondes de ces devis : {fonction : ready() → vrai si un devis est réglé}, sans le calculer
+    quote_ready: dict = field(default_factory=dict)
     nc_readers: list = field(default_factory=list)           # (libellé, extensions, lecture, reconnaissance)
     #: catalogues d'opérations machine : (libellé, fonction() → [cam.catalog.Entry ou dict])
     instruction_catalogs: list = field(default_factory=list)
@@ -289,6 +293,19 @@ class Api:
         devis réglé). Quand elle en donne une, le BAT a deux pages et la page technique n'a plus de prix. Une ligne
         qui commence par des espaces est décalée d'autant."""
         self._r.bat_pages.append(fn)
+
+    def add_quote(self, fn: Callable, ready: Callable | None = None) -> None:
+        """Devis du dessin pour sa page PDF (demande du 28/11 : « Devis propose aussi sa page PDF totalement
+        paramétrable, BaT peut l'imprimer en page 2 ») : `fn(dessin, gravures, réglage du BAT ou None)` → dict du
+        devis (`io.quote_page` : 'numero', 'date', 'client', 'reference', 'notes' (plusieurs lignes), 'devise',
+        'lignes' : [{'designation', 'quantite', 'prix_unitaire', 'total', 'temps' (minutes), 'matiere', 'reference',
+        'unite', 'remise'}]) ou None (pas de devis réglé). `ready()` : sonde légère, vrai si un devis est réglé, sans
+        le calculer (la fenêtre du BAT le dit sous sa case). « Joindre le devis en page 2 » coché, le BAT met cette page
+        après la page technique, à la place de la page des prix (`add_bat_page`) : ce qu'un module y disait va dans
+        les lignes et les remarques de son devis."""
+        self._r.quotes.append(fn)
+        if ready is not None:
+            self._r.quote_ready[fn] = ready
 
     def add_translations(self, lang: str, table: dict) -> None:
         self._r.translations.setdefault(lang, {}).update(table)

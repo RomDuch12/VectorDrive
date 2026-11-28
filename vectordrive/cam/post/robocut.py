@@ -2,7 +2,10 @@
 
 Il écrit les parcours d'électroérosion à fil (`cam.wire_edm`, leur cycle `fil_edm`) : point de départ (G92), absolu
 ou relatif (G90 / G91), compensation du fil (G41 / G42 et un registre D par passe, G40), dépouille constante
-(G51 à gauche, G52 à droite, G50 annulée, angle sous l'adresse A), contours haut et bas (U V à chaque point),
+(G51 à gauche, G52 à droite, G50 annulée, angle sous l'adresse T comme « G52 T2.5 » sur les Robocut ; réglable),
+arcs G02 / G03 là où les points d'une coupe suivent un cercle à la tolérance des arcs de la FAO (`_Writer.cut` : I J
+relatifs au départ de l'arc, plan XY G17 écrit après G90, moins d'un tour par arc — un cercle en deux arcs au moins ;
+une courbe de Bézier, aplatie au calcul, sort ainsi en arcs), contours haut et bas (U V à chaque point),
 enfilage et coupe du fil entre les contours, arrêt programmé avant la coupe d'une attache, compensation et
 dépouille annulées et guide haut ramené droit après chaque contour et avant la fin (G40 G50, U0 V0), fin M02. Les
 registres D sont numérotés sur tout le programme (un par valeur de décalage).
@@ -49,7 +52,8 @@ OPTIONS = {
     'cone_gauche': 'G51',           # dépouille : fil penché à gauche du sens de coupe
     'cone_droite': 'G52',
     'cone_sans': 'G50',
-    'mot_angle': 'A',               # adresse de l'angle de dépouille (°)
+    'mot_angle': 'T',               # adresse de l'angle de dépouille (°) : T sur les Robocut (G51 T1.5), A sur d'autres
+    'arcs': True,                   # arcs G02 / G03 (I J) à la tolérance des arcs de la FAO ; sinon des G01 seuls
     'cone_seul': False,             # dépouille sur un bloc à elle, avant le mouvement (sinon sur le mouvement)
     'inverser_uv': False,           # U V de signe opposé (guide haut compté dans l'autre sens)
     #                                 (l'inclinaison la plus forte est un réglage de l'opération : une seule limite)
@@ -90,6 +94,11 @@ class _Writer:
         self.want_cone = ('', 0.0)
         self.threaded = False
         self.last = ''                                   # la dernière ligne écrite (sans numéro de bloc)
+        self.tol = 0.0                                   # tolérance des arcs G02 / G03 (mm) ; 0 : des G01 seuls
+        self.arcs = 0                                    # arcs écrits
+        self.mode_at = -1                                # rang de la ligne G90 / G91 (G17 y est ajouté)
+        self.dvals: dict = {}                            # registre D → décalage (mm)
+        self.tight: list = []                            # arcs concaves trop serrés pour le décalage (écrits en G01)
 
     def emit(self, text: str) -> None:
         self.last = text
@@ -104,7 +113,9 @@ class _Writer:
             s = f'{0.0:.{self.o["decimales"]}f}'
         return s if '.' in s else s + '.'
 
-    def words(self, pt) -> str:
+    def words(self, pt, uv: bool = True) -> str:
+        """Les mots X Y (U V en 4 axes, sauf `uv` faux : inchangés) du point ; la position retenue est celle
+        écrite (arrondie) : les incréments en G91 et les I J des arcs partent de là."""
         x, y = float(pt[0]), float(pt[1])
         u, v = (float(pt[2]), float(pt[3])) if len(pt) >= 4 else (0.0, 0.0)
         if self.o['inverser_uv']:
@@ -113,9 +124,13 @@ class _Writer:
             vals = (x, y, u, v)
         else:
             vals = (x - self.pos[0], y - self.pos[1], u - self.pos[2], v - self.pos[3])
-        self.pos = (x, y, u, v)
+        vals = tuple(float(self.num(c)) for c in vals)   # tels qu'écrits
+        if self.o['absolu'] or self.pos is None:
+            self.pos = vals
+        else:
+            self.pos = tuple(p + c for p, c in zip(self.pos, vals))
         out = f'X{self.num(vals[0])} Y{self.num(vals[1])}'
-        if self.four:
+        if self.four and uv:
             out += f' U{self.num(vals[2])} V{self.num(vals[3])}'
         return out
 
@@ -139,6 +154,73 @@ class _Writer:
     def move(self, code: str, pt) -> None:
         m = self.modal()
         self.emit(' '.join(w for w in (code, m, self.words(pt)) if w))
+
+    def pending(self) -> bool:
+        """Une compensation ou une dépouille à changer sur le mouvement qui suit."""
+        return self.want_comp != self.comp or self.want_cone != self.cone
+
+    def cut(self, pts) -> None:
+        """Les points d'une coupe, depuis la position : G01, et G02 / G03 là où ils suivent un cercle à `tol` près
+        (`cam.arcfit.fit_points` : l'arc et les segments à moins de `tol` l'un de l'autre, moins d'un tour, toujours
+        dans le même sens : un cercle entier fait deux arcs au moins, sans ambiguïté ; les sommets d'un angle vif
+        restent des bouts de droites ou d'arcs). Un changement de compensation ou de dépouille se fait sur une droite
+        (jamais sur un arc) ; U V qui changent le long de la coupe (contours haut et bas) : des droites."""
+        pts = [[float(v) for v in q] for q in pts]
+        if pts and self.pending():
+            self.move('G01', pts[0])
+            pts = pts[1:]
+        from ..arcfit import MIN_SEGMENTS, fit_points
+        if self.tol <= 0 or self.pos is None or len(pts) < MIN_SEGMENTS:
+            for q in pts:
+                self.move('G01', q)
+            return
+        k = -1.0 if self.o['inverser_uv'] else 1.0       # U V de la position : tels qu'écrits
+        eps = 0.6 * 10 ** -self.o['decimales']
+
+        def uv(q):
+            return (q[2], q[3]) if len(q) >= 4 else (0.0, 0.0)
+        u0 = (self.pos[2] * k, self.pos[3] * k)
+        if any(abs(uv(q)[0] - u0[0]) > eps or abs(uv(q)[1] - u0[1]) > eps for q in pts):
+            for q in pts:
+                self.move('G01', q)
+            return
+        import numpy as np
+        P = np.array([self.pos[:2]] + [q[:2] for q in pts], dtype=float)
+        last = 0                                         # rang (dans P) du départ du morceau suivant
+        for j, fit in fit_points(P, self.tol):
+            if fit is None:
+                self.move('G01', pts[j - 1])
+            elif self.too_tight(pts[j - 1], *fit):       # la commande n'y décalerait pas le fil : droites
+                for q in pts[last:j]:
+                    self.move('G01', q)
+            else:
+                self.arc(pts[j - 1], *fit)
+            last = j
+
+    def too_tight(self, pt, cx: float, cy: float, cw: bool) -> bool:
+        """Arc concave pour le fil (G41 et G03, G42 et G02 : le fil du côté du centre) de rayon au plus le décalage
+        du registre D en vigueur : retenu dans `tight` (avertissement), écrit en droites comme avant."""
+        side, d = self.comp
+        r = ((pt[0] - cx) ** 2 + (pt[1] - cy) ** 2) ** 0.5
+        off = self.dvals.get(d, 0.0)
+        if side and (side == 'gauche') != cw and r <= off + 1e-6:
+            self.tight.append((r, float(pt[0]), float(pt[1]), off, d))
+            return True
+        return False
+
+    def arc(self, pt, cx: float, cy: float, cw: bool) -> None:
+        """Un arc de la position écrite à `pt`, centre (cx, cy) : G02 (horaire, vu de dessus) ou G03, I J = le centre
+        moins le départ écrit (relatifs, en G90 comme en G91) ; U V inchangés : pas écrits."""
+        i, j = cx - self.pos[0], cy - self.pos[1]
+        m = self.modal()
+        self.emit(' '.join(w for w in ('G02' if cw else 'G03', m, self.words(pt, uv=False),
+                                       f'I{self.num(i)} J{self.num(j)}') if w))
+        self.arcs += 1
+
+    def plane(self) -> None:
+        """Arcs écrits : le plan XY (G17) dit sur la ligne G90 / G91 de l'en-tête."""
+        if self.arcs and 0 <= self.mode_at < len(self.lines):
+            self.lines[self.mode_at] += ' G17'
 
     def reset(self, force: bool = False) -> None:
         """Compensation et dépouille annulées (G40 G50, toujours avec `force`), guide haut ramené droit (U0 V0, en
@@ -328,6 +410,7 @@ def _header(w: _Writer, title: str, number: int, cys: list, regs: dict, tail: st
     if regs:                                             # registres de tout le programme
         w.emit(_comment('decalages ' + ' '.join(f'{w.o["mot_decalage"]}{i} {d:.4f}' for d, i in regs.items())))
     w.emit('G90' if w.o['absolu'] else 'G91')
+    w.mode_at = len(w.lines) - 1
 
 
 def _blocks(w: _Writer, blocks: list, first: list, regs: dict) -> None:
@@ -340,7 +423,7 @@ def _blocks(w: _Writer, blocks: list, first: list, regs: dict) -> None:
             if first[0]:
                 pt = b['pt']
                 w.emit(f'G92 X{w.num(pt[0])} Y{w.num(pt[1])}' + (f' U{w.num(0)} V{w.num(0)}' if w.four else ''))
-                w.pos = (float(pt[0]), float(pt[1]), 0.0, 0.0)
+                w.pos = (float(w.num(pt[0])), float(w.num(pt[1])), 0.0, 0.0)   # telle qu'écrite
                 first[0] = False
                 if not o['enfiler_debut']:
                     w.threaded = True
@@ -367,8 +450,7 @@ def _blocks(w: _Writer, blocks: list, first: list, regs: dict) -> None:
         elif op == 'arret':
             w.emit(f'{o["arret"]} ' + _comment(b.get('texte', '')))
         elif op == 'coupe':
-            for pt in b.get('pts') or []:
-                w.move('G01', pt)
+            w.cut(b.get('pts') or [])
 
 
 def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'programme', box_mm=None) -> PostResult:
@@ -413,9 +495,15 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
     if blockers:                                         # le fil ou la pièce en danger : rien n'est écrit
         return PostResult('', blockers + warnings, o['extension'])
     regs = _registers(main + apart)
+    tol = float(getattr(setup, 'arc_fit', 0.0) or 0.0) if o['arcs'] else 0.0   # FAO › tolérance des arcs G2 / G3
+    if o['decimales'] < 3:                               # cotes trop arrondies : rayon de départ ≠ rayon d'arrivée
+        tol = 0.0
     w = _Writer(o, four)
+    w.tol = tol
+    w.dvals = {i: d for d, i in regs.items()}
     _header(w, title, int(o['numero']), cys, regs)
     _blocks(w, main, [True], regs)
+    w.plane()
     w.reset(force=True)
     w.emit(o['fin'])
     w.emit('%')
@@ -423,14 +511,23 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
     files = [(stem + o['extension'], text)]
     if apart:
         w2 = _Writer(o, four)
+        w2.tol = tol
+        w2.dvals = w.dvals
         _header(w2, (title or 'programme') + ' attaches', int(o['numero']) + 1, cys, regs,
                 'placer le fil au trou de depart de la premiere attache')
         _blocks(w2, apart, [True], regs)
+        w2.plane()
         w2.reset(force=True)
         w2.emit(o['fin'])
         w2.emit('%')
         files.append((stem + '_attaches' + o['extension'], '\n'.join(w2.lines) + '\n'))
         warnings.append('attaches coupées dans un programme à part : ' + files[-1][0])
+    tight = w.tight + (w2.tight if apart else [])
+    if tight:
+        r, x, y, off, d = tight[0]
+        warnings.append(f'Fanuc Robocut : {len(tight)} arc(s) concave(s) pas plus grand(s) que le décalage du fil (le '
+                        f'premier : rayon {r:.3f} mm en X {x:.3f} Y {y:.3f}, décalage {off:.3f} mm, D{d}) : la '
+                        'commande ne peut pas y décaler le fil — écrits en droites ; agrandir ces rayons du dessin')
     return PostResult(text, warnings, o['extension'], files=files)
 
 
