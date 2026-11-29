@@ -66,7 +66,7 @@ def problem(setup, steps: list, depth: float) -> str:
 
 
 def build(setup, steps: list, depth: float, *, stock: float = 0.0, contour_ref: str = 'surface', skip_frame: bool = False,
-          z_start: float = 0.0, label: str = 'Gamme', **common) -> list:
+          z_start: float = 0.0, label: str = 'Gamme', relief_band: bool = False, **common) -> list:
     """Les opérations de la gamme, dans l'ordre d'usinage. Elles portent le nom de leur outil (TE, page 619). `common` : ce qui
     va à toutes (objets usinés, hauteurs de dégagement). Sans `problem` : à contrôler avant."""
     pairs = ranked(setup, steps, depth)
@@ -81,7 +81,7 @@ def build(setup, steps: list, depth: float, *, stock: float = 0.0, contour_ref: 
     for i, (step, tool) in enumerate(pairs):
         d = depth_of(step)
         kw = dict(common, name=f'{label} : {tool.name}', tool_id=tool.id, depth=d, z_start=z_start, contour_ref=contour_ref,
-                  finish_skip_frame=skip_frame)
+                  finish_skip_frame=skip_frame, relief_band=relief_band)
         if is_cone(tool):
             later = next((t for _s, t in pairs[i + 1:] if is_cone(t)), None)
             op = Operation(kind='vcarve', stock=stock, ref_tool_id=pairs[i - 1][1].id if i else '', gamme_rule=885,
@@ -103,6 +103,71 @@ def build(setup, steps: list, depth: float, *, stock: float = 0.0, contour_ref: 
     return ops
 
 
+def chain_of(setup, op) -> list:
+    """Les opérations de la gamme de `op` (celles de `build`, à la suite : chacune après la première reprend l'outil
+    de celle d'avant, `ref_tool_id`, en reste ou au cône de gamme) ; [op] seule sinon."""
+    ops = list(setup.operations)
+    i = next((k for k, o in enumerate(ops) if o.id == op.id), None)
+    if i is None:
+        return [op]
+
+    def linked(k: int) -> bool:
+        o, p = ops[k], ops[k - 1]
+        return o.kind in ('reste', 'vcarve') and getattr(o, 'gamme_rule', 0) >= 885 and bool(o.ref_tool_id) \
+            and o.ref_tool_id == p.tool_id and p.kind in ('poche', 'reste', 'vcarve')
+    a, b = i, i
+    while a > 0 and linked(a):
+        a -= 1
+    while b + 1 < len(ops) and linked(b + 1):
+        b += 1
+    return ops[a:b + 1]
+
+
+def passage(setup, op) -> float:
+    """La largeur que le passage de l'outil de `op` le long des formes usine au fond, depuis elles (mm) : une fraise,
+    son tour à r + surépaisseur, soit 2 r + surépaisseur ; un cône, son tour au fond (pointe + pente + surépaisseur +
+    ce qu'il laisse au suivant) plus sa pointe — au-delà, son flanc remonte : les outils d'avant n'y vont pas, la pente
+    du cône reste au bord de la bande, sans paroi droite."""
+    tool = setup.tool(op.tool_id)
+    if tool is None:
+        return 0.0
+    depth = abs(op.depth)
+    stock = max(0.0, float(op.stock or 0.0))
+    if is_cone(tool):
+        tan_h = math.tan(math.radians(tool.angle) / 2)
+        slope = 0.0 if getattr(op, 'contour_ref', 'surface') == 'fond' else tan_h
+        off = tool.tip / 2 + depth * slope + stock + max(0.0, float(op.vcarve_offset or 0.0))
+        return off + tool.tip / 2
+    return 2 * tool.radius_at(depth) + stock
+
+
+def skipped(setup, op) -> bool:
+    """Gravure en relief limitée au passage de l'outil : l'outil de `op` ne tient pas dans la bande du dernier outil
+    de sa gamme (sauté : il ne fait rien le long des formes du cadre ; un cône, rien du tout)."""
+    from . import strategies as S
+    width = band_width(setup, op) if S.relief_band(op) else None
+    return width is not None and passage(setup, op) > width + 1e-6
+
+
+def band_width(setup, op):
+    """Gravure en relief limitée au passage de l'outil, dans une gamme (demande du 29/11) : la largeur du passage
+    de son dernier outil (`passage`), que les outils d'avant ne dépassent pas. None : `op` seule ou la dernière."""
+    chain = chain_of(setup, op)
+    if len(chain) < 2 or chain[-1].id == op.id:
+        return None
+    return passage(setup, chain[-1])
+
+
+def mixed_relief(setup, op, tp) -> None:
+    """Avertit si la case de relief (pas d'usinage entre le passage de la dernière fraise et le cadre) n'est pas
+    cochée pareil sur toutes les opérations de la gamme de `op`."""
+    from . import strategies as S
+    chain = chain_of(setup, op)
+    if len(chain) > 1 and len({S.relief_band(o) for o in chain}) > 1:
+        tp.warnings.append('gamme : « pas d’usinage entre le passage de la dernière fraise et le cadre extérieur » '
+                           'n’est pas cochée pareil sur toutes ses opérations')
+
+
 def _polygons(geom) -> list:
     return [p for p in getattr(geom, 'geoms', [geom]) if p.geom_type == 'Polygon' and not p.is_empty]
 
@@ -118,7 +183,7 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
     from .finish import _overlay, finish_order, finish_te
     tol = setup.tolerance
     lines = S.polylines([g for it in S.source_items(doc, op) if (g := S.item_geometry(it))], tol)
-    reg = S.region_from_lines(lines)                     # aplatis une fois : la Finition s'en sert aussi
+    reg = S.region_from_lines(lines, tol)                # aplatis une fois : la Finition s'en sert aussi
     if reg.is_empty:
         tp.warnings.append('gravure 2,5D : aucun contour fermé')
         return
@@ -134,7 +199,24 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
     cotes = S.levels(depth, vstep) if vstep > 0 else [-depth]
     qs = S._quad_segs(max(rt + depth * tan_h, tol), tol)
     region_right = not op.climb
+    cmax = None                                          # relief : le fond du cadre jusqu'au tour final, à chaque cote
+    if S.relief_band(op) and S.frames_of(reg) is not None:
+        off_end = rt - cotes[-1] * slope + stock + leave
+        width = band_width(setup, op)
+        cmax = off_end if width is None else min(off_end, width - rt)
+        tp.warnings.append('gravure 2,5D : ' + S.BAND_NOTE)
+        if cmax < off_end - 1e-6:
+            tp.warnings.append('gravure 2,5D : outil trop gros pour la bande du passage du dernier outil de la gamme '
+                               '— sauté')
+            return
     prev = setup.tool(op.ref_tool_id) if op.ref_tool_id else None
+    if cmax is not None and prev is not None:            # relief : un cône d'avant sauté n'a rien fait, îlots compris
+        chain = chain_of(setup, op)
+        ids = [o.id for o in chain]
+        if op.id in ids:
+            did = [o for o in chain[:ids.index(op.id)]
+                   if not ((t := setup.tool(o.tool_id)) is not None and is_cone(t) and skipped(setup, o))]
+            prev = setup.tool(did[-1].tool_id) if did else None
     prev_is_cone = prev is not None and is_cone(prev)
     prev_r = 0.0 if prev is None else prev.tip / 2 if prev_is_cone else prev.diameter / 2
     # l'opération de l'outil d'avant : sa profondeur et ce qu'elle a laissé. À défaut, celles d'une gamme uniforme
@@ -146,6 +228,11 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
     tree = shapely.STRtree(parts)
     frames = S.frames_of(reg) if getattr(op, 'finish_skip_frame', False) else None
     is_frame = [frames is not None and frames.covers(p.representative_point()) for p in parts]
+    relief = S.relief_parts(op, reg)                     # relief limité au passage de l'outil (demande du 29/11)
+    near_band = beyond = None                            # (le passage au fond, et au-delà : pour toutes les cotes)
+    if relief is not None and cmax is not None:
+        near_band = relief[2].buffer(cmax, quad_segs=qs)
+        beyond = relief[0].difference(relief[2].buffer(cmax + 1e-6, quad_segs=qs))
     ramp = bool(op.ramp)
     angle = S.ramp_angle_of(op) if ramp else None
     marks = S.start_marks(doc, op, tol)
@@ -166,12 +253,16 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
         base = S.erode(reg, off - 1e-4, qs)               # une branche de la largeur exacte de la pointe garde son axe
         floors: dict = {}
         rings: dict = {}
+        opens: dict = {}                                 # relief : le long des formes, sur le contour du cadre
         if base.is_empty:
-            return floors, rings, off, base
+            return floors, rings, off, base, opens
         keep = True if frames is None else frames      # S.keep_exteriors(op, reg), sans rechercher les cadres à chaque passe
         for poly in _polygons(base):
             who = int(tree.nearest(poly.representative_point()))
             rings.setdefault(who, []).extend(S.rings_of(poly, region_right, exteriors=keep)[::-1])
+            if near_band is not None and frames is not None and frames.covers(poly.representative_point()):
+                for pts, closed in S.along_shapes(poly, relief[2], off, region_right, tol, holes=False):
+                    (rings if closed else opens).setdefault(who, []).append(pts)   # (le cadre, pas : 29/11)
         inner = S.erode(base, rt, qs)                     # le reste : ce que le passage du contour n'enlève pas
         done = done_at(z)
         if done is not None and not prev_is_cone:
@@ -182,16 +273,22 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
                 done = done.buffer(arm, quad_segs=qs)
         todo = inner if done is None or inner.is_empty else _overlay('difference', inner, done)
         todo = todo.buffer(-0.005).buffer(0.005)
+        if relief is not None and cmax is not None:      # relief : dans le cadre, tout le passage de l'outil (sans
+            framed, _rest, edges = relief                # compter l'outil d'avant), rien au-delà du tour final
+            near = inner.intersection(framed).intersection(near_band)
+            todo = todo.difference(framed).union(near).buffer(-0.005).buffer(0.005)
         if todo.is_empty:
-            return floors, rings, off, base
+            return floors, rings, off, base, opens
         centers = _overlay('intersection', base, todo.buffer(rt / 2, quad_segs=qs))
+        if relief is not None and cmax is not None:
+            centers = centers.difference(beyond)
         for piece, group in S.rings_by_piece(centers, S.concentric(centers, step, tol), region_right):
             group = group[::-1]                           # du centre vers le bord, comme TE
             who = int(tree.nearest(piece.representative_point()))
             # cadre ignoré : ses angles ne sont pas repris
             if group and not (is_frame[who] and prev is not None and parts[who].exterior.buffer(max(off, prev_stock) + prev_r).covers(piece)):
                 floors.setdefault(who, []).append((piece, group))
-        return floors, rings, off, base
+        return floors, rings, off, base, opens
 
     plans = [plan(z) for z in cotes]
 
@@ -233,6 +330,9 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
                 if pts[0] not in fixed:
                     pts = S._start_nearest(pts, True, em.pos)
                 S.cut_chain(em, pts, True, [cotes[k]], ramp=ramp, ramp_angle=S.ramp_angle_of(op), z_start=cotes[k - 1] if k else 0.0)
+            for pts in plans[k][4].get(w, ()):          # relief : le long d'une forme fondue dans le contour du cadre
+                S.cut_chain(em, pts, False, [cotes[k]], ramp=ramp, ramp_angle=S.ramp_angle_of(op),
+                            z_start=cotes[k - 1] if k else 0.0)
         off, base = plans[-1][2], plans[-1][3]
         if base.is_empty:
             tp.warnings.append(f'contour 2D : formes plus étroites que le cône à {depth:g} mm de profondeur (il faut {2 * off:.3f} mm) ; '

@@ -34,7 +34,7 @@ FLAT_RIDGE = 0.02
 LAYER_RIDGE = 0.25
 
 
-def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) -> None:
+def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, reach=None) -> None:
     from shapely.geometry import LineString
     if tool.kind != 'conique' or not 0 < tool.angle < 180:
         tp.warnings.append('gravure 2,5D : choisir un outil conique (angle au sommet)')
@@ -88,7 +88,8 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
             for z in S.levels(depth_max, vstep):
                 one = copy.copy(op)
                 one.depth, one.vcarve_step = -z, 0.0
-                _vcarve(doc, setup, one, tool, tp, em, here, z_from=prev, zone=part)
+                _vcarve(doc, setup, one, tool, tp, em, here, z_from=prev, zone=part, reach=d_flat)  # relief : le
+                # passage de la profondeur finale à chaque palier (demande du 29/11)
                 prev = z                                  # relevé dans TE13 : le même ordre des formes à chaque passe
         tp.warnings[:] = list(dict.fromkeys(tp.warnings))
         return
@@ -105,8 +106,9 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
             if em.pos is not None:
                 here = em.pos[:2]
         reg = reg.intersection(keep).buffer(0)
-        tp.warnings.append('gravure 2,5D en ligne médiane : cadre ignoré — le fond du cadre est gravé en passes '
-                           'décalées')
+        if not S.relief_band(op):                        # (relief limité au passage de l'outil : dit plus bas)
+            tp.warnings.append('gravure 2,5D en ligne médiane : cadre ignoré — le fond du cadre est gravé en passes '
+                               'décalées')
     step = max(0.01, op.resolution or 0.05)
     qs = S._quad_segs(max(d_flat, tol), tol)
     region_right = not op.climb
@@ -177,6 +179,16 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
         for k, g in enumerate(flat):
             passes.append((d_flat + k * flat_step, -depth_max, g))
     limit = int(getattr(op, 'vcarve_max_steps', 0) or 0)
+    framed = S.keep_exteriors(op, reg) if S.relief_band(op) else True
+    lim = d_ring if reach is None else reach             # en paliers : le passage de la profondeur finale
+    if framed is not True:                               # relief : rien au-delà du passage de l'outil le long des
+        passes = [(d, z, g if d <= lim + 1e-9 else S.outside_frames(g, framed))   # formes (demande du 29/11) :
+                  for d, z, g in passes]                 # flancs et tour au fond gardés, fond du cadre retiré
+        passes = [p for p in passes if p[2] is not None]
+        tp.warnings.append('gravure 2,5D : ' + S.BAND_NOTE)
+        if limit > 0:
+            tp.warnings.append('gravure 2,5D : ' + S.LIMIT_OFF)
+        limit = 0
     if limit > 0 and len(passes) > limit:                # TypeEdit : nombre de pas limité, depuis le bord
         tp.warnings.append(f'gravure 2,5D : {limit} passe(s) sur {len(passes)} (nombre de passes limité)')
         passes = passes[:limit]
@@ -199,8 +211,10 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
     inner_first = len(cotes) == 1 and not getattr(op, 'pocket_outside_in', False)
     by_branch = te_rule and inner_first and getattr(op, 'gravure_rule', 0) >= 879
     if te_rule and keep is not True:                      # relevé dans TE13 : seule la passe le long du bord du cadre saute, le fond va jusqu'à lui
-        each = [keep if d <= d_flat + 1e-9 else True for d, _z, _g in passes]
-        tp.warnings.append('gravure 2,5D : cadre englobant ignoré : le fond va jusqu\'à lui, sans la passe le long de son bord')
+        each = [keep if d <= d_flat + 1e-9 or framed is not True else True for d, _z, _g in passes]
+        if framed is True:                                # (relief limité au passage de l'outil : dit plus haut)
+            tp.warnings.append('gravure 2,5D : cadre englobant ignoré : le fond va jusqu\'à lui, sans la passe le '
+                               'long de son bord')
     else:
         each = keep
     if by_branch:                                         # relevé dans TE13 : une branche finie avant la suivante
@@ -209,7 +223,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
         groups = S.part_rings(reg, [g for _d, _z, g in passes], region_right, exteriors=each)
     else:
         groups = S.part_rings(reg, [g for _d, _z, g in passes], region_right, exteriors=keep)
-        if keep is not True:
+        if keep is not True and framed is True:
             tp.warnings.append('gravure 2,5D : cadre englobant ignoré (gravure en relief)')
     groups = [g for g in groups if g and g[0][1]]                 # sans passe décalée : la ligne médiane seule
     if len(groups) > 1:
@@ -230,13 +244,57 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
         return first_at_depth[round(passes[pi][1], 9)] if inner_first else max(0, pi - 1)
 
     axis_of = _axis_by_part(reg, axis, groups)
+    along: dict = {}                                     # relief : ce qui longe les formes sur le contour extérieur
+    if framed is not True:                               # d'une région du cadre (forme près du cadre ; 29/11),
+        import shapely                                   # fait avec son groupe, à sa place parmi ses passes
+        edges = S.band_edges(op, reg)
+        found = []
+        for pi, (d, _z, g) in enumerate(passes):
+            if d > lim + 1e-9 or edges is None:
+                continue
+            polys = [p for p in getattr(g, 'geoms', [g]) if p.geom_type == 'Polygon' and not p.is_empty
+                     and framed.covers(p.representative_point())]   # (les trous : avec les passes)
+            found += [(pi, pts) for p in polys for pts, _c in S.along_shapes(p, edges, d, region_right, tol, False)]
+        if found:
+            shapes = shapely.STRtree(list(edges.geoms))  # la forme longée : une forme finie avant la suivante
+            found = [(pi, pts, int(shapes.nearest(shapely.Point(pts[0][:2])))) for pi, pts in found]
+        if found and groups:
+            owner = shapely.STRtree([shapely.MultiLineString([[q[:2] for q in pts] for _pi, rings in grp
+                                                              for pts in rings if len(pts) > 1]) for grp in groups])
+            for c in found:
+                along.setdefault(int(owner.nearest(shapely.Point(c[1][0][:2]))), []).append(c)
+        elif found:
+            along[-1] = found
+
+    def rank(pi: int) -> int:                            # l'ordre des passes dans un groupe (du centre vers le bord)
+        return -pi if inner_first else pi
+
+    def cut_along(chains) -> None:
+        order = list(dict.fromkeys(c[2] for c in chains))
+        for pi, pts, _s in sorted(chains, key=lambda c: (order.index(c[2]), rank(c[0]))):
+            z = passes[pi][1]
+            if op.ramp:                                  # entrée dans la matière (TE : plongée angulaire)
+                S.cut_chain(em, pts, False, [z], ramp=True, ramp_angle=S.ramp_angle_of(op), z_start=z_from)
+                continue
+            em.travel(*pts[0][:2])
+            em.plunge(z)
+            for p in pts[1:]:
+                em.feed(p[0], p[1], z)
     # retraits des liaisons, un par distance : en parallèle
     need = sorted({passes[link_pass(pi)][0] for group in groups for pi, _r in group})
     zones = dict(zip(need, workers.pmap(lambda d: S.erode(reg, d - 1e-6, qs), need)))
+    if framed is not True and edges is not None:         # relief : pas de liaison au fond dans la matière laissée
+        beyond = framed.difference(edges.buffer(lim + 1e-6, quad_segs=qs))   # entre le passage et le cadre
+        zones = {d: z.difference(beyond) for d, z in zones.items()}
     tests: dict = {}
     for gi, group in enumerate(groups):
         progress.step(gi, len(groups))
+        todo = sorted(along.pop(gi, []), key=lambda c: rank(c[0]))   # relief : le long des formes, près du cadre
         for pi, rings in group:
+            k = next((i for i, c in enumerate(todo) if rank(c[0]) >= rank(pi)), len(todo))
+            if k:                                        # à leur place parmi les passes du groupe
+                cut_along(todo[:k])
+                todo = todo[k:]
             dz = passes[link_pass(pi)][0]
             if dz not in tests:
                 tests[dz] = S.within_test(zones[dz])
@@ -259,8 +317,10 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None) 
                     em.plunge(z)
                 for p in pts[1:]:
                     em.feed(p[0], p[1], z)
+        cut_along(todo)
         _cut_axis(em, axis_of.pop(gi, []), here, cotes)  # parties étroites de la forme : avant la suivante
     _cut_axis(em, [c for cs in axis_of.values() for c in cs], here, cotes)
+    cut_along([c for cs in along.values() for c in cs])
     _check_depth(tp, tool, cotes)
 
 

@@ -587,13 +587,13 @@ class Headers(unittest.TestCase):
         self.assertTrue(h.sectionsMovable())
         self.assertTrue(h.sectionsClickable())
         c = TC.KEYS.index('feed')
-        TC.set_shown(dlg.tree, 'feed', True, st, 'outils/choix_colonnes')
+        TC.set_shown(dlg.tree, 'feed', True, st, 'outils/bibliotheque_colonnes')     # rchoix : de la bibliothèque
         with mock.patch.object(dlg, '_lock_favorites') as lock:              # branché sur l'en-tête neuf
             h.setSortIndicator(c, Qt.SortOrder.AscendingOrder)
         lock.assert_called_with(c)
         self.assertEqual(dlg.tree.sortColumn(), c)
         h.resizeSection(c, 133)
-        self.assertIn('outils/choix_colonnes/entete', st)
+        self.assertIn('outils/bibliotheque_colonnes/entete', st)
         again = ToolPickerDialog(None, [], {t.id: t}, settings=st)
         self.addCleanup(again.deleteLater)
         h2 = unit_header(again.tree)

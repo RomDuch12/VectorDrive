@@ -63,6 +63,7 @@ class QuotePageDialog(QDialog):
         f.addRow(tr('Référence'), self.reference)
         self.client = QComboBox()
         self.client.setEditable(True)
+        self.client.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)   # Entrée : valide, sans ligne de plus
         self.client.setToolTip(tr('Un client du carnet de clients (ses coordonnées et son logo), ou un nom tapé'))
         self._fill_clients(self.base['client'])
         self.client.lineEdit().setPlaceholderText(self.hints.get('client', ''))
@@ -150,6 +151,7 @@ class QuotePageDialog(QDialog):
         f = self._tab(tr('Style'))
         self.font_box = QComboBox()
         self.font_box.setEditable(True)
+        self.font_box.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.font_box.addItems(QFontDatabase.families())
         self.font_box.setEditText(L.font)
         self.font_box.editTextChanged.connect(self._later)
@@ -208,18 +210,31 @@ class QuotePageDialog(QDialog):
         row = QHBoxLayout()
         self.pdf_btn = QPushButton(tr('Enregistrer le PDF…'))
         self.pdf_btn.clicked.connect(lambda _=False: self.write_pdf())
-        close = QPushButton(tr('Fermer'))
+        self.close_btn = close = QPushButton(tr('Fermer'))
         close.clicked.connect(lambda _=False: self.accept())
         row.addStretch(1)
         row.addWidget(self.pdf_btn)
         row.addWidget(close)
         right.addLayout(row)
+        # Entrée valide la fenêtre (Fermer, qui accepte) ; aucun autre bouton n'est appuyé par Entrée — « Garder au
+        # carnet », premier de la fenêtre, l'était (demande du 29/11) ; Échap annule
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)
+        close.setDefault(True)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.refresh)
         self._fill_columns(L)
         self._fill_templates()
         self.refresh()
+
+    def accept(self) -> None:
+        """Validée (Entrée ou Fermer) : la mise en page tapée à l'instant est gardée sans attendre l'aperçu
+        différé."""
+        if self._timer.isActive():
+            self._timer.stop()
+            self.refresh()
+        super().accept()
 
     # --- petits outils ---------------------------------------------------------------------------------------------
     def _tab(self, title: str):

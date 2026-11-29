@@ -207,11 +207,10 @@ class Shown(Base):
         pump()
         sym.toggleViewAction().trigger()                                        # le repère remontré : son onglet
         self.in_group(sym)
-        self.assertNotIn(a, self.c.main_group('droite'))                        # l'Assistant reste rangé à part
-        self.assertFalse(self.w.tabifiedDockWidgets(a))
+        self.assertIn(a, self.c.main_group('droite'))    # 29/11 : l'Assistant sorti de la pile reprend son onglet
         st = self.w.settings
         self.assertIsNone(st.value(PREFIX + 'partage/assistant'))               # le repère ne ressortira pas
-        self.assertIn(str(st.value(PREFIX + 'seul/assistant', '')).lower(), ('1', 'true'))
+        self.assertFalse(str(st.value(PREFIX + 'seul/assistant', '')).lower() in ('1', 'true'))
         self.restart()
         self.assertTrue(self.w.tabifiedDockWidgets(self.dock('symbols')))       # au lancement suivant : le même
 
@@ -393,8 +392,8 @@ class DatronColumn(Base):
         self.assertFalse(dp.isHidden())
         self.assertNotIn(sym, w.tabifiedDockWidgets(dp), BEFORE_E)
 
-    def test_under_the_program_window_when_room_lacks(self):
-        from unittest import mock
+    def test_beside_the_program_window_left_in_tabs(self):
+        """(29/11 : plus de repli sous la fenêtre Programme — sa colonne à côté, toujours.)"""
         self.empty_right()
         w, dp, text = self.datron('droite')
         sym, layers = self.dock('symbols'), self.dock('layers')
@@ -403,13 +402,15 @@ class DatronColumn(Base):
         self.assertTrue(self.c._in_tabs(dp))
         self.c.move(layers, 'gauche')
         pump()
-        with mock.patch.object(self.c, '_room_beside', return_value=False):    # pas la place d'une colonne
-            self.c.move(layers, 'droite')
-            pump()
+        self.c.move(layers, 'droite')
+        pump()
         self.assertFalse(layers.isHidden())
         self.assertEqual(self.c.side(layers), 'droite')
         self.assertNotIn(layers, w.tabifiedDockWidgets(dp), BEFORE_E)          # avant : en onglet sous elle
         self.assertTrue(self.c.in_front(dp) and self.c.in_front(layers))
+        self.assertGreaterEqual(x_of(w, layers), x_of(w, dp) + dp.width(), BEFORE_E + ' (sa colonne à côté)')
+        for d in (dp, text):                                                    # ni au-dessus ni au-dessous d'elles
+            self.assertNotEqual(x_of(w, layers), x_of(w, d), BEFORE_E)
 
     def test_two_hidden_tab_mates_freed_once(self):
         from unittest import mock
@@ -591,12 +592,13 @@ class TextWidth(Base):
     def test_closed_with_the_program_window(self):
         w, dp, d = self.datron('droite')
         t0, p0, c0 = self.widths()
+        near = next(k for k in self.c.column('droite') if k not in (dp, d) and not k.isHidden() and self.c.in_front(k))
+        n0 = near.width()                                # 29/11 : la colonne Datron a sa colonne, les onglets la leur
         dp.close()                                                              # le texte la suit (text_follow)
         pump()
         self.assertTrue(d.isHidden())
-        near = next(k for k in self.c.column('droite') if not k.isHidden() and self.c.in_front(k))
-        self.assertAlmostEqual(near.width(), p0, delta=8)
-        self.assertAlmostEqual(w.centralWidget().width(), c0 + t0, delta=12, msg=BEFORE_B)
+        self.assertAlmostEqual(near.width(), n0, delta=8)
+        self.assertAlmostEqual(w.centralWidget().width(), c0 + t0 + p0 + 2 * self.c._gap(), delta=12, msg=BEFORE_B)
 
     def test_no_more_parts(self):
         w, dp, d = self.datron('droite')
@@ -607,6 +609,8 @@ class TextWidth(Base):
         self.same(self.widths(), before)
 
     def test_program_centred_and_back_shrinks_once(self):
+        self.w.resize(2600, 1000)                        # 29/11 : en 2200 px, la colonne Datron et les onglets côte à
+        pump()                                           # côte dépassent la fenêtre (Qt rogne : mesures faussées)
         w, dp, d = self.datron('droite')
         before = self.widths()
         self.assertTrue(w.program_center(True))

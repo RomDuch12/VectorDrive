@@ -69,10 +69,10 @@ DEFAULTS: dict[str, dict] = {
     'laser': {'rules': _n('laser'), 'mode': 'seuls'},
     'laser_decoupe': {'rules': _n('laser'), 'mode': 'seuls'},
     'laser_gravure': {'rules': _n('laser'), 'mode': 'seuls'},
-    'taraudage': {'rules': _n('fraise')},
+    'taraudage': {'rules': _n('filetage', 'fraise')},
     'percage_fraise': {'rules': _n('fraise')},
     'chanfrein': {'rules': _n('conique')},
-    'surfacage': {'rules': _n('fraise'), 'sort': 'd_desc'},
+    'surfacage': {'rules': _n('surfacage', 'fraise'), 'sort': 'd_desc'},
     'instruction': {'rules': []},
     'texte_machine': {'rules': _n('conique', 'fraise')},
 }

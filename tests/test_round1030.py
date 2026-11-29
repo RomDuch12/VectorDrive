@@ -65,7 +65,8 @@ class FontPanel(unittest.TestCase):
         self.assertFalse(d.isHidden())
         self.assertFalse(d.isFloating())
         self.assertEqual(w.columns.side(d), 'droite')                         # à droite d'office
-        p = d.widget()
+        from vectordrive.ui.columns import inner                              # (29/11 : dans sa zone qui défile)
+        p = inner(d.widget())
         self.assertEqual(p.objectName(), 'fontRecognize')
         self.assertFalse(p.isWindow())                                        # dans le panneau, pas à part
         self.assertIn(d, w.columns.docks())                                   # la fenêtre des colonnes le liste
@@ -101,7 +102,8 @@ class FontPanel(unittest.TestCase):
         self.assertTrue(p.isVisible())
         p.reject()                                                            # « Fermer »
         self.assertTrue(d.isHidden())
-        self.assertIs(d.widget(), p)                                          # gardé pour la prochaine fois
+        from vectordrive.ui.columns import inner                              # (29/11 : dans sa zone qui défile)
+        self.assertIs(inner(d.widget()), p)                                   # gardé pour la prochaine fois
         p2 = w.show_font_panel()
         self.assertIs(p2, p)
         self.assertTrue(p.isVisible())                                        # pas caché lui-même
@@ -138,7 +140,8 @@ class FontPanel(unittest.TestCase):
         w2.restoreState(state)                                                # la session le remontre
         app.processEvents()
         self.assertFalse(d2.isHidden())
-        self.assertEqual(d2.widget().objectName(), 'fontRecognize')           # pas un panneau vide
+        from vectordrive.ui.columns import inner                              # (29/11 : dans sa zone qui défile)
+        self.assertEqual(inner(d2.widget()).objectName(), 'fontRecognize')    # pas un panneau vide
 
     def test_a_separate_button_in_the_text_ribbon(self):
         w = window()

@@ -132,11 +132,20 @@ class GammeDialog(QDialog):
         self.w_ref.addItem(tr('En fond de gravure'), 'fond')
         self.w_stock = _spin(0.0, 100.0)
         self.w_frame = QCheckBox(tr('Ignorer le cadre englobant'))
+        # relief : pas d'usinage entre le passage du dernier outil et le cadre (demande du 29/11) ; cochée, elle coche
+        # « Ignorer le cadre englobant » ; celle-ci décochée, elle se décoche
+        self.w_band = QCheckBox(tr('Pas d’usinage entre le passage de la dernière fraise et le cadre extérieur'))
+        self.w_band.setToolTip(tr('Gravure en relief : aucun outil de la gamme n’usine au-delà de la bande du '
+                                  'passage du dernier outil le long des formes ; un outil qui n’y tient pas est '
+                                  'sauté. Le fond n’est pas vidé jusqu’au cadre'))
+        self.w_band.toggled.connect(lambda on: on and self.w_frame.setChecked(True))
+        self.w_frame.toggled.connect(lambda on: on or self.w_band.setChecked(False))
         form.addRow(tr('Z de départ'), self.w_z)
         form.addRow(tr('Profondeur totale'), self.w_depth)
         form.addRow(tr('Respect du contour'), self.w_ref)
         form.addRow(tr('Surépaisseur XY laissée pour la finition'), self.w_stock)
         form.addRow('', self.w_frame)
+        form.addRow('', self.w_band)
         lay.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
@@ -203,6 +212,10 @@ class GammeDialog(QDialog):
     @property
     def skip_frame(self) -> bool:
         return self.w_frame.isChecked()
+
+    @property
+    def relief_band(self) -> bool:
+        return self.w_band.isChecked()
 
     @property
     def z_start(self) -> float:

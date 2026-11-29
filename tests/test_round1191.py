@@ -422,10 +422,10 @@ class F2Above(Base):
 
 
 class Hidden(Base):
-    def test_masked_chooser_keeps_its_choice_when_its_reference_comes_back(self):
+    def test_masked_chooser_forgets_its_choice_and_takes_its_tab(self):
         """« Assistant au-dessous de Bibliothèque » ; la Bibliothèque masquée, puis l'Assistant ; la Bibliothèque
-        remontrée : son onglet (round 1162), le choix de l'Assistant, encore masqué, gardé ; l'Assistant remontré
-        revient sous elle."""
+        remontrée : son onglet (round 1162) ; depuis le 29/11, la pile défaite dès la Bibliothèque masquée : le choix
+        de l'Assistant oublié, remontré, il prend son onglet."""
         self.fao(True)
         self.show_right('assistant')
         self.choose('assistant', 'au_dessous_de', 'symbols')
@@ -435,11 +435,11 @@ class Hidden(Base):
         self.dock('symbols').toggleViewAction().trigger()
         pump()
         self.column([], 'la Bibliothèque remontrée : son onglet (round 1162)')
-        self.assertEqual(self.key('partage/assistant'), 'symbols|dessous', BEFORE_BACK)
+        self.assertIsNone(self.key('partage/assistant'), '29/11 : sorti de la pile')
         self.assertFalse(self.key('seul/assistant'), BEFORE_BACK)
         self.dock('assistant').toggleViewAction().trigger()
         pump()
-        self.column(['symbols', 'assistant'], BEFORE_BACK)
+        self.column([], '29/11 : son onglet')
 
 
 if __name__ == '__main__':

@@ -43,6 +43,11 @@ _DRAWING_ORDER = _cv.ContextVar('vectordrive_cam_drawing_order', default=False)
 _RAMP_LIMIT = _cv.ContextVar('vectordrive_cam_ramp_limit', default=0.0)    # distance maxi de la rampe (TE, page 653)
 #: parcours des opérations d'avant, pour une opération « liée au parcours précédent » (sinon None)
 _PREVIOUS = _cv.ContextVar('vectordrive_cam_previous', default=None)
+#: gravure en relief limitée au passage de l'outil (demande du 29/11) : les avertissements
+BAND_NOTE = 'cadre englobant ignoré — seulement le passage de l’outil le long des formes, rien jusqu’au cadre'
+LIMIT_OFF = 'nombre de passes limité sans effet (pas d’usinage entre le passage de la dernière fraise et le cadre)'
+#: avertissement des contours en double comptés une fois (voir `drop_doubles`)
+DOUBLES_NOTE = '{0} contour(s) en double compté(s) une fois (règle pair-impair) — « Superposés » (à) pour les retirer'
 #: poche au nombre de passes limité : sa région d'origine, d'où ses cadres sont tirés (`keep_exteriors`) — pas de la bande
 _FRAME_SRC = _cv.ContextVar('vectordrive_cam_frame_src', default=None)
 #: … et ses vraies parois, à la largeur de sa bande : (bords, largeur) — la finition ne suit qu'elles (`band_walls`)
@@ -332,22 +337,108 @@ def within_test(geom):
 
 
 def region(paths: list[Path], tol: float):
-    """Région shapely (règle pair-impair) des contours fermés."""
-    return region_from_lines(polylines(paths, tol))
+    """Région shapely (règle pair-impair « binaire ») des contours fermés : un point est dans la région s'il est
+    entouré par un nombre impair de contours distincts — un contour tracé deux fois compte une fois (`drop_doubles`)."""
+    return region_from_lines(polylines(paths, tol), tol)
 
 
-def region_from_lines(lines: list):
-    """`region` à partir des contours déjà aplatis (`polylines`) : pour qui s'en sert aussi, sans aplatir deux fois (2 s sur un gros dessin)."""
+#: deux contours fermés sont le même bord tracé deux fois quand chacun passe partout à moins de la tolérance
+#: d'aplatissement de l'autre (au plus DOUBLE_MAX, plus DOUBLE_GAP) — mm
+DOUBLE_MAX = 0.05
+DOUBLE_GAP = 1e-3
+
+
+def _same_ring(a, b, gap: float) -> bool:
+    """Les bords de `a` et `b` (polygones) à moins de `gap` l'un de l'autre, dans les deux sens."""
+    ea, eb = a.boundary, b.boundary
+    return eb.buffer(gap, quad_segs=2).covers(ea) and ea.buffer(gap, quad_segs=2).covers(eb)
+
+
+def doubles(polys: list, tol: float = 0.01) -> set:
+    """Rangs des contours fermés (polygones) qui en répètent un d'avant : même bord, à la tolérance d'aplatissement
+    près, quels que soient son point de départ, son sens ou ses courbes (un cercle en 4 courbes et le même en 128).
+    Seuls les contours de même encombrement sont comparés : un index des coins bas-gauche (minx, miny), interrogé à
+    ± l'écart — quasi linéaire, même pour des milliers d'anneaux concentriques (guilloché), dont les encombrements
+    s'emboîtent tous."""
+    import numpy as np
+    import shapely
+    if len(polys) < 2:
+        return set()
+    arr = np.empty(len(polys), dtype=object)
+    arr[:] = polys
+    idx = np.flatnonzero(~shapely.is_empty(arr))              # une forme vide : rien à comparer
+    if len(idx) < 2:
+        return set()
+    gap = min(max(tol, 0.0), DOUBLE_MAX) + DOUBLE_GAP
+    b = shapely.bounds(arr[idx])
+    tree = shapely.STRtree(shapely.points(b[:, :2]))
+    qi, ti = tree.query(shapely.box(b[:, 0] - gap, b[:, 1] - gap, b[:, 0] + gap, b[:, 1] + gap))
+    near = (qi < ti) & (np.abs(b[qi] - b[ti]).max(axis=1) <= gap)
+    pairs = sorted(zip(qi[near].tolist(), ti[near].tolist()))
+    out: set = set()
+    for i, j in pairs:
+        i, j = int(idx[i]), int(idx[j])
+        if j in out or i in out:
+            continue
+        if _same_ring(polys[i], polys[j], gap):
+            out.add(j)                                          # le premier tracé est gardé
+    return out
+
+
+#: contours en double écartés pendant le calcul d'un parcours (`compute`) : [le plus grand nombre vu] ; None : hors
+#: calcul
+_DOUBLES = _cv.ContextVar('vectordrive_cam_doubles', default=None)
+
+
+def drop_doubles(polys: list, tol: float = 0.01) -> list:
+    """Les contours fermés sans ceux tracés deux fois (`doubles`) : règle pair-impair « binaire », comme TypeEdit — un
+    bord est là ou pas ; deux exemplaires ne s'annulent pas (avant, leur XOR effaçait le contour et tout ce qu'il
+    entoure changeait de parité : un motif en relief dans un fond creusé était creusé). Pendant un calcul de parcours,
+    le nombre écarté est retenu (le plus grand d'une même opération, dont la région peut être refaite) pour son
+    avertissement."""
+    dup = doubles(polys, tol)
+    if not dup:
+        return polys
+    seen = _DOUBLES.get()
+    if seen is not None:
+        seen[0] = max(seen[0], len(dup))
+    return [p for k, p in enumerate(polys) if k not in dup]
+
+
+def even_odd_faces(poly, tol: float = 0.01):
+    """Contour qui se croise lui-même (nœud papillon, étoile d'un seul trait) : ses faces pair-impair, comme
+    l'affichage du dessin rempli (`make_valid`, par les traits) — `buffer(0)` perdait une boucle du nœud papillon et
+    remplissait le cœur de l'étoile. Les faces de moins de tol² (micro-boucles d'une police) sont écartées. Vide si
+    rien n'a d'aire."""
+    import shapely
+    from shapely.geometry import MultiPolygon, Polygon
+    least = max(tol, 0.0) ** 2
+    parts = [g for g in shapely.get_parts(shapely.get_parts(shapely.make_valid(poly))).tolist()
+             if g.geom_type == 'Polygon' and not g.is_empty and g.area >= least]
+    if not parts:
+        return Polygon()
+    return parts[0] if len(parts) == 1 else MultiPolygon(parts)
+
+
+def ring_polygon(pts: list, tol: float = 0.01):
+    """Le polygone d'un contour fermé aplati : tel quel s'il est valide, sinon ses faces pair-impair
+    (`even_odd_faces`)."""
     from shapely.geometry import Polygon
+    poly = Polygon(pts)
+    return poly if poly.is_valid else even_odd_faces(poly, tol)
+
+
+def region_from_lines(lines: list, tol: float = 0.01):
+    """`region` à partir des contours déjà aplatis (`polylines`, à la tolérance `tol`) : pour qui s'en sert aussi,
+    sans aplatir deux fois (2 s sur un gros dessin)."""
     from shapely.ops import unary_union
     rings = []
     for pts, closed in lines:
         if closed and len(pts) >= 4:
-            poly = Polygon(pts)
-            if not poly.is_valid:
-                poly = poly.buffer(0)
+            poly = ring_polygon(pts, tol)
             if not poly.is_empty:
                 rings.append(poly)
+    rings = drop_doubles(rings, tol)                     # pair-impair binaire : un bord tracé deux fois compte une fois
     if len(rings) > 64:
         return _region_grouped(rings)
     geom = None
@@ -513,6 +604,146 @@ def keep_exteriors(op, reg):
     src = _FRAME_SRC.get()                               # poche limitée : les cadres de sa région d'origine
     frames = frames_of(reg if src is None else src)
     return True if frames is None else frames
+
+
+def relief_band(op) -> bool:
+    """« Pas d'usinage entre le passage de la dernière fraise et le cadre extérieur » (gravure en relief, demande du
+    29/11) : la case cochée avec « pas de passe sur le cadre ». Sans cadre trouvé, elle ne change rien."""
+    return bool(getattr(op, 'finish_skip_frame', False) and getattr(op, 'relief_band', False))
+
+
+def relief_parts(op, reg):
+    """Gravure en relief limitée au passage de l'outil (`relief_band`) : (formes du cadre, les autres — un îlot,
+    l'intérieur d'un O, usinés comme avant —, bords des formes d'où se mesure le passage : `band_edges`, sans le
+    contour du cadre). None : la case pas cochée, ou pas de cadre (rien ne change)."""
+    if not relief_band(op) or reg.is_empty:
+        return None
+    frames = frames_of(reg)
+    edges = band_edges(op, reg) if frames is not None else None
+    if edges is None:
+        return None
+    from shapely.geometry import MultiPolygon, Polygon
+    polys = [p for p in getattr(reg, 'geoms', [reg]) if p.geom_type == 'Polygon' and not p.is_empty]
+    inside = [frames.covers(p.representative_point()) for p in polys]
+
+    def whole(ps):
+        return Polygon() if not ps else ps[0] if len(ps) == 1 else MultiPolygon(ps)
+    return (whole([p for p, k in zip(polys, inside) if k]), whole([p for p, k in zip(polys, inside) if not k]),
+            edges)
+
+
+def outside_frames(geom, frames):
+    """Les formes de `geom` hors des cadres `frames` (un îlot, l'intérieur d'un O : usinés comme avant) ; celles d'un
+    cadre sont retirées. None si rien ne reste."""
+    from shapely.geometry import MultiPolygon
+    polys = [p for p in getattr(geom, 'geoms', [geom]) if p.geom_type == 'Polygon' and not p.is_empty
+             and not frames.covers(p.representative_point())]
+    if not polys:
+        return None
+    return polys[0] if len(polys) == 1 else MultiPolygon(polys)
+
+
+def along_shapes(geom, edges, d: float, region_right: bool, tol: float, holes: bool = True) -> list:
+    """Les passes à la distance `d` des formes, dans une région du cadre (gravure en relief limitée au passage de
+    l'outil) : ses trous (autour des formes) en entier (`holes`), et de son contour extérieur seulement ce qui longe
+    les formes (`edges`) — pas ce qui longe le cadre. Une forme à moins de 2 d du cadre a rejoint ce contour
+    extérieur : elle garde ainsi son passage. [(points, fermé)]."""
+    import shapely
+    from shapely.geometry import Polygon
+    out = []
+    thr = d + max(tol, 2e-3)                             # (les points recoupés : sur le contour décalé, à d au plus)
+    seg = max(4 * tol, 0.02)                             # le contour recoupé : un trait droit entre deux formes
+    shapely.prepare(edges)                               # près du même côté du cadre n'est pas gardé en entier
+
+    def close_to(geoms) -> list:
+        if hasattr(shapely, 'dwithin'):                  # (Shapely 2.1)
+            return shapely.dwithin(edges, geoms, thr).tolist()
+        return (shapely.distance(geoms, edges) <= thr).tolist()
+    for poly in getattr(geom, 'geoms', [geom]):
+        if poly.is_empty or poly.geom_type != 'Polygon':
+            continue
+        if holes:
+            out += [(pts, True) for pts in rings_of(poly, region_right, exteriors=False)]
+        ext = rings_of(Polygon(poly.exterior), region_right)[0]
+        xy = [tuple(p[:2]) for p in ext]
+        segs = shapely.linestrings([[a, b] for a, b in zip(xy, xy[1:])])
+        dense, near, test = [xy[0]], [False], []         # un segment loin des formes : loin d'un coup (bouts compris),
+        for s, hit in zip(segs, close_to(segs)):         # seuls les autres sont recoupés et testés point par point
+            pts = [tuple(c) for c in shapely.segmentize(s, seg).coords[1:]] if hit else [tuple(s.coords[1])]
+            test += list(range(len(dense), len(dense) + len(pts))) if hit else []
+            dense += pts
+            near += [False] * len(pts)
+        for i, f in zip(test, close_to(shapely.points([dense[i] for i in test])) if test else []):
+            near[i] = f
+        near[0] = near[-1]                               # (anneau fermé : le premier point est le dernier)
+        corners = set(xy)
+        if all(near):
+            out.append((ext, True))
+            continue
+        k = near.index(False)                            # depuis un point qui longe le cadre (anneau fermé)
+        run = []
+        for p, f in zip(dense[k:-1] + dense[:k + 1], near[k:-1] + near[:k + 1]):
+            if f:
+                run.append(p)
+                continue
+            if len(run) >= 2:                            # (sans les points du recoupage, sauf aux bouts)
+                out.append(([q for i, q in enumerate(run) if i in (0, len(run) - 1) or q in corners], False))
+            run = []
+    return out
+
+
+def relief_offsets(setup, op, r: float, step: float) -> tuple:
+    """Gravure en relief limitée au passage de l'outil : les distances aux formes des tours d'une fraise de rayon r
+    (un seul, à r + surépaisseur ; dans une gamme, au pas jusqu'à la bande du dernier outil) et la largeur de cette
+    bande (None hors gamme). ([], largeur) : la fraise n'y tient pas, elle est sautée."""
+    from . import gamme
+    c0 = r + max(0.0, float(op.stock or 0.0))
+    width = gamme.band_width(setup, op) if setup is not None else None
+    cmax = c0 if width is None else width - r
+    if cmax < c0 - 1e-6:
+        return [], width
+    offs = [c0]
+    while offs[-1] + step < cmax - 1e-6:
+        offs.append(offs[-1] + step)
+    if cmax > offs[-1] + 1e-6:
+        offs.append(cmax)
+    return offs, width
+
+
+def relief_pocket(setup, op, tool, tp, em, here, reg, r: float, step: float, qs: int, tol: float,
+                  what: str = 'poche'):
+    """Poche ou reprise, gravure en relief limitée au passage de l'outil (demande du 29/11) : le long des formes du
+    cadre, un seul tour à r + surépaisseur (le passage de la fraise), rien jusqu'au cadre ; dans une gamme, des tours
+    au pas jusqu'à la bande du passage du dernier outil (`gamme.band_width`), aucun si l'outil n'y tient pas (sauté).
+    Les autres formes (îlots) sont rendues pour la suite du calcul. Rend (région restante ou None, position) ; sans
+    cadre, (reg, here)."""
+    parts = relief_parts(op, reg)
+    if parts is None:
+        return reg, here
+    framed, rest, edges = parts
+    stock = max(0.0, float(op.stock or 0.0))
+    offs, width = relief_offsets(setup, op, r, step)
+    tp.warnings.append(f'{what} : {BAND_NOTE}')
+    if int(getattr(op, 'vcarve_max_steps', 0) or 0) > 0:
+        tp.warnings.append(f'{what} : {LIMIT_OFF}')
+    if not offs:
+        tp.warnings.append(f'{what} : outil trop gros pour la bande du passage du dernier outil de la gamme '
+                           f'({width:.3f} mm le long des formes) — sauté')
+    elif not framed.is_empty:
+        c0, cmax = offs[0], offs[-1]
+        right = not op.climb
+        chains = [ch for c in offs for ch in along_shapes(erode(framed, c, qs), edges, c, right, tol)]
+        if op.finish and stock > 0:                      # la surépaisseur, à la fin
+            chains += along_shapes(erode(framed, r, qs), edges, r, right, tol)
+        allowed = erode(framed, c0 - 1e-6, qs).intersection(edges.buffer(cmax + 1e-6, quad_segs=qs))
+        if chains:
+            mill_chains(em, chains, op_levels(op, tool), within_test(allowed),
+                        ramp_angle_of(op) if op.ramp else None, float(getattr(op, 'ramp_helix', 0.0) or 0.0))
+        else:
+            tp.warnings.append(f'{what} : outil trop gros pour passer le long des formes du cadre')
+    if em.pos is not None:
+        here = em.pos[:2]
+    return (None if rest.is_empty else rest), here
 
 
 def limit_band(op, reg, r: float, step: float, qs: int, tp=None, what: str = 'poche', record: bool = False,
@@ -2834,6 +3065,13 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     depth = abs(op.depth)
     R, r = ref.radius_at(depth), tool.radius_at(depth)
     qs = _quad_segs(max(r, tol), tol)
+    frames0 = frames_of(reg) if getattr(op, 'finish_skip_frame', False) else None   # (avant d'ôter le cadre)
+    if relief_parts(op, reg) is not None:                # relief : le passage de l'outil, sans compter l'outil d'avant
+        st = float(getattr(op, 'stepover_mm', 0.0) or 0.0) or (tool.stepover or 0.4) * tool.diameter
+        reg, here = relief_pocket(setup, op, tool, tp, em, here, reg, r, max(0.02, min(st, 0.9 * tool.diameter)), qs,
+                                  tol, 'reste matière')
+        if reg is None:
+            return
     done = erode(reg, R + op.stock, qs).buffer(R, quad_segs=qs)      # vidé par l'outil d'avant
     rest = reg.buffer(-op.stock, quad_segs=qs).difference(done).buffer(-0.005).buffer(0.005)
     allowed = erode(reg, r + op.stock, qs)
@@ -2850,7 +3088,7 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     region_right = not op.climb
     if getattr(op, 'gamme_rule', 0) >= 885:               # relevé dans TE13 : chaque coin à la suite, l'outil remonte de l'un à l'autre
         groups = rings_by_piece(centers, shells, region_right)
-        frames = frames_of(reg) if getattr(op, 'finish_skip_frame', False) else None
+        frames = frames0                                  # ceux de la région d'origine (un îlot à trous n'en est pas)
         if frames is not None:                            # relevé dans TE13 : les angles du cadre ignoré ne sont pas repris
             import shapely
             rim = shapely.union_all([p.exterior for p in getattr(frames, 'geoms', [frames])]).buffer(R + r + op.stock)
@@ -3442,7 +3680,7 @@ def spiral_leftover(groups: list, centers, R: float, region_right: bool, qs: int
     return out
 
 
-def cleared_by(doc, op, tool, tol: float):
+def cleared_by(doc, op, tool, tol: float, setup=None):
     """Ce qu'une poche vide au fond (shapely) : ses centres d'outil, décalés de son rayon et de sa surépaisseur XY,
     élargis du rayon qui vide au fond (une passe de finition enlève la surépaisseur ; outil boule : le pied des parois,
     arrondi, reste). None : rien."""
@@ -3452,8 +3690,18 @@ def cleared_by(doc, op, tool, tol: float):
         return None
     R = cut_radius(op, tool)
     qs = _quad_segs(max(R, tol), tol)
+    relief = relief_parts(op, reg)                       # relief : son passage le long des formes, et les îlots
+    swept = None
+    if relief is not None:                               # `setup` : sa gamme (sautée : rien ; des tours au pas)
+        framed, reg, edges = relief
+        offs, _w = relief_offsets(setup, op, R, pocket_step(op, tool, R))
+        left = 0.0 if (op.finish and op.stock > 0) else max(0.0, float(op.stock or 0.0))
+        if offs:
+            swept = framed.intersection(edges.buffer(offs[-1] + R, quad_segs=qs))
+            if left > 0:
+                swept = swept.difference(edges.buffer(left, quad_segs=qs))
     band: dict = {}
-    if getattr(op, 'kind', 'poche') == 'poche':           # nombre de passes limité : la bande seulement est vidée
+    if getattr(op, 'kind', 'poche') == 'poche' and relief is None:   # nombre de passes limité : la bande seulement
         reg = limit_band(op, reg, R, pocket_step(op, tool, R), qs, out=band)
     stock = 0.0 if (op.finish and op.stock > 0) else max(0.0, float(op.stock or 0.0))
     centers = erode(reg, R + stock, qs)
@@ -3461,7 +3709,10 @@ def cleared_by(doc, op, tool, tol: float):
         rough = erode(reg, R + float(op.stock), qs)      # la bande, où la surépaisseur reste (demande du 24/11)
         centers = rough.union(centers.intersection(band['edges'].buffer(band['width'] / 2, quad_segs=qs)))
     fr = 0.0 if tool.kind == 'boule' else floor_radius(op, tool)
-    return None if centers.is_empty else centers.buffer(max(fr, 1e-3), quad_segs=qs)
+    out = None if centers.is_empty else centers.buffer(max(fr, 1e-3), quad_segs=qs)
+    if swept is not None and not swept.is_empty:
+        out = swept if out is None else out.union(swept)
+    return out
 
 
 def thick_radius(r: float, stock: float) -> float:
@@ -3655,7 +3906,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     if not prevs:
         tp.warnings.append('poche, seulement le reste : aucune poche avant celle-ci qui vide tout, poche entière')
         return False
-    done = [g for o in prevs if (g := cleared_by(doc, o, setup.tool(o.tool_id), tol)) is not None]
+    done = [g for o in prevs if (g := cleared_by(doc, o, setup.tool(o.tool_id), tol, setup)) is not None]
     done = shapely.union_all(done) if done else None
     stock = max(0.0, float(op.stock or 0.0))
     target = reg.buffer(-stock, quad_segs=qs) if stock > 0 else reg
@@ -3809,9 +4060,17 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
     r = cut_radius(op, tool)
     step = pocket_step(op, tool, r)
     qs = _quad_segs(max(r, tol), tol)
+    banded = relief_parts(op, reg) is not None           # relief : le passage de l'outil le long des formes (29/11)
+    if banded:
+        _FRAME_SRC.set(reg)                              # les cadres : ceux de la région d'origine (finition, reprise)
+        reg, here = relief_pocket(setup, op, tool, tp, em, here, reg, r, step, qs, tol)
+        if reg is None:                                  # pas d'îlot : rien d'autre
+            tp.cycles = []
+            return
     full = reg
-    reg = limit_band(op, reg, r, step, qs, tp, record=True)   # nombre de passes limité : autour des logos (demande du 23/11)
-    limited = reg is not full
+    if not banded:                                       # nombre de passes limité : autour des logos (demande du 23/11)
+        reg = limit_band(op, reg, r, step, qs, tp, record=True)
+    limited = banded or reg is not full
     if getattr(op, 'rest_previous', False) and _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol):
         return
     from ..core import workers
@@ -4841,6 +5100,9 @@ def compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> T
         tp.warnings.append('outil laser : utiliser une opération laser (marquage, découpe, gravure)')
     if op.kind.startswith('laser') and tool.kind != 'laser':
         tp.warnings.append('opération laser avec un outil d\'usinage : vérifier le choix de l\'outil')
+    if op.kind in ('poche', 'reste', 'vcarve'):          # gamme : la case de relief pareille partout (29/11)
+        from .gamme import mixed_relief
+        mixed_relief(setup, op, tp)
     leave = left_on_floor(op)
     if leave > 0:                                        # surépaisseur Z : le fond reste à une finition
         if leave >= abs(op.depth) - 1e-9:
@@ -4869,11 +5131,16 @@ def compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> T
     em = Emitter(op, tool)
     token = _DRAWING_ORDER.set(getattr(op, 'order_mode', 'auto') == 'dessin')
     ramp_token = _RAMP_LIMIT.set(max(0.0, float(getattr(op, 'ramp_max', 0.0) or 0.0)))
+    doubles_token = _DOUBLES.set([0])                    # contours en double écartés de sa région (`drop_doubles`)
     try:
         fn(doc, setup, op, tool, tp, em, here)
     finally:
+        n_doubles = _DOUBLES.get()[0]
+        _DOUBLES.reset(doubles_token)
         _RAMP_LIMIT.reset(ramp_token)
         _DRAWING_ORDER.reset(token)
+    if n_doubles:                                        # l'écran rempli les montre encore annulés : dit
+        tp.warnings.append(DOUBLES_NOTE.format(n_doubles))
     em.retract()
     tp.moves = em.moves
     if op.kind.startswith('laser') and tool.kind == 'laser':

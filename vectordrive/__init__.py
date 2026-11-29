@@ -1,3 +1,3 @@
 """VectorDrive — logiciel de dessin pour la gravure (réécriture de la
 partie dessin de TypeEdit / LaserType)."""
-__version__ = '1.54.0'
+__version__ = '1.68.0'

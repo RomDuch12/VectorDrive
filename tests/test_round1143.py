@@ -103,7 +103,7 @@ class Shown(unittest.TestCase):
         d.setVisible(True)
         self.in_group(d)
 
-    def test_above_or_below_chosen_stays(self):
+    def test_above_or_below_closed_comes_back_in_its_tab(self):
         d, dims = self.dock('assistant'), self.dock('dims')
         d.setVisible(True)
         pump()
@@ -114,8 +114,8 @@ class Shown(unittest.TestCase):
         d.setVisible(True)
         pump()
         self.assertFalse(d.isHidden())
-        self.assertNotIn(d, self.c.main_group('droite'))                        # au-dessous de Dimensions, choisi
-        self.assertFalse(self.w.tabifiedDockWidgets(d))
+        self.assertIn(d, self.c.main_group('droite'))    # 29/11 : masqué, sorti de la pile ; remontré, son onglet
+        self.assertIsNone(self.w.settings.value('panneaux_colonnes/partage/assistant'))
 
     def test_out_of_tabs_chosen_stays(self):
         d = self.dock('symbols')

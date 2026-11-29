@@ -7728,3 +7728,90 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 ### v1.54.0 — Essais : icônes et paramètres indépendants de l’ordre
 
 - Rien ne change dans l’application : l’essai des icônes semblables ne compare que celles du programme, plus celles faites à la volée par un essai d’avant (boutons IA personnels), et l’essai de l’export des paramètres travaille sur une bibliothèque à lui.
+### v1.55.0 — Devis : Entrée valide la fenêtre
+
+- Fenêtre « Page PDF du devis » : Entrée valide la fenêtre, comme son bouton Fermer — avant, elle appuyait sur « Garder au carnet » et ajoutait le client au carnet de clients. La mise en page tapée juste avant Entrée est bien gardée. Entrée dans les listes Client et Police n’y ajoute plus de ligne. Échap ferme la fenêtre ; les boutons restent cliquables comme avant.
+### v1.56.0 — FAO : la règle pair-impair compte une fois un contour tracé deux fois
+
+- **Contour en double** : la zone usinée de toutes les opérations FAO (poche, balayage, détourage, gravure 2,5D, lettres prismatiques, reste matière, découpe 3D, fer à dorer, gravure laser, gamme, finition) suit la règle pair-impair sur l’ensemble des contours fermés de l’opération, et un contour tracé deux fois (dans le même objet ou dans deux objets, quels que soient son point de départ, son sens ou sa construction) compte pour un seul bord. Avant, les deux exemplaires s’annulaient et tout ce qu’ils entouraient changeait de côté : un motif en relief dans un fond creusé (médaillon, dessin dans un cercle doublé) était creusé, et le fond laissé.
+- **Avertissement** : le parcours le dit (« N contour(s) en double compté(s) une fois (règle pair-impair) — « Superposés » (à) pour les retirer »). Le dessin rempli à l’écran montre encore le doublon annulé (le motif « en trou ») : « Superposés » retire le doublon du dessin et remet l’écran et la FAO d’accord.
+- **Contour qui se croise lui-même** (nœud papillon, étoile d’un seul trait) : usiné selon ses faces pair-impair, comme le dessin rempli à l’écran, sans les micro-boucles (celles de certaines polices). Avant, une boucle du nœud papillon disparaissait et le cœur de l’étoile était vidé.
+### v1.57.0 — Choisir un outil : la disposition de Mes outils
+
+- **Choisir un outil** (formulaire d’une opération, dernière ligne de la liste « Outil » ; gamme ; outil d’un programme lu ; outils par opération) montre maintenant **le même arbre que la bibliothèque d’outils ouverte depuis le panneau FAO** : « ★ Favoris » en tête, puis chaque bibliothèque sous « 📚 » — celles des plugins avec tous leurs outils et les outils du document, rangés par famille (Cylindriques › Cyl 3…), puis **Mes outils par dossier, dans l’ordre où vous les avez rangés**, dossiers encore vides compris. Avant, les dossiers étaient posés directement à la racine de l’arbre, triés par famille et par Ø, et un outil d’un plugin déjà copié dans Mes outils n’y apparaissait qu’une fois. Les outils proposés pour la stratégie de l’opération (réglés dans « Outils par opération ») restent en tête.
+- Un outil d’un plugin déjà dans Mes outils se choisit aussi depuis sa bibliothèque : c’est votre copie, dans Mes outils, qui est prise.
+- **Le même affichage** : les colonnes montrées, leur ordre et leurs largeurs, le tri par une colonne, les dossiers ouverts ou fermés sont ceux de la bibliothèque — changés dans l’une, retrouvés dans l’autre. Ce que « Choisir un outil » déplie de lui-même pour montrer l’outil de l’opération n’est pas retenu : seulement les dossiers que vous ouvrez ou fermez. Les colonnes, le tri et l’affichage réglés avant pour « Choisir un outil » sont repris une fois, si la bibliothèque n’en avait pas encore.
+- Comme avant : double-clic ou Entrée choisit l’outil, Échap annule, la recherche (nom, référence, fabricant, Ø, n° T) ouvre les dossiers.
+### v1.58.0 — Outils : natures ExtRad, Thread, Tslot, Tourteau ; Entrée enregistre la fiche
+
+- **Nature de l’outil** (fiche de l’outil, Bibliothèque d’outils, formulaire « Outil » de la FAO, filtre des natures) : Cylindrique, Conique, Boule, **ExtRad** (fraise à congé), **Thread** (fraise à fileter), **Tslot** (fraise à rainure en T), **Tourteau** (fraise à surfacer, à plaquettes), Foret, Laser, Couteau, Outil spécial. Les natures d’avant restent : vos fichiers d’outils se relisent tels quels.
+- **Chaque nature montre ses champs** : la pointe et l’angle pour un outil conique, l’angle de pointe d’un foret (118° proposé), l’angle du filet, le pas et le nombre de filets d’une fraise à fileter, le rayon du congé d’une ExtRad, l’épaisseur de la tête d’une fraise en T, le nombre et le rayon des plaquettes d’un tourteau. Les champs sans objet sont masqués (leur valeur est gardée). L’aperçu de l’outil suit la saisie.
+- **Les outils DATRON rangés en fraise** dont la fiche dit fraise à fileter, à congé, en T ou à surfacer s’ouvrent avec cette nature ; elle n’est écrite que si vous la changez.
+- **Profil lu dans un DXF ou un STEP** (ExtRad, Tslot, outil spécial) : boutons DXF… et STEP… de la fiche. Le profil sert à l’aperçu et aux dessins DXF + STEP de l’outil. DXF : l’outil debout, pointe en bas, silhouette entière ou demi-profil ; la ligne du calque AXE donne l’axe. STEP : le solide de l’outil, axe selon X, Y ou Z, pointe vers l’origine.
+- **Taraudage et surfaçage** (palette, plaque de reprise) prennent d’office la fraise à fileter ou le tourteau du document (ou de Mes outils), sinon une fraise, comme avant. Les outils proposés par opération les mettent aussi en tête.
+- **La simulation** creuse le fond d’un trou en pointe, à l’angle du foret ; la vue 3D dessine la pointe du foret.
+- **Fiche de l’outil** : Entrée enregistre la fiche (avant, elle ouvrait « Voir la fiche en ligne »). Échap remet la fiche comme l’outil si vous l’avez modifiée, sinon ferme la fenêtre.
+### v1.59.0 — Opérations FAO : renommer dans la liste, sans fenêtre
+
+- **Le nom d’une opération se modifie directement dans sa cellule** de la liste des opérations du panneau FAO : double clic sur la cellule du nom, **F2** (la liste ayant la main, une opération choisie) ou clic droit › « Renommer ». Plus de petite fenêtre « Renommer ». La cellule propose le nom seul (sans « ↳ », « (n obj.) » ni « (reprise) »), tout choisi : on tape le nouveau.
+- **Entrée** (ou Tab, ou un clic ailleurs) valide, **Échap** abandonne. Un nom vide ou inchangé garde le nom (pour revenir au nom de son type, tapez-le). Comme avant, Ctrl+Z rend l’ancien nom, les parcours déjà calculés et le programme prennent le nouveau, et une opération d’un plugin est renommée par son plugin.
+- **Double clic** : sur la cellule du nom, la renommer ; sur son bouton marche/arrêt, rien de plus que le clic (avant, la fenêtre « Renommer » s’ouvrait aussi) ; ailleurs sur la ligne, ses réglages, comme avant (formulaire, puis parcours recalculé).
+- F2 sans opération choisie dans la liste, ou ailleurs dans la fenêtre, reste Dimensions.
+### v1.60.0 — Gravure en relief : rien d’usiné entre le passage de la dernière fraise et le cadre
+
+- **Nouvelle case dans le formulaire de la gravure 3D / 2,5D (outil conique) et de la gravure à fond plat** : « Relief : pas d’usinage entre le passage de la dernière fraise et le cadre extérieur ». La matière n’est plus enlevée jusqu’au cadre englobant, seulement autour des formes, sur la largeur du passage de l’outil : l’outil conique fait ses flancs et son tour au fond le long des formes (en paliers aussi : chaque palier va jusqu’au passage de la profondeur finale), la fraise **un seul tour** le long des formes. Le cadre n’est pas usiné, le reste du fond reste à la surface. Une forme tout près du cadre garde son passage le long d’elle.
+- **Cocher la case coche aussi « pas de passe sur le cadre »** ; décocher celle-ci décoche la nouvelle.
+- **Elle l’emporte sur le nombre de passes limité** : cochée, ce champ est grisé (sa valeur est gardée) et un avertissement le dit au calcul.
+- **Gamme multi-outils** : la fenêtre a la même case, transmise à toutes ses opérations. Aucun outil de la gamme n’usine au-delà de la bande du passage du **dernier outil** : une fraise qui n’y tient pas est sautée (avertissement), l’outil conique fait tout son passage lui-même. Un avertissement dit si les opérations d’une même gamme ne sont pas cochées pareil.
+- L’intérieur d’une forme fermée (le creux d’un O), qui n’est pas au cadre, est vidé comme avant. Sans cadre, la case ne change rien. Décochée (d’office, et pour les fichiers d’avant) : rien ne change.
+### v1.61.0 — Colonnes : la colonne Datron à part, une pile défaite au masquage, l’ordre des panneaux
+
+- **La colonne Datron (fenêtre Programme et ses parties, son texte à côté) a sa colonne à elle** : elle ne s’empile plus avec les panneaux déjà présents de ce côté. Ces panneaux sont toujours dans une colonne à côté d’elle, au bord de la fenêtre, avec leurs piles en haut et un seul groupe d’onglets en bas, comme dans une colonne ordinaire. À droite, l’ordre est dessin, texte, fenêtre Programme, puis les autres ; à gauche, le miroir. Un panneau montré ensuite dans ce côté y prend son onglet, que la colonne Datron soit seule de son côté ou non. Avant, la fenêtre Programme se mettait au-dessus ou au-dessous du groupe d’onglets, et les panneaux montrés ensuite s’empilaient au-dessus d’elle.
+- **Quand la place manque** (un écran de 1920 px), le texte, la colonne d’à côté puis la fenêtre Programme rétrécissent pour laisser au dessin au moins 200 px, tant qu’ils le peuvent. Les panneaux « Reconnaître une police » et « Accrochages » défilent : leur colonne peut rétrécir à 180 px (plus de 600 px avant).
+- **« Au-dessus de / Au-dessous de » sont grisés** dans le menu de la colonne Datron : elle n’entre jamais dans une pile.
+- **Un panneau d’une pile qu’on masque en sort** (« Masquer », l’œil, sa croix, le menu Affichage) : ceux qui la partageaient reprennent leur onglet. Si le panneau masqué était le repère, son partenaire prend aussitôt son onglet. Remontré, le panneau prend son onglet à lui et la pile n’est pas refaite. Cette règle remplace celle du round 1162 (partenaire resté à part) et l’attente du 27/11 (panneau masqué qui revenait dans sa pile, ou y gardait sa place une fois remontré). Un panneau caché par l’application (la FAO fermée, y compris par « Masquer (ferme la FAO) » sur la palette, l’onglet CAD, la colonne cachée) garde son choix comme avant.
+- **Fenêtre d’une colonne (le tableau des panneaux)** : elle suit l’ordre des onglets, et ses lignes gardent leur ordre quand on montre, masque ou change un panneau de colonne. Les flèches **▲ ▼** de chaque ligne montent ou descendent le panneau dans sa colonne, et seul lui bouge, dans le tableau comme dans les onglets. Les flèches sont grisées à la limite entre les colonnes. L’ordre est retenu : fenêtre rouverte, panneau envoyé dans l’autre colonne puis rendu, lancement suivant. Deux panneaux de plugin du même nom ont chacun leur ligne.
+### v1.62.0 — Gravure en relief : l’outil ne longe plus le cadre entre deux formes
+
+- **Deux formes près du même côté du cadre** : avec « pas d’usinage entre le passage de la dernière fraise et le cadre extérieur », l’outil (conique ou fraise) ne passe plus le long du cadre entre elles, ni en liaison au fond dans la matière laissée ; chacune garde son passage le long d’elle.
+- **Un îlot à trou** (l’intérieur d’un O avec une lettre dedans) n’est plus pris pour un cadre : la passe de finition fait son tour, la reprise des restes d’une gamme reprend ses angles.
+- **Gamme multi-outils** : la bande s’arrête où la pointe du dernier outil conique va au fond — la pente du cône reste au bord, sans paroi droite d’une fraise en dessous ; une fraise plus large que la pointe est donc sautée. Un outil conique sauté n’est plus compté par le suivant (les îlots sont faits).
+- La reprise des restes a la case dans son formulaire ; décochée, elle y remet « pas de passe sur le cadre » (caché) comme avant elle. Le nombre de passes limité n’est grisé que si la case agit (« pas de passe sur le cadre » coché et un cadre présent, cherché seulement quand la case est cochée).
+- **Cône de gamme en contour 2D** : une forme fondue dans le contour extérieur du cadre garde son tour (avec la case).
+- Les traits le long des formes près du cadre suivent la plongée angulaire et sont faits à leur place, avec leur forme. Sans la case : rien ne change.
+### v1.63.0 — Colonnes : tout tient sur un écran de 1920 px, l’onglet glissé retenu
+
+- **La colonne Datron tient sur un écran de 1920 px** : à gauche à côté de la palette FAO, ou à droite, avec les onglets de l’autre côté montrés. Avant, les largeurs minimales s’additionnaient à environ 2290 px : Qt rognait et des colonnes sortaient de la fenêtre. Pour tenir :
+  - la rangée du haut de la fenêtre Programme (machines, En direct, boutons) passe à la ligne quand la colonne est étroite ;
+  - les parties de plugin défilent en largeur au-dessous de 160 px ;
+  - le plan du programme se replie d’office en sa bande quand la place manque, et se déplie quand elle revient (un plan replié par l’utilisateur reste replié) ;
+  - le pied du texte est plus compact (sa ligne d’état passe à la ligne) ;
+  - Dimensions et Calques défilent, comme Polices et Accrochages : leur colonne peut rétrécir à 180 px ;
+  - les colonnes de l’autre côté rétrécissent aussi, jusqu’à leur largeur minimale, pour laisser au dessin ses 200 px.
+- **Quand la place ne manque pas**, la fenêtre Programme reprend sa largeur naturelle, tant que le dessin garde 320 px : elle ne reste pas à sa nouvelle largeur minimale (174 px) sur un grand écran.
+- **Au redimensionnement de la fenêtre**, la place du dessin (200 px au moins) est refaite à côté de la colonne Datron.
+- **Un onglet glissé à la souris garde sa place** : l’ordre retenu par les flèches du tableau le suit. Avant, l’onglet était remis dans l’ordre d’avant au tour suivant.
+- **La FAO fermée par l’utilisateur** (menu Affichage, croix ou « Masquer » de sa palette) se comporte comme tout panneau masqué : la palette et les opérations sortent de leur pile, et ceux qui la partageaient reprennent leur onglet. Fermée par l’application (l’onglet CAD…), la pile est gardée pour leur retour.
+- **Tableau des panneaux** : quand un panneau passe dans l’autre colonne alors que le tableau est ouvert, il garde sa ligne. Les flèches sautent les lignes des autres colonnes, donc ses anciens voisins peuvent encore se croiser, et lui monter ou descendre parmi ceux de sa nouvelle colonne.
+### v1.64.0 — Fenêtre Programme : sa largeur réglée à la souris retenue, une rangée du haut d’une ligne
+
+- **La largeur de la fenêtre Programme réglée à la souris est retenue** : une fois qu’on l’a changée en tirant un séparateur, elle n’est plus élargie d’office à sa largeur naturelle, ni au rangement de sa colonne, ni au redimensionnement de la fenêtre, ni au lancement suivant. Tant qu’on ne l’a pas réglée, elle reprend sa largeur naturelle quand la place le permet.
+- **Plan du programme** : il n’est replié d’office, faute de place, que si le texte est dans sa colonne du côté de la colonne Datron (pas fermé, pas détaché, pas au centre). Déplié par l’utilisateur alors que la place est serrée, il n’est plus replié de nouveau au tour suivant, jusqu’à ce qu’il le replie lui-même.
+- **Rangée du haut de la fenêtre Programme** (machine, En direct, boutons) : à sa largeur naturelle, elle tient sur une ligne, et ses éléments sont centrés en hauteur. Le choix de machine s’étire quand la place abonde, au lieu de rester coupé à 10 caractères.
+- **F2** : dans Dimensions, qui défile quand sa colonne est étroite ou basse, le champ de la largeur est ramené dans la partie visible.
+### v1.65.0 — Fenêtre Programme : sa largeur réglée à la souris se défait, « Largeur naturelle » au menu
+
+- **Largeur réglée de la fenêtre Programme** : ramenée en tirant un séparateur à sa largeur naturelle ou plus, elle n’est plus tenue pour réglée et reprend d’office sa largeur naturelle quand la place le permet. L’entrée **Largeur naturelle** du menu de la fenêtre Programme (clic droit sur son onglet ou son titre) fait de même et lui rend aussitôt sa largeur naturelle. La largeur n’est retenue comme réglée que pendant qu’on tire un séparateur, bouton gauche enfoncé.
+- **Plan du programme** : replié d’office faute de place pour la colonne Datron, il est rendu déplié quand le texte du programme est détaché ou fermé. Replié par l’utilisateur, il le reste.
+- **F2** : quand il remontre Dimensions, le champ de la largeur est ramené dans la partie visible aussi une fois le panneau mis en page.
+### v1.66.0 — Fenêtre Programme : le texte reposé refait la place du dessin
+
+- Le texte du programme remis dans sa colonne (« Ancrer », reposé à la souris, fin du plein écran) refait tout de suite la place du dessin à côté de la colonne Datron, sans attendre un redimensionnement de la fenêtre.
+- « Largeur naturelle » (menu de la fenêtre Programme) laisse au dessin la même largeur que l’élargissement d’office (320 px).
+- Le plan du programme n’est plus déplié puis replié pour rien pendant que la colonne Datron se refait.
+### v1.67.0 — Fenêtre Programme : le texte remis à gauche refait aussi la place du dessin
+
+- Le texte du programme remis dans la colonne de gauche quand la fenêtre Programme change de côté refait tout de suite la place du dessin, comme les autres retours dans sa colonne.
+### v1.68.0 — Essais : l’onglet glissé indépendant de l’ordre
+
+- Rien ne change dans l’application : l’essai de l’onglet glissé à la souris ne dépend plus de l’état des boutons de la souris laissé par un essai d’avant.

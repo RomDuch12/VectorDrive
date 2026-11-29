@@ -659,12 +659,12 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
     forme par forme et à chaque passe, `fond(rang de la passe)`, puis les contours de la forme à cette passe. `lines`, `reg` : les contours
     aplatis des formes de l'opération et leur région, quand l'appelant les a déjà."""
     import shapely
-    from shapely.geometry import LineString, Polygon
+    from shapely.geometry import LineString
     from .advanced import _body
     tol = setup.tolerance
     if lines is None:
         lines = S.polylines([g for it in S.source_items(doc, op) if (g := S.item_geometry(it))], tol)
-    reg = S.region_from_lines(lines) if reg is None else reg
+    reg = S.region_from_lines(lines, tol) if reg is None else reg
     if reg.is_empty:
         tp.warnings.append('gravure 2,5D : aucun contour fermé')
         return
@@ -687,7 +687,11 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
     if not closed:
         tp.warnings.append('gravure 2,5D : aucun contour fermé')
         return
-    polys = [Polygon([p[:2] for p in pts]).buffer(0) for pts in closed]
+    polys = [S.ring_polygon([p[:2] for p in pts], tol) for pts in closed]     # comme la région (pair-impair)
+    dup = S.doubles(polys, tol)                           # un contour tracé deux fois : un seul tour (comme la région)
+    if dup:
+        closed = [pts for k, pts in enumerate(closed) if k not in dup]
+        polys = [g for k, g in enumerate(polys) if k not in dup]
     by_pass = getattr(op, 'pass_order', 'poche') == 'global'
     order, tops = finish_order(closed, polys, not by_pass and getattr(op, 'order_mode', 'auto') == 'dessin')
     tree = shapely.STRtree([LineString([p[:2] for p in pts]) for pts in closed])

@@ -168,8 +168,8 @@ class Rename(Base):
         p._select_row(p.ops, 1)
         m = p.op_menu(exec_menu=False)
         texts = [a.text() for a in m.actions()]
-        self.assertIn('Renommer…', texts, 'avant : pas de « Renommer… » au clic droit')
-        self.assertLess(texts.index('Modifier…'), texts.index('Renommer…'))
+        self.assertIn('Renommer', texts, 'avant : pas de « Renommer… » au clic droit')
+        self.assertLess(texts.index('Modifier…'), texts.index('Renommer'))
         m.deleteLater()
 
     def test_double_click_on_the_name_renames_elsewhere_edits(self):
@@ -273,7 +273,12 @@ class RenamePlugin(Base):
         p._select_row(p.ops, ra)
         with mock.patch('PySide6.QtWidgets.QInputDialog.getText', return_value=('Op A', False)) as ask:
             p.rename_op()
-        self.assertEqual(ask.call_args.kwargs.get('text'), 'Op A')          # le nom, sans « (3 points) »
+        ask.assert_not_called()                                             # en place (29/11), plus de fenêtre
+        editor = p.ops.indexWidget(p.ops.model().index(ra, 0))
+        self.assertEqual(editor.text(), 'Op A')                             # le nom, sans « (3 points) »
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        QTest.keyClick(editor, Qt.Key.Key_Escape)
 
     def test_undo_a_plugin_rename(self):
         pr = Provider()

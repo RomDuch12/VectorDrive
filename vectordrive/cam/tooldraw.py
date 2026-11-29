@@ -26,7 +26,12 @@ N_ARC = 8
 FAMILLES = ('fraise', 'surfacage', 'torique', 'boule', 'foret', 'conique',
             'chanfrein', 'rayon', 'filetage', 'tslot')
 #: nature d'outil VectorDrive → famille de dessin
-FAMILLE_DE = {'fraise': 'fraise', 'boule': 'boule', 'conique': 'conique', 'foret': 'foret', 'laser': 'fraise'}
+FAMILLE_DE = {'fraise': 'fraise', 'boule': 'boule', 'conique': 'conique', 'foret': 'foret', 'laser': 'fraise',
+              'rayon': 'rayon', 'filetage': 'filetage', 'tslot': 'tslot', 'surfacage': 'surfacage'}
+#: familles de dessin qui vont avec une nature (une autre famille notée dans les cotes : celle de la nature, choisie
+#: dans la fiche) ; une nature absente d'ici (fraise, laser…) garde la famille de ses cotes
+FAMILLES_DE = {'conique': ('conique', 'chanfrein'), 'boule': ('boule',), 'foret': ('foret',), 'rayon': ('rayon',),
+               'filetage': ('filetage',), 'tslot': ('tslot',), 'surfacage': ('surfacage', 'torique')}
 
 
 def _n(v, defaut: float = 0.0) -> float:
@@ -41,7 +46,10 @@ def cotes_outil(tool) -> Dict:
     'L1', 'L2', 'L3', 'angle', 'R', 'pointe', 'hauteur', 'dents',
     'gravure', 'source', 'libelle'}."""
     g = {k: v for k, v in dict(getattr(tool, 'geometry', None) or {}).items() if v not in (None, '')}
-    famille = str(g.get('famille') or FAMILLE_DE.get(getattr(tool, 'kind', 'fraise'), 'fraise'))
+    kind = str(getattr(tool, 'kind', 'fraise') or 'fraise')
+    famille = str(g.get('famille') or FAMILLE_DE.get(kind, 'fraise'))
+    if kind in FAMILLES_DE and famille not in FAMILLES_DE[kind]:     # nature changée dans la fiche : son dessin
+        famille = FAMILLE_DE[kind]
     if famille == 'fraise' and _n(g.get('R')) > 0:
         famille = 'torique'
     c = {'famille': famille, 'libelle': str(g.get('libelle') or famille),
@@ -224,7 +232,7 @@ def profil(c: Dict) -> Dict:
         p.vers(r2, max(L1, p.z + 1.0))
     elif fam == 'tslot':
         h = c['hauteur'] or max(0.5, 0.2 * c['D1'])
-        rc = 0.45 * r1
+        rc = r3 if 0 < r3 < r1 else 0.45 * r1      # le col : D3 s'il est donné
         portee = L3 or L2 or 3 * c['D1']
         p.vers(r1, 0.0)
         p.vers(r1, h)
@@ -545,9 +553,34 @@ def ecrire_dxf(chemin: str, points, cotes: Dict, nom: str = "outil",
 def profile_of(tool) -> Dict:
     """Profil de révolution d'un outil : {'points', 'z_coupe', 'cotes'}."""
     c = cotes_outil(tool)
-    p = profil(c)
+    p = _profil_lu(tool, c) or profil(c)
     p['cotes'] = c
     return p
+
+
+def _profil_lu(tool, c: Dict) -> Dict | None:
+    """Le profil propre de l'outil (`CamTool.profile`, lu dans un DXF ou un STEP : `cam.toolprofile`), de la pointe
+    vers la queue ; la queue (D2) ajoutée jusqu'à L1 si les cotes la donnent plus haut. None : pas de profil, ou
+    une nature qui n'en prend pas (`model.PROFILE_KINDS` : le profil d'avant un changement de nature est ignoré)."""
+    from .model import PROFILE_KINDS
+    if getattr(tool, 'kind', '') not in PROFILE_KINDS:
+        return None
+    try:
+        pts = [(float(r), float(h)) for r, h in (getattr(tool, 'profile', None) or [])]
+    except (TypeError, ValueError):
+        return None
+    if len(pts) < 2:
+        return None
+    p = _Profil()
+    for r, h in pts:
+        p.vers(r, h)
+    top = p.z
+    L1 = _n(dict(getattr(tool, 'geometry', None) or {}).get('L1'))
+    if L1 > top + 1e-6:
+        p.passer_a(c['D2'] / 2.0)
+        p.vers(p.r, max(L1, p.z + 1e-3))
+    pts = _nettoyer(p.pts)
+    return {'points': pts, 'z_coupe': min(c['L2'], top) if c['L2'] > 0 else top}
 
 
 def outline(tool) -> Tuple[List[Tuple[float, float]], float]:

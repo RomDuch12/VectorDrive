@@ -458,7 +458,7 @@ def tool_lines(pos, diameter: float, kind: str = 'fraise', angle: float = 0.0, l
     n = 24
     ring = [(math.cos(2 * math.pi * i / n), math.sin(2 * math.pi * i / n)) for i in range(n)]
     cone = 0.0
-    if kind == 'conique' and 0 < angle < 179:
+    if kind in ('conique', 'foret') and 0 < angle < 179:          # foret : sa pointe, à son angle
         cone = r / math.tan(math.radians(angle / 2))    # hauteur du cône jusqu'au plein diamètre
     top = z + cone + length
     segs = []

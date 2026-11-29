@@ -15,16 +15,95 @@ import math
 import uuid
 from dataclasses import asdict, dataclass, field, fields
 
-#: natures d'outil
+#: natures d'outil (demande du 29/11 : Cylindrique, Conique, Boule, ExtRad, Thread, Tslot, Tourteau, Foret… ; les
+#: clés d'avant gardées : les fichiers d'outils se relisent tels quels ; « rayon », « filetage », « tslot »,
+#: « surfacage » : les familles du dessin d'outil, `cam.tooldraw`, et des listes, `toollib.FAMILIES`)
 TOOL_KINDS = {
-    'fraise': 'Fraise droite',
-    'boule': 'Fraise boule',
-    'conique': 'Outil conique (gravure, chanfrein)',
+    'fraise': 'Cylindrique (fraise droite)',
+    'conique': 'Conique (gravure, chanfrein : angle et pointe)',
+    'boule': 'Boule (fraise hémisphérique)',
+    'rayon': 'ExtRad (fraise à congé, arrondi extérieur)',
+    'filetage': 'Thread (fraise à fileter)',
+    'tslot': 'Tslot (fraise à rainure en T)',
+    'surfacage': 'Tourteau (fraise à surfacer, à lamer, à plaquettes)',
     'foret': 'Foret',
     'laser': 'Laser',
     'couteau': 'Couteau (vinyle, carton : déport de la lame = pointe)',
     'profil': 'Outil spécial (profil dessiné)',
 }
+#: autres noms de nature (fichiers d'autres logiciels, versions d'avant) → nature
+KIND_ALIASES = {'cylindrique': 'fraise', 'droite': 'fraise', 'torique': 'fraise', 'endmill': 'fraise',
+                'conge': 'rayon', 'congé': 'rayon', 'extrad': 'rayon', 'ext-rad': 'rayon', 'thread': 'filetage',
+                'fileter': 'filetage', 't-slot': 'tslot', 'rainure_t': 'tslot', 'tourteau': 'surfacage',
+                'ball': 'boule', 'hemispherique': 'boule', 'v': 'conique', 'chanfrein': 'conique', 'drill': 'foret',
+                'special': 'profil'}
+#: famille d'une fraise (cotes, fiche du fabricant) → sa nature propre (`nature_of`)
+FAMILY_KINDS = {'rayon': 'rayon', 'filetage': 'filetage', 'tslot': 'tslot', 'surfacage': 'surfacage'}
+#: champs de la fiche propres à certaines natures (masqués pour les autres) : attributs de l'outil et cotes
+#: (`geometry`) ; une nature absente d'ici (plugin, fichier plus récent) les montre tous
+TOOL_OPTIONAL = ('tip', 'angle', 'flutes', 'power', 'frequency', 'profile', 'R', 'pas', 'filets', 'hauteur')
+TOOL_KIND_FIELDS = {
+    'fraise': {'flutes', 'R'},
+    'conique': {'tip', 'angle', 'flutes'},
+    'boule': {'flutes'},
+    'rayon': {'flutes', 'R', 'profile'},
+    'filetage': {'angle', 'flutes', 'pas', 'filets'},
+    'tslot': {'flutes', 'hauteur', 'profile'},
+    'surfacage': {'flutes', 'R'},
+    'foret': {'angle', 'flutes'},
+    'laser': {'power', 'frequency'},
+    'couteau': {'tip'},
+    'profil': {'flutes', 'profile'},
+}
+#: libellé d'un champ de la fiche pour une nature (sinon le libellé ordinaire)
+TOOL_FIELD_LABELS = {
+    ('angle', 'foret'): 'Angle de pointe (°)',
+    ('angle', 'filetage'): 'Angle du filet (°)',
+    ('diameter', 'rayon'): 'Diamètre extérieur (mm)',
+    ('diameter', 'tslot'): 'Diamètre de la tête (mm)',
+    ('R', 'rayon'): 'Rayon du congé (mm)',
+    ('R', 'fraise'): 'Rayon de bout (torique, mm)',
+    ('R', 'surfacage'): 'Rayon des plaquettes (mm)',
+    ('flutes', 'surfacage'): 'Nombre de plaquettes',
+    ('tip', 'couteau'): 'Déport de la lame (mm)',
+}
+#: valeurs proposées en choisissant une nature, quand le champ est à 0
+TOOL_KIND_DEFAULTS = {'foret': {'angle': 118.0}, 'filetage': {'angle': 60.0}, 'conique': {'angle': 30.0}}
+#: natures dont le profil peut être lu dans un DXF ou un STEP (`cam.toolprofile`)
+PROFILE_KINDS = ('rayon', 'tslot', 'profil')
+
+
+def normalize_kind(kind) -> str:
+    """La nature d'un outil lu : un autre nom connu (`KIND_ALIASES`) devient la nature ; une nature inconnue (plugin,
+    version plus récente) est gardée telle quelle."""
+    k = str(kind or '').strip()
+    if not k or k in TOOL_KINDS:
+        return k or 'fraise'
+    return KIND_ALIASES.get(k.lower(), k)
+
+
+def nature_of(tool) -> str:
+    """La nature à montrer dans la fiche : celle de l'outil ; une fraise (« Cylindrique ») dont la famille du
+    fabricant dit fraise à congé, à fileter, en T ou à surfacer (cotes, fiche : outils DATRON) prend cette nature-là,
+    écrite à l'enregistrement de la fiche."""
+    k = str(getattr(tool, 'kind', '') or 'fraise')
+    if k != 'fraise':
+        return k
+    for d in (getattr(tool, 'geometry', None), getattr(tool, 'catalog', None)):
+        f = str((d or {}).get('famille') or '').strip().lower()
+        if f in FAMILY_KINDS:
+            return FAMILY_KINDS[f]
+    return k
+
+
+def kind_fields(kind) -> set | None:
+    """Les champs propres (`TOOL_OPTIONAL`) montrés pour la nature `kind` ; None : tous (nature inconnue)."""
+    return TOOL_KIND_FIELDS.get(str(kind or ''))
+
+
+def tool_field_label(key: str, kind, default: str) -> str:
+    """Le libellé du champ `key` de la fiche pour la nature `kind` (non traduit)."""
+    return TOOL_FIELD_LABELS.get((key, str(kind or '')), default)
 
 #: stratégies
 OP_KINDS = {
@@ -162,6 +241,9 @@ class CamTool:
 
     @classmethod
     def from_dict(cls, d: dict) -> 'CamTool':
+        d = dict(d or {})
+        if 'kind' in d:                                  # autre nom de nature : la nature (`normalize_kind`)
+            d['kind'] = normalize_kind(d['kind'])
         return _from_dict(cls, d)
 
 
@@ -214,6 +296,10 @@ class Operation:
     ramp_helix: float = 0.0         # poche : rampe en hélice de ce rayon (mm) ; 0 : le long de l'anneau
     ramp_max: float = 0.0           # distance maxi de la rampe (mm, 0 = sans limite) : allers-retours sur le début du contour
     finish_skip_frame: bool = False  # finition : pas de passe sur le cadre (contour extérieur) — relief
+    #: gravure en relief (avec finish_skip_frame, un cadre trouvé) : pas d'usinage entre le passage de la dernière
+    #: fraise et le cadre extérieur — seul le passage de l'outil le long des formes (dans une gamme : la bande du
+    #: passage de son dernier outil) ; l'emporte sur vcarve_max_steps (demande du 29/11)
+    relief_band: bool = False
     #: poche entière : la passe de finition à toutes les cotes le long de la matière que l'ébauche n'a pas ouverte
     #: (zone étroite, coin aigu), au fond ailleurs — la règle de « seulement le reste », en option (réponse 7 du 14/11)
     finish_shut_levels: bool = False

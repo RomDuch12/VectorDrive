@@ -180,7 +180,8 @@ class ToolLibraryDialog(QDialog):
            ('step_down', 'Passe en Z (mm)'), ('stepover', 'Recouvrement (× Ø)'))
     COTES = (('D1', 'D1 Ø de coupe'), ('D2', 'D2 Ø de queue'), ('D3', 'D3 Ø de dégagement'),
              ('L1', 'L1 longueur totale'), ('L2', 'L2 longueur de coupe'), ('L3', 'L3 longueur de dégagement'),
-             ('R', 'R rayon'))
+             ('R', 'R rayon'), ('pas', 'Pas du filet (mm)'), ('filets', 'Nombre de filets'),
+             ('hauteur', 'Épaisseur de la tête (mm)'))
 
     def __init__(self, parent, panel=None, path=None):
         super().__init__(parent)
@@ -365,6 +366,7 @@ class ToolLibraryDialog(QDialog):
         right = QWidget()
         rl = QHBoxLayout(right)
         form_w = QWidget()
+        self.form_w = form_w                             # la fiche : Entrée l'enregistre, Échap la remet (29/11)
         form = QFormLayout(form_w)
         self.w = {}
         self.w['name'] = QLineEdit()
@@ -394,6 +396,27 @@ class ToolLibraryDialog(QDialog):
             sb.setSpecialValueText('—')
             self.w['g_' + key] = sb
             gf.addRow(tr(lab), sb)
+        self.w['g_filets'].setDecimals(0)
+        # profil propre (fraise à congé, en T, outil spécial) : lu dans un DXF ou un STEP (`cam.toolprofile`)
+        self._profile: list = []
+        prow = QWidget()
+        pl = QHBoxLayout(prow)
+        pl.setContentsMargins(0, 0, 0, 0)
+        self.profile_label = QLabel()
+        pl.addWidget(self.profile_label, 1)
+        for text, tip, slot in (
+                (tr('DXF…'), tr('Lire le profil dans un DXF : l’outil debout, pointe en bas (silhouette ou '
+                                'demi-profil)'), lambda: self.import_profile(kind='dxf')),
+                (tr('STEP…'), tr('Lire le profil dans un STEP : le solide de l’outil, axe selon X, Y ou Z, pointe '
+                                 'vers l’origine'), lambda: self.import_profile(kind='step')),
+                (tr('Effacer'), tr('Plus de profil propre : celui des cotes'), lambda: self.set_profile([]))):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, s=slot: s())
+            pl.addWidget(b)
+        self.w['profile'] = prow
+        gf.addRow(tr('Profil'), prow)
+        self.cotes_form = gf
         form.addRow(g)
         g = QGroupBox(tr('Catalogue'))
         gf = QFormLayout(g)
@@ -416,8 +439,10 @@ class ToolLibraryDialog(QDialog):
         self.w['notes'].setFixedHeight(54)
         form.addRow(tr('Notes'), self.w['notes'])
         b = QPushButton(tr('Enregistrer la fiche'))
+        b.setToolTip(tr('Entrée dans la fiche : l’enregistrer ; Échap : la remettre comme l’outil'))
         b.clicked.connect(self.apply)
         form.addRow(b)
+        self.save_button = b
         from PySide6.QtWidgets import QScrollArea
         sc = QScrollArea()
         sc.setWidgetResizable(True)
@@ -467,6 +492,18 @@ class ToolLibraryDialog(QDialog):
         self._view = TM.load(self.settings, VIEW)
         self._searching = False                          # l'arbre montré est celui d'une recherche, d'un filtre
         self._first_view = True                          # la ligne choisie : remise à l'ouverture seulement
+        # Entrée ne déclenche aucun bouton (avant : « Voir la fiche en ligne », premier bouton de la fenêtre) : dans la
+        # fiche, elle l'enregistre (`keyPressEvent`) ; la nature choisie montre ses champs et son profil
+        for pb in self.findChildren(QPushButton):
+            pb.setAutoDefault(False)
+            pb.setDefault(False)
+        self._loading = False
+        self._form_snap = None
+        self.w['kind'].currentIndexChanged.connect(lambda _i: self._kind_changed())
+        for wdg in self.w.values():
+            if isinstance(wdg, (QSpinBox, QDoubleSpinBox)):
+                wdg.valueChanged.connect(lambda _v: self._refresh_preview())
+        self._sync_kind_fields()
         self.reload()
 
     # --- sources -----------------------------------------------------------------------------
@@ -681,11 +718,8 @@ class ToolLibraryDialog(QDialog):
                     for name in self.empty_folders:       # dossiers créés, encore vides
                         self._folder_item(groups, name, node)
             else:                                         # document, plugins : par famille (Cylindriques › Cyl 3…)
-                paths = {id(t): toollib.family_path(t) for t in shown}
-                shown = sorted(shown, key=lambda t: (toollib.folder_sort_key(toollib.join_folder(*paths[id(t)])),
-                                                     t.diameter, t.name.casefold()))
-                for t in shown:
-                    self._family_item(groups, paths[id(t)], node).addChild(self._tool_row(t, key))
+                for t, path in toollib.by_family(shown):  # (le même rangement que « Choisir un outil »)
+                    self._family_item(groups, path, node).addChild(self._tool_row(t, key))
             stack = [node]
             while stack:                                  # dossiers et groupes : la bibliothèque qu'ils montrent
                 it = stack.pop()
@@ -1266,8 +1300,24 @@ class ToolLibraryDialog(QDialog):
         if t is None:
             self._sync_drawing_buttons()                 # plus d'outil choisi : plus de dessin à ouvrir
             return
+        self._loading = True
+        try:
+            self._load_form(t)
+        finally:
+            self._loading = False
+        self._sync_kind_fields()
+        self._form_snap = self._form_values()
+        self._sync_drawing_buttons()
+
+    def _load_form(self, t) -> None:
+        """La fiche remplie avec l'outil `t`."""
         self.w['name'].setText(t.name)
-        self.w['kind'].setCurrentIndex(max(0, self.w['kind'].findData(t.kind)))
+        kind = model.nature_of(t)                        # fraise de famille « filetage »… : sa nature (29/11)
+        if self.w['kind'].findData(kind) < 0:            # nature inconnue (plugin, version plus récente) : gardée
+            self.w['kind'].addItem(str(kind), kind)
+        self.w['kind'].setCurrentIndex(max(0, self.w['kind'].findData(kind)))
+        self._profile = [list(p) for p in (t.profile or [])]
+        self._show_profile()
         self.w['number'].setValue(int(t.number))
         self.w['flutes'].setValue(int(t.flutes))
         for key, _l in self.NUM:
@@ -1282,7 +1332,150 @@ class ToolLibraryDialog(QDialog):
         self.preview.setPixmap(silhouette(t))
         self.preview.setToolTip(toollib.summary(t, self._mlabels()))
         self.drawings.setText('\n'.join(f'{k.upper()} : {v}' for k, v in t.drawings.items() if k in ('dxf', 'step')))
-        self._sync_drawing_buttons()
+
+    # --- nature, profil, clavier (demande du 29/11) --------------------------------------------------------
+    def _form_rows(self):
+        """(clé, libellé ordinaire, champ, formulaire) des lignes de la fiche qu'une nature masque ou renomme."""
+        form = self.form_w.layout()
+        rows = [('flutes', 'Nombre de dents', self.w['flutes'], form)]
+        rows += [(k, lab, self.w[k], form) for k, lab in self.NUM]
+        rows += [(k, lab, self.w['g_' + k], self.cotes_form) for k, lab in self.COTES]
+        rows.append(('profile', 'Profil', self.w['profile'], self.cotes_form))
+        return rows
+
+    def _sync_kind_fields(self) -> None:
+        """Les champs de la nature choisie (`model.TOOL_KIND_FIELDS`), à leur libellé ; les autres masqués (leur
+        valeur gardée)."""
+        kind = self.w['kind'].currentData()
+        own = model.kind_fields(kind)
+        for key, lab, wdg, form in self._form_rows():
+            if key in model.TOOL_OPTIONAL:
+                form.setRowVisible(wdg, own is None or key in own)
+            label = form.labelForField(wdg)
+            if label is not None:
+                label.setText(tr(model.tool_field_label(key, kind, lab)))
+
+    def _kind_changed(self) -> None:
+        """Nature choisie : ses champs, ses valeurs proposées (angle d'un foret…), l'aperçu."""
+        if self._loading:
+            return
+        kind = self.w['kind'].currentData()
+        for key, v in model.TOOL_KIND_DEFAULTS.get(kind, {}).items():
+            w = self.w.get(key)
+            if isinstance(w, QDoubleSpinBox) and w.value() == 0:
+                w.setValue(v)
+        self._sync_kind_fields()
+        self._refresh_preview()
+
+    def _show_profile(self) -> None:
+        n = len(self._profile)
+        self.profile_label.setText(tr('{0} points').format(n) if n else tr('aucun (celui des cotes)'))
+
+    def set_profile(self, pts) -> None:
+        """Le profil propre de la fiche ([[rayon, hauteur], …] ; vide : celui des cotes), enregistré avec elle."""
+        self._profile = [[float(r), float(h)] for r, h in (pts or [])]
+        self._show_profile()
+        self._refresh_preview()
+
+    def import_profile(self, path=None, kind: str = 'dxf') -> bool:
+        """Lit le profil de l'outil dans un DXF ou un STEP (`path` ; sinon demandé) ; le dit sous l'arbre en cas
+        d'échec. Rend vrai s'il est lu."""
+        from ..cam import toolprofile
+        if path is None:
+            filt = tr('Dessin DXF (*.dxf)') if kind == 'dxf' else tr('Modèle STEP (*.step *.stp)')
+            path, _f = QFileDialog.getOpenFileName(self, tr('Profil de l’outil'), '', filt)
+            if not path:
+                return False
+        try:
+            pts = toolprofile.read(path)
+        except toolprofile.ProfileError as ex:
+            self.info.setText(tr('Profil illisible : {0}').format(ex))
+            return False
+        self.set_profile(pts)
+        self.info.setText(tr('Profil lu : {0} points, Ø {1} au plus, sur {2} mm').format(
+            len(pts), f'{2 * max(r for r, _h in pts):g}', f'{max(h for _r, h in pts):g}'))
+        return True
+
+    def _form_values(self) -> tuple:
+        """Ce que montre la fiche (Échap : modifiée ou non)."""
+        out = []
+        for k, w in self.w.items():
+            if isinstance(w, QLineEdit):
+                out.append((k, w.text()))
+            elif isinstance(w, QPlainTextEdit):
+                out.append((k, w.toPlainText()))
+            elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
+                out.append((k, w.value()))
+            elif isinstance(w, QComboBox):
+                out.append((k, w.currentData()))
+        return tuple(out) + (('profile', repr(self._profile)),)
+
+    def form_modified(self) -> bool:
+        return self.current is not None and self._form_snap is not None and self._form_values() != self._form_snap
+
+    def revert_form(self) -> None:
+        """Échap : la fiche remise comme l'outil choisi (saisie abandonnée)."""
+        t = self.current
+        if t is None:
+            return
+        self._loading = True
+        try:
+            self._load_form(t)
+        finally:
+            self._loading = False
+        self._sync_kind_fields()
+        self._form_snap = self._form_values()
+
+    def keyPressEvent(self, ev) -> None:                          # noqa: N802 — API Qt
+        """Dans la fiche : Entrée l'enregistre (« Enregistrer la fiche », plus « Voir la fiche en ligne ») ; Échap la
+        remet comme l'outil si elle a été modifiée, sinon ferme la fenêtre (comme avant)."""
+        fw = self.focusWidget()                          # le champ qui a la main dans la fenêtre
+        in_form = fw is not None and (fw is self.form_w or self.form_w.isAncestorOf(fw))
+        key = ev.key()
+        plain = ev.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier)
+        if in_form and plain and key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            ev.accept()
+            self.apply()
+            return
+        if in_form and key == Qt.Key.Key_Escape and self.form_modified():
+            ev.accept()
+            self.revert_form()
+            return
+        super().keyPressEvent(ev)
+
+    def _refresh_preview(self) -> None:
+        """L'aperçu suit la fiche en cours de saisie (nature, cotes, profil)."""
+        if self._loading or self.current is None:
+            return
+        probe = model.CamTool.from_dict(self.current.to_dict())
+        try:
+            self._form_into(probe)
+            self.preview.setPixmap(silhouette(probe))
+        except Exception:                                # cotes en cours de saisie, incohérentes
+            pass
+
+    def _form_into(self, t, note: bool = False) -> None:
+        """La fiche dans l'outil `t` (`note` : les changements de vitesses dans son historique)."""
+        t.name = self.w['name'].text().strip() or t.name
+        kind = self.w['kind'].currentData()
+        if kind != model.nature_of(t):                   # la nature montrée d'après la famille, pas changée : gardée
+            t.kind = kind                                # (rapprochement par nom et nature des outils DATRON)
+        t.number = self.w['number'].value()
+        t.flutes = self.w['flutes'].value()
+        for key, _l in self.NUM:
+            v = self.w[key].value()
+            if note and key in model.FEED_KEYS and abs(float(getattr(t, key, 0.0) or 0.0) - v) > 5e-4:  # 3 décimales
+                model.note_change(t, key, getattr(t, key, 0.0), v, tr('bibliothèque d’outils'))
+            setattr(t, key, v)
+        geo = dict(t.geometry)
+        for key, _l in self.COTES:
+            v = self.w['g_' + key].value()
+            if v > 0:
+                geo[key] = v
+            else:
+                geo.pop(key, None)
+        t.geometry = geo
+        t.profile = [list(p) for p in self._profile]
 
     # --- dessins de l'outil ---------------------------------------------------------------------------
     def drawing_path(self, kind: str) -> str:
@@ -1327,23 +1520,7 @@ class ToolLibraryDialog(QDialog):
         if t is None or not self.editable():
             return
         before = toollib.favorite_key(t)
-        t.name = self.w['name'].text().strip() or t.name
-        t.kind = self.w['kind'].currentData()
-        t.number = self.w['number'].value()
-        t.flutes = self.w['flutes'].value()
-        for key, _l in self.NUM:
-            v = self.w[key].value()
-            if key in model.FEED_KEYS and abs(float(getattr(t, key, 0.0) or 0.0) - v) > 5e-4:   # 3 décimales
-                model.note_change(t, key, getattr(t, key, 0.0), v, tr('bibliothèque d’outils'))
-            setattr(t, key, v)
-        geo = dict(t.geometry)
-        for key, _l in self.COTES:
-            v = self.w['g_' + key].value()
-            if v > 0:
-                geo[key] = v
-            else:
-                geo.pop(key, None)
-        t.geometry = geo
+        self._form_into(t, note=True)                    # nature, cotes, profil (29/11), vitesses notées
         t.vendor, t.ref = self.w['vendor'].text().strip(), self.w['ref'].text().strip()
         cat = dict(t.catalog, fournisseur=t.vendor, reference=t.ref)
         url, prix = self.w['c_url'].text().strip(), self.w['c_prix'].value()

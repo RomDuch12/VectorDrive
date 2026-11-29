@@ -324,6 +324,7 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
         tool = setup.tool(tp.tool_id) or CamTool(diameter=0.2)
         if tool.kind == 'laser':
             tool = CamTool(diameter=max(tool.diameter, res))
+        tool = drill_cone(tool)
         if tool.kind not in ('boule', 'conique'):
             tool = CamTool(kind='fraise', diameter=max(tool.diameter, res))
         if tool.diameter > MAX_TOOL:
@@ -398,11 +399,20 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
     return out
 
 
+def drill_cone(tool: CamTool) -> CamTool:
+    """Un foret avec son angle de pointe : simulé comme un outil conique pointu de son diamètre (le fond du trou en
+    pointe) ; les autres outils tels quels."""
+    if tool.kind == 'foret' and 0 < float(tool.angle or 0) < 180 and tool.diameter > 0:
+        return CamTool(kind='conique', diameter=tool.diameter, angle=tool.angle, tip=0.0)
+    return tool
+
+
 def sim_tool(setup, tp, res: float) -> CamTool:
-    """Outil tel que la simulation l'imprime (laser : fin trait ; plat par défaut)."""
+    """Outil tel que la simulation l'imprime (laser : fin trait ; foret : sa pointe ; plat par défaut)."""
     tool = setup.tool(tp.tool_id) or CamTool(diameter=0.2)
     if tool.kind == 'laser':
         tool = CamTool(diameter=max(tool.diameter, res))
+    tool = drill_cone(tool)
     if tool.kind not in ('boule', 'conique'):
         tool = CamTool(kind='fraise', diameter=max(tool.diameter, res))
     if tool.diameter > MAX_TOOL:

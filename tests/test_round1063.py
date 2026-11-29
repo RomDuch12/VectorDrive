@@ -78,7 +78,8 @@ class Panels(unittest.TestCase):
         sw = self.w.snap_window()                                            # F3
         app.processEvents()
         self.assertFalse(snap.isHidden())
-        self.assertIs(snap.widget(), sw)
+        from vectordrive.ui.columns import inner
+        self.assertIs(inner(snap.widget()), sw)                               # (29/11 : dans sa zone qui défile)
         self.assertTrue(self.cols.in_front(snap))                            # devant Calques et Dimensions
         self.assertIn(dock(self.w, 'layers'), self.w.tabifiedDockWidgets(snap))   # dans leur groupe d'onglets
         self.assertEqual(self.cols.side(snap), 'droite')

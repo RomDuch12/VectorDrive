@@ -135,13 +135,14 @@ class Trees(unittest.TestCase):
         dlg = ToolPickerDialog(None, doc, lib)
         tree = dlg.tree
         first = tree.topLevelItem(0).text(0)
-        self.assertEqual(first, 'Outils du document')
+        self.assertEqual(first, '📚 Outils du document  (1)')                 # rchoix : comme la bibliothèque
         for order in (ASC, DESC):
             tree.sortByColumn(0, order)
             self.assertEqual(tree.topLevelItem(0).text(0), first)             # les groupes à leur rang
         tree.sortByColumn(1, DESC)
-        folder = next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount())
-                      if 'Essai 911' in tree.topLevelItem(i).text(0))
+        tops = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        folder = next(top.child(j) for top in tops for j in range(top.childCount())
+                      if 'Essai 911' in top.child(j).text(0))
         self.assertEqual([folder.child(i).text(1) for i in range(folder.childCount())], ['12', '3', '0.5'])
         tree.header().setSortIndicator(-1, ASC)                               # l'ordre d'origine, refait
         self.assertEqual(tree.topLevelItem(0).text(0), first)

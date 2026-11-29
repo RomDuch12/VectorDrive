@@ -66,6 +66,7 @@ LABELS = {
                   'lettres',
     'instruction': 'Instruction', 'params': 'Réglages de l\'instruction',
     'finish_skip_frame': 'Finition : pas de passe sur le cadre (gravure en relief)',
+    'relief_band': 'Relief : pas d’usinage entre le passage de la dernière fraise et le cadre extérieur',
     'finish_shut_levels': 'Finition à toutes les cotes là où l’ébauche n’a pas ouvert la matière (zone étroite, '
                           'coin aigu)',
     'common_line': 'Découpe sur ligne commune (bord partagé de pièces voisines coupé une fois)',
@@ -175,10 +176,10 @@ PRESETS = {
     'laser': ('Laser', 'laser', {}, 'laser'),
     'laser_decoupe': ('Découpe laser', 'laser_decoupe', {'side': 'exterieur'}, 'laser'),
     'laser_gravure': ('Gravure laser', 'laser_gravure', {'resolution': 0.1}, 'laser'),
-    'taraudage': ('Taraudage', 'taraudage', {'depth': 6.0}, 'fraise'),
+    'taraudage': ('Taraudage', 'taraudage', {'depth': 6.0}, 'filetage'),      # sinon une fraise (`_tool_for`)
     'percage_fraise': ('Perçage fraise', 'percage_fraise', {'depth': 3.0}, 'fraise'),
     'chanfrein': ('Ébavurage trous', 'chanfrein', {}, 'conique'),
-    'surfacage': ('Surfaçage', 'surfacage', {'depth': 0.2}, 'fraise'),
+    'surfacage': ('Surfaçage', 'surfacage', {'depth': 0.2}, 'surfacage'),     # un tourteau, sinon une fraise
     'instruction': ('Instruction', 'instruction', {}, 'fraise'),
     'texte_machine': ('Texte machine', 'texte_machine', {'depth': 0.25}, 'conique'),
 }
@@ -586,7 +587,7 @@ OP_SECTIONS = [
     ('Opération', ('name', 'kind', 'instruction', 'params', 'link_previous', 'rest_previous', 'enabled')),
     ('Où usiner', ('sources', 'items', 'side', 'climb')),     # sources, items : repliés en fin de formulaire
     ('Profondeurs', ('z_start', 'depth', 'step_down', 'pass_depths', 'pass_order', 'link_passes', 'stock', 'vcarve_finish', 'stock_z', 'finish',
-                     'finish_skip_frame', 'finish_shut_levels',
+                     'finish_skip_frame', 'relief_band', 'finish_shut_levels',
                      'contour_ref', 'trace_mode', 'knife_mode', 'knife_angle', 'knife_angle_max',
                      'chamfer_width', 'prism_hollow', 'prism_lateral', 'prism_rest',
                      'vcarve_edges_only', 'finish_3d_only', 'vcarve_mode', 'vcarve_offset', 'vcarve_max_steps', 'vcarve_step', 'vcarve_walls', 'emboss_edge', 'emboss_width', 'emboss_start_angle',
@@ -651,7 +652,7 @@ KIND_FIELDS = {
                 'corner_round', 'offset_add'},
     'poche': {'pass_order', 'link_passes', 'link_previous', 'rest_previous',
               'climb', 'stock', 'stock_z', 'finish', 'finish_skip_frame', 'finish_shut_levels', 'contour_ref',
-              'vcarve_max_steps',
+              'vcarve_max_steps', 'relief_band',
               'pocket_mode',
               'pocket_spiral',
               'ramp_helix',
@@ -659,11 +660,12 @@ KIND_FIELDS = {
               'sweep_angle_mode', 'sweep_angle_incr', 'sweep_direction', 'sweep_by_zone', 'sweep_contour', 'sweep_contour_stock', 'sweep_texture',
               'tex_depth_min',
               'tex_depth_max', 'tex_len_min', 'tex_len_max', 'tex_overlap', 'tex_seed'},
-    'reste': {'ref_tool_id', 'climb', 'stock', 'stock_z', 'link_previous', 'stepover_mm'},
+    'reste': {'ref_tool_id', 'climb', 'stock', 'stock_z', 'link_previous', 'stepover_mm', 'relief_band'},
     'gamme': {'ref_tool_id'},
     'decoupe3d': {'side', 'climb', 'stock', 'corner_pull', 'corner_pull_angle', 'corner_pull_z', 'foot_pull', 'foot_pull_min',
                   'foot_pull_max', 'link_previous'},
     'vcarve': {'stock', 'vcarve_finish', 'resolution', 'vcarve_edges_only', 'finish_3d_only', 'finish_skip_frame', 'vcarve_mode', 'vcarve_offset', 'vcarve_max_steps',
+               'relief_band',
                'vcarve_step', 'vcarve_walls', 'link_previous', 'stepover_mm', 'pocket_outside_in', 'corner_pull_angle', 'ramp', 'ramp_angle'},
     'prismatique': {'climb', 'extension', 'prism_hollow', 'prism_lateral', 'prism_rest', 'stock', 'vcarve_finish'},
     'relief': {'resolution', 'invert', 'raster_dir', 'stock', 'scan_mode', 'raster_angle', 'raster_turn',
@@ -1018,6 +1020,8 @@ class FieldsDialog(QDialog):
         names = [f.name for f in dataclasses.fields(obj) if f.name not in hidden]
         for name in names:
             self.widgets[name] = self._make(name, getattr(obj, name), doc, tools)
+        if is_op:
+            self._relief_band_links()                    # relief : la case et le nombre de passes limité (29/11)
         sections = OP_SECTIONS if is_op else TOOL_SECTIONS
         placed = {n for _t, fs in sections for n in fs} | ({'ramp_angle'} if is_op and 'ramp' in self.widgets
                                                            else set())   # l'angle va avec le bouton
@@ -1151,6 +1155,86 @@ class FieldsDialog(QDialog):
                     if hasattr(wdg, sig):
                         getattr(wdg, sig).connect(lambda *_a: self.illustration.update())
                         break
+
+    def _relief_band_links(self) -> None:
+        """« Pas d’usinage entre le passage de la dernière fraise et le cadre extérieur » (demande du 29/11) : son
+        infobulle ; cochée, elle coche « pas de passe sur le cadre » (décochée, celle-ci la décoche ; caché, dans la
+        reprise des restes, il est remis comme avant elle) et l’emporte sur le nombre de passes limité, grisé (sa
+        valeur gardée) quand elle agit : « pas de passe sur le cadre » et un cadre (cherché quand elle est cochée)."""
+        band = self.widgets.get('relief_band')
+        if not isinstance(band, QCheckBox):
+            return
+        skip = self.widgets.get('finish_skip_frame')
+        skip = skip if isinstance(skip, QCheckBox) else None
+        steps = self.widgets.get('vcarve_max_steps')
+        tip = steps.toolTip() if steps is not None else ''
+        state = {'framed': None, 'before': None}         # le cadre (cherché une fois), « pas de passe… » d’avant elle
+
+        def hidden() -> bool:                            # « pas de passe sur le cadre » pas dans ce formulaire
+            return 'finish_skip_frame' not in KIND_FIELDS.get(self._form_kind(), set())
+
+        def framed() -> bool:
+            if state['framed'] is None:
+                state['framed'] = self._op_has_frame()
+            return state['framed']
+
+        def sync() -> None:
+            on = band.isChecked()
+            if hidden():
+                text = tr('Gravure en relief : la matière n’est enlevée qu’autour des formes, sur la largeur du '
+                          'passage de l’outil (dans une gamme : la bande du passage du dernier outil), sans vider le '
+                          'fond jusqu’au cadre ; le cadre n’est pas repassé. Sans cadre : sans effet')
+            else:
+                text = tr('Gravure en relief : la matière n’est enlevée qu’autour des formes, sur la largeur du '
+                          'passage de l’outil (le cône : ses flancs et son tour au fond ; la fraise : un tour le long '
+                          'des formes ; dans une gamme : la bande du passage du dernier outil), sans vider le fond '
+                          'jusqu’au cadre. Coche « pas de passe sur le cadre ». L’emporte sur le nombre de passes '
+                          'limité. Sans cadre : sans effet')
+            if on and not framed():
+                text += '\n' + tr('Les formes de l’opération n’ont pas de cadre : sans effet')
+            band.setToolTip(text)
+            if steps is not None:                        # grisé seulement si la case agit : « pas de passe sur le
+                over = on and (skip is None or skip.isChecked()) and framed()    # cadre » et un cadre
+                steps.setEnabled(not over)
+                steps.setToolTip(tr('Sans effet : « pas d’usinage entre le passage de la dernière fraise et le cadre '
+                                    'extérieur » est cochée') if over else tip)
+
+        def on_band(on: bool) -> None:
+            if skip is not None and on:
+                state['before'] = skip.isChecked()
+                skip.setChecked(True)
+            elif skip is not None and hidden() and state['before'] is not None:
+                skip.setChecked(state['before'])         # caché (reprise des restes) : remis comme avant elle
+                state['before'] = None
+            sync()
+        band.toggled.connect(lambda on: on_band(on))
+        if skip is not None:
+            skip.toggled.connect(lambda on: on or band.setChecked(False))
+            skip.toggled.connect(lambda _on: sync())
+        kind = self.widgets.get('kind')
+        if kind is not None and hasattr(kind, 'currentIndexChanged'):
+            kind.currentIndexChanged.connect(lambda _i: sync())   # (l’infobulle suit la nature du parcours)
+        sync()
+
+    def _form_kind(self) -> str:
+        """La nature du parcours du formulaire (celle choisie, sinon celle de l’opération)."""
+        w = self.widgets.get('kind')
+        kind = w.currentData() if w is not None and hasattr(w, 'currentData') else None
+        return kind or getattr(self.obj, 'kind', '')
+
+    def _op_has_frame(self) -> bool:
+        """Les formes que l'opération usine ont-elles un cadre (gravure en relief) ? Cherché seulement pour la poche,
+        la gravure 2,5D et la reprise des restes. Vrai quand on ne peut le savoir (pas de dessin, pas encore de forme
+        fermée)."""
+        doc, op = self.doc, self.obj
+        if doc is None or not isinstance(op, model.Operation) or self._form_kind() not in ('poche', 'vcarve', 'reste'):
+            return True
+        try:
+            geoms = [g for it in strategies.source_items(doc, op) if (g := strategies.item_geometry(it))]
+            reg = strategies.region(geoms, 0.01) if geoms else None
+            return reg is None or reg.is_empty or strategies.frames_of(reg) is not None
+        except Exception:                                # (un dessin que la FAO ne sait pas lire : comme avant)
+            return True
 
     def _ramp_row(self, form) -> None:
         """Sous l'outil : le bouton « Plongée angulaire » (enfoncé : entrée en rampe, sinon plongée droite) et l'angle
@@ -1465,6 +1549,9 @@ class FieldsDialog(QDialog):
         obj = self.obj
         if name == 'kind':
             w = QComboBox()
+            if isinstance(obj, model.CamTool):           # fraise de famille « filetage »… : sa nature (29/11)
+                v = model.nature_of(obj)
+                self._tool_kind = (obj.kind, v)          # (gardée, montrée) : OK sans la changer ne l'écrit pas
             choices = model.TOOL_KINDS if isinstance(obj, model.CamTool) else model.op_kinds()
             for k, lab in choices.items():
                 w.addItem(tr(lab), k)
@@ -1903,6 +1990,7 @@ class FieldsDialog(QDialog):
                                          and not self.feed_box.property('vd_expert_only'))
             self.illustration.update()
         elif isinstance(self.obj, model.CamTool):
+            self._tool_kind_rows()
             try:
                 from .toollib_dialog import silhouette
                 probe = model.CamTool.from_dict(self.obj.to_dict())
@@ -1910,6 +1998,31 @@ class FieldsDialog(QDialog):
                 self.illustration.setPixmap(silhouette(probe, 180, 300))
             except Exception:                            # cotes en cours de saisie, incohérentes
                 pass
+
+    def _tool_kind_rows(self) -> None:
+        """Formulaire d'un outil : les champs de la nature choisie (`model.TOOL_KIND_FIELDS`), à leur libellé ; les
+        autres masqués, leur valeur gardée ; une section sans champ montré, masquée (demande du 29/11)."""
+        box = self.widgets.get('kind')
+        kind = box.currentData() if isinstance(box, QComboBox) else getattr(self.obj, 'kind', '')
+        last, self._last_tool_kind = getattr(self, '_last_tool_kind', None), kind
+        if last is not None and last != kind:            # nature choisie : ses valeurs proposées (118° d'un foret…)
+            for key, v in model.TOOL_KIND_DEFAULTS.get(kind, {}).items():
+                w = self.widgets.get(key)
+                if isinstance(w, QDoubleSpinBox) and w.value() == 0:
+                    w.setValue(v)
+        own = model.kind_fields(kind)
+        for n, (lab, w) in self.rows.items():
+            show = n not in model.TOOL_OPTIONAL or own is None or n in own
+            lab.setVisible(show)
+            w.setVisible(show)
+            lab.setText(tr(model.tool_field_label(n, kind, LABELS.get(n, n))))
+        for g in self.findChildren(QGroupBox):
+            lay = g.layout()
+            if isinstance(lay, QFormLayout) and lay.rowCount():
+                g.setVisible(any(lay.itemAt(r, QFormLayout.ItemRole.FieldRole) is not None and
+                                 lay.itemAt(r, QFormLayout.ItemRole.FieldRole).widget() is not None and
+                                 not lay.itemAt(r, QFormLayout.ItemRole.FieldRole).widget().isHidden()
+                                 for r in range(lay.rowCount())))
 
     def _fill(self, target) -> None:
         for name, w in self.widgets.items():
@@ -2198,6 +2311,9 @@ class FieldsDialog(QDialog):
         before = {k: float(getattr(self.obj, k, 0.0) or 0.0) for k in model.FEED_KEYS} \
             if isinstance(self.obj, model.CamTool) else None
         self._apply_fields()
+        kept = getattr(self, '_tool_kind', None)         # nature montrée d'après la famille, pas changée : la
+        if kept is not None and isinstance(self.obj, model.CamTool) and self.obj.kind == kept[1]:   # nature gardée
+            self.obj.kind = kept[0]                      # (rapprochement par nom et nature des outils DATRON)
         o = self.obj                                     # opération prismatique revalidée : la règle du moment
         if isinstance(o, model.Operation) and o.kind == 'prismatique':   # (1113 : le relief hors des formes)
             o.prism_rule = max(int(getattr(o, 'prism_rule', 0) or 0), model.Operation.prism_rule)
@@ -2306,6 +2422,49 @@ class ToolDbDialog(QDialog):
     def chosen(self) -> list:
         return [self.entries[it.data(0, Qt.ItemDataRole.UserRole)] for it in self.items
                 if it.checkState(0) == Qt.CheckState.Checked]
+
+
+from .eye import IconCheckDelegate as _IconCheckDelegate  # noqa: E402 — pour `OpNameDelegate`
+
+
+class OpNameDelegate(_IconCheckDelegate):
+    """La colonne du nom de la liste des opérations : le bouton marche/arrêt peint à la place de la case (25/11), et
+    le nom modifié en place, dans sa cellule (demande du 29/11 : plus de fenêtre « Renommer ») — l'éditeur montre le
+    nom seul (sans « ↳ », « (n obj.) » ni « (reprise) ») ; Entrée, Tab ou un clic ailleurs le valide, Échap
+    l'abandonne. Le nom passe par `CamPanel.op_name_edited` (Ctrl+Z, parcours, plugin), jamais écrit dans la cellule."""
+
+    def __init__(self, panel, icon, tip):
+        super().__init__(panel.ops, icon, tip)
+        self._panel = panel
+        self.pressed_at = None                           # le dernier appui de la souris (le double clic le suit)
+
+    def editorEvent(self, event, model, option, index) -> bool:     # noqa: N802 — API Qt
+        if event.type() == QEvent.Type.MouseButtonPress:
+            self.pressed_at = event.position().toPoint()
+        return super().editorEvent(event, model, option, index)
+
+    def on_button(self, index, pos) -> bool:
+        """`pos` (dans la liste) est-il sur le bouton marche/arrêt de la ligne de `index` ?"""
+        from PySide6.QtWidgets import QStyleOptionViewItem
+        view = self._panel.ops
+        opt = QStyleOptionViewItem()
+        view.initViewItemOption(opt)
+        opt.rect = view.visualRect(index)
+        return self.check_rect(opt, index).contains(pos)
+
+    def setEditorData(self, editor, index) -> None:              # noqa: N802 — API Qt
+        editor.setText(self._panel.op_name_shown(index.row()))
+        editor.selectAll()
+
+    def setModelData(self, editor, model, index) -> None:        # noqa: N802 — API Qt
+        self._panel.op_name_edited(index.row(), editor.text())
+
+    def eventFilter(self, editor, event) -> bool:                # noqa: N802 — API Qt
+        if event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            self.commitData.emit(editor)                 # Tab : comme Entrée, pas l'édition de la cellule voisine
+            self.closeEditor.emit(editor, _IconCheckDelegate.EndEditHint.NoHint)
+            return True
+        return super().eventFilter(editor, event)
 
 
 #: partage du panneau FAO (outils, opérations, parcours) retenu
@@ -2465,7 +2624,7 @@ class CamPanel(QWidget):
         from .eye import IconCheckDelegate
         # la case « active » de la colonne 0 peinte en bouton marche/arrêt : dans le programme (SimPL) ou non ; l'œil,
         # en tête de ligne, ne fait plus que montrer ou cacher le parcours (demande du 25/11)
-        self.ops.setItemDelegateForColumn(0, IconCheckDelegate(self.ops, self._op_power_icon, self._op_on_tip))
+        self.ops.setItemDelegateForColumn(0, OpNameDelegate(self, self._op_power_icon, self._op_on_tip))
         self.ops.horizontalHeaderItem(0).setToolTip(tr(
             'Opération — son bouton marche/arrêt : dans le programme (SimPL) ou non ; l’œil, en tête de ligne, ne fait '
             'que montrer ou cacher son parcours'))
@@ -4055,8 +4214,10 @@ class CamPanel(QWidget):
         a.setEnabled(has_sel)
         a.setToolTip(tr('Mêmes réglages, sur les objets sélectionnés ; parcours recalculé'))
         m.addAction(tr('Modifier…'), self.edit_op).setShortcut('Ctrl+M')
-        a = m.addAction(tr('Renommer…'), lambda: self.rename_op())
-        a.setToolTip(tr('Le nom de l\'opération dans la liste (aussi : double clic sur son nom)'))
+        a = m.addAction(tr('Renommer'), lambda: self.rename_op())
+        a.setShortcut('F2')
+        a.setToolTip(tr('Le nom de l’opération modifié dans sa cellule de la liste (aussi : double clic sur son nom, '
+                        'F2)'))
         m.addAction(tr('Dupliquer'), self.duplicate_op)
         m.addAction(tr('Supprimer'), self.remove_op).setShortcut('Del')
         _s, r, op = self._current_op()
@@ -4121,14 +4282,20 @@ class CamPanel(QWidget):
             m.deleteLater()
         return m
 
-    def _op_double_clicked(self, index) -> None:
-        """Double clic dans la liste des opérations : sur le nom d'une opération, la renommer (demande du 18/11
-        soir) ; ailleurs, la modifier. L'œil et ⟳ ont leur propre clic."""
+    def _op_double_clicked(self, index, pos=None) -> None:
+        """Double clic dans la liste des opérations : sur la cellule du nom d'une opération, son nom modifié en place
+        (demandes du 18/11 soir et du 29/11), sauf sur son bouton marche/arrêt, que le clic a déjà basculé ; ailleurs
+        sur la ligne, la modifier (son formulaire, puis son parcours recalculé). L'œil et ⟳ ont leur propre clic.
+        `pos` : le point du double clic dans la liste (d'office : le dernier appui de la souris)."""
         c = index.column()
         if c in (self.EYE_COL, self.REFRESH_COL):
             return
         n = getattr(self, '_n_ops', None)
         if c == 0 and n is not None and index.row() < n:
+            d = self.ops.itemDelegateForColumn(0)
+            pos = pos if pos is not None else getattr(d, 'pressed_at', None)
+            if pos is not None and isinstance(d, OpNameDelegate) and d.on_button(index, pos):
+                return                                   # le bouton marche/arrêt : son clic suffit
             from ..cam import external
             s, _r, op = self._current_op()
             if op is not None and (not external.is_external(op) or external.can_rename(op, self.doc)):
@@ -4139,8 +4306,9 @@ class CamPanel(QWidget):
     def rename_op(self, name: str | None = None) -> bool:
         """Renommer l'opération choisie (double clic sur son nom, clic droit › Renommer…). Un nom vide : le nom
         d'office (son type). Une opération de plugin : son plugin la renomme (son nom suit sa ligne). Ctrl+Z rend
-        l'ancien nom ; les parcours déjà calculés prennent le neuf (commentaires et noms du programme). `name` :
-        réponse donnée d'avance (essais). False : rien de changé."""
+        l'ancien nom ; les parcours déjà calculés prennent le neuf (commentaires et noms du programme). `name` None :
+        le nom modifié en place, dans sa cellule (`edit_op_name`, demande du 29/11 : plus de fenêtre), rien de changé
+        tout de suite. False : rien de changé."""
         s, r, op = self._current_op()
         if op is None:
             return False
@@ -4151,13 +4319,9 @@ class CamPanel(QWidget):
             self.win.statusBar().showMessage(tr('« {0} » : son plugin ne la renomme pas').format(
                 self.op_label(op)), 8000)
             return False
-        if name is None:
-            from PySide6.QtWidgets import QInputDialog
-            shown = (external.call(op, 'name_of', self.doc, external.ref_of(op), default=None) if ext else None) \
-                or op.name or default
-            name, ok = QInputDialog.getText(self, tr('Renommer'), tr('Nom de l\'opération :'), text=str(shown))
-            if not ok:
-                return False
+        if name is None:                                 # double clic, F2, clic droit › Renommer : dans la cellule
+            self.edit_op_name(r)
+            return False
         name = ' '.join(str(name).split())
         push = getattr(self.win, 'push_undo', None)
         if ext:
@@ -4188,6 +4352,40 @@ class CamPanel(QWidget):
         self._select_row(self.ops, r)
         self.win.statusBar().showMessage(tr('Opération renommée : {0}').format(self.op_label(op)), 5000)
         return True
+
+    def edit_op_name(self, r: int | None = None) -> bool:
+        """Le nom de l'opération `r` (d'office la choisie) modifié en place, dans sa cellule de la liste (demande du
+        29/11) : Entrée valide (`op_name_edited`), Échap abandonne. Rend vrai si l'éditeur est ouvert."""
+        if r is None:
+            r = self._row(self.ops)
+        it = self.ops.item(r, 0) if 0 <= r < len(self.setup().operations) else None
+        if it is None:
+            return False
+        self.ops.scrollToItem(it)
+        self.ops.editItem(it)
+        return self.ops.state() == QTableWidget.State.EditingState
+
+    def op_name_shown(self, r: int) -> str:
+        """Le nom de l'opération `r` proposé à la modification : le sien (celui que son plugin donne pour la sienne),
+        sinon le nom de son type — sans « ↳ », « (n obj.) » ni « (reprise) », que la liste ajoute."""
+        ops = self.setup().operations
+        if not 0 <= r < len(ops):
+            return ''
+        op = ops[r]
+        from ..cam import external
+        shown = external.call(op, 'name_of', self.doc, external.ref_of(op), default=None) \
+            if external.is_external(op) else None
+        return str(shown or op.name or tr(model.op_kinds().get(op.kind, op.kind)))
+
+    def op_name_edited(self, r: int, text: str) -> bool:
+        """Le nom tapé dans la cellule de l'opération `r` : vide ou inchangé, le nom gardé ; sinon elle est renommée
+        par `rename_op` (Ctrl+Z, parcours calculés, plugin). Rend vrai si elle l'est."""
+        name = ' '.join(str(text).split())
+        if not 0 <= r < len(self.setup().operations) or not name or name == ' '.join(self.op_name_shown(r).split()):
+            return False                                 # (vide : le nom gardé, pas celui de son type)
+        if self._row(self.ops) != r:
+            self._select_row(self.ops, r)
+        return self.rename_op(name)
 
     def _rename_toolpaths(self, s) -> None:
         """Les parcours déjà calculés prennent le nom de leur opération (il s'écrit dans le programme)."""
@@ -4292,6 +4490,13 @@ class CamPanel(QWidget):
                 and ev.key() == Qt.Key.Key_Space and ev.modifiers() == Qt.KeyboardModifier.ControlModifier:
             if not ev.isAutoRepeat():                    # (touche tenue : une fois, pas un va-et-vient)
                 self._path_on_clicked(self.paths.currentIndex())
+            return True
+        if obj is self.ops and ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) \
+                and ev.key() == Qt.Key.Key_F2 and ev.modifiers() == Qt.KeyboardModifier.NoModifier \
+                and self._current_op()[2] is not None:
+            ev.accept()                                  # F2 sur une opération : son nom en place (29/11) ; ailleurs
+            if ev.type() == QEvent.Type.KeyPress:        # (aucune choisie), Dimensions comme partout
+                self.rename_op()
             return True
         if obj is self.ops and ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) \
                 and ev.modifiers() == Qt.KeyboardModifier.ControlModifier and ev.key() in (Qt.Key.Key_I, Qt.Key.Key_T):
@@ -4928,8 +5133,10 @@ class CamPanel(QWidget):
                 return self._copy_tool(s, lib)
 
         def pick(tools):
-            same = [t for t in tools if t.kind == kind] or \
-                ([t for t in tools if t.kind == 'fraise'] if kind == 'foret' else [])
+            # la nature voulue (une fraise DATRON de famille « filetage » est une fraise à fileter : `nature_of`) ;
+            # faute de foret, de fraise à fileter ou de tourteau : une fraise
+            same = [t for t in tools if model.nature_of(t) == kind] or [t for t in tools if t.kind == kind] or \
+                ([t for t in tools if t.kind == 'fraise'] if kind in ('foret', 'filetage', 'surfacage') else [])
             if not same:
                 return None
             return min(same, key=lambda t: t.diameter) if smallest else same[0]
@@ -5349,11 +5556,12 @@ class CamPanel(QWidget):
         from ..cam import toolprefs
         nominal, _pitch, pre = model.THREADS[thread]
         if toolprefs.customized('taraudage', toolprefs.load(self.win.settings)):
-            return self._tool_for(s, 'fraise', smallest=True, op_kind='taraudage', create=True)
+            return self._tool_for(s, 'filetage', smallest=True, op_kind='taraudage', create=True)
 
-        def pick(tools):
-            fit = [t for t in tools if t.kind == 'fraise' and nominal / 2 + 0.05 <= t.diameter <= pre + 0.05]
-            return max(fit, key=lambda t: t.diameter) if fit else None
+        def pick(tools):                                 # une fraise à fileter (Thread) d'abord, sinon une fraise
+            fit = [t for t in tools if model.nature_of(t) in ('filetage', 'fraise')
+                   and nominal / 2 + 0.05 <= t.diameter <= pre + 0.05]
+            return max(fit, key=lambda t: (model.nature_of(t) == 'filetage', t.diameter)) if fit else None
         t = pick(s.tools)
         if t is not None:
             return t
@@ -5419,7 +5627,7 @@ class CamPanel(QWidget):
             self.add_drilling(made, drilled, drill, name=tr('Perçage à la fraise {0} des bruts').format(pl.thread),
                               exec_dialog=False, mill=True)
             s = self.setup()                              # relu : le perçage vient d'y être enregistré
-            tool = self._tool_for(s, 'fraise', smallest=True, op_kind='taraudage', create=True)
+            tool = self._tool_for(s, 'filetage', smallest=True, op_kind='taraudage', create=True)
             op_name = tr('Taraudage {0} des bruts').format(pl.thread)
         else:                                            # la fraise à fileter perce : une seule opération
             s = self.setup()
@@ -5730,7 +5938,7 @@ class CamPanel(QWidget):
 
     def new_gamme(self, exec_dialog: bool = True, rough_id: str = '', finish_id: str = '',
                   depth: float = 0.5, mode: str = 'vcarve', *, steps=None, stock: float = 0.0, contour_ref: str = 'surface',
-                  skip_frame: bool = False, z_start: float = 0.0):
+                  skip_frame: bool = False, z_start: float = 0.0, relief_band: bool = False):
         """Gamme multi-outils : autant d'outils qu'il faut (TE, pages 619 à 621), classés du plus gros au plus fin. La fenêtre part
         d'une fraise plate et d'un outil conique. Sans fenêtre : `steps` (les lignes, `cam.gamme.Step`), sinon ébauche à la
         fraise plate, puis finition à l'outil conique (gravure 3D, bords et coins) ou reprise des restes."""
@@ -5752,8 +5960,10 @@ class CamPanel(QWidget):
                 return None
             steps, depth, stock, contour_ref, skip_frame, z_start = (dlg.steps(), dlg.depth, dlg.stock, dlg.contour_ref,
                                                                      dlg.skip_frame, dlg.z_start)
+            relief_band = bool(getattr(dlg, 'relief_band', False))     # relief : le passage du dernier outil (29/11)
         if steps is not None:
-            return self._gamme_of_steps(s, steps, depth, stock, contour_ref, skip_frame, z_start)
+            return self._gamme_of_steps(s, steps, depth, stock, contour_ref, skip_frame, z_start,
+                                        relief_band=relief_band)
         if fin.diameter >= rough.diameter and mode == 'reste':
             QMessageBox.warning(self, tr('Gamme multi-outils'), tr('La finition doit être plus petite que l\'ébauche.'))
             return None
@@ -5783,7 +5993,8 @@ class CamPanel(QWidget):
         label = self.post.currentText() if hasattr(self, 'post') else key
         return (key, label or key)
 
-    def _gamme_of_steps(self, s, steps: list, depth: float, stock: float, contour_ref: str, skip_frame: bool, z_start: float):
+    def _gamme_of_steps(self, s, steps: list, depth: float, stock: float, contour_ref: str, skip_frame: bool,
+                        z_start: float, relief_band: bool = False):
         """Les opérations d'une gamme de plusieurs outils, liées et calculées. None : rien à usiner, ou gamme impossible."""
         from ..cam import gamme
         why = gamme.problem(s, steps, depth)
@@ -5795,6 +6006,7 @@ class CamPanel(QWidget):
             self.win.statusBar().showMessage(tr("Sélectionnez d'abord les contours à usiner"), 8000)
             return None
         ops = gamme.build(s, steps, depth, stock=stock, contour_ref=contour_ref, skip_frame=skip_frame, z_start=z_start,
+                          relief_band=relief_band,
                           label=tr('Gamme'), **scope, **self._op_defaults())
         s.operations += ops
         self.save(s)

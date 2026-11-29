@@ -197,11 +197,16 @@ class Picker(unittest.TestCase):
         app.processEvents()
         return dlg
 
+    @staticmethod
+    def mine(tree, name):
+        """rchoix : les dossiers de Mes outils sous « 📚 Mes outils », comme dans la bibliothèque."""
+        return child(top(tree, '📚 Mes outils'), name)
+
     def test_picker_reopens_as_it_was_left(self):
         self.assertIsNotNone(module(), 'avant : pas de module tree_memory')
         dlg = self.picker()
-        top(dlg.tree, '📁 Gravure').setExpanded(False)
-        fr = top(dlg.tree, '📁 Fraises')
+        self.mine(dlg.tree, '📁 Gravure').setExpanded(False)
+        fr = self.mine(dlg.tree, '📁 Fraises')
         fr.setExpanded(True)
         cyl = child(fr, '📁 Cyl')
         cyl.setExpanded(True)
@@ -210,22 +215,22 @@ class Picker(unittest.TestCase):
         app.processEvents()
         dlg.reject()
         again = self.picker()
-        self.assertFalse(top(again.tree, '📁 Gravure').isExpanded(), 'Gravure, plié la dernière fois, est ouvert')
-        self.assertTrue(child(top(again.tree, '📁 Fraises'), '📁 Cyl').isExpanded())
+        self.assertFalse(self.mine(again.tree, '📁 Gravure').isExpanded(), 'Gravure, plié la dernière fois, est ouvert')
+        self.assertTrue(child(self.mine(again.tree, '📁 Fraises'), '📁 Cyl').isExpanded())
         cur = again.tree.currentItem()
         self.assertIsNotNone(cur, 'plus d’outil choisi à la réouverture')
         self.assertEqual(cur.data(0, ROLE), 'lib:' + self.a3.id)
 
     def test_tool_of_the_operation_stays_chosen_and_in_view(self):
         dlg = self.picker()
-        top(dlg.tree, '📁 Gravure').setExpanded(False)
-        child(top(dlg.tree, '📁 Fraises'), '📁 Cyl').setExpanded(False)
+        self.mine(dlg.tree, '📁 Gravure').setExpanded(False)
+        child(self.mine(dlg.tree, '📁 Fraises'), '📁 Cyl').setExpanded(False)
         app.processEvents()
         dlg.reject()
         again = self.picker(current='lib:' + self.a6.id)                   # l'outil de l'opération ouverte
         self.assertEqual(again.tree.currentItem().data(0, ROLE), 'lib:' + self.a6.id)
-        self.assertTrue(child(top(again.tree, '📁 Fraises'), '📁 Cyl').isExpanded())     # ses dossiers ouverts
-        self.assertFalse(top(again.tree, '📁 Gravure').isExpanded(), 'Gravure, plié la dernière fois, est ouvert')
+        self.assertTrue(child(self.mine(again.tree, '📁 Fraises'), '📁 Cyl').isExpanded())     # ses dossiers ouverts
+        self.assertFalse(self.mine(again.tree, '📁 Gravure').isExpanded(), 'Gravure, plié la dernière fois, est ouvert')
 
     def test_tool_of_the_operation_not_scrolled_away(self):
         many = [tool(f'Lot {i:02d}', d=1.0 + i / 10, folder='Lot') for i in range(80)]
@@ -244,14 +249,14 @@ class Picker(unittest.TestCase):
 
     def test_picker_search_cleared_gives_back_the_view(self):
         dlg = self.picker()
-        top(dlg.tree, '📁 Gravure').setExpanded(False)
+        self.mine(dlg.tree, '📁 Gravure').setExpanded(False)
         app.processEvents()
         dlg.search.setText('G1')
         app.processEvents()
-        self.assertTrue(top(dlg.tree, '📁 Gravure').isExpanded())          # la recherche ouvre le dossier
+        self.assertTrue(self.mine(dlg.tree, '📁 Gravure').isExpanded())          # la recherche ouvre le dossier
         dlg.search.clear()
         app.processEvents()
-        self.assertFalse(top(dlg.tree, '📁 Gravure').isExpanded(), 'recherche effacée : Gravure reste ouvert')
+        self.assertFalse(self.mine(dlg.tree, '📁 Gravure').isExpanded(), 'recherche effacée : Gravure reste ouvert')
 
 
 if __name__ == '__main__':

@@ -93,12 +93,14 @@ class Library(Base):
         from vectordrive.ui.tool_picker import ToolPickerDialog
         lib = {t.id: t for t in datron()[:2] + [M.CamTool(name='Import 928', folder='Import TE/Laiton')]}
         dlg = ToolPickerDialog(None, [], lib)
-        tops = [dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())]
-        self.assertEqual([t.text(0) for t in tops], ['📁 Datron  (2)', '📁 Import TE  (1)'])
-        self.assertTrue(all(t.isExpanded() for t in tops))                   # leur premier niveau en vue
+        heads = [dlg.tree.topLevelItem(i) for i in range(dlg.tree.topLevelItemCount())]
+        self.assertEqual([t.text(0) for t in heads], ['📚 Outils du document  (0)', '📚 Mes outils  (3)'])  # rchoix :
+        mine = heads[1]                                                       # comme la bibliothèque
+        tops = [mine.child(i) for i in range(mine.childCount())]
+        self.assertEqual([t.text(0) for t in tops], ['📁 Datron', '📁 Import TE'])
+        self.assertTrue(all(t.isExpanded() for t in tops))                   # Mes outils ouvert en entier
         subs = [tops[0].child(i) for i in range(tops[0].childCount())]
-        self.assertIn('📁 Coniques  (1)', [c.text(0) for c in subs])
-        self.assertFalse(any(c.isExpanded() for c in subs if c.childCount()))   # pas plus loin
+        self.assertIn('📁 Coniques', [c.text(0) for c in subs])
         dlg.deleteLater()
 
 

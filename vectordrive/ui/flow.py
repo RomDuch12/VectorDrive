@@ -74,6 +74,67 @@ class FlowLayout(QLayout):
         return y + line - rect.y() + m.bottom()
 
 
+class RowFlow(FlowLayout):
+    """Une rangée qui passe à la ligne comme `FlowLayout` (29/11 : la rangée du haut de la fenêtre Programme), mais
+    dont la largeur naturelle (`sizeHint`) est celle d'une seule ligne ; dans chaque ligne, les éléments sont centrés
+    en hauteur et ceux ajoutés avec un `stretch` prennent ce qui reste de la largeur (le choix de machine)."""
+
+    def __init__(self, parent=None, spacing: int = 4):
+        super().__init__(parent, spacing)
+        self._stretch: dict = {}                         # id de l'élément → son étirement
+
+    def addWidget(self, w, stretch: int = 0) -> None:
+        super().addWidget(w)
+        if stretch > 0:
+            self._stretch[id(self._items[-1])] = stretch
+
+    def takeAt(self, i: int):
+        it = super().takeAt(i)
+        if it is not None:
+            self._stretch.pop(id(it), None)
+        return it
+
+    def sizeHint(self) -> QSize:
+        shown = [it for it in self._items if not it.isEmpty()]
+        m = self.contentsMargins()
+        w = sum(it.sizeHint().width() for it in shown) + self.spacing() * max(0, len(shown) - 1)
+        h = max((it.sizeHint().height() for it in shown), default=0)
+        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+
+    def _place(self, rect, apply: bool) -> int:
+        m = self.contentsMargins()
+        r = rect.adjusted(m.left(), m.top(), -m.right(), -m.bottom())
+        sp = self.spacing()
+        lines, cur, x = [], [], r.x()
+        for it in self._items:                           # les lignes, comme `FlowLayout`
+            if it.isEmpty():
+                continue
+            hint = it.sizeHint()
+            if x + hint.width() > r.right() + 1 and cur:
+                lines.append(cur)
+                cur, x = [], r.x()
+            cur.append(it)
+            x += hint.width() + sp
+        if cur:
+            lines.append(cur)
+        y = r.y()
+        for i, line in enumerate(lines):
+            height = max(it.sizeHint().height() for it in line)
+            if apply:
+                used = sum(it.sizeHint().width() for it in line) + sp * (len(line) - 1)
+                weights = sum(self._stretch.get(id(it), 0) for it in line)
+                extra = max(0, r.width() - used)
+                x = r.x()
+                for it in line:
+                    hint = it.sizeHint()
+                    share = extra * self._stretch.get(id(it), 0) // weights if weights else 0
+                    width = min(hint.width() + share, max(hint.width(), it.maximumSize().width()))
+                    it.setGeometry(QRect(QPoint(x, y + (height - hint.height()) // 2), QSize(width, hint.height())))
+                    x += width + sp
+            y += height + (sp if i < len(lines) - 1 else 0)
+        return y - rect.y() + m.bottom()
+
+
 class ElideLabel(QLabel):
     """Étiquette d'une ligne, tronquée (…) à la place disponible ; le texte
     entier en bulle d'aide."""

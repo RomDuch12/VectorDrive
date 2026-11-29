@@ -139,8 +139,8 @@ class Sheet(unittest.TestCase):
         self.assertFalse(box.isChecked())
         box.setChecked(True)                                                  # « en colonne » : la colonne T
         self.assertFalse(h.isSectionHidden(t_col))
-        self.assertIn('outils/choix_colonnes/entete', st)
-        TC.set_shown(dlg.tree, 'number', False, st, 'outils/choix_colonnes')  # clic droit : la case suit
+        self.assertIn('outils/bibliotheque_colonnes/entete', st)             # rchoix : celles de la bibliothèque
+        TC.set_shown(dlg.tree, 'number', False, st, 'outils/bibliotheque_colonnes')  # clic droit : la case suit
         self.assertFalse(box.isChecked())
         self.assertTrue(dlg.sheet.col_boxes['diameter'].isChecked())
         self.assertNotIn('tip', dlg.sheet.col_boxes)                          # sans colonne : pas de case

@@ -694,6 +694,13 @@ def folder_sort_key(name: str) -> tuple:
     return tuple(out)
 
 
+def by_family(tools) -> list:
+    """[(outil, familles)] rangés comme une bibliothèque classée par famille (bibliothèque d'outils, « Choisir un
+    outil ») : les familles dans leur ordre (`folder_sort_key`), puis par Ø, puis par nom (sans casse)."""
+    pairs = [(t, family_path(t)) for t in tools]
+    return sorted(pairs, key=lambda p: (folder_sort_key(join_folder(*p[1])), p[0].diameter, p[0].name.casefold()))
+
+
 def favorite_key(t: CamTool) -> str:
     """Clé d'un outil favori (`ui.tool_favorites`) : sa référence, sinon son nom, sa nature et ses cotes — la même pour
     l'outil d'une bibliothèque et ses copies (Mes outils, le document), comme `find_match`."""
@@ -787,6 +794,11 @@ def specs(t: CamTool) -> str:
             parts.append(f'{t.angle:g}°')
         if t.tip:
             parts.append(f'pointe {t.tip:g}')
+    g = t.geometry if isinstance(t.geometry, dict) else {}
+    if t.kind == 'rayon' and _num(g.get('R')):          # fraise à congé : son rayon ; à fileter : son pas
+        parts.append(f'R{_num(g.get("R")):g}')
+    if t.kind == 'filetage' and _num(g.get('pas')):
+        parts.append(f'pas {_num(g.get("pas")):g}')
     if t.cut_length:
         parts.append(f'L{t.cut_length:g}')
     if t.flutes and t.flutes > 1:

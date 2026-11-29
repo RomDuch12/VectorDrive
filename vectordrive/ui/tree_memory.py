@@ -21,8 +21,9 @@ _SUFFIX = re.compile(r'\s{2}—\s{2}.*$')
 
 def _part(it) -> str:
     key = it.data(0, ROLE)
-    if key and not it.childCount():
-        return '#' + str(key)
+    if key and not it.childCount():                      # « lib:<id> » de « Choisir un outil » : l'outil <id> de la
+        key = str(key)                                   # bibliothèque (le même affichage retenu pour les deux)
+        return '#' + (key[4:] if key.startswith('lib:') else key)
     return _COUNT.sub('', _SUFFIX.sub('', it.text(0).strip())).strip()
 
 

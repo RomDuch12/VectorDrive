@@ -62,7 +62,7 @@ class TestToolPicker(unittest.TestCase):
         pick = c.choose(exec_dialog=False)
         self.assertIsInstance(pick, ToolPickerDialog)
         tops = [pick.tree.topLevelItem(i).text(0) for i in range(pick.tree.topLevelItemCount())]
-        self.assertEqual(tops, ['Outils du document', '📁 Datron  (200)', '📁 Import TE  (100)'])
+        self.assertEqual(tops, ['📚 Outils du document  (1)', '📚 Mes outils  (300)'])     # rchoix : comme la bibli
         pick.search.setText('REF0100')
         cur = pick.tree.currentItem()
         self.assertEqual(cur.text(0).split(' — ')[0], 'Outil 100')            # 1016 : le n° T dans sa colonne

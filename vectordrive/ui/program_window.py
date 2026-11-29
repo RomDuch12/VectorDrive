@@ -33,6 +33,8 @@ OUTLINE_WIDTH_KEY = 'fao/programme_plan_largeur'
 OUTLINE_BAND = 22
 OUTLINE_MIN = 90
 TEXT_MIN = 160
+#: la largeur minimale des parties de plugin : au-delà, elles défilent en largeur (29/11, un écran de 1920 px) (px)
+PARTS_MIN = 160
 #: la vue du programme (menu « Vue ») : taille du texte (0 : d'origine), numéros de ligne, retour à la ligne, couleurs
 VIEW_KEY = 'fao/programme_vue'
 #: les parties apportées par les plugins (`host_panel`) : dépliées ou repliées, retenu par clé
@@ -185,8 +187,10 @@ class ProgramPanel(QWidget):
         self._folded: dict = {}                         # fichier → ses lignes sans casse ni accents (`follow_op`)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
-        row = QHBoxLayout()
-        self.machine = QComboBox()
+        from .flow import RowFlow
+        row = RowFlow()                                  # à la ligne quand la colonne est étroite (29/11 : la colonne
+        self.machine = QComboBox()                       # Datron sur un écran de 1920 px ; 826 px d'une traite avant),
+        #                                                  d'une ligne à sa largeur naturelle, la machine étirée
         self.machine.setToolTip(tr('Machine (post-processeur) du dessin : le programme est réécrit pour elle'))
         self.machine.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.machine.setMinimumContentsLength(10)
@@ -228,7 +232,7 @@ class ProgramPanel(QWidget):
         self.sections_split.setChildrenCollapsible(False)
         self._sections_lay.addWidget(self.sections_split, 1)
         from .fit import VScroll
-        self.sections_scroll = VScroll(self.sections_box, min_height=48)
+        self.sections_scroll = VScroll(self.sections_box, min_height=48, min_width=PARTS_MIN)   # (plus large : défile)
         self.sections_box.hide()
         self.sections_scroll.hide()
         self.viewer = QWidget()                          # le texte du programme : ce qui va au centre (▣) quand des
@@ -339,6 +343,12 @@ class ProgramPanel(QWidget):
             b.clicked.connect(lambda _=False, v=on: self.fold_paths(v))
             foot.addWidget(b)
         vlay.addLayout(foot)
+        self.status.setMinimumWidth(40)                  # le pied compact (29/11) : la ligne d'état passe à la ligne,
+        for i in range(foot.count()):                    # les boutons serrés sur leur signe (426 px avant)
+            b = foot.itemAt(i).widget()
+            if isinstance(b, QToolButton):
+                arrow = 10 if b.menu() is not None else 0
+                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(b.text()) + 8 + arrow)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(LIVE_MS)
@@ -439,21 +449,31 @@ class ProgramPanel(QWidget):
             # lisent pas, la colonne est seulement ajoutée ; remise à côté la prochaine fois)
             cols._quiet(lambda: w.addDockWidget(AREAS[side], d, Qt.Orientation.Horizontal))
             self._laid = side if side == 'gauche' else None
+            if getattr(cols, '_win_shown', False) and hasattr(cols, '_room_soon'):
+                cols._room_soon()                        # la place du dessin refaite (relecture du round 1209)
             return
         # à droite, Qt l'ajouterait au bord de la fenêtre : la colonne remise après elle, ses onglets et ses hauteurs
         blocks = [[m for m in b if m is not d] for b in cols.blocks('droite')]
         blocks = [b for b in blocks if b]
+        # la fenêtre Programme Datron : sa colonne à elle, contre son texte ; les autres panneaux dans une colonne à
+        # côté, jamais au-dessus ni au-dessous d'elle (demande du 29/11 : elle « se met en pile avec d'autres »)
+        own = [b for b in blocks if len(b) == 1 and cols._datron(b[0])]
+        blocks = [b for b in blocks if b not in own]
         placed = cols.placed()
         asleep = [x for x in cols.column('droite') if x is not d and x.isHidden()]
         heights = [max(1, b[0].height()) for b in blocks]
+        widths = [(b[0], b[0].width()) for b in own + blocks[:1] if b[0].width() > 0]   # leurs largeurs gardées
 
         def do():
-            for b in blocks:
+            for b in blocks + own:
                 for m in b:
                     w.removeDockWidget(m)
             for x in asleep:
                 w.removeDockWidget(x)
             w.addDockWidget(AREAS['droite'], d)
+            for x in [b[0] for b in own] + [x for x in asleep if cols._datron(x)]:
+                w.addDockWidget(AREAS['droite'], x, Qt.Orientation.Horizontal)   # (cachée, rangée par l'onglet CAD :
+                x.setVisible(x not in asleep)                                     # sa place à elle aussi, 25/11)
             prev = None
             for b in blocks:                             # les têtes de bloc d'abord, les onglets ensuite : partagé
                 if prev is None:                         # sous un panneau en onglets, un panneau en deviendrait un
@@ -466,12 +486,9 @@ class ProgramPanel(QWidget):
             main = max(hosts, key=len)[0] if hosts else None
             edge, later = None, []
             for x in asleep:                             # les cachés : leur onglet dans le groupe, ou sous la colonne
-                if cols._datron(x):                      # la fenêtre Programme Datron cachée : sa place à elle,
-                    if prev is None:                     # jamais en onglet (rangée par l'onglet CAD, 25/11)
-                        w.addDockWidget(AREAS['droite'], x, Qt.Orientation.Horizontal)
-                    else:
-                        w.splitDockWidget(prev, x, Qt.Orientation.Vertical)
-                elif main is None and blocks:            # rien que la colonne Datron : leur colonne à part, au bord
+                if cols._datron(x):                      # (la fenêtre Programme Datron cachée : déjà rangée)
+                    continue
+                elif main is None and own:               # rien que la colonne Datron : leur colonne à part, au bord
                     if edge is None:
                         w.addDockWidget(AREAS['droite'], x, Qt.Orientation.Horizontal)
                         edge = x
@@ -498,7 +515,11 @@ class ProgramPanel(QWidget):
                 b[0].raise_()
             if blocks:
                 w.resizeDocks([b[0] for b in blocks], heights, Qt.Orientation.Vertical)
+            if own and widths:
+                w.resizeDocks([x for x, _ in widths], [n for _, n in widths], Qt.Orientation.Horizontal)
         cols._quiet(do)
+        if own:
+            cols._drawing_room('droite')                 # le dessin garde au moins sa largeur minimale (29/11)
         self._laid = side
 
     def text_follow(self) -> None:
@@ -906,6 +927,33 @@ class ProgramPanel(QWidget):
             b.setChecked(not folded)
         if remember:
             self.win.settings.setValue(OUTLINE_KEY, not folded)
+            self._auto_folded = False                    # choisi : plus rien d'office (`outline_for_room`)
+            self._kept_open = not folded                 # déplié par l'utilisateur : plus replié d'office (29/11)
+
+    def outline_for_room(self, lack: int) -> bool:
+        """La place du dessin à côté de la colonne Datron (29/11, un écran de 1920 px) : `lack` px lui manquent — le
+        plan déplié est replié d'office en sa bande (pas retenu : le choix reste) ; il a `-lack` px de trop, de quoi
+        rendre le plan replié d'office — il est rendu déplié. Rend vrai si le plan a changé. Déplié par l'utilisateur
+        (`fold_outline` retenu) : jamais replié d'office ensuite, même la place serrée, jusqu'à ce qu'il le replie."""
+        if lack > 0 and not self.outline_folded() and not getattr(self, '_kept_open', False):
+            self.fold_outline(True, remember=False)
+            self._auto_folded = True
+            return True
+        if lack < -(self.outline_width() + 40) and self.outline_folded() and getattr(self, '_auto_folded', False):
+            self._auto_folded = False
+            self.fold_outline(False, remember=False)
+            return True
+        return False
+
+    def outline_released(self) -> bool:
+        """Le texte n'est plus dans sa colonne à côté de la colonne Datron — détaché, fermé, au centre (29/11) : le
+        plan replié d'office pour la place du dessin (`outline_for_room`) est rendu déplié ; replié par l'utilisateur,
+        il le reste. Rend vrai si le plan a changé."""
+        if self.outline_folded() and getattr(self, '_auto_folded', False):
+            self._auto_folded = False
+            self.fold_outline(False, remember=False)
+            return True
+        return False
 
     def outline_width(self) -> int:
         """La largeur retenue du plan déplié (au moins de quoi lire ses lignes)."""
@@ -1112,4 +1160,5 @@ class ProgramPanel(QWidget):
         self.refresh()
 
     def sizeHint(self) -> QSize:                         # noqa: N802 (API Qt)
-        return QSize(620, 720)
+        lay = self.layout()                              # au moins la rangée du haut d'une ligne (29/11, `RowFlow`)
+        return QSize(max(620, lay.sizeHint().width() if lay is not None else 0), 720)

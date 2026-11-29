@@ -246,14 +246,20 @@ class VScroll(QScrollArea):
     est haut), sa largeur minimale est celle de son contenu (rien n'y est
     coupé, rien ne défile horizontalement). Le contenu prend toute la
     hauteur visible, ou sa hauteur minimale quand elle est plus grande :
-    seul ce qui dépasse défile."""
+    seul ce qui dépasse défile. `min_width` (29/11) : la largeur minimale
+    du volet ramenée à elle, le contenu gardant la sienne et défilant aussi
+    en largeur quand la colonne est plus étroite (la colonne d'onglets à côté
+    de la colonne Datron, sur un écran de 1920 px)."""
 
-    def __init__(self, widget: QWidget, min_height: int = 160, parent: QWidget | None = None):
+    def __init__(self, widget: QWidget, min_height: int = 160, parent: QWidget | None = None,
+                 min_width: int | None = None):
         super().__init__(parent)
         self.min_height = min_height
+        self.min_width = min_width
         self.setWidgetResizable(False)
         self.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if min_width
+                                          else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWidget(widget)
         widget.installEventFilter(self)
         self._timer = QTimer(self)
@@ -276,6 +282,8 @@ class VScroll(QScrollArea):
         if w is None:
             return
         width = self.viewport().width()
+        if self.min_width:                                      # plus étroit que lui : il défile en largeur
+            width = max(width, w.minimumSizeHint().width(), w.minimumWidth())
         size = QSize(width, max(self.viewport().height(), self.needed(width)))
         if w.size() != size:
             w.resize(size)
@@ -296,6 +304,8 @@ class VScroll(QScrollArea):
         if w is None:
             return super().minimumSizeHint()
         width = max(w.minimumSizeHint().width(), w.minimumWidth()) + self.verticalScrollBar().sizeHint().width()
+        if self.min_width:
+            width = min(width, self.min_width)
         return QSize(width, min(self.min_height, max(w.minimumSizeHint().height(), 1)))
 
     def sizeHint(self) -> QSize:                                 # noqa: N802 (API Qt)

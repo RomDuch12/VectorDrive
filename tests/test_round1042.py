@@ -325,9 +325,11 @@ class Picker(unittest.TestCase):
                tool('X90', 'conique', 3.0, 90.0, folder='Datron/Coniques/Con 90'),
                tool('XB', 'boule', 2.0, folder='Datron/Boules')]
         self.lib = {t.id: t for t in lib}
+        for t in self.lib.values():                      # rchoix : Mes outils dans leur ordre rangé, comme la
+            t.plugin_folder = t.folder                   # bibliothèque ; ceux d'un plugin par famille
         dlg = self.picker()
         datron = dlg.tree.topLevelItem(0)
-        self.assertTrue(datron.text(0).startswith('📁 Datron'), datron.text(0))
+        self.assertTrue(datron.text(0).startswith('📚 Datron'), datron.text(0))
         kids = [datron.child(i) for i in range(datron.childCount())]
         self.assertEqual([k.text(0).split('  (')[0] for k in kids], ['📁 Cylindriques', '📁 Coniques', '📁 Boules'])
         self.assertEqual([kids[0].child(i).text(0).split('  (')[0] for i in range(kids[0].childCount())],

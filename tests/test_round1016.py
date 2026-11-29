@@ -54,16 +54,16 @@ class Picker(unittest.TestCase):
         self.assertEqual(cyl.text(TC.KEYS.index('cut_length')), '6')
         self.assertEqual(cyl.text(TC.KEYS.index('feed')), '750')
         self.assertTrue(h.sectionsMovable())
-        m = TC.column_menu(dlg.tree, st, 'outils/choix_colonnes')
+        m = TC.column_menu(dlg.tree, st, 'outils/bibliotheque_colonnes')     # rchoix : celles de la bibliothèque
         act = next(a for a in m.actions() if a.text() == 'T')
         act.setChecked(True)                                                  # clic droit : la colonne T montrée
         self.assertFalse(h.isSectionHidden(t_col))
         self.assertEqual(cyl.text(t_col), 'T7')
-        self.assertIn('outils/choix_colonnes/entete', st)
+        self.assertIn('outils/bibliotheque_colonnes/entete', st)
         again = ToolPickerDialog(None, [], library(), settings=st)            # retenu
         self.addCleanup(again.deleteLater)
         self.assertFalse(again.tree.header().isSectionHidden(t_col))
-        st['outils/choix_colonnes/cles'] = 'name diameter'                    # autres colonnes : disposition oubliée
+        st['outils/bibliotheque_colonnes/cles'] = 'name diameter'             # autres colonnes : disposition oubliée
         other = ToolPickerDialog(None, [], library(), settings=st)
         self.addCleanup(other.deleteLater)
         self.assertTrue(other.tree.header().isSectionHidden(t_col))

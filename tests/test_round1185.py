@@ -409,7 +409,8 @@ class Hidden(Base):
 
     def test_partner_masked_the_reference_takes_its_tab(self):
         """« Assistant au-dessous de Bibliothèque », puis Masquer l'Assistant : la Bibliothèque reprend son onglet, son
-        menu ne coche rien qui vise un panneau caché ; le choix de l'Assistant gardé : remontré, il y revient."""
+        menu ne coche rien qui vise un panneau caché ; depuis le 29/11, l'Assistant sorti de la pile : son choix
+        oublié, remontré, il prend son onglet (la pile n'est pas refaite)."""
         ass, sym = self.below_library()
         self.act(self.menu(ass), 'masquer').trigger()
         pump()
@@ -420,23 +421,25 @@ class Hidden(Base):
         self.assertTrue(self.act(m, 'seul_droite').isChecked(), BEFORE_LONELY)
         for name in ('au_dessus_de', 'au_dessous_de'):
             self.assertFalse([a.text() for a in self.sub(m, name).actions() if a.isChecked()])
-        self.assertEqual(self.key('partage/assistant'), 'symbols|dessous')  # gardé pour son retour
-        ass.toggleViewAction().trigger()                                    # remontré : au-dessous d'elle
+        self.assertIsNone(self.key('partage/assistant'))                    # 29/11 : sorti de la pile
+        ass.toggleViewAction().trigger()                                    # remontré : son onglet
         pump()
         self.assertFalse(ass.isHidden())
-        self.assertEqual(self.c.state(ass), ('dessous', sym))
-        self.assertNotIn(sym, self.c.main_group('droite'))
+        self.assertEqual(self.c.state(ass), ('droite', None))
+        self.assertIn(sym, self.c.main_group('droite'))
+        self.assertIn(ass, self.c.main_group('droite'))
 
     def test_reference_masked_then_shown_takes_its_tab(self):
-        """Le repère masqué puis remontré prend son onglet (round 1162, gardé) : l'Assistant reste où il est."""
+        """Le repère masqué puis remontré prend son onglet (round 1162) ; depuis le 29/11, l'Assistant, sorti de la
+        pile, reprend le sien dès que la Bibliothèque est masquée."""
         ass, sym = self.below_library()
         self.c.close(sym)
         pump()
-        self.assertNotIn(ass, self.c.main_group('droite'))                  # le repère masqué : rien ne bouge
+        self.assertIn(ass, self.c.main_group('droite'))                     # 29/11 : son onglet
         sym.toggleViewAction().trigger()
         self.in_group('symbols', 'round 1162')
         self.assertFalse(ass.isHidden())
-        self.assertNotIn(ass, self.c.main_group('droite'))
+        self.assertIn(ass, self.c.main_group('droite'))
 
 
 class CadTab(Base):

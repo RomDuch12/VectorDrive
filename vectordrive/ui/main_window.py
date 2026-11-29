@@ -3133,12 +3133,13 @@ class MainWindow(QMainWindow):
         self.dims = DimensionsPanel(self)
         d = QDockWidget(tr('Dimensions (F2)'), self)
         d.setObjectName('dims')
-        d.setWidget(self.dims)
+        from .columns import narrow
+        d.setWidget(narrow(self.dims))                   # large : défile, sa colonne rétrécit (29/11, écran de 1920 px)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d)
         self.layers_panel = LayersPanel(self)
         d2 = QDockWidget(tr('Calques'), self)
         d2.setObjectName('layers')
-        d2.setWidget(self.layers_panel)
+        d2.setWidget(narrow(self.layers_panel))          # idem
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d2)
         from .symbols import SymbolPanel
         self.symbols = SymbolPanel(self.settings)
@@ -3217,7 +3218,7 @@ class MainWindow(QMainWindow):
         self._snap_window = SnapWindow(self, embedded=True)
         d8 = QDockWidget(tr('Accrochages'), self)
         d8.setObjectName('accrochages')
-        d8.setWidget(self._snap_window)
+        d8.setWidget(narrow(self._snap_window))          # large : défile, sa colonne rétrécit (29/11)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, d8)
         d8.setVisible(False)                             # masqué avant d'être rangé : l'onglet de devant ne change pas
         self.tabifyDockWidget(d2, d8)
@@ -13657,6 +13658,8 @@ class MainWindow(QMainWindow):
 
     def focus_dimensions(self) -> None:
         dock = self.dims.parentWidget()
+        while dock is not None and not isinstance(dock, QDockWidget):   # (dans sa zone qui défile, 29/11)
+            dock = dock.parentWidget()
         cols = getattr(self, 'columns', None)
         revealed = isinstance(dock, QDockWidget) and dock.isHidden()
         if cols is not None and isinstance(dock, QDockWidget) and dock.isHidden() and not dock.isFloating():
@@ -13672,11 +13675,21 @@ class MainWindow(QMainWindow):
             dock.show()                                  # détaché et fermé : sa fenêtre revient
         if hasattr(dock, 'raise_'):                      # en onglet derrière le panneau FAO : montré
             dock.raise_()
-        self.dims.fields['w'].setFocus()
-        self.dims.fields['w'].selectAll()
-        if revealed:                                     # le panneau vient de reparaître : le curseur y revient
-            from PySide6.QtCore import QTimer             # une fois qu'il est montré
-            QTimer.singleShot(0, lambda: (self.dims.fields['w'].setFocus(), self.dims.fields['w'].selectAll()))
+        from PySide6.QtWidgets import QScrollArea
+        area = self.dims.parentWidget()                  # sa zone qui défile (`narrow`, 29/11) : le champ y est montré
+        while area is not None and not isinstance(area, QScrollArea) and area is not dock:
+            area = area.parentWidget()
+
+        def field():
+            f = self.dims.fields['w']
+            f.setFocus()
+            f.selectAll()
+            if isinstance(area, QScrollArea):
+                area.ensureWidgetVisible(f)
+        field()
+        if revealed:                                     # le panneau vient de reparaître : le curseur y revient, le
+            from PySide6.QtCore import QTimer             # champ montré, une fois qu'il est mis en page
+            QTimer.singleShot(0, field)
 
     def _back_to_canvas(self) -> None:
         """Entrée ou Échap dans un champ des dimensions : retour au plan de
@@ -17020,12 +17033,13 @@ class MainWindow(QMainWindow):
 
     def font_panel(self):
         """Le contenu du panneau « Reconnaître une police » (`ui.font_recognize`), fait la première fois."""
+        from .columns import inner, narrow
         from .font_recognize import FontRecognizeDialog
         d = self.dock_fonts
-        w = d.widget()
+        w = inner(d.widget())
         if not isinstance(w, FontRecognizeDialog):
             w = FontRecognizeDialog(self, docked=d)
-            d.setWidget(w)
+            d.setWidget(narrow(w))                       # large : défile, sa colonne rétrécit (29/11)
         return w
 
     def show_font_panel(self, start: str | None = None):

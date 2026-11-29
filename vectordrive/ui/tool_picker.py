@@ -7,6 +7,14 @@ outils… », ouvre l'arborescence des dossiers de Mes outils, avec une
 recherche (nom, référence, fabricant, Ø) et la silhouette de l'outil.
 L'outil choisi rejoint la liste (et le document à la validation du
 formulaire, comme avant).
+
+Demande du 29/11 (« choix outil reprend la disposition/affichage de mes
+outils ») : l'arbre est celui de la bibliothèque d'outils — « ★ Favoris »,
+puis « 📚 » chaque bibliothèque : celles des plugins (tous leurs outils) et
+les outils du document par famille, Mes outils par dossier dans leur ordre
+rangé, dossiers vides compris — et il en prend les réglages : colonnes et
+largeurs, tri, dossiers ouverts (ceux que l'utilisateur ouvre ou ferme ici
+sont retenus pour les deux fenêtres, pas ceux que la fenêtre déplie d'elle-même).
 """
 from __future__ import annotations
 
@@ -18,16 +26,50 @@ from ..cam import model
 
 from ..cam import toollib, toolprefs
 from ..i18n import tr
+from .toollib_dialog import DOC, LAST_FOLDER, LAST_LIST, MINE, SORT, VIEW
 
 PICK = '__choisir__'
 ROLE = Qt.ItemDataRole.UserRole
-#: l'affichage de la liste (tree_memory) et le tri : retrouvés à la prochaine ouverture (demande du 15/11, 23 h 45)
-VIEW = 'outils/choix_affichage'
-SORT = 'outils/choix_tri'
+#: les colonnes, le tri (`SORT`) et l'affichage (`VIEW`, tree_memory) : ceux de la bibliothèque d'outils (demande du
+#: 29/11), partagés d'une fenêtre à l'autre et retrouvés à la prochaine ouverture
+COLUMNS_KEY = 'outils/bibliotheque_colonnes'
+#: les réglages propres au choix d'avant le 29/11 : repris une fois dans ceux de la bibliothèque, là où ils sont vides
+OLD_KEYS = ((('outils/choix_colonnes/entete', COLUMNS_KEY + '/entete'),
+             ('outils/choix_colonnes/cles', COLUMNS_KEY + '/cles')),
+            (('outils/choix_tri', SORT),),
+            (('outils/choix_affichage', VIEW),))
+OLD_DONE = 'outils/choix_repris'
+#: le dossier du dernier outil choisi : « bibliothèque<tabulation>dossier » (avant le 29/11 : un dossier de Mes outils)
+FOLDER = 'fao/dossier_outil'
+#: sur la ligne d'un dossier : « bibliothèque<tabulation>dossier »
+FOLDER_ROLE = ROLE + 3
 
 
 def lib_label(t) -> str:
     return f'📁 {toollib.folder_of(t)} — {t.name}'
+
+
+def _empty(v) -> bool:
+    return v is None or (hasattr(v, '__len__') and len(v) == 0)
+
+
+def adopt_old_settings(settings) -> bool:
+    """Une fois (demande du 29/11) : les colonnes, le tri et l'affichage propres à « Choisir un outil » d'avant repris
+    dans ceux de la bibliothèque d'outils, là où ceux-ci sont vides. Rend vrai si quelque chose a été repris."""
+    if settings is None or settings.value(OLD_DONE, ''):
+        return False
+    if all(_empty(settings.value(old, None)) for group in OLD_KEYS for old, _new in group):
+        return False                                     # rien d'avant : rien à retenir non plus
+    took = False
+    for group in OLD_KEYS:
+        old, new = group[0]
+        if not _empty(settings.value(old, None)) and _empty(settings.value(new, None)):
+            for o, n in group:
+                if not _empty(settings.value(o, None)):
+                    settings.setValue(n, settings.value(o, None))
+            took = True
+    settings.setValue(OLD_DONE, 1)
+    return took
 
 
 class ToolPickerDialog(QDialog):
@@ -50,6 +92,7 @@ class ToolPickerDialog(QDialog):
         self._doc = {t.id: t for t in doc_tools}
         self._doc_list = list(doc_tools)
         self._current_key = current
+        adopt_old_settings(settings)                       # les réglages du choix d'avant le 29/11, une fois
         lay = QVBoxLayout(self)
         from .tool_filters import FilterBar, open_large
         self.filters = FilterBar(settings, self)
@@ -89,10 +132,12 @@ class ToolPickerDialog(QDialog):
         self.tree.setItemDelegateForColumn(0, self.stars)
         self.stars.toggled.connect(self._star_clicked)
         self._opening = False                            # (dépliage fait par la liste elle-même : pas retenu)
-        self.tree.itemExpanded.connect(lambda it: self._fav_folded(it, True))
-        self.tree.itemCollapsed.connect(lambda it: self._fav_folded(it, False))
+        self._user_folds: dict = {}                      # dossiers ouverts / fermés à la main ici (`shared_view`)
+        self._moved = False                              # un outil montré par l'utilisateur (pas d'office)
+        self.tree.itemExpanded.connect(lambda it: self._folded(it, True))
+        self.tree.itemCollapsed.connect(lambda it: self._folded(it, False))
         from .tool_columns import install                 # colonnes arrangeables, n° T dans la sienne (cachée)
-        install(self.tree, settings, 'outils/choix_colonnes')   # un en-tête neuf : ses signaux branchés après
+        install(self.tree, settings, COLUMNS_KEY)          # un en-tête neuf : ses signaux branchés après
         self.tree.header().sortIndicatorChanged.connect(lambda c, _o: self._lock_favorites(c))
         from .tool_filters import sortable
         sortable(self.tree, lambda: self._refill(), settings, SORT)   # clic sur un titre : trier (retenu) ;
@@ -106,7 +151,7 @@ class ToolPickerDialog(QDialog):
         self.tree.currentItemChanged.connect(self._current)
         row.addWidget(self.tree, 1)
         from .tool_sheet import ToolSheet                 # colonne de droite : la fiche modifiable, DXF et STEP
-        self.sheet = ToolSheet(self, self.tree, settings, 'outils/choix_colonnes')
+        self.sheet = ToolSheet(self, self.tree, settings, COLUMNS_KEY)
         self.sheet.shared_key = self._key_shared         # une copie renommée : l'original reste favori
         self.sheet.setMinimumWidth(340)
         self.sheet.saved.connect(self._sheet_saved)
@@ -147,6 +192,79 @@ class ToolPickerDialog(QDialog):
             parent = it
         return parent
 
+    def _libraries(self, doc_tools) -> list:
+        """Les bibliothèques de l'arbre, dans l'ordre de la bibliothèque d'outils (`ToolLibraryDialog._sources`) :
+        celles des plugins, les outils du document, puis Mes outils (toujours, même vides) — [(clé, libellé,
+        [(outil, dossier, clé de la ligne)], 'plugin' | 'doc' | 'mine')]. Un plugin montre tous ses outils, comme la
+        bibliothèque, même ceux que `toollib.with_plugins` a écartés parce qu'ils sont déjà dans Mes outils : leur
+        ligne désigne alors celui de Mes outils (`_alias`). Sans aucun outil de plugin dans `library` (outils par
+        opération ouverts sur Mes outils), un plugin dont des outils manqueraient n'est pas montré."""
+        from ..plugins import REGISTRY
+        mine = [t for t in self.library.values() if not getattr(t, 'plugin_folder', '')]
+        copies = [t for t in self.library.values() if getattr(t, 'plugin_folder', '')]
+        by_id = {t.id: t for t in copies}
+        used: set = set()
+        self._alias = {}
+        plugins: dict = {}
+        for name, loader in list(REGISTRY.tool_libraries.items()):
+            try:
+                raw = list(loader() or [])
+            except Exception:                              # bibliothèque d'un plugin en défaut : vide, comme la bibli
+                raw = []
+            own = [c for c in copies if (toollib.folder_parts(c.folder) or [''])[0] == str(name)]
+            own_ids = {c.id for c in own}
+            rows, missing = [], 0
+            for t in raw:
+                c = by_id.get(t.id) if t.id else None
+                if c is None or c.id not in own_ids:      # copie renommée, ou outil déjà dans Mes outils
+                    c = toollib.find_match(t, [x for x in own if x.id not in used]) or toollib.find_match(t, mine)
+                if c is None:                             # la liste reçue n'a pas les outils de ce plugin
+                    missing += 1
+                    continue
+                used.add(c.id)
+                if t.id and t.id != c.id:
+                    self._alias[t.id] = c.id
+                rows.append((t, 'lib:' + (t.id or c.id)))
+            if copies or not missing:
+                plugins[str(name)] = rows
+        for c in copies:                                  # copies d'un plugin absent (ou non retrouvées) : sous son nom
+            if c.id not in used:
+                plugins.setdefault((toollib.folder_parts(c.folder) or [''])[0], []).append((c, 'lib:' + c.id))
+        out = []
+        for name, rows in plugins.items():
+            keys = {id(t): k for t, k in rows}
+            out.append((name, tr(name), [(t, toollib.join_folder(*parts), keys[id(t)])
+                                         for t, parts in toollib.by_family([t for t, _k in rows])], 'plugin'))
+        out.append((DOC, tr('Outils du document'), [(t, toollib.join_folder(*parts), t.id)
+                                                    for t, parts in toollib.by_family(list(doc_tools))], 'doc'))
+        out.append((MINE, tr('Mes outils'), [(t, toollib.folder_of(t), 'lib:' + t.id) for t in mine], 'mine'))
+        return out
+
+    def _lib_id(self, key: str) -> str:
+        """L'outil de `library` d'une ligne « lib:<id> » (celle d'un outil d'un plugin déjà dans Mes outils : celui de
+        Mes outils)."""
+        return getattr(self, '_alias', {}).get(key[4:], key[4:])
+
+    def _open_default(self, lib_nodes: dict, folder_rows: dict) -> None:
+        """D'office, comme la bibliothèque (`ToolLibraryDialog._open`) : la dernière bibliothèque utilisée — Mes outils
+        en entier, une autre sur ses familles — et son dernier dossier ouverts ; l'affichage retenu passe par-dessus."""
+        st = self.settings
+        cur = str(st.value(LAST_LIST, '') or '') if st is not None else ''
+        cur = cur if cur in lib_nodes else MINE
+        node = lib_nodes.get(cur)
+        if node is None:
+            return
+        if cur == MINE:
+            self.tree.expandRecursively(self.tree.indexFromItem(node))
+        else:
+            node.setExpanded(True)
+            for j in range(node.childCount()):
+                node.child(j).setExpanded(True)
+        hit = folder_rows.get((cur, str(st.value(LAST_FOLDER, '') or ''))) if st is not None else None
+        while hit is not None:
+            hit.setExpanded(True)
+            hit = hit.parent()
+
     def _refill(self) -> None:
         """L'ordre d'origine (tri retiré), la même recherche."""
         doc_tools, current = getattr(self, '_fill_args', ((), None))
@@ -170,6 +288,14 @@ class ToolPickerDialog(QDialog):
                 self._opening = False
 
     def _fill(self, doc_tools, current) -> None:
+        """La liste refaite (`_fill_tree`) : ce qu'elle déplie d'elle-même n'est pas un geste de l'utilisateur."""
+        was, self._opening = self._opening, True
+        try:
+            self._fill_tree(doc_tools, current)
+        finally:
+            self._opening = was
+
+    def _fill_tree(self, doc_tools, current) -> None:
         from . import tool_favorites as FAV
         from .tool_filters import group_item
         self._fill_args = (list(doc_tools), current)
@@ -210,35 +336,36 @@ class ToolPickerDialog(QDialog):
                     key = t.id if t.id in self._doc else 'lib:' + t.id
                     g.addChild(self._row(t, key))
                 g.setExpanded(True)
-        if doc_tools:
-            g = group_item([tr('Outils du document')])
-            f = g.font(0)
+        lib_nodes: dict = {}                              # bibliothèque (MINE, DOC, nom du plugin) → ligne « 📚 »
+        folder_rows: dict = {}                            # (bibliothèque, dossier) → sa ligne
+        for src, label, entries, kind in self._libraries(doc_tools):
+            # comme la bibliothèque d'outils (demande du 29/11) : « 📚 » chaque bibliothèque et son nombre d'outils
+            node = group_item(['📚 ' + label + f'  ({len(entries)})'])
+            f = node.font(0)
             f.setBold(True)
-            g.setFont(0, f)
-            self.tree.addTopLevelItem(g)
-            for t in doc_tools:
-                it = self._row(t, t.id)
+            node.setFont(0, f)
+            node.setData(0, ROLE + 2, kind)
+            self.tree.addTopLevelItem(node)
+            lib_nodes[src] = node
+            nodes: dict = {}
+            for t, path, key in entries:
+                g = self._group(nodes, path, node)
+                it = self._row(t, key)
                 g.addChild(it)
-                if t.id == current:
+                if key == current:
                     cur_item = it
-            g.setExpanded(True)
-        nodes: dict = {}
-        tools = sorted(self.library.values(), key=lambda t: (toollib.folder_sort_key(toollib.folder_of(t)), t.diameter,
-                                                             t.name.lower()))     # familles dans leur ordre
-        for t in tools:
-            g = self._group(nodes, toollib.folder_of(t))
-            it = self._row(t, 'lib:' + t.id)
-            g.addChild(it)
-            if current == 'lib:' + t.id:
-                cur_item = it
-        for key, node in nodes.items():                       # nombre d'outils de chaque dossier
-            n = sum(1 for t in tools if toollib.in_folder(t, key))
-            node.setText(0, f'{node.text(0)}  ({n})')
-            if node.parent() is None:                         # dossiers de la racine ouverts : leur premier niveau en vue
-                node.setExpanded(True)
-        last = str(self.settings.value('fao/dossier_outil', '') or '') if self.settings is not None else ''
-        if last in nodes:
-            p = nodes[last]
+            if kind == 'mine':                            # dossiers créés, encore vides (comme la bibliothèque)
+                for name in toollib.load_folders(toollib.default_path()):
+                    self._group(nodes, name, node)
+            for path, g in nodes.items():
+                g.setData(0, FOLDER_ROLE, src + '\t' + path)
+                folder_rows[(src, path)] = g
+        self._open_default(lib_nodes, folder_rows)
+        last = str(self.settings.value(FOLDER, '') or '') if self.settings is not None else ''
+        src, _tab, path = last.partition('\t') if '\t' in last else (MINE, '', last)
+        hit = folder_rows.get((src, path)) if last else None
+        if hit is not None:
+            p = hit
             while p is not None:
                 p.setExpanded(True)
                 p = p.parent()
@@ -252,11 +379,8 @@ class ToolPickerDialog(QDialog):
         self._filled = True
         view = getattr(self, '_view', None)
         if view:                                         # l'affichage d'avant (ou de la dernière fois) par-dessus ;
-            self._opening = True                         # l'outil de l'opération reste choisi, et en vue
-            try:
-                TM.restore(self.tree, view, current=first and current is None, reveal=current is not None)
-            finally:
-                self._opening = False
+            # l'outil de l'opération reste choisi, et en vue
+            TM.restore(self.tree, view, current=first and current is None, reveal=current is not None)
         # seuls les favoris se glissent, et seulement dans leur groupe (pas quand la liste est triée par une colonne)
         FAV.lock_drops(self.tree, fav_group, fav_rows, draggable=self.tree.sortColumn() < 0)
 
@@ -308,9 +432,12 @@ class ToolPickerDialog(QDialog):
                     if q:
                         p.setExpanded(True)
                     p = p.parent()
+        filtering = bool(q) or only or self.filters.active()
         for it in self._items():
-            if not it.data(0, ROLE):
-                it.setHidden(id(it) not in shown)
+            if not it.data(0, ROLE):                      # dossier, groupe : caché sans outil montré ; sans filtre, une
+                kept = not it.childCount() or (it.parent() is None and   # bibliothèque, un dossier vide restent
+                                               it.data(0, ROLE + 2) in ('plugin', 'doc', 'mine'))
+                it.setHidden(id(it) not in shown and (filtering or not kept))
         if q:
             first = next((it for it in self._items() if it.data(0, ROLE) and not it.isHidden()), None)
             if first is not None:
@@ -325,7 +452,7 @@ class ToolPickerDialog(QDialog):
 
     def _tool(self, key):
         if isinstance(key, str) and key.startswith('lib:'):
-            return self.library.get(key[4:])
+            return self.library.get(self._lib_id(key))
         return getattr(self, '_doc', {}).get(key) if hasattr(self, '_doc') else None
 
     # --- favoris (demande du 15/11) -----------------------------------------------------------------------------
@@ -387,6 +514,14 @@ class ToolPickerDialog(QDialog):
             from . import tool_favorites as FAV
             FAV.set_open(self.settings, on)
 
+    def _folded(self, it, on: bool) -> None:
+        """Un dossier ouvert ou fermé : le groupe Favoris retenu (`_fav_folded`) ; à la main (ni pendant une recherche,
+        ni quand la liste déplie elle-même) : gardé pour l'affichage partagé avec la bibliothèque (`shared_view`)."""
+        self._fav_folded(it, on)
+        if it is not None and not self._opening and not self.search.text().strip():
+            from .tree_memory import key_of
+            self._user_folds[key_of(it)] = on
+
     def toggle_full_screen(self) -> bool:
         from .tool_filters import toggle_full_screen
         return toggle_full_screen(self)
@@ -394,10 +529,29 @@ class ToolPickerDialog(QDialog):
     def done(self, r) -> None:                                  # noqa: D401 — API Qt
         from .tool_filters import remember_large
         remember_large(self, self.settings, 'outils/choix_agrandi', full=True)
-        from . import tree_memory as TM                   # l'affichage de la liste (celui d'avant une recherche)
-        TM.save(self.settings, VIEW, getattr(self, '_view', None) if self.search.text().strip()
-                else TM.capture(self.tree))
+        from . import tree_memory as TM                   # l'affichage partagé avec la bibliothèque
+        TM.save(self.settings, VIEW, self.shared_view())
         super().done(r)
+
+    def shared_view(self) -> dict:
+        """Ce que le choix laisse à l'affichage partagé avec la bibliothèque : l'affichage retenu, plus les dossiers
+        que l'utilisateur a lui-même ouverts ou fermés ici et l'outil qu'il y a montré — pas ce que la fenêtre a déplié
+        d'elle-même (dernière bibliothèque, outil de l'opération), que la bibliothèque rouvrirait sinon."""
+        from . import tree_memory as TM
+        state = dict(TM.load(self.settings, VIEW) or {})
+        if self._user_folds:
+            opened = [k for k in state.get('ouverts') or [] if isinstance(k, list)]
+            closed = [k for k in state.get('fermes') or [] if isinstance(k, list)]
+            for path, on in self._user_folds.items():
+                p = list(path)
+                opened = [k for k in opened if k != p]
+                closed = [k for k in closed if k != p]
+                (opened if on else closed).append(p)
+            state['ouverts'], state['fermes'] = opened, closed
+        cur = self.tree.currentItem()
+        if self._moved and cur is not None and cur.data(0, ROLE):
+            state['choisi'] = list(TM.key_of(cur))
+        return state
 
     def tool_prefs(self, exec_dialog: bool = True):
         """Régler les outils proposés (pour la stratégie de l'opération), puis
@@ -417,6 +571,8 @@ class ToolPickerDialog(QDialog):
         self._filter(self.search.text())
 
     def _current(self, it, _prev=None) -> None:
+        if not self._opening:                             # montré par l'utilisateur (clic, clavier, recherche)
+            self._moved = True
         key = it.data(0, ROLE) if it is not None else None
         t = self._tool(key) if key else None
         sheet = self.sheet
@@ -443,8 +599,9 @@ class ToolPickerDialog(QDialog):
             return DOC if self.doc_editable else DOC_RO
         if self._mine is None:
             self._mine = toollib.library()
-        t = self.library.get(key[4:])
-        if any(x.id == key[4:] for x in self._mine) or (t is not None and toollib.find_match(t, self._mine)):
+        lid = self._lib_id(key)
+        t = self.library.get(lid)
+        if any(x.id == lid for x in self._mine) or (t is not None and toollib.find_match(t, self._mine)):
             return MINE
         return PLUGIN
 
@@ -469,11 +626,12 @@ class ToolPickerDialog(QDialog):
             if it is not None:
                 it.setExpanded(not it.isExpanded())
             return
+        if isinstance(key, str) and key.startswith('lib:'):
+            key = 'lib:' + self._lib_id(key)                # un outil d'un plugin déjà dans Mes outils : celui-ci
         self.choice = key
-        if self.settings is not None and isinstance(key, str) and key.startswith('lib:'):
-            t = self.library.get(key[4:])
-            if t is not None:
-                self.settings.setValue('fao/dossier_outil', toollib.folder_of(t))
+        where = it.parent().data(0, FOLDER_ROLE) if it.parent() is not None else None
+        if self.settings is not None and where:           # son dossier, rouvert la prochaine fois (pas les favoris)
+            self.settings.setValue(FOLDER, where)
         self.accept()
 
 
