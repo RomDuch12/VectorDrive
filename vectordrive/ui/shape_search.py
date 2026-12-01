@@ -17,6 +17,12 @@ Dans une colonne étroite (sous `FOLD_PX`), la mise en page se replie : libellé
 les résultats, colonnes Dimensions, Contours et Dossier retirées des résultats (dites sous l'aperçu) ; aucune taille
 mini n'élargit la colonne.
 
+Demande du 01/12 (« Possibilité de chercher que parmi une sélection de dossiers. Fenetre choix des dossiers à
+indexer : on doit pouvoir faire une sélection multiple; ») : « Chercher dans » (onglet Recherche, dès deux dossiers
+indexés) coche les dossiers où chercher, tous d'office (`formes/recherche_exclus` retient les décochés) ; la fenêtre
+d'ajout choisit plusieurs dossiers d'un coup (Ctrl, Maj), « Retirer » retire tous les dossiers sélectionnés. La mise à
+jour lit les fichiers dans un processus de priorité basse (`core.shape_index.ProcessReader`).
+
 Tous les réglages sont retenus (`formes/…`) ; la liste des dossiers est aussi celle où l'assistant IA peut lire
 (`agent.folder_tools`)."""
 from __future__ import annotations
@@ -25,12 +31,13 @@ import json
 import os
 import pathlib
 
-from PySide6.QtCore import QPointF, Qt, QTimer
+from PySide6.QtCore import QItemSelectionModel, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QListWidget, QMenu, QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSpinBox,
-                               QTabWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QPushButton,
+                               QSizePolicy, QSpinBox, QTabWidget, QTreeView, QTreeWidget, QTreeWidgetItem,
+                               QVBoxLayout, QWidget)
 
 from ..core import shape_index as SI
 from ..i18n import tr
@@ -41,6 +48,10 @@ KEY_PARAMS = 'formes/indexation'
 KEY_MATCH = 'formes/ressemblance'
 KEY_SOURCE = 'formes/source'
 KEY_CRITERIA = 'formes/criteres'
+#: les dossiers indexés où la recherche ne cherche pas (décochés dans « Chercher dans » ; les autres, cochés d'office)
+KEY_SCOPE = 'formes/recherche_exclus'
+#: « Chercher dans » : tant de dossiers visibles au plus (au-delà, la liste défile)
+SCOPE_ROWS = 4
 #: taille des croquis de la liste, de l'aperçu (px)
 ICON_PX = 48
 PREVIEW_PX = 160
@@ -88,6 +99,24 @@ def set_folders(settings, paths) -> None:
         if all(os.path.normcase(p) != os.path.normcase(o) for o in out):
             out.append(p)
     settings.setValue(KEY_FOLDERS, json.dumps(out, ensure_ascii=False))
+
+
+def _nk(path) -> str:
+    """La clé d'un dossier (comparer deux chemins)."""
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def excluded(settings) -> list:
+    """Les dossiers indexés décochés dans « Chercher dans »."""
+    return [f for f in _json(settings, KEY_SCOPE, []) if isinstance(f, str) and f.strip()]
+
+
+def search_folders(settings) -> list:
+    """Les dossiers indexés où chercher : tous, sauf ceux décochés dans « Chercher dans » (un seul dossier : lui,
+    toujours — la liste n'est pas montrée)."""
+    every = folders(settings)
+    skip = {_nk(f) for f in excluded(settings)} if len(every) > 1 else set()
+    return [f for f in every if _nk(f) not in skip]
 
 
 def exts(settings) -> tuple:
@@ -256,6 +285,17 @@ class ShapeSearchPanel(QWidget):
         self.source.currentIndexChanged.connect(lambda _i=0: self._source_changed())
         row.addWidget(self.source, 1)
         col.addLayout(row)
+        self.scope_box, sc = _section(tr('Chercher dans'))   # (montré dès deux dossiers indexés)
+        self.scope = QListWidget()
+        self.scope.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.scope.setTextElideMode(Qt.TextElideMode.ElideMiddle)            # un long chemin : jamais plus large
+        self.scope.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.scope.setToolTip(tr('La recherche ne regarde que les dossiers cochés (tous, d’office)'))
+        self.scope.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.scope.customContextMenuRequested.connect(lambda pos: self.scope_menu(pos))
+        sc.addWidget(self.scope)
+        self.scope_box.setVisible(False)
+        col.addWidget(self.scope_box)
         self.file_row = QWidget()
         fr = QHBoxLayout(self.file_row)
         fr.setContentsMargins(0, 0, 0, 0)
@@ -385,15 +425,18 @@ class ShapeSearchPanel(QWidget):
         col = QVBoxLayout(page)
         box, v = _section(tr('Dossiers indexés (sous-dossiers compris)'))
         self.folder_list = QListWidget()
+        self.folder_list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)   # retirer plusieurs
         self.folder_list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.folder_list.customContextMenuRequested.connect(lambda pos: self.folders_menu(pos))
         self.folder_list.setToolTip(tr('L’assistant IA peut aussi lire ces dossiers (lecture seule), si l’option '
                                        '« Il lit les dossiers indexés » est cochée (F10 › Assistant)'))
         v.addWidget(self.folder_list)
         row = self._fold_row()                           # étroite : les boutons l'un sous l'autre
-        add = QPushButton(tr('Ajouter un dossier…'))
+        add = QPushButton(tr('Ajouter des dossiers…'))
+        add.setToolTip(tr('Ctrl ou Maj + clic dans la fenêtre : plusieurs dossiers d’un coup'))
         add.clicked.connect(lambda _=False: self.add_folder())
         rem = QPushButton(tr('Retirer'))
+        rem.setToolTip(tr('Retire les dossiers sélectionnés (Ctrl ou Maj + clic : plusieurs)'))
         rem.clicked.connect(lambda _=False: self.remove_folder())
         row.addWidget(add)
         row.addWidget(rem)
@@ -481,14 +524,37 @@ class ShapeSearchPanel(QWidget):
         for e in (self.c_text, self.c_name):
             hook(e.textChanged, KEY_CRITERIA)
         hook(self.source.currentIndexChanged, KEY_SOURCE)
+        hook(self.scope.itemChanged, KEY_SCOPE)          # (rien pendant `_show_scope` : ses signaux bloqués)
 
     def _touched(self, key: str) -> None:
         if not self._loading:
             self._dirty_keys.add(key)
 
-    def _show_folders(self, paths) -> None:
+    def _show_folders(self, paths, skip=None) -> None:
+        """Les dossiers indexés, et « Chercher dans » (`skip` : les décochés ; d'office, ceux décochés à l'écran)."""
         self.folder_list.clear()
         self.folder_list.addItems(paths)
+        self._show_scope(paths, self.excluded_folders() if skip is None else skip)
+
+    def _show_scope(self, paths, skip) -> None:
+        """« Chercher dans » : chaque dossier indexé, coché sauf ceux de `skip` ; montré dès deux dossiers (un seul :
+        coché, quoi que dise le réglage — il n'y aurait rien pour le recocher)."""
+        skip = {_nk(f) for f in skip} if len(paths) > 1 else set()
+        self.scope.blockSignals(True)                    # (pas un changement de l'utilisateur)
+        try:
+            self.scope.clear()
+            for p in paths:
+                it = QListWidgetItem(p)
+                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it.setCheckState(Qt.CheckState.Unchecked if _nk(p) in skip else Qt.CheckState.Checked)
+                it.setToolTip(p)
+                self.scope.addItem(it)
+        finally:
+            self.scope.blockSignals(False)
+        n = max(1, min(SCOPE_ROWS, len(paths)))
+        row = self.scope.sizeHintForRow(0) if paths else self.fontMetrics().height()
+        self.scope.setMaximumHeight(n * max(row, 1) + 2 * self.scope.frameWidth() + 4)
+        self.scope_box.setVisible(len(paths) > 1)
 
     def _fill(self) -> None:
         s = self.settings
@@ -504,7 +570,7 @@ class ShapeSearchPanel(QWidget):
         self.p_prec.setValue(P.precision)
         self.p_max.setValue(P.max_contours)
         self.formats.setText(' '.join(exts(s)))
-        self._show_folders(folders(s))
+        self._show_folders(folders(s), excluded(s))
         c = _json(s, KEY_CRITERIA, {})
         for key, w in (('wmin', self.c_wmin), ('wmax', self.c_wmax), ('hmin', self.c_hmin), ('hmax', self.c_hmax)):
             w.setValue(float(c.get(key, 0) or 0) if isinstance(c.get(key, 0), (int, float)) else 0.0)
@@ -541,6 +607,33 @@ class ShapeSearchPanel(QWidget):
     def current_folders(self) -> list:
         return [self.folder_list.item(i).text() for i in range(self.folder_list.count())]
 
+    def excluded_folders(self) -> list:
+        """Les dossiers décochés dans « Chercher dans »."""
+        return [it.text() for it in (self.scope.item(i) for i in range(self.scope.count()))
+                if it.checkState() != Qt.CheckState.Checked]
+
+    def search_roots(self) -> list:
+        """Les dossiers indexés où chercher : ceux cochés dans « Chercher dans » (tous, d'office ; un seul : lui)."""
+        every = self.current_folders()
+        skip = {_nk(f) for f in self.excluded_folders()} if len(every) > 1 else set()
+        return [f for f in every if _nk(f) not in skip]
+
+    def _forget_excluded(self, paths) -> None:
+        """Les dossiers `paths` (ajoutés ou retirés) ôtés de `formes/recherche_exclus` : un dossier retiré puis
+        rajouté revient coché, au rechargement aussi."""
+        gone = {_nk(p) for p in paths}
+        now = excluded(self.settings)
+        keep = [f for f in now if _nk(f) not in gone]
+        if len(keep) != len(now):
+            self.settings.setValue(KEY_SCOPE, json.dumps(keep, ensure_ascii=False))
+
+    def check_scope(self, items=None) -> None:
+        """« Chercher dans » : les dossiers `items` cochés, les autres décochés (None : tous cochés)."""
+        rows = None if items is None else {self.scope.row(it) for it in items}
+        for i in range(self.scope.count()):
+            self.scope.item(i).setCheckState(Qt.CheckState.Checked if rows is None or i in rows
+                                             else Qt.CheckState.Unchecked)
+
     def save(self) -> bool:
         """Les réglages changés ici retenus — ceux-là seulement (`_dirty_keys`) ; les dossiers sont écrits à chaque
         ajout ou retrait. Rend vrai si quelque chose a été écrit."""
@@ -551,7 +644,8 @@ class ShapeSearchPanel(QWidget):
                  KEY_MATCH: lambda: json.dumps(dataclasses.asdict(self.current_match())),
                  KEY_PARAMS: lambda: json.dumps(dataclasses.asdict(self.current_params())),
                  KEY_EXTS: lambda: ' '.join(self.current_exts()),
-                 KEY_CRITERIA: lambda: self._criteria_json()}
+                 KEY_CRITERIA: lambda: self._criteria_json(),
+                 KEY_SCOPE: lambda: json.dumps(self.excluded_folders(), ensure_ascii=False)}
         for key in sorted(self._dirty_keys):
             self.settings.setValue(key, value[key]())
         self._dirty_keys.clear()
@@ -662,13 +756,33 @@ class ShapeSearchPanel(QWidget):
         if it is None:
             m = panel_menu(self.folder_list)
         else:
-            self.folder_list.setCurrentItem(it)
+            if not it.isSelected():                      # (sinon : la sélection gardée, retirée d'un coup)
+                self.folder_list.setCurrentItem(it, QItemSelectionModel.SelectionFlag.ClearAndSelect)
             m = QMenu(self)
-            m.addAction(tr('Ajouter un dossier…'), lambda: self.add_folder())
+            m.addAction(tr('Ajouter des dossiers…'), lambda: self.add_folder())
             m.addAction(tr('Retirer'), lambda: self.remove_folder())
             add_layout_menu(m, self.folder_list)
         if m is not None and exec_menu:
             m.exec(self.folder_list.viewport().mapToGlobal(pos))
+            m.deleteLater()
+        return m
+
+    def scope_menu(self, pos, exec_menu: bool = True):
+        """Clic droit sur « Chercher dans » : chercher dans tous, seulement dans les dossiers sélectionnés, et
+        « Disposition › » ; ailleurs, le menu du panneau. Rend le menu (None : hors d'une colonne, sans dossier)."""
+        from .columns import add_layout_menu, panel_menu
+        it = self.scope.itemAt(pos)
+        if it is None:
+            m = panel_menu(self.scope)
+        else:
+            if not it.isSelected():
+                self.scope.setCurrentItem(it, QItemSelectionModel.SelectionFlag.ClearAndSelect)
+            m = QMenu(self)
+            m.addAction(tr('Chercher dans tous'), lambda: self.check_scope(None))
+            m.addAction(tr('Seulement dans la sélection'), lambda: self.check_scope(self.scope.selectedItems()))
+            add_layout_menu(m, self.scope)
+        if m is not None and exec_menu:
+            m.exec(self.scope.viewport().mapToGlobal(pos))
             m.deleteLater()
         return m
 
@@ -679,31 +793,70 @@ class ShapeSearchPanel(QWidget):
 
     # --- les dossiers ------------------------------------------------------------------------------------
     def add_folder(self, path: str | None = None) -> bool:
-        if path is None:
-            path = QFileDialog.getExistingDirectory(self, tr('Dossier à indexer'), self.win._last_dir('ouvrir'))
-            if not path:
-                return False
-        path = os.path.abspath(path)
+        """Un dossier ajouté (sans `path` : un ou plusieurs, choisis dans la fenêtre) ; rend vrai si l'un l'est."""
+        return bool(self.add_folders(None if path is None else [path]))
+
+    def folders_dialog(self) -> QFileDialog:
+        """La fenêtre de choix des dossiers à indexer : celle de Qt (celle du système n'en choisit qu'un), sa liste
+        et son arbre en sélection multiple (Ctrl, Maj)."""
+        dlg = QFileDialog(self, tr('Dossiers à indexer (Ctrl ou Maj + clic : plusieurs)'), self.win._last_dir('ouvrir'))
+        dlg.setFileMode(QFileDialog.FileMode.Directory)
+        dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+        dlg.setOption(QFileDialog.Option.ShowDirsOnly, True)
+        dlg.setLabelText(QFileDialog.DialogLabel.Accept, tr('Ajouter'))
+        for view in (dlg.findChild(QListView, 'listView'), dlg.findChild(QTreeView, 'treeView')):
+            if view is not None:
+                view.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        return dlg
+
+    def add_folders(self, paths=None, exec_dialog: bool = True):
+        """Des dossiers ajoutés d'un coup (ceux déjà là : ignorés) ; sans `paths`, choisis dans `folders_dialog`
+        (`exec_dialog=False` : la fenêtre faite et rendue, pas ouverte — essais). Rend le nombre de dossiers ajoutés."""
+        if paths is None:
+            dlg = self.folders_dialog()
+            if not exec_dialog:
+                return dlg
+            try:
+                paths = [p for p in dlg.selectedFiles() if os.path.isdir(p)] if dlg.exec() else []
+            finally:
+                dlg.deleteLater()
         self.settings.sync()
         now = folders(self.settings)                     # (ceux d'une autre fenêtre compris)
-        if any(os.path.normcase(path) == os.path.normcase(f) for f in now):
-            self._show_folders(now)
+        keys, added = {_nk(f) for f in now}, []
+        for p in paths:
+            if str(p).strip() and _nk(p) not in keys:
+                keys.add(_nk(p))
+                added.append(os.path.abspath(str(p)))
+        drop = list(added) + (now if len(now) <= 1 else [])    # rajoutés : cochés ; le seul d'avant : coché à l'écran
+        if added:
+            set_folders(self.settings, now + added)
+            self._forget_excluded(drop)
+        self._show_folders(folders(self.settings), self._scope_skip(drop))
+        if added:
+            self._show_summary()
+        return len(added)
+
+    def remove_folder(self) -> bool:
+        """Les dossiers sélectionnés retirés, plusieurs d'un coup (Ctrl, Maj) ; rend faux si aucun ne l'est."""
+        picked = [it.text() for it in self.folder_list.selectedItems()]
+        gone = {_nk(p) for p in picked}
+        if not gone:
             return False
-        set_folders(self.settings, now + [path])
-        self._show_folders(folders(self.settings))
+        self.settings.sync()                             # (ceux d'une autre fenêtre compris)
+        rest = [f for f in folders(self.settings) if _nk(f) not in gone]
+        set_folders(self.settings, rest)
+        drop = picked + (rest if len(rest) <= 1 else [])  # retirés ; le seul restant (montré coché) : plus exclu
+        self._forget_excluded(drop)
+        self._show_folders(folders(self.settings), self._scope_skip(drop))
         self._show_summary()
         return True
 
-    def remove_folder(self) -> bool:
-        row = self.folder_list.currentRow()
-        if row < 0:
-            return False
-        gone = os.path.normcase(self.folder_list.item(row).text())
-        self.settings.sync()                             # (ceux d'une autre fenêtre compris)
-        set_folders(self.settings, [f for f in folders(self.settings) if os.path.normcase(f) != gone])
-        self._show_folders(folders(self.settings))
-        self._show_summary()
-        return True
+    def _scope_skip(self, drop=()) -> list:
+        """Les décochés à montrer après un ajout ou un retrait : ceux de l'écran s'ils ont changé ici (pas encore
+        écrits), sinon ceux du réglage relu (une autre fenêtre a pu les changer) ; jamais les dossiers `drop`."""
+        base = self.excluded_folders() if KEY_SCOPE in self._dirty_keys else excluded(self.settings)
+        gone = {_nk(p) for p in drop}
+        return [f for f in base if _nk(f) not in gone]
 
     # --- la mise à jour, en arrière-plan ---------------------------------------------------------------------
     def job(self):
@@ -737,7 +890,10 @@ class ShapeSearchPanel(QWidget):
         j = self.job()
         if j is not None and j.running:
             j.cancel()
-            self.index_status.setText(tr('Annulation… (le fichier en cours est fini, l’index gardé)'))
+            reader = getattr(j, 'describer', None)       # en processus : arrêté aussitôt ; dans le fil (repli) : non
+            self.index_status.setText(tr('Annulation… (l’index gardé)')
+                                      if reader is not None and not getattr(reader, 'fallback', False)
+                                      else tr('Annulation… (le fichier en cours est fini, l’index gardé)'))
 
     def _poll(self) -> None:
         j = self.job()
@@ -832,6 +988,10 @@ class ShapeSearchPanel(QWidget):
         if not roots or not idx.summary(roots)['files']:
             self.status.setText(tr('L’index est vide : choisissez des dossiers puis « Indexer maintenant » '
                                    '(onglet Index).'))
+            return []
+        roots = self.search_roots()                      # « Chercher dans » : les dossiers cochés seulement
+        if not roots:
+            self.status.setText(tr('Aucun dossier coché dans « Chercher dans » : cochez-en au moins un.'))
             return []
         rows = []
         if self.source.currentData() == 'criteres':

@@ -1596,22 +1596,88 @@ class ToolLibraryDialog(QDialog):
             return 0
         folder = None
         if self.source_key() == MINE:                      # un import = un dossier distinct
-            folder = toollib.unique_folder(pathlib.Path(path).stem, self.mine)
+            base = toollib.folder_name(path)
+            folder = self._reimport_folder(base, tools) or toollib.unique_folder(base, self.mine)
             dbt = pathlib.Path(path).suffix.lower() in ('.dbt', '.dbtsav')
             for t in tools:                                # les dossiers d'une base TypeEdit gardés dessous
                 sub = str(t.catalog.get('dossier_typeedit') or '') if dbt else ''
                 toollib.set_folder([t], toollib.join_folder(folder, sub) if sub else folder)
         for t in tools:
             t.id = model.new_id()
+        where = [toollib.folder_of(t) for t in tools]
+        made = self._replace_imported(tools, keep_folder=True)   # process de TauDrive réimportés : mis à jour
+        made += self._save_processes(tools)              # process de TauDrive : leurs modèles d'opération laser
         self.tools.extend(tools)
         self.persist()
-        hint = self.offer_machine(tools)
+        hint = self.offer_machine(tools) + made
         self.fill()
+        moved = [toollib.folder_of(t) for t, w in zip(tools, where) if toollib.folder_of(t) != w]
+        if moved and len(moved) == len(tools):           # tous rangés là où étaient ceux qu'ils remplacent (01/12)
+            folder = moved[0]
         if folder:
             self.select_folder(folder)
         self.info.setText(tr('{0} outil(s) importé(s) de {1}').format(len(tools), pathlib.Path(path).name) + hint
                           + ('\n' + '\n'.join(notes[:8]) if notes else ''))
         return len(tools)
+
+    def _reimport_folder(self, base: str, tools) -> str:
+        """Process de TauDrive réimportés directement (01/12) : le dossier `base` de Mes outils a déjà des outils
+        liés aux mêmes modèles (`catalog['modele_fao']`) — l'import y va, au lieu d'un dossier « base (2) ». Rend
+        `base`, ou '' : pas un réimport."""
+        from ..cam import tauprocess
+        names = tauprocess.pending_names(tools)
+        return base if names and any(toollib.folder_of(t) == base and (t.catalog or {}).get('modele_fao') in names
+                                     for t in self.mine) else ''
+
+    def _replace_imported(self, tools, keep_folder: bool = False) -> str:
+        """Process de TauDrive réimportés (01/12) : l'outil auquel le modèle de même nom est lié, s'il est tel que
+        l'import d'avant l'a enregistré (`tauprocess.unchanged`), est remplacé par celui de l'import (`keep_folder` :
+        rangé là où était l'ancien) ; un outil lié mais retouché depuis (réglages, machines) ou copié est gardé,
+        l'outil importé ajouté à côté — et c'est dit ; de même si le modèle a été supprimé de Mes modèles. Rend le
+        compte rendu à ajouter."""
+        from ..cam import tauprocess
+        from ..cam import templates as TPL
+        tpls = TPL.user_templates()
+        gone, kept, seen = set(), [], set()
+        for t in tools:
+            old, others, lost = tauprocess.reimport(t, self.mine, tpls)
+            if old is not None:
+                gone.add(id(old))
+                if keep_folder:
+                    toollib.set_folder([t], toollib.folder_of(old))
+            for x in others:                             # (par identité : deux fiches peuvent être égales)
+                if id(x) not in seen:
+                    seen.add(id(x))
+                    kept.append((x, lost))
+        if not gone and not kept:
+            return ''
+        self.mine[:] = [t for t in self.mine if id(t) not in gone]
+        lines = []
+        if gone:
+            lines.append(tr('{0} outil(s) laser d’un import d’avant remplacé(s) par ceux du fichier').format(len(gone)))
+        lines += [(tr('« {0} » ({1}) : modèle introuvable, outil gardé ; l’outil importé est ajouté à côté') if lost
+                   else tr('« {0} » ({1}) : retouché ou copié depuis l’import, gardé ; l’outil importé est ajouté à '
+                           'côté')).format(x.name, toollib.folder_of(x)) for x, lost in kept][:8]
+        return '\n' + '\n'.join(lines)
+
+    def _save_processes(self, tools, detail: bool = False) -> str:
+        """Process laser de TauDrive parmi les outils importés (`cam.tauprocess`, demande du 01/12) : leurs modèles
+        d'opération laser enregistrés dans Mes modèles › TauDrive, liés à leur outil, la palette de la FAO refaite.
+        Rend le compte rendu à ajouter (`detail` : avec ce qui n'a pas d'équivalent, que seul l'aperçu de l'import
+        a montré)."""
+        from ..cam import tauprocess
+        made = tauprocess.save_templates(tools)
+        if not made:
+            return ''
+        pal = getattr(getattr(self.panel, 'win', None), 'cam_palette', None)
+        if pal is not None:
+            pal.refresh()
+        lines = [tr('{0} modèle(s) d’opération laser enregistré(s) dans Mes modèles › TauDrive : à choisir dans '
+                    '« Modèle » du formulaire d’un parcours laser').format(len(made))]
+        if detail:
+            lines += [tr('« {0} » — sans équivalent : {1}').format(t['name'], ' ; '.join(t['sans_equivalent']))
+                      for t in made if t.get('sans_equivalent')][:8]
+        return '\n' + '\n'.join(lines)
 
     def import_dialog(self) -> int:
         """Un ou plusieurs fichiers : vus d'abord (ToolImportDialog), puis
@@ -1651,9 +1717,11 @@ class ToolLibraryDialog(QDialog):
                 toollib.set_folder([t], folder)
             self.mine.extend(tools)
             n += len(tools)
+        made = self._replace_imported([t for ts in chosen.values() for t in ts])
+        made += self._save_processes([t for ts in chosen.values() for t in ts], detail=True)
         self.tools = self.mine
         self.persist()
-        hint = self.offer_machine([t for ts in chosen.values() for t in ts])
+        hint = self.offer_machine([t for ts in chosen.values() for t in ts]) + made
         self.fill()
         if chosen:
             self.select_folder(next(iter(chosen)))
@@ -1672,6 +1740,27 @@ class ToolLibraryDialog(QDialog):
         if s is not None:
             p = pathlib.Path(path)
             s.setValue('dossier/import_outils', str(p if p.is_dir() else p.parent))
+
+    def _clash_box(self, clash: list, imported: dict):
+        """La question d'Importer un dossier quand des dossiers existent déjà (sans l'ouvrir) : (fenêtre, bouton
+        Remplacer). Des process de TauDrive dans l'import : la question dit que, avec l'un comme l'autre bouton, ceux
+        d'un import d'avant restés tels quels sont mis à jour (`_replace_imported`, 01/12)."""
+        from ..cam import tauprocess
+        box = QMessageBox(QMessageBox.Icon.Question, tr('Importer un dossier'),
+                          tr('{0} dossier(s) existent déjà dans Mes outils (dont « {1} »).').format(
+                              len(clash), clash[0]), parent=self)
+        rep = box.addButton(tr('Remplacer'), QMessageBox.ButtonRole.AcceptRole)
+        side = box.addButton(tr('Ajouter à côté'), QMessageBox.ButtonRole.ActionRole)
+        if tauprocess.pending_names([t for ts in imported.values() for t in ts]):
+            side.setToolTip(tr('Ajouter à côté : les dossiers importés s’ajoutent aux existants ; les outils laser '
+                               'restés tels qu’un import d’avant les a enregistrés sont mis à jour, les retouchés ou '
+                               'copiés gardés'))
+            box.setInformativeText(tr('Avec « Remplacer » comme avec « Ajouter à côté », les outils laser restés tels '
+                                      'qu’un import d’avant les a enregistrés sont mis à jour ; « Remplacer » vide '
+                                      'les dossiers existants, « Ajouter à côté » garde les outils retouchés ou '
+                                      'copiés.'))
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        return box, rep
 
     def import_folder(self, root, *, replace: bool | None = None) -> int:
         """Import en lot (toollib.import_tree) dans Mes outils : un dossier par
@@ -1694,21 +1783,18 @@ class ToolLibraryDialog(QDialog):
         have = set(toollib.folders(self.mine))
         clash = [n for n in imported if n in have]
         if clash and replace is None:
-            box = QMessageBox(QMessageBox.Icon.Question, tr('Importer un dossier'),
-                              tr('{0} dossier(s) existent déjà dans Mes outils (dont « {1} »).').format(
-                                  len(clash), clash[0]), parent=self)
-            rep = box.addButton(tr('Remplacer'), QMessageBox.ButtonRole.AcceptRole)
-            box.addButton(tr('Ajouter à côté'), QMessageBox.ButtonRole.ActionRole)
-            box.addButton(QMessageBox.StandardButton.Cancel)
+            box, rep = self._clash_box(clash, imported)
             box.exec()
             if box.clickedButton() is None or box.buttonRole(box.clickedButton()) == QMessageBox.ButtonRole.RejectRole:
                 return 0
             replace = box.clickedButton() is rep
         before = {id(t) for t in self.mine}
         n, names = toollib.add_folders(self.mine, imported, replace=bool(replace))
+        made = self._replace_imported([t for t in self.mine if id(t) not in before])   # réimport : la même règle
+        made += self._save_processes([t for t in self.mine if id(t) not in before])
         self.tools = self.mine
         self.persist()
-        hint = self.offer_machine([t for t in self.mine if id(t) not in before])
+        hint = self.offer_machine([t for t in self.mine if id(t) not in before]) + made
         self.fill()
         if names:
             self.select_folder(names[0])

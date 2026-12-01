@@ -39,8 +39,9 @@ class Ops3DList(QWidget):
         lay.setContentsMargins(4, 2, 2, 2)
         lay.setSpacing(2)
         self.title = QLabel(tr('Usinages'))
-        self.title.setToolTip(tr('Usinages de la prise montrée : double clic pour les modifier, Suppr pour les '
-                                 'supprimer, clic droit pour les autres commandes ; la case active ou désactive'))
+        self.title.setToolTip(tr('Usinages de la prise montrée : double clic pour les modifier (Ctrl + double '
+                                 'clic : recalculer sans formulaire), Suppr pour les supprimer, clic droit pour les '
+                                 'autres commandes ; la case active ou désactive'))
         lay.addWidget(self.title)
         self.tree = QTreeWidget()
         self.tree.setColumnCount(len(COLUMNS))
@@ -51,7 +52,7 @@ class Ops3DList(QWidget):
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(lambda pos: self.menu(pos))
         self.tree.itemSelectionChanged.connect(self._picked)
-        self.tree.itemDoubleClicked.connect(lambda _it, _c: self.edit())
+        self.tree.itemDoubleClicked.connect(lambda it, _c: self._double(it))
         self.tree.itemChanged.connect(self._checked)
         self.tree.installEventFilter(self)               # Suppr, Ctrl+M : pour la liste, pas pour la fenêtre
         lay.addWidget(self.tree, 1)
@@ -281,6 +282,22 @@ class Ops3DList(QWidget):
         else:
             self.fill()
         return dlg
+
+    def _double(self, item=None, mods=None):
+        """Double clic sur un usinage : son formulaire ; Ctrl + double clic : son parcours recalculé tout de suite,
+        sans formulaire, comme dans la liste du panneau FAO (`CamPanel.compute_row` : mêmes messages, demande du
+        01/12). `mods` : les touches tenues (d'office : celles du moment)."""
+        from .cam_panel import ctrl_held
+        if not ctrl_held(mods):
+            return self.edit()
+        if item is not None:                             # Ctrl + clic a pu le retirer de la sélection
+            self.select(str(item.data(0, Qt.ItemDataRole.UserRole) or ''))
+        got = self._need()
+        if got is None:
+            return None
+        out = self.cp().compute_row(got[1])
+        self.fill()
+        return out
 
     def edit_tool(self, exec_dialog: bool = True):
         """Le formulaire de l'outil de l'opération ; validé, les parcours

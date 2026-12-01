@@ -43,6 +43,9 @@ _DRAWING_ORDER = _cv.ContextVar('vectordrive_cam_drawing_order', default=False)
 _RAMP_LIMIT = _cv.ContextVar('vectordrive_cam_ramp_limit', default=0.0)    # distance maxi de la rampe (TE, page 653)
 #: parcours des opérations d'avant, pour une opération « liée au parcours précédent » (sinon None)
 _PREVIOUS = _cv.ContextVar('vectordrive_cam_previous', default=None)
+#: gravure en relief, dans une gamme : parcours déjà calculés des opérations d'avant, lus seulement par
+#: `gamme.chain_toolpaths` (ce que la gamme a coupé ; sinon None : recalculés) — à part de `_PREVIOUS` (relief8)
+_CHAIN = _cv.ContextVar('vectordrive_cam_chain', default=None)
 #: gravure en relief limitée au passage de l'outil (demande du 29/11) : les avertissements
 BAND_NOTE = 'cadre englobant ignoré — seulement le passage de l’outil le long des formes, rien jusqu’au cadre'
 LIMIT_OFF = 'nombre de passes limité sans effet (pas d’usinage entre le passage de la dernière fraise et le cadre)'
@@ -612,10 +615,21 @@ def relief_band(op) -> bool:
     return bool(getattr(op, 'finish_skip_frame', False) and getattr(op, 'relief_band', False))
 
 
+def frame_shells(frames):
+    """Les cadres `frames` pleins (leurs contours extérieurs, sans trous) : ce qu'ils entourent, l'intérieur d'un O
+    ou un îlot dans ce trou compris."""
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+    return unary_union([Polygon(p.exterior) for p in getattr(frames, 'geoms', [frames])
+                        if p.geom_type == 'Polygon' and not p.is_empty])
+
+
 def relief_parts(op, reg):
-    """Gravure en relief limitée au passage de l'outil (`relief_band`) : (formes du cadre, les autres — un îlot,
-    l'intérieur d'un O, usinés comme avant —, bords des formes d'où se mesure le passage : `band_edges`, sans le
-    contour du cadre). None : la case pas cochée, ou pas de cadre (rien ne change)."""
+    """Gravure en relief limitée au passage de l'outil (`relief_band`) : (formes dans un cadre, lues en pair-impair
+    — la région du cadre autour des logos, mais aussi l'intérieur d'un O, un îlot dans ce trou : toutes usinées
+    seulement le long des formes, jamais entre deux passages que ne sépare aucune partie du logo, demande du
+    01/12 —, les autres — hors de tout cadre, usinées comme avant —, bords des formes d'où se mesure le passage :
+    `band_edges`, sans le contour du cadre). None : la case pas cochée, ou pas de cadre (rien ne change)."""
     if not relief_band(op) or reg.is_empty:
         return None
     frames = frames_of(reg)
@@ -624,7 +638,8 @@ def relief_parts(op, reg):
         return None
     from shapely.geometry import MultiPolygon, Polygon
     polys = [p for p in getattr(reg, 'geoms', [reg]) if p.geom_type == 'Polygon' and not p.is_empty]
-    inside = [frames.covers(p.representative_point()) for p in polys]
+    shells = frame_shells(frames)
+    inside = [shells.covers(p.representative_point()) for p in polys]
 
     def whole(ps):
         return Polygon() if not ps else ps[0] if len(ps) == 1 else MultiPolygon(ps)
@@ -633,8 +648,8 @@ def relief_parts(op, reg):
 
 
 def outside_frames(geom, frames):
-    """Les formes de `geom` hors des cadres `frames` (un îlot, l'intérieur d'un O : usinés comme avant) ; celles d'un
-    cadre sont retirées. None si rien ne reste."""
+    """Les formes de `geom` hors de `frames` (des cadres pleins, `frame_shells` : seules les formes hors de tout cadre
+    restent, usinées comme avant) ; les autres sont retirées. None si rien ne reste."""
     from shapely.geometry import MultiPolygon
     polys = [p for p in getattr(geom, 'geoms', [geom]) if p.geom_type == 'Polygon' and not p.is_empty
              and not frames.covers(p.representative_point())]
@@ -692,50 +707,33 @@ def along_shapes(geom, edges, d: float, region_right: bool, tol: float, holes: b
     return out
 
 
-def relief_offsets(setup, op, r: float, step: float) -> tuple:
-    """Gravure en relief limitée au passage de l'outil : les distances aux formes des tours d'une fraise de rayon r
-    (un seul, à r + surépaisseur ; dans une gamme, au pas jusqu'à la bande du dernier outil) et la largeur de cette
-    bande (None hors gamme). ([], largeur) : la fraise n'y tient pas, elle est sautée."""
-    from . import gamme
-    c0 = r + max(0.0, float(op.stock or 0.0))
-    width = gamme.band_width(setup, op) if setup is not None else None
-    cmax = c0 if width is None else width - r
-    if cmax < c0 - 1e-6:
-        return [], width
-    offs = [c0]
-    while offs[-1] + step < cmax - 1e-6:
-        offs.append(offs[-1] + step)
-    if cmax > offs[-1] + 1e-6:
-        offs.append(cmax)
-    return offs, width
+def relief_notes(op, tp, what: str) -> None:
+    """Les avertissements de la gravure en relief limitée au passage de l'outil (et le nombre limité sans effet)."""
+    tp.warnings.append(f'{what} : {BAND_NOTE}')
+    if int(getattr(op, 'vcarve_max_steps', 0) or 0) > 0:
+        tp.warnings.append(f'{what} : {LIMIT_OFF}')
 
 
-def relief_pocket(setup, op, tool, tp, em, here, reg, r: float, step: float, qs: int, tol: float,
-                  what: str = 'poche'):
-    """Poche ou reprise, gravure en relief limitée au passage de l'outil (demande du 29/11) : le long des formes du
-    cadre, un seul tour à r + surépaisseur (le passage de la fraise), rien jusqu'au cadre ; dans une gamme, des tours
-    au pas jusqu'à la bande du passage du dernier outil (`gamme.band_width`), aucun si l'outil n'y tient pas (sauté).
-    Les autres formes (îlots) sont rendues pour la suite du calcul. Rend (région restante ou None, position) ; sans
-    cadre, (reg, here)."""
+def relief_pocket(op, tool, tp, em, here, reg, r: float, qs: int, tol: float, what: str = 'poche'):
+    """Poche, gravure en relief limitée au passage de l'outil (demandes du 29/11 et du 01/12) : dans chaque région
+    d'un cadre lue en pair-impair (autour des logos, l'intérieur d'un O…), un seul tour le long des formes, à r +
+    surépaisseur (le passage de la fraise) ; rien au-delà — jamais entre deux passages que ne sépare aucune partie du
+    logo, ni jusqu'au cadre. Dans une gamme c'est la première fraise : les suivantes ne passent qu'entre son passage
+    et les formes (`relief_rest`). Les formes hors de tout cadre sont rendues pour la suite du calcul. Rend (région
+    restante ou None, position) ; sans cadre, (reg, here)."""
     parts = relief_parts(op, reg)
     if parts is None:
         return reg, here
     framed, rest, edges = parts
     stock = max(0.0, float(op.stock or 0.0))
-    offs, width = relief_offsets(setup, op, r, step)
-    tp.warnings.append(f'{what} : {BAND_NOTE}')
-    if int(getattr(op, 'vcarve_max_steps', 0) or 0) > 0:
-        tp.warnings.append(f'{what} : {LIMIT_OFF}')
-    if not offs:
-        tp.warnings.append(f'{what} : outil trop gros pour la bande du passage du dernier outil de la gamme '
-                           f'({width:.3f} mm le long des formes) — sauté')
-    elif not framed.is_empty:
-        c0, cmax = offs[0], offs[-1]
+    relief_notes(op, tp, what)
+    if not framed.is_empty:
+        c0 = r + stock
         right = not op.climb
-        chains = [ch for c in offs for ch in along_shapes(erode(framed, c, qs), edges, c, right, tol)]
+        chains = along_shapes(erode(framed, c0, qs), edges, c0, right, tol)
         if op.finish and stock > 0:                      # la surépaisseur, à la fin
             chains += along_shapes(erode(framed, r, qs), edges, r, right, tol)
-        allowed = erode(framed, c0 - 1e-6, qs).intersection(edges.buffer(cmax + 1e-6, quad_segs=qs))
+        allowed = erode(framed, c0 - 1e-6, qs).intersection(edges.buffer(c0 + 1e-6, quad_segs=qs))
         if chains:
             mill_chains(em, chains, op_levels(op, tool), within_test(allowed),
                         ramp_angle_of(op) if op.ramp else None, float(getattr(op, 'ramp_helix', 0.0) or 0.0))
@@ -744,6 +742,55 @@ def relief_pocket(setup, op, tool, tp, em, here, reg, r: float, step: float, qs:
     if em.pos is not None:
         here = em.pos[:2]
     return (None if rest.is_empty else rest), here
+
+
+def relief_rest(rest, parts, reach: float, stock: float, tol: float, qs: int, band=None):
+    """Reprise des restes, gravure en relief limitée au passage de l'outil (demande du 01/12) : de ce que l'outil
+    d'avant a laissé (`rest`), dans les régions d'un cadre (pair-impair), seulement ce qui est entre son passage (son
+    centre, à `reach` des formes) et les formes, et qui les touche (angles, passages étroits) — rien entre deux
+    passages que ne sépare aucune partie du logo, rien le long du cadre. Hors de tout cadre : tout le reste, comme
+    avant. `parts` : `relief_parts` ; `band` : les formes élargies de `reach`, si déjà calculées."""
+    framed, other, edges = parts
+    if band is None:
+        band = edges.buffer(reach, quad_segs=qs)
+    near = rest.intersection(framed).intersection(band)
+    keep = relief_touching(near, parts, stock, tol)
+    if not other.is_empty:
+        keep += [p for p in getattr(rest.intersection(other), 'geoms', [rest.intersection(other)])
+                 if p.geom_type == 'Polygon' and not p.is_empty]
+    return _polys(keep) if keep else rest.intersection(other)
+
+
+def relief_touching(geom, parts, dist: float, tol: float) -> list:
+    """Gravure en relief limitée au passage de l'outil : les morceaux de `geom` (à usiner) qui touchent les formes —
+    à `dist` d'elles au plus (la reprise : la surépaisseur ; le fond d'un cône : son contour, à `off + rt`), plus un
+    peu de jeu (`geom` est lissé de 5 µm) ; dans les régions d'un cadre, un morceau qui ne les touche pas est entre deux
+    passages que ne sépare aucune partie du logo, ou le long du cadre : écarté. Hors de tout cadre : tels quels.
+    `parts` : `relief_parts`. Rend la liste des polygones gardés."""
+    import shapely
+    framed, _other, edges = parts
+    shapely.prepare(edges)
+    shapely.prepare(framed)
+    touch = dist + max(2 * tol, 0.01) + 0.005
+    return [p for p in getattr(geom, 'geoms', [geom]) if p.geom_type == 'Polygon' and not p.is_empty
+            and (not framed.covers(p.representative_point()) or (p.area > 1e-6 and p.distance(edges) <= touch))]
+
+
+def relief_room(band, swept=None):
+    """Gravure en relief limitée au passage de l'outil : où le disque d'un outil peut aller dans les régions d'un
+    cadre — la bande de l'outil d'avant (`band` : les formes élargies de la ligne de son centre) et ce que cet outil a
+    vidé en passant le long des formes (`swept` : dans un angle, l'outil peut déborder dans le vide). Calculé une fois
+    par opération (`relief_inside` à chaque cote)."""
+    return band if swept is None or swept.is_empty else band.union(swept)
+
+
+def relief_inside(centers, parts, room, rho: float, qs: int):
+    """Gravure en relief limitée au passage de l'outil, la règle du disque : les centres `centers` d'un outil
+    d'emprise `rho` (fraise : son rayon ; cône : son rayon en surface à sa cote) gardés hors de tout cadre, et dans les
+    régions d'un cadre seulement là où son disque tient dans `room` (`relief_room`). Entre deux formes proches, les
+    bandes se rejoignent : l'outil y entre ; là où l'outil d'avant n'est pas passé (près du cadre), pas plus loin que
+    la ligne de son centre moins `rho`. `parts` : `relief_parts`."""
+    return centers.difference(parts[0]).union(centers.intersection(erode(room, rho, qs)))
 
 
 def limit_band(op, reg, r: float, step: float, qs: int, tp=None, what: str = 'poche', record: bool = False,
@@ -3066,15 +3113,30 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     R, r = ref.radius_at(depth), tool.radius_at(depth)
     qs = _quad_segs(max(r, tol), tol)
     frames0 = frames_of(reg) if getattr(op, 'finish_skip_frame', False) else None   # (avant d'ôter le cadre)
-    if relief_parts(op, reg) is not None:                # relief : le passage de l'outil, sans compter l'outil d'avant
-        st = float(getattr(op, 'stepover_mm', 0.0) or 0.0) or (tool.stepover or 0.4) * tool.diameter
-        reg, here = relief_pocket(setup, op, tool, tp, em, here, reg, r, max(0.02, min(st, 0.9 * tool.diameter)), qs,
-                                  tol, 'reste matière')
-        if reg is None:
-            return
-    done = erode(reg, R + op.stock, qs).buffer(R, quad_segs=qs)      # vidé par l'outil d'avant
+    relief = relief_parts(op, reg)                       # relief : seulement entre le passage de l'outil d'avant et
+    if relief is not None:                               # les formes (demande du 01/12)
+        relief_notes(op, tp, 'reste matière')
+    from . import gamme as G
+    tps = G.chain_toolpaths(doc, setup, op) if relief is not None else []   # relief, dans une gamme : ce que les
+    if tps:                                              # outils d'avant ont vraiment coupé (leurs parcours), pas
+        core, done = None, G.cut_of(tps, setup, -depth, tol)   # leurs poches entières (relief7)
+    else:
+        core = erode(reg, R + op.stock, qs)              # les centres de l'outil d'avant
+        done = core.buffer(R, quad_segs=qs)              # vidé par l'outil d'avant
     rest = reg.buffer(-op.stock, quad_segs=qs).difference(done).buffer(-0.005).buffer(0.005)
-    allowed = erode(reg, r + op.stock, qs)
+    band = None
+    if relief is not None:                               # la plus large des bandes des outils d'avant (relief7)
+        reach = max([R + op.stock] + G.earlier_lines(setup, op, 0.0, op.stock)) + 1e-6
+        band = relief[2].buffer(reach, quad_segs=qs)     # (une fois : la reprise et la règle du disque)
+        rest = relief_rest(rest, relief, reach, reach if tps else op.stock, tol, qs, band)   # (derrière ce qu'un
+    allowed = erode(reg, r + op.stock, qs)               # outil a coupé, le reste touche sa coupe, plus les formes)
+    if relief is not None:                               # relief : le disque de l'outil tient dans la bande des outils
+        if tps:                                          # d'avant, ou dans ce qu'ils ont coupé
+            swept = done
+        else:                                            # (hors gamme : le passage de l'outil d'avant le long des
+            along = core.intersection(relief[2].buffer(R + op.stock + tol, quad_segs=qs))   # formes)
+            swept = along.buffer(R, quad_segs=qs)
+        allowed = relief_inside(allowed, relief, relief_room(band, swept), r, qs)
     centers = allowed.intersection(rest.buffer(r, quad_segs=qs))
     if rest.is_empty or centers.is_empty:
         tp.warnings.append('reste matière : rien à reprendre (ou outil trop gros pour les restes)')
@@ -3089,7 +3151,8 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     if getattr(op, 'gamme_rule', 0) >= 885:               # relevé dans TE13 : chaque coin à la suite, l'outil remonte de l'un à l'autre
         groups = rings_by_piece(centers, shells, region_right)
         frames = frames0                                  # ceux de la région d'origine (un îlot à trous n'en est pas)
-        if frames is not None:                            # relevé dans TE13 : les angles du cadre ignoré ne sont pas repris
+        if frames is not None and relief is None:         # relevé dans TE13 : les angles du cadre ignoré ne sont
+            # pas repris (relief : rien le long du cadre de toute façon, `relief_rest`)
             import shapely
             rim = shapely.union_all([p.exterior for p in getattr(frames, 'geoms', [frames])]).buffer(R + r + op.stock)
             groups = [g for g in groups if not (frames.covers(g[0]) and rim.covers(g[0]))]
@@ -3690,16 +3753,16 @@ def cleared_by(doc, op, tool, tol: float, setup=None):
         return None
     R = cut_radius(op, tool)
     qs = _quad_segs(max(R, tol), tol)
-    relief = relief_parts(op, reg)                       # relief : son passage le long des formes, et les îlots
-    swept = None
-    if relief is not None:                               # `setup` : sa gamme (sautée : rien ; des tours au pas)
-        framed, reg, edges = relief
-        offs, _w = relief_offsets(setup, op, R, pocket_step(op, tool, R))
+    relief = relief_parts(op, reg)                       # relief : son passage le long des formes (pair-impair),
+    swept = None                                         # et les formes hors des cadres
+    if relief is not None:                               # `setup` : sa gamme — ce que l'outil atteint dans le passage
+        framed, reg, edges = relief                      # de la première fraise (les suivantes : entre lui et les
+        from . import gamme                              # formes, demande du 01/12)
         left = 0.0 if (op.finish and op.stock > 0) else max(0.0, float(op.stock or 0.0))
-        if offs:
-            swept = framed.intersection(edges.buffer(offs[-1] + R, quad_segs=qs))
-            if left > 0:
-                swept = swept.difference(edges.buffer(left, quad_segs=qs))
+        width = gamme.band_reach(setup, op) if setup is not None else None
+        width = 2 * R + max(0.0, float(op.stock or 0.0)) if width is None else width
+        swept = erode(framed, R + left, qs).buffer(R, quad_segs=qs).intersection(
+            framed.intersection(edges.buffer(width, quad_segs=qs)))
     band: dict = {}
     if getattr(op, 'kind', 'poche') == 'poche' and relief is None:   # nombre de passes limité : la bande seulement
         reg = limit_band(op, reg, R, pocket_step(op, tool, R), qs, out=band)
@@ -4063,7 +4126,7 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
     banded = relief_parts(op, reg) is not None           # relief : le passage de l'outil le long des formes (29/11)
     if banded:
         _FRAME_SRC.set(reg)                              # les cadres : ceux de la région d'origine (finition, reprise)
-        reg, here = relief_pocket(setup, op, tool, tp, em, here, reg, r, step, qs, tol)
+        reg, here = relief_pocket(op, tool, tp, em, here, reg, r, qs, tol)
         if reg is None:                                  # pas d'îlot : rien d'autre
             tp.cycles = []
             return
@@ -5311,9 +5374,11 @@ def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here
     """Parcours de `op` lié au parcours précédent (gamme) : seulement la
     matière laissée par les parcours d'avant `previous`."""
     token_prev = _PREVIOUS.set(list(previous))
+    token_chain = _CHAIN.set(list(previous))             # (relief, gamme : ce que les opérations d'avant ont coupé)
     try:
         tp = compute(doc, setup, op, here)
     finally:
+        _CHAIN.reset(token_chain)
         _PREVIOUS.reset(token_prev)
     if tp.moves:
         from . import linkprev
@@ -5347,6 +5412,8 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
         LAST_RUN.update(reused=0, computed=0)
         setup_key = _setup_signature(setup) if doc_key else None
         prev_keys = []
+        keys_of: dict = {}                               # {opération : sa clé}, pour celles d'une gamme
+        from . import gamme as G
         for i, op in enumerate(ops):
             progress.step(i, len(ops), 'Parcours {0} sur {1}')
             key = _op_key(doc_key, setup_key, op, here, only) if setup_key else None
@@ -5354,10 +5421,16 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
                 key = key + (('brut2d', stock_top(doc, setup, op)),)
             linked = bool(getattr(op, 'link_previous', False))
             rest_prism = op.kind == 'prismatique' and bool(getattr(op, 'prism_rest', False))
+            # gravure en relief, dans une gamme (reprise, cône ; liée ou non) : ce que les opérations d'avant de la
+            # gamme ont vraiment coupé, leurs parcours (relief7, relief8)
+            chain = G.earlier_ops(setup, op) if relief_band(op) else []
             # poche, seulement le reste ; prismatique, reste jusqu'à l'outil d'avant : aussi
             after = linked or bool(getattr(op, 'rest_previous', False)) or rest_prism
             if after and key is not None:                # le résultat dépend aussi des parcours d'avant
                 key = key + (tuple(prev_keys),) if all(k is not None for k in prev_keys) else None
+            if chain and key is not None:                # … de ceux de sa gamme seulement ; une désactivée n'a rien
+                own = tuple((o.id, keys_of.get(o.id) if o.enabled else 'inactive') for o in chain)   # coupé, mais
+                key = key + (('gamme',) + own,) if all(k is not None for _o, k in own) else None     # compte ici
             hit = _TP_CACHE.get(key) if key else None
             if hit is not None:                          # rien n'a changé pour elle : le parcours d'avant
                 _TP_CACHE.move_to_end(key)
@@ -5370,9 +5443,11 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
                     else:
                         # prismatique, reste jusqu'à l'outil d'avant : les parcours d'avant, sans en être liée
                         token_prev = _PREVIOUS.set(list(out) if rest_prism else None)
+                        token_chain = _CHAIN.set(list(out) if chain else None)
                         try:
                             tp = compute(doc, setup, op, here)
                         finally:
+                            _CHAIN.reset(token_chain)
                             _PREVIOUS.reset(token_prev)
                 LAST_RUN['computed'] += 1
                 if key and len(tp.moves) <= TP_CACHE_MOVES:
@@ -5382,6 +5457,7 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
                         _TP_CACHE.popitem(last=False)
             out.append(tp)
             prev_keys.append(key if key is not None or tp.moves else 'vide')
+            keys_of[op.id] = prev_keys[-1]
             if tp.moves:
                 here = (tp.moves[-1].x, tp.moves[-1].y)
         apply_faced_all(setup, out)
@@ -5478,6 +5554,8 @@ def _copy_tp(tp: Toolpath) -> Toolpath:
 
 def clear_toolpath_cache() -> None:
     _TP_CACHE.clear()
+    from . import gamme
+    gamme.clear_levels()                                 # et les empreintes par cote des gammes (relief9)
 
 
 def rest_zones(reg, tool, depth: float = 0.0, stock: float = 0.0, tol: float = 0.01):

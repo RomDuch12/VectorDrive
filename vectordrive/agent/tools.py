@@ -1444,13 +1444,22 @@ class ToolSet:
         # une opération liée, ou qui reprend le reste, dont les précédentes ont changé : son parcours recalculé
         ops = cam.setup().operations
         prev_before = {k: before[:before.index(k)] for k in before}
-        redo = [x for n, x in enumerate(ops) if x.enabled and (x.link_previous or x.rest_previous
-                                                               or cam._needs_previous(x))
-                and [y.id for y in ops[:n]] != prev_before[x.id] and any(t.op_id == x.id for t in cam.toolpaths)]
-        done = []
+        import types
+        from ..cam import gamme
+        was = types.SimpleNamespace(operations=[by_id[k] for k in before])
+
+        def chain(setup, x) -> list:                     # gravure en relief : sa gamme, les opérations d'avant
+            return [e.id for e in gamme.earlier_ops(setup, x)] if cam._relief_chain(setup, x) else []
+        redo = [x for n, x in enumerate(ops) if x.enabled and any(t.op_id == x.id for t in cam.toolpaths) and (
+            ((x.link_previous or x.rest_previous or cam._needs_previous(x))
+             and [y.id for y in ops[:n]] != prev_before[x.id])
+            or chain(s, x) != chain(was, x))]           # (seulement sa gamme changée : relief9, relief10)
+        done, again = [], set()
         for x in redo:
-            if cam.compute_op(next(y for y in cam.setup().operations if y.id == x.id)) is None:
-                break
+            if x.id not in again:                        # déjà refaite avec une opération d'avant
+                if cam.compute_op(next(y for y in cam.setup().operations if y.id == x.id)) is None:
+                    break
+                again = cam._redone(cam.setup(), again)  # (annulées depuis : à refaire)
             done.append(x.id)
         return {'order': [x.id for x in cam.setup().operations], 'recomputed': done}
 
@@ -1464,12 +1473,14 @@ class ToolSet:
             if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
                 raise ToolError('"ids" must be a list of operation ids')
             ops = [self._cam_op(s, i) for i in dict.fromkeys(ids)]
-        done = []
+        done, again = [], set()
         for o in ops:
             if not o.enabled:
                 continue
-            if cam.compute_op(o) is None:
-                break                                    # annulé : les autres non plus
+            if o.id not in again:                        # déjà refaite avec une opération d'avant (relief12)
+                if cam.compute_op(o) is None:
+                    break                                # annulé : les autres non plus
+                again = cam._redone(cam.setup(), again)
             done.append(o.id)
         return {'computed': done,
                 'operations': [self._cam_summary(cam, o) for o in cam.setup().operations if o.id in set(done)]}

@@ -132,12 +132,14 @@ class GammeDialog(QDialog):
         self.w_ref.addItem(tr('En fond de gravure'), 'fond')
         self.w_stock = _spin(0.0, 100.0)
         self.w_frame = QCheckBox(tr('Ignorer le cadre englobant'))
-        # relief : pas d'usinage entre le passage du dernier outil et le cadre (demande du 29/11) ; cochée, elle coche
-        # « Ignorer le cadre englobant » ; celle-ci décochée, elle se décoche
+        # relief : chaque outil seulement entre le passage de l'outil d'avant et les formes (demandes du 29/11 et du
+        # 01/12) ; cochée, elle coche « Ignorer le cadre englobant » ; celle-ci décochée, elle se décoche
         self.w_band = QCheckBox(tr('Pas d’usinage entre le passage de la dernière fraise et le cadre extérieur'))
-        self.w_band.setToolTip(tr('Gravure en relief : aucun outil de la gamme n’usine au-delà de la bande du '
-                                  'passage du dernier outil le long des formes ; un outil qui n’y tient pas est '
-                                  'sauté. Le fond n’est pas vidé jusqu’au cadre'))
+        self.w_band.setToolTip(tr('Gravure en relief : la première fraise fait son passage le long des formes ; '
+                                  'chaque outil suivant (le cône aussi, angles compris) ne passe qu’entre le passage '
+                                  'de l’outil d’avant et les formes (pair-impair : l’intérieur d’un O aussi), jamais '
+                                  'entre deux passages que ne sépare aucune partie du logo. Le fond n’est pas vidé '
+                                  'jusqu’au cadre'))
         self.w_band.toggled.connect(lambda on: on and self.w_frame.setChecked(True))
         self.w_frame.toggled.connect(lambda on: on or self.w_band.setChecked(False))
         form.addRow(tr('Z de départ'), self.w_z)

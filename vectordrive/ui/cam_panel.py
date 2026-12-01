@@ -1181,15 +1181,18 @@ class FieldsDialog(QDialog):
         def sync() -> None:
             on = band.isChecked()
             if hidden():
-                text = tr('Gravure en relief : la matière n’est enlevée qu’autour des formes, sur la largeur du '
-                          'passage de l’outil (dans une gamme : la bande du passage du dernier outil), sans vider le '
-                          'fond jusqu’au cadre ; le cadre n’est pas repassé. Sans cadre : sans effet')
+                text = tr('Gravure en relief : la reprise ne passe qu’entre le passage de l’outil d’avant et les '
+                          'formes (angles, passages étroits), dans chaque région lue en pair-impair (l’intérieur '
+                          'd’un O aussi) — jamais entre deux passages que ne sépare aucune partie du logo, ni jusqu’au '
+                          'cadre ; le cadre n’est pas repassé. Sans cadre : sans effet')
             else:
                 text = tr('Gravure en relief : la matière n’est enlevée qu’autour des formes, sur la largeur du '
                           'passage de l’outil (le cône : ses flancs et son tour au fond ; la fraise : un tour le long '
-                          'des formes ; dans une gamme : la bande du passage du dernier outil), sans vider le fond '
-                          'jusqu’au cadre. Coche « pas de passe sur le cadre ». L’emporte sur le nombre de passes '
-                          'limité. Sans cadre : sans effet')
+                          'des formes), dans chaque région lue en pair-impair (l’intérieur d’un O aussi) — jamais '
+                          'entre deux passages que ne sépare aucune partie du logo, ni jusqu’au cadre. Dans une '
+                          'gamme : la première fraise fait son passage, chaque outil suivant (le cône aussi) ne passe '
+                          'qu’entre le passage de l’outil d’avant et les formes. Coche « pas de passe sur le cadre ». '
+                          'L’emporte sur le nombre de passes limité. Sans cadre : sans effet')
             if on and not framed():
                 text += '\n' + tr('Les formes de l’opération n’ont pas de cadre : sans effet')
             band.setToolTip(text)
@@ -2262,20 +2265,43 @@ class FieldsDialog(QDialog):
         tools = tpl.get('tools') or []
         w = self.widgets.get('tool_id')
         if tools and w is not None:
+            self._drop_tried()                           # l'outil du modèle essayé avant : retiré (01/12)
             want = model.CamTool.from_dict(tools[0])
             pool = model.CamSetup(tools=self.doc_tools + self.new_tools)
-            got = TPL._match(pool, want)
+            got = TPL._match(pool, want, TPL.from_taudrive(tpl))
             if got is None:
                 got = model.CamTool.from_dict(want.to_dict())
                 got.id, got.folder = model.new_id(), ''
                 used = {x.number for x in self.doc_tools + self.new_tools}
-                if got.number in used or got.number <= 0:
+                if (got.number in used and not TPL.keeps_number(tpl, got)) or got.number <= 0:
                     got.number = max(used | {0}) + 1
                 self.new_tools.append(got)
+                self._tried.append(got)
                 w.insertItem(0, f'T{got.number} {got.name}', got.id)
             w.setCurrentIndex(max(0, w.findData(got.id)))
         self._changed()
         return True
+
+    def _drop_tried(self, keep=None) -> None:
+        """Les outils ajoutés par les modèles essayés dans « Modèle » (`load_template`), retirés des outils à verser
+        au dessin et des listes « Outil » et « Outil passé avant » (leurs `doc_tools` compris) — sauf ceux dont
+        l'identifiant est dans `keep` (à l'OK : l'outil et l'outil passé avant retenus ; avant : l'outil passé avant
+        choisi est gardé) — : seul le modèle finalement retenu ajoute le sien (01/12)."""
+        tried = getattr(self, '_tried', [])
+        at_ok, ref = keep is not None, self.widgets.get('ref_tool_id')
+        keep = {str(k or '') for k in keep} if at_ok else {str(ref.currentData() or '') if ref is not None else ''}
+        gone = [t for t in tried if t.id not in keep]
+        self.new_tools = [x for x in self.new_tools if not any(x is t for t in gone)]
+        for w in (self.widgets.get('tool_id'), ref):
+            if w is None:
+                continue
+            if isinstance(getattr(w, 'doc_tools', None), list):
+                w.doc_tools = [x for x in w.doc_tools if not any(x is t for t in gone)]
+            for t in gone if not at_ok else ():
+                i = w.findData(t.id)
+                if i >= 0:
+                    w.removeItem(i)
+        self._tried = [t for t in tried if t.id in keep]
 
     def save_template(self, name: str | None = None) -> dict | None:
         """Ces réglages (et l'outil) en modèle d'usinage du parcours."""
@@ -2311,6 +2337,8 @@ class FieldsDialog(QDialog):
         before = {k: float(getattr(self.obj, k, 0.0) or 0.0) for k in model.FEED_KEYS} \
             if isinstance(self.obj, model.CamTool) else None
         self._apply_fields()
+        if getattr(self, '_tried', None):                # modèles essayés : seul l'outil retenu va au dessin
+            self._drop_tried(keep={getattr(self.obj, 'tool_id', ''), getattr(self.obj, 'ref_tool_id', '')} - {''})
         kept = getattr(self, '_tool_kind', None)         # nature montrée d'après la famille, pas changée : la
         if kept is not None and isinstance(self.obj, model.CamTool) and self.obj.kind == kept[1]:   # nature gardée
             self.obj.kind = kept[0]                      # (rapprochement par nom et nature des outils DATRON)
@@ -2422,6 +2450,15 @@ class ToolDbDialog(QDialog):
     def chosen(self) -> list:
         return [self.entries[it.data(0, Qt.ItemDataRole.UserRole)] for it in self.items
                 if it.checkState(0) == Qt.CheckState.Checked]
+
+
+def ctrl_held(mods=None) -> bool:
+    """Ctrl tenu au double clic sur une opération (demande du 01/12 : son parcours calculé, sans fenêtre) : `mods`
+    (les essais le donnent), sinon les touches tenues lues à l'application au moment du double clic."""
+    if mods is None:
+        from PySide6.QtWidgets import QApplication
+        mods = QApplication.keyboardModifiers()
+    return bool(mods & Qt.KeyboardModifier.ControlModifier)
 
 
 from .eye import IconCheckDelegate as _IconCheckDelegate  # noqa: E402 — pour `OpNameDelegate`
@@ -2627,7 +2664,8 @@ class CamPanel(QWidget):
         self.ops.setItemDelegateForColumn(0, OpNameDelegate(self, self._op_power_icon, self._op_on_tip))
         self.ops.horizontalHeaderItem(0).setToolTip(tr(
             'Opération — son bouton marche/arrêt : dans le programme (SimPL) ou non ; l’œil, en tête de ligne, ne fait '
-            'que montrer ou cacher son parcours'))
+            'que montrer ou cacher son parcours. Double clic : sur le nom, le renommer ; ailleurs, son formulaire. '
+            'Ctrl + double clic : son parcours calculé tout de suite, sans fenêtre'))
         self.ops.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.ops.customContextMenuRequested.connect(lambda pos: self.op_menu(pos))
         from PySide6.QtGui import QKeySequence, QShortcut
@@ -2990,7 +3028,9 @@ class CamPanel(QWidget):
                 mine = {k: v for k, v in d.items() if k not in ('enabled', 'name', 'restart_from', 'restart_to', 'restart_sig')}
                 own = strategies._digest((mine, tools.get(str(d.get('tool_id'))), tools.get(str(d.get('ref_tool_id')))))
                 # poche, seulement le reste : les opérations d'avant comptent aussi (retouchées, ou l'ordre changé)
-                after = d.get('rest_previous') or (d.get('kind') == 'prismatique' and d.get('prism_rest'))
+                after = d.get('rest_previous') or (d.get('kind') == 'prismatique' and d.get('prism_rest')) or (
+                    d.get('kind') in ('reste', 'vcarve') and d.get('relief_band') and d.get('finish_skip_frame')
+                    and d.get('ref_tool_id') and (d.get('gamme_rule') or 0) >= 885)   # (relief, gamme : relief8)
                 ops[str(d.get('id', ''))] = strategies._digest((own, before)) if after and \
                     own is not None and None not in before else own
                 before = before + [own]
@@ -4071,14 +4111,17 @@ class CamPanel(QWidget):
             self.save(s)
             self._follow_tools(s, dlg, o)
 
-    def _follow_tools(self, s, dlg, skip) -> int:
+    def _follow_tools(self, s, dlg, skip, done=()) -> int:
         """Outils du document modifiés dans la fiche de « Choisir un outil » pendant le formulaire `dlg` : les
-        parcours affichés des autres opérations qui s'en servent sont recalculés. Rend leur nombre."""
+        parcours affichés des autres opérations qui s'en servent sont recalculés. Rend leur nombre. `done` : déjà
+        refaites avec `skip` (`_redone`, relief12)."""
         changed = dlg.changed_tools() if dlg is not None else set()
-        n = 0
+        n, done = 0, set(done)
         for o in s.operations:
             if o is not skip and o.tool_id in changed and any(tp.op_id == o.id for tp in self.toolpaths):
-                self.compute_op(o)
+                if o.id not in done:                     # déjà refaite avec une opération d'avant (relief9)
+                    self.compute_op(o)
+                    done = self._redone(s, done)         # (annulée depuis : à refaire, relief10)
                 n += 1
         return n
 
@@ -4145,9 +4188,11 @@ class CamPanel(QWidget):
             dlg.apply()
             s.tools.extend(dlg.new_tools)
             self.save(s)
+            redone = set()
             if any(t.op_id == op.id for t in self.toolpaths):
                 self.compute_op(op)
-            self._follow_tools(s, dlg, op)
+                redone = self._redone(s)                 # (refaites avec elle : pas deux fois, relief12)
+            self._follow_tools(s, dlg, op, redone)
         if not exec_dialog:
             dlg.finished.connect(lambda res: done(res == QDialog.DialogCode.Accepted))
             return dlg
@@ -4177,9 +4222,11 @@ class CamPanel(QWidget):
             self.save(s)
             users = [o for o in s.operations if o.tool_id == t.id]
             shown = {tp.op_id for tp in self.toolpaths if tp.op_id}
+            done: set = set()
             for o in users:
-                if o.id in shown:
+                if o.id in shown and o.id not in done:   # (déjà refaite avec une opération d'avant : relief12)
                     self.compute_op(o)
+                    done = self._redone(s, done)
             if len(users) > 1:
                 self.win.statusBar().showMessage(
                     tr('Outil de {0} usinages : leurs parcours calculés sont refaits').format(len(users)), 6000)
@@ -4282,26 +4329,53 @@ class CamPanel(QWidget):
             m.deleteLater()
         return m
 
-    def _op_double_clicked(self, index, pos=None) -> None:
+    def _op_double_clicked(self, index, pos=None, mods=None) -> None:
         """Double clic dans la liste des opérations : sur la cellule du nom d'une opération, son nom modifié en place
         (demandes du 18/11 soir et du 29/11), sauf sur son bouton marche/arrêt, que le clic a déjà basculé ; ailleurs
         sur la ligne, la modifier (son formulaire, puis son parcours recalculé). L'œil et ⟳ ont leur propre clic.
-        `pos` : le point du double clic dans la liste (d'office : le dernier appui de la souris)."""
+        Ctrl + double clic, sur toute autre colonne (le nom compris, hors bouton marche/arrêt) : son parcours calculé
+        tout de suite, ni formulaire ni éditeur du nom (`compute_row`, demande du 01/12).
+        `pos` : le point du double clic dans la liste (d'office : le dernier appui de la souris) ; `mods` : les touches
+        tenues (d'office : celles du moment, `ctrl_held`)."""
         c = index.column()
         if c in (self.EYE_COL, self.REFRESH_COL):
             return
         n = getattr(self, '_n_ops', None)
-        if c == 0 and n is not None and index.row() < n:
+        name = c == 0 and n is not None and index.row() < n
+        if name:
             d = self.ops.itemDelegateForColumn(0)
             pos = pos if pos is not None else getattr(d, 'pressed_at', None)
             if pos is not None and isinstance(d, OpNameDelegate) and d.on_button(index, pos):
                 return                                   # le bouton marche/arrêt : son clic suffit
+        if ctrl_held(mods):                              # Ctrl + double clic : le calcul seul (01/12)
+            self.compute_row(index.row() if n is None or index.row() < n else -1)
+            return
+        if name:
             from ..cam import external
             s, _r, op = self._current_op()
             if op is not None and (not external.is_external(op) or external.can_rename(op, self.doc)):
                 self.rename_op()
                 return                                   # (une ligne que son plugin ne renomme pas : elle s'ouvre)
         self.edit_op()
+
+    def compute_row(self, r: int):
+        """Ctrl + double clic sur une opération (demande du 01/12) : celle de la ligne `r` choisie seule et son
+        parcours calculé tout de suite, par le chemin de son formulaire validé (`compute_op` : avancement,
+        avertissements, liste des parcours), sans ouvrir ni son formulaire ni l'éditeur de son nom. Rend le parcours ;
+        None : pas d'opération (un parcours lu d'un programme), ou calcul annulé."""
+        s = self.setup()
+        if not 0 <= r < len(s.operations):
+            self.win.statusBar().showMessage(tr('Ce parcours n’a pas d’opération : rien à calculer'), 8000)
+            return None
+        self._select_row(self.ops, r)                    # Ctrl + clic a pu la retirer de la sélection
+        op = s.operations[r]
+        tp = self.compute_op(op)
+        if tp is not None and tp.warnings:               # (opération d'un plugin absent…) : l'avertissement
+            self.win.statusBar().showMessage(tr('« {0} » : ⚠ {1}').format(
+                self.op_label(op), ' ; '.join(str(w) for w in tp.warnings[:3])), 10000)
+        elif tp is not None:
+            self.win.statusBar().showMessage(tr('« {0} » : parcours calculé').format(self.op_label(op)), 6000)
+        return tp
 
     def rename_op(self, name: str | None = None) -> bool:
         """Renommer l'opération choisie (double clic sur son nom, clic droit › Renommer…). Un nom vide : le nom
@@ -5209,12 +5283,12 @@ class CamPanel(QWidget):
 
         def place(d):
             want = model.CamTool.from_dict(d)
-            got = TPL._match(s, want)
+            got = TPL._match(s, want, TPL.from_taudrive(tpl))
             if got is None:
                 got = model.CamTool.from_dict(want.to_dict())
                 got.id, got.folder = model.new_id(), ''
                 used = {x.number for x in s.tools}
-                if got.number in used or got.number <= 0:
+                if (got.number in used and not TPL.keeps_number(tpl, got)) or got.number <= 0:
                     got.number = max(used | {0}) + 1
                 s.tools.append(got)
             return got.id
@@ -5247,7 +5321,23 @@ class CamPanel(QWidget):
             last = {}
         return last if isinstance(last, dict) else {}
 
-    def new_family(self, family: str, exec_dialog: bool = True, member: str = ''):
+    def _quick_ok(self, dlg) -> bool:
+        """Ctrl + double clic dans la palette (demande du 01/12) : le formulaire `dlg` d'un nouveau parcours, jamais
+        montré, validé comme par un clic aussitôt sur OK (ses valeurs d'office : modèle ou dernier réglage, outil
+        présélectionné). Sans outil présélectionné, faux et la barre d'état le dit : le formulaire s'ouvre."""
+        w = dlg.widgets.get('tool_id')
+        kind = dlg.widgets['kind'].currentData() if 'kind' in dlg.widgets else getattr(dlg.obj, 'kind', '')
+        if w is not None and not w.currentData() and kind not in ('instruction', 'fil_edm'):
+            self.win.statusBar().showMessage(tr('Aucun outil connu pour ce parcours : le formulaire s’ouvre pour le '
+                                                'choisir'), 8000)
+            return False
+        ok = dlg.accept_checked()                        # le clic sur OK (même contrôle)
+        note = getattr(dlg, 'tool_note', None)           # l'avis sur l'outil proposé (mode expert) : il se lirait
+        if ok and note is not None and not note.isHidden() and note.text().strip():   # dans le formulaire
+            self.win.statusBar().showMessage(' — '.join(note.text().split('\n')), 10000)
+        return ok
+
+    def new_family(self, family: str, exec_dialog: bool = True, member: str = '', form: bool = True):
         """Nouveau parcours d'une famille (parcours unifiés, question 27) : le parcours `member`, sinon celui pris
         la dernière fois dans la famille, sinon le premier ; son formulaire porte la liste de la famille pour en
         changer. None : la famille n'offre rien ici, ou rien n'est ajouté."""
@@ -5257,13 +5347,15 @@ class CamPanel(QWidget):
         if member not in members:
             member = self._family_last().get(family)
             member = member if member in members else members[0]
-        return self.new_operation(member, exec_dialog=exec_dialog, family=family)
+        return self.new_operation(member, exec_dialog=exec_dialog, family=family, form=form)
 
-    def new_operation(self, key: str, exec_dialog: bool = True, template: str | None = None, family: str = ''):
+    def new_operation(self, key: str, exec_dialog: bool = True, template: str | None = None, family: str = '',
+                      form: bool = True):
         """Nouveau parcours de la palette : opération réglée d'avance (ou
         d'après le modèle `template`) sur les contours sélectionnés — ou les
         couleurs, en usinage par couleur —, son formulaire, puis son calcul.
-        `family` : il vient d'une famille (parcours unifiés), qui retient ce choix une fois le parcours ajouté."""
+        `family` : il vient d'une famille (parcours unifiés), qui retient ce choix une fois le parcours ajouté.
+        `form` faux (Ctrl + double clic, 01/12) : le formulaire validé aussitôt sans être montré (`_quick_ok`)."""
         scope = self._scope()
         if scope is None:
             msg = tr('Sélectionnez d\'abord les contours à usiner (ou « Usiner : les couleurs »)')
@@ -5317,7 +5409,11 @@ class CamPanel(QWidget):
                                library=self.pick_library(), selection=self._selected(),
                                templates=self.templates_for(key), preset=key, template=template,
                                family=family, members=self.family_members(family) if family else ())
-            if not dlg.exec():
+            if not form:                                 # Ctrl + double clic (01/12) : sans exec(), ce code noté
+                import sys                               # comme appelant : `fit.release` ne détruit le formulaire
+                dlg._vd_caller = sys._getframe()         # qu'au retour d'ici (sinon : pendant le calcul)
+            quick = not form and self._quick_ok(dlg)     # OK aussitôt, sans le montrer
+            if not quick and not dlg.exec():
                 if dlg.switch_to:                        # un autre parcours de la famille, choisi dans la liste
                     return self.new_family(family, exec_dialog=exec_dialog, member=dlg.switch_to)
                 return None
@@ -5766,6 +5862,8 @@ class CamPanel(QWidget):
         """Parcours d'une seule opération (le formulaire validé) : calculé et
         mis à sa place dans la liste des parcours, les autres gardés."""
         self._sim_only = ''
+        self._relinked = set()                           # opérations d'après refaites avec elle (`_relink_after`)
+        self._relink_stale = set()                       # et celles restées d'avant (annulé : relief11)
         if self.refresh_dates():                         # textes datés changés : les autres parcours aussi
             self._remember('_placement_states', '')      # (refaits avant l'écriture)
             self._remember('_surface_states', ('?',))
@@ -5790,6 +5888,8 @@ class CamPanel(QWidget):
                 tp = run(self.win, tr('Calcul du parcours'), self._linked, s, op)
             elif self._needs_previous(op):               # lettres prismatiques, reste jusqu'à l'outil d'avant
                 tp = run(self.win, tr('Calcul du parcours'), self._with_previous, s, op)
+            elif self._relief_chain(s, op):              # relief, gamme : avec ce que la gamme a déjà coupé
+                tp = run(self.win, tr('Calcul du parcours'), self._with_chain, s, op)
             else:
                 tp = run(self.win, tr('Calcul du parcours'), strategies.compute, self.doc, s, op)
         except Cancelled:
@@ -5811,7 +5911,7 @@ class CamPanel(QWidget):
         done = self._memo('_computed')                   # rien de calculé avant : la liste compte
         self._remember('_computed', (done if done is not None else {t.op_id for t in tps if t.op_id}) | {op.id})
         whole = self._memo('_whole')                     # calculée sur tous ses objets, même en mode sélection
-        self._remember('_whole', (whole or set()) | {op.id})
+        self._remember('_whole', (whole or set()) | {op.id} | self._redone(s))   # (refaites avec elle : relief10)
         if self._memo('_placement_states') is None:      # rien de calculé avant : la référence de placement
             self._remember('_placement_states', self._placement_state())
         if self._memo('_surface_states') is None:        # et celle des surfaces posées
@@ -5898,41 +5998,81 @@ class CamPanel(QWidget):
         finally:
             strategies._PREVIOUS.reset(token)
 
+    @staticmethod
+    def _relief_chain(s: model.CamSetup, op: model.Operation) -> bool:
+        """Gravure en relief, dans une gamme (reprise, cône) : lit ce que les opérations d'avant de sa gamme ont
+        coupé (`gamme.chain_toolpaths`, relief8)."""
+        from ..cam import gamme
+        return strategies.relief_band(op) and bool(gamme.earlier_ops(s, op))
+
+    def _with_chain(self, s: model.CamSetup, op: model.Operation, paths=None):
+        """`op` calculée avec les parcours d'avant, pour sa gamme en relief (`strategies._CHAIN`) : sans eux, elle
+        recalculerait toute sa gamme."""
+        token = strategies._CHAIN.set(self._previous_paths(s, op, paths))
+        try:
+            return strategies.compute(self.doc, s, op)
+        finally:
+            strategies._CHAIN.reset(token)
+
+    def _redone(self, s: model.CamSetup, done=()) -> set:
+        """Lot de recalculs (formes déplacées, outils retouchés, ordre changé) : `done`, plus la reprise et le cône
+        de gamme en relief que le dernier `compute_op` a refaits (`_relink_after`), moins ceux dont le recalcul a été
+        annulé (`_relink_stale`) — le lot les saute ; hors relief, rien de sauté (relief9, relief10)."""
+        new = {o.id for o in s.operations if o.id in getattr(self, '_relinked', ()) and self._relief_chain(s, o)}
+        return (set(done) | new) - set(getattr(self, '_relink_stale', ()))
+
     def _rest_after(self, s: model.CamSetup, op: model.Operation) -> set:
-        """Poches « seulement le reste » actives après `op`, déjà calculées : ce qu'elles usinent dépend de `op`."""
+        """Poches « seulement le reste » actives après `op`, déjà calculées : ce qu'elles usinent dépend de `op` ;
+        de même la reprise et le cône d'une gamme en relief dont `op` est une opération d'avant (relief8)."""
+        from ..cam import gamme
         ids = [o.id for o in s.operations]
         if op.id not in ids:
             return set()
         have = {t.op_id for t in self.toolpaths if t.op_id}
         return {o.id for o in s.operations[ids.index(op.id) + 1:]
                 if o.enabled and o.id in have and ((o.kind == 'poche' and getattr(o, 'rest_previous', False))
-                                                   or self._needs_previous(o))}
+                                                   or self._needs_previous(o)
+                                                   or (self._relief_chain(s, o)
+                                                       and op.id in {e.id for e in gamme.earlier_ops(s, o)}))}
 
     def _relink_after(self, s: model.CamSetup, op: model.Operation, tps: list) -> list:
         """Opérations liées après `op` déjà calculées : refaites avec le
         nouveau parcours d'avant ; poches « seulement le reste » : d'après
         les poches d'avant."""
+        from ..cam import gamme
         from .progress import Cancelled, run
         ids = [o.id for o in s.operations]
         k = ids.index(op.id) if op.id in ids else len(ids)
         tps = list(tps)
         rest = self._rest_after(s, op)
         self._relink_stale = set()
-        for j, o in enumerate(s.operations[k + 1:]):
+        self._relinked = set()                           # refaites ici : un lot de compute_op les saute (relief9)
+        done = {op.id}                                   # elle et celles refaites dans ce passage
+
+        def chained(o, among) -> bool:                   # gravure en relief : une opération d'avant de sa gamme
+            return self._relief_chain(s, o) and any(e.id in among for e in gamme.earlier_ops(s, o))   # refaite
+        for j, o in enumerate(s.operations[k + 1:]):     # (dans l'ordre : sa gamme passe avant elle, relief11)
             at = next((i for i, t in enumerate(tps) if t.op_id == o.id), None)
-            if not (o.enabled and (o.link_previous or o.id in rest)) or at is None:
+            if not (o.enabled and (o.link_previous or o.id in rest or chained(o, done))) or at is None:
                 continue
             try:
                 if o.link_previous:
                     tps[at] = run(self.win, tr('Calcul du parcours'), self._linked, s, o, tps)
                 elif self._needs_previous(o):
                     tps[at] = run(self.win, tr('Calcul du parcours'), self._with_previous, s, o, tps)
+                elif self._relief_chain(s, o):
+                    tps[at] = run(self.win, tr('Calcul du parcours'), self._with_chain, s, o, tps)
                 else:
                     tps[at] = run(self.win, tr('Calcul du parcours'), strategies.compute, self.doc, s, o)
+                self._relinked.add(o.id)
+                done.add(o.id)
             except Cancelled:                            # celle-ci et les suivantes gardent leur ancien parcours
                 have = {t.op_id for t in tps}
-                self._relink_stale = {x.id for x in s.operations[k + 1 + j:]
-                                      if x.enabled and (x.link_previous or x.id in rest) and x.id in have}
+                stale: set = set()
+                for x in s.operations[k + 1 + j:]:       # (et celles dont la gamme en a une à refaire)
+                    if x.enabled and x.id in have and (x.link_previous or x.id in rest or chained(x, done | stale)):
+                        stale.add(x.id)
+                self._relink_stale = stale
                 break
         return tps
 
@@ -6584,6 +6724,12 @@ class CamPanel(QWidget):
             return self.program_form(tp, exec_dialog)
         self._select_row(self.ops, k)
         return self.edit_op(exec_dialog=exec_dialog, take_selection=False)
+
+    def toolpath_compute(self, tp):
+        """Calque Trajectoires, Ctrl + double clic sur un parcours (demande du 01/12) : celui de son opération
+        recalculé, sans formulaire (`compute_row`) ; un parcours lu d'un programme n'en a pas : rien de calculé."""
+        s = self.setup()
+        return self.compute_row(next((i for i, o in enumerate(s.operations) if tp.op_id and o.id == tp.op_id), -1))
 
     def program_form(self, tp, exec_dialog: bool = True):
         """L'opération d'un parcours lu d'un programme, faite d'après lui : un tracé (son trajet repris, au centre de

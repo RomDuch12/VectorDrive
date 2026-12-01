@@ -522,6 +522,13 @@ FIXED_KEYS = (
                                                 'un outil qui a ses réglages au clic droit'),
     ('Liste des parcours du panneau FAO', 'Ctrl + Espace', 'Mettre en marche ou arrêter le parcours choisi (dans '
                                                            'le programme ou non) ; Espace : son œil'),
+    ('Liste des opérations du panneau FAO', 'Ctrl + double clic',
+     'Calculer le parcours de l’opération tout de suite, sans ouvrir son formulaire ni renommer'),
+    ('Calque Trajectoires', 'Ctrl + double clic', 'Recalculer le parcours tout de suite, sans le formulaire de son '
+                                                  'opération'),
+    ('Usinages de la vue 3D', 'Ctrl + double clic', 'Recalculer l’usinage tout de suite, sans son formulaire'),
+    ('Palette « Créer un parcours »', 'Ctrl + double clic', 'Créer le parcours et le calculer sans montrer son '
+                                                            'formulaire (sans outil connu : le formulaire s’ouvre)'),
 )
 
 #: vues de la table des commandes : clé → libellé

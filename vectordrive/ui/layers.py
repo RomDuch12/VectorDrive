@@ -357,7 +357,8 @@ class LayersPanel(QWidget):
             ch.setData(self.COL_NAME, Qt.ItemDataRole.UserRole, TRAJ_PATH)
             ch.setData(self.COL_NAME, Qt.ItemDataRole.UserRole + 1, i)
             ch.setToolTip(self.COL_NAME, tr('Double-clic : le formulaire complet de son opération ; validé, le '
-                                            'parcours est recalculé') if tp.op_id else
+                                            'parcours est recalculé. Ctrl + double-clic : le parcours recalculé tout '
+                                            'de suite, sans formulaire') if tp.op_id else
                           tr('Parcours lu d’un programme. Double-clic : en faire une opération (son tracé repris dans '
                              'un calque), au formulaire complet ; validée, son parcours remplace celui du programme'))
             row.addChild(ch)
@@ -535,7 +536,10 @@ class LayersPanel(QWidget):
             self._loading = False
         self._sync_header()
 
-    def _double(self, item, col) -> None:
+    def _double(self, item, col, mods=None) -> None:
+        """Double clic : sur un parcours de Trajectoires, le formulaire de son opération (Ctrl : son parcours
+        recalculé, sans formulaire, demande du 01/12 ; `mods` : les touches tenues, d'office celles du moment) ;
+        sur l'outil d'un calque, en choisir un autre."""
         lid = item.data(self.COL_NAME, Qt.ItemDataRole.UserRole)
         if lid == TRAJ_PATH:                                # le formulaire de l'opération du parcours
             cp = getattr(self.win, 'cam_panel', None)
@@ -545,7 +549,11 @@ class LayersPanel(QWidget):
                 if col == self.COL_TOOL and not tp.op_id:   # l'outil d'un programme lu : en choisir un autre
                     cp.choose_program_tool(tp)
                 else:
-                    cp.toolpath_form(tp)
+                    from .cam_panel import ctrl_held
+                    if ctrl_held(mods):                     # Ctrl + double clic : le calcul seul (01/12)
+                        cp.toolpath_compute(tp)
+                    else:
+                        cp.toolpath_form(tp)
             return
         if lid == TRAJ or col != self.COL_TOOL:
             return

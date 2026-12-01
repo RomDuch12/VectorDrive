@@ -240,7 +240,7 @@ class CamPalette(QWidget):
         self.tree.setIndentation(14)
         self.tree.itemClicked.connect(self._clicked)
         self.tree.setExpandsOnDoubleClick(False)         # un dossier : déplié par le clic, pas replié par le second
-        self.tree.itemDoubleClicked.connect(lambda item, _c=0: self.activate(item))
+        self.tree.itemDoubleClicked.connect(lambda item, _c=0: self._double(item))
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._menu)
         for keys, slot in ((QKeySequence.StandardKey.Delete, self.delete_selected), ('F2', self.rename_selected),
@@ -252,7 +252,8 @@ class CamPalette(QWidget):
         hint = QLabel(tr('Un double clic sur un parcours (ou Entrée) ouvre son formulaire pour les contours '
                          'sélectionnés, prérempli avec ses dernières valeurs, puis le calcule ; sur un modèle, il '
                          'l’ouvre déjà rempli. Un simple clic choisit la ligne. Faites glisser vos modèles pour '
-                         'les ranger ; Suppr, F2 et clic droit pour le reste.'))
+                         'les ranger ; Suppr, F2 et clic droit pour le reste. Ctrl + double clic : le '
+                         'parcours créé et calculé aussitôt, sans formulaire.'))
         from PySide6.QtWidgets import QToolButton
         from .fold_label import FoldLabel
         hint = self.hint = FoldLabel(hint.text())        # une longue phrase : repliable en une ligne (demande du 15/11)
@@ -681,22 +682,31 @@ class CamPalette(QWidget):
         else:
             self.activate(item)
 
-    def activate(self, item: QTreeWidgetItem, exec_dialog: bool = True):
+    def _double(self, item: QTreeWidgetItem, mods=None):
+        """Double clic sur une ligne : `activate` ; Ctrl tenu (`mods`, d'office les touches du moment) : le parcours
+        créé sans montrer son formulaire, validé aussitôt avec ses valeurs d'office (demande du 01/12)."""
+        from .cam_panel import ctrl_held
+        return self.activate(item, quick=ctrl_held(mods))
+
+    def activate(self, item: QTreeWidgetItem, exec_dialog: bool = True, quick: bool = False):
         """Double clic (ou Entrée) sur une ligne de la palette : un process est ajouté au dessin ; une famille, un
         parcours ou un modèle crée son opération sur les formes sélectionnées (ou les couleurs) — son formulaire, puis
         son calcul ; sans forme sélectionnée, le panneau FAO le dit. Un dossier : rien (le clic qui précède le double
-        clic l'a déjà déplié). Rend ce que rend la création (None : rien d'ajouté)."""
+        clic l'a déjà déplié). `quick` (Ctrl + double clic) : une famille ou un parcours, créé et calculé sans
+        montrer son formulaire, comme par OK aussitôt (sans outil connu : le formulaire). Rend ce que rend la création
+        (None : rien d'ajouté)."""
         if item is None:
             return None
         kw = {} if exec_dialog else {'exec_dialog': False}
+        fast = {'form': False} if quick else {}          # (un process, une gamme : comme d'habitude)
         if item.data(0, ROLE_PROCESS):                   # un process : ajouté au dessin
             return self.apply_process(str(item.data(0, ROLE_TPL)), **kw)
         if item.data(0, ROLE_FAMILY):                    # parcours unifiés : le formulaire de la famille
-            return self.win.cam_panel.new_family(str(item.data(0, ROLE_FAMILY)), **kw)
+            return self.win.cam_panel.new_family(str(item.data(0, ROLE_FAMILY)), **kw, **fast)
         key = item.data(0, ROLE_KIND)
         if not key:
             return None
-        return self.win.cam_panel.new_operation(key, template=item.data(0, ROLE_TPL) or None, **kw)
+        return self.win.cam_panel.new_operation(key, template=item.data(0, ROLE_TPL) or None, **kw, **fast)
 
     def _menu(self, pos, exec_menu: bool = True):
         item = self.tree.itemAt(pos)

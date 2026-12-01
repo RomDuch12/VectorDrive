@@ -397,7 +397,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
     twin = model3d.twin_note(doc)
     if twin:                                                       # deux pièces 3D du même nom
         add((ATTENTION, twin))
-    # un même numéro d'outil pour des réglages différents : la machine prend ceux de son magasin
+    # un même numéro d'outil pour des réglages différents : selon la machine, ceux de son magasin ou ceux que le
+    # programme envoie au changement d'outil — dans les deux cas, un des usages n'aura pas les siens (01/12)
     by_number: dict = {}
     for tp in live:
         t = setup.tool(tp.tool_id)
@@ -405,8 +406,9 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
             by_number.setdefault(t.number, set()).add((t.kind, round(t.diameter, 4), t.power, t.frequency))
     for n, sets in sorted(by_number.items()):
         if len(sets) > 1:
-            add((ATTENTION, f'T{n} est appelé pour {len(sets)} outils ou réglages différents : la machine '
-                            'appliquera ce que porte son magasin.'))
+            add((ATTENTION, f'T{n} est appelé pour {len(sets)} outils ou réglages différents : selon la machine, '
+                            f'c’est son magasin ou le programme qui règle T{n}, et un de ces usages n’aura pas ses '
+                            'réglages — donnez-leur des numéros distincts.'))
     for tp in live:
         t = setup.tool(tp.tool_id)
         if t is not None and t.kind == 'laser' and t.power <= 0:

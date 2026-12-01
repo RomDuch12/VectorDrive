@@ -22,6 +22,12 @@ signature, ses dimensions, ses calques, ses textes et un petit croquis pour la l
 fichier. Sa mise à jour est lancée à la main, dans un fil de calcul (`IndexJob`, avancement et Annuler par
 `core.progress`), incrémentale (taille et date de modification).
 
+Priorité basse (demande du 01/12 : « priorité basse à l'indexage, garder les perfs pour le reste de l'appli ») : le
+travail lourd (lecture des fichiers, aplatissement, signatures) se fait dans un processus à part (`ProcessReader`), en
+priorité basse (`lower_priority` : classe « inactive » et mode arrière-plan de Windows, disque et mémoire compris) —
+un fil du programme partagerait le verrou de Python avec l'interface. Le fil de la mise à jour ne fait plus que
+parcourir les dossiers, attendre et ranger les fiches.
+
 Sans Qt."""
 from __future__ import annotations
 
@@ -31,6 +37,7 @@ import json
 import math
 import os
 import pathlib
+import sys
 import threading
 import time
 import unicodedata
@@ -64,6 +71,15 @@ MAX_TOMBS = 20000
 #: les calques retenus par fiche, et la longueur de leur nom
 MAX_LAYERS = 50
 LAYER_CHARS = 80
+#: la mise à jour lit les fichiers dans un processus à part, de priorité basse (faux : dans son fil, avec une pause
+#: de PAUSE_S secondes après chaque fichier pour rendre la main à l'interface)
+PROCESS = True
+PAUSE_S = 0.01
+#: un fichier attendu du processus de lecture : Annuler regardé toutes les tant de secondes
+POLL_S = 0.2
+#: Windows (SetPriorityClass) : classe « inactive », mode arrière-plan (processeur, disque et mémoire)
+IDLE_PRIORITY_CLASS = 0x40
+PROCESS_MODE_BACKGROUND_BEGIN = 0x00100000
 
 
 class Busy(RuntimeError):
@@ -724,10 +740,13 @@ class ShapeIndex:
             return True
 
     # --- mise à jour ------------------------------------------------------------------------------------------
-    def update(self, folders, exts=DEFAULT_EXTS, params: Params | None = None, reader=None, hidden=None) -> dict:
+    def update(self, folders, exts=DEFAULT_EXTS, params: Params | None = None, reader=None, hidden=None,
+               describer=None) -> dict:
         """Les dossiers `folders` parcourus (sous-dossiers compris ; liens et jonctions jamais suivis) : chaque fichier
         d'une extension de `exts` neuf, changé (taille, date) ou indexé avec d'autres réglages est lu (`reader`,
-        d'office `read_drawing`) ; les fiches des fichiers disparus et des dossiers retirés sont oubliées (pas celles
+        d'office `read_drawing`) — ou décrit par `describer(chemin, réglages)` (`ProcessReader` : dans un processus
+        de priorité basse) ; lu dans ce fil, une courte pause (`_pause`) suit chaque fichier ;
+        les fiches des fichiers disparus et des dossiers retirés sont oubliées (pas celles
         d'un dossier injoignable ou momentanément illisible). Enregistré toutes les SAVE_EVERY fiches ou
         SAVE_SECONDS secondes, et à la fin, même après Annuler (core.progress : ce qui est lu est gardé). Rend les
         comptes : lus, gardés, oubliés, illisibles, annulé, injoignables, erreur d'écriture. `Busy` si une autre
@@ -774,11 +793,19 @@ class ShapeIndex:
                         task.report(i / max(1, len(todo)), f'{i + 1} / {len(todo)} : {os.path.basename(path)}')
                     rec = {'path': path, 'size': st.st_size, 'mtime': st.st_mtime, 'p': digest}
                     try:                                 # (hors du verrou : la lecture peut durer)
-                        rec.update(describe(reader(path), params))
+                        if describer is not None:        # (dans le processus de lecture, de priorité basse)
+                            rec.update(describer(path, params))
+                        else:
+                            rec.update(describe(reader(path), params))
                     except progress.Cancelled:
                         raise
+                    except ReaderLost:                   # processus de lecture tué (mémoire, antivirus…) : aucune
+                        progress.check()                 # fiche gardée, le fichier relu à la mise à jour suivante
+                        stats['illisibles'] += 1
+                        continue
                     except Exception as ex:              # noqa: BLE001 — illisible : retenu, relu s'il change
-                        rec.update({'sig': None, 'error': f'{type(ex).__name__} : {str(ex)[:160]}'})
+                        name = ex.args[0] if isinstance(ex, ReadFailed) else type(ex).__name__   # (du processus)
+                        rec.update({'sig': None, 'error': f'{name} : {str(ex)[:160]}'})
                         stats['illisibles'] += 1
                     rec['at'] = time.time()              # date de la lecture : la plus récente gagne à la fusion
                     with self.lock:
@@ -787,6 +814,8 @@ class ShapeIndex:
                         self.dirty = True
                     stats['lus'] += 1
                     since += 1
+                    if describer is None:
+                        _pause()                         # l'interface reprend la main (verrou de Python)
                     if since >= SAVE_EVERY or time.monotonic() - last >= SAVE_SECONDS:
                         self.save()
                         since, last = 0, time.monotonic()
@@ -809,6 +838,7 @@ class ShapeIndex:
         while stack:
             folder = stack.pop()
             progress.check()
+            time.sleep(0)                                # (un dossier à la fois : l'interface reprend la main)
             try:
                 with os.scandir(folder) as sc:
                     entries = sorted(sc, key=lambda e: e.name.lower())
@@ -931,17 +961,272 @@ def shared(path=None) -> ShapeIndex:
         return idx
 
 
+# --- la lecture des fichiers dans un processus de priorité basse (demande du 01/12) ---------------------------------
+def _kernel32():
+    """kernel32 avec les types des fonctions de priorité (poignée 64 bits)."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL('kernel32', use_last_error=True)
+    k.GetCurrentProcess.restype = wintypes.HANDLE
+    k.SetPriorityClass.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    k.SetPriorityClass.restype = wintypes.BOOL
+    k.GetPriorityClass.argtypes = [wintypes.HANDLE]
+    k.GetPriorityClass.restype = wintypes.DWORD
+    return k
+
+
+def lower_priority() -> dict:
+    """Le processus courant en priorité basse, sans jamais lever : sous Windows, le mode arrière-plan (ses lectures
+    du disque et sa mémoire passent après celles des autres programmes) puis la classe « inactive » (le processeur
+    seulement quand les autres n'en veulent pas) — dans cet ordre : le mode arrière-plan remet la classe à
+    « normale » ; ailleurs, `os.nice(19)`. Rend ce qui a été fait."""
+    done = {'idle': False, 'background': False, 'nice': False}
+    if sys.platform == 'win32':
+        try:
+            k = _kernel32()
+            h = k.GetCurrentProcess()
+            done['background'] = bool(k.SetPriorityClass(h, PROCESS_MODE_BACKGROUND_BEGIN))
+            done['idle'] = bool(k.SetPriorityClass(h, IDLE_PRIORITY_CLASS))
+        except (AttributeError, OSError):
+            pass
+    elif hasattr(os, 'nice'):
+        try:
+            os.nice(19)
+            done['nice'] = True
+        except OSError:
+            pass
+    return done
+
+
+def priority() -> dict:
+    """Le processus courant : son numéro, sa classe de priorité et celle de ses lectures du disque (Windows : 0 très
+    basse, en arrière-plan ; 2 normale), ou sa gentillesse (ailleurs)."""
+    out = {'pid': os.getpid(), 'class': None, 'io': None, 'nice': None}
+    try:
+        if sys.platform == 'win32':
+            import ctypes
+            from ctypes import wintypes
+            k = _kernel32()
+            h = k.GetCurrentProcess()
+            out['class'] = int(k.GetPriorityClass(h))
+            nt = ctypes.WinDLL('ntdll')
+            nt.NtQueryInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+                                                     ctypes.c_void_p]
+            v = ctypes.c_ulong(0)
+            if nt.NtQueryInformationProcess(h, 33, ctypes.byref(v), 4, None) == 0:   # ProcessIoPriority
+                out['io'] = int(v.value)
+        elif hasattr(os, 'nice'):
+            out['nice'] = os.nice(0)
+    except (AttributeError, OSError):
+        pass
+    return out
+
+
+def _start_reader(plugins: bool) -> None:
+    """Le processus de lecture : en priorité basse d'abord (son chargement aussi), puis préparé comme ceux des calculs
+    (formats des plugins, arrêté avec l'application)."""
+    lower_priority()
+    from . import workers
+    workers._start_process(plugins)
+
+
+class ReadFailed(Exception):
+    """(Du processus de lecture) le fichier ne se lit pas : `args` = (nom de l'exception, message). Une exception
+    d'un lecteur ne repasse pas toujours d'un processus à l'autre (UnreadableFile demande d'autres arguments) : le
+    processus de lecture tomberait avec elle."""
+
+    def __str__(self) -> str:
+        return str(self.args[-1]) if self.args else ''
+
+
+def _read_in_process(path: str, params: Params) -> dict:
+    """(Dans le processus de lecture) ce que l'index retient du fichier `path`."""
+    try:
+        return describe(read_drawing(path), params)
+    except Exception as ex:                              # noqa: BLE001 — dit à la mise à jour (fichier illisible)
+        raise ReadFailed(type(ex).__name__, str(ex)) from None
+
+
+def _pause() -> None:
+    """Après un fichier lu dans le fil de la mise à jour : l'interface reprend la main (verrou de Python)."""
+    time.sleep(PAUSE_S)
+
+
+class ReaderLost(RuntimeError):
+    """Le processus de lecture s'est arrêté pendant un fichier (le fichier est dit illisible), ou n'a pas pu être
+    lancé."""
+
+
+_READERS: list = []                                      # (références faibles) les lecteurs dont un processus a vécu
+_EXIT_LOCK = threading.Lock()
+_EXIT_HOOKED = False
+
+
+def _watch_exit(reader) -> None:
+    """Le processus de `reader` arrêté à la sortie de l'interpréteur, même sans fermeture de la fenêtre : le crochet
+    de concurrent.futures (`_python_exit`, joué par `threading._shutdown`) attendrait sinon la fin du fichier en
+    cours. Le nôtre est inscrit après le sien (concurrent.futures.process déjà importé) : il est joué avant."""
+    global _EXIT_HOOKED
+    import weakref
+    with _EXIT_LOCK:
+        _READERS[:] = [r for r in _READERS if r() is not None]
+        _READERS.append(weakref.ref(reader))
+        if _EXIT_HOOKED:
+            return
+        _EXIT_HOOKED = True
+    try:
+        threading._register_atexit(_kill_readers)
+    except (AttributeError, RuntimeError):               # (autre Python, ou sortie déjà commencée)
+        import atexit
+        atexit.register(_kill_readers)
+
+
+def _kill_readers() -> None:
+    """(Sortie de l'interpréteur) les processus de lecture encore là arrêtés."""
+    with _EXIT_LOCK:
+        readers = [r() for r in _READERS]
+    for r in readers:
+        if r is not None:
+            try:
+                r.kill()
+            except Exception:                            # noqa: BLE001 — (déjà parti)
+                pass
+
+
+class ProcessReader:
+    """Décrit les fichiers de l'index (`describer` de `ShapeIndex.update`) dans UN processus à part, de priorité
+    basse (`_start_reader` → `lower_priority`) : la lecture, l'aplatissement et les signatures ne prennent ni le verrou
+    de Python de l'interface ni son processeur. Le processus est lancé au premier fichier et gardé jusqu'à `close`
+    (fin de la mise à jour) ; Annuler est regardé pendant l'attente (POLL_S) et `kill` l'arrête aussitôt (le fichier
+    en cours laissé). Un processus arrêté pendant un fichier (`ReaderLost`) : aucune fiche pour ce fichier (relu à la
+    mise à jour suivante), un processus neuf au suivant. Un processus
+    qui ne se lance pas du tout sur ce poste : les fichiers lus dans le fil (`fallback`, avec pauses)."""
+
+    def __init__(self):
+        self._pool = None
+        self._lock = threading.Lock()
+        self.killed = False
+        self.fallback = False                            # pas de processus possible : lu dans le fil
+        self.ok = 0                                      # réponses du processus
+        from . import workers                            # (pris maintenant : à la sortie, `kill` ne pourrait plus
+        self._terminate = workers.terminate_pool         # importer workers, qui inscrit un crochet de sortie)
+
+    def _executor(self):
+        """(Sous `_lock`) le réservoir d'un processus, fait au besoin."""
+        if self._pool is not None and getattr(self._pool, '_broken', False):
+            self._pool = None
+        if self._pool is None:
+            import multiprocessing
+            from concurrent.futures import ProcessPoolExecutor
+            from .. import plugins as PL
+            self._pool = ProcessPoolExecutor(1, mp_context=multiprocessing.get_context('spawn'),
+                                             initializer=_start_reader, initargs=(bool(PL.REGISTRY.plugins),))
+            _watch_exit(self)
+        return self._pool
+
+    def submit(self, fn, *args):
+        """`fn(*args)` dans le processus de lecture (fonction du module, données simples), attendu : Annuler regardé
+        toutes les POLL_S secondes (le processus arrêté aussitôt) ; `ReaderLost` s'il s'arrête en cours. Le processus
+        est lancé sous le verrou que prend `kill` : il ne peut pas lui échapper."""
+        from concurrent.futures import CancelledError, wait
+        from concurrent.futures.process import BrokenProcessPool
+        try:
+            with self._lock:
+                if self.killed:
+                    raise progress.Cancelled()
+                fut = self._executor().submit(fn, *args)
+        except progress.Cancelled:
+            raise
+        except (OSError, ImportError, ValueError, RuntimeError) as ex:     # (cassé, ou pas de processus ici)
+            if self.killed:
+                raise progress.Cancelled() from ex
+            self._drop()
+            raise ReaderLost(f'processus de lecture : {type(ex).__name__} : {ex}') from ex
+        while True:
+            try:
+                progress.check()
+            except progress.Cancelled:
+                fut.cancel()
+                self.kill()
+                raise
+            if not wait([fut], timeout=POLL_S).done:
+                continue
+            try:
+                out = fut.result()
+            except (CancelledError, BrokenProcessPool) as ex:   # le processus arrêté (ou Annuler)
+                if self.killed:
+                    raise progress.Cancelled() from ex
+                progress.check()
+                self._drop()
+                raise ReaderLost(f'processus de lecture arrêté ({type(ex).__name__})') from ex
+            except Exception:                            # fichier illisible : dit par le processus, qui reste
+                self.ok += 1
+                raise
+            self.ok += 1
+            return out
+
+    def __call__(self, path, params: Params) -> dict:
+        while not self.fallback:
+            try:
+                return self.submit(_read_in_process, str(path), params)
+            except ReaderLost:
+                if self.ok or self._alive():             # il marche : c'est ce fichier qui l'a arrêté
+                    raise
+                self.fallback = True                     # jamais lancé : la suite lue dans le fil
+        out = describe(read_drawing(path), params)
+        _pause()
+        return out
+
+    def _alive(self) -> bool:
+        try:
+            self.submit(priority)
+        except ReaderLost:
+            return False
+        return True
+
+    def probe(self) -> dict:
+        """Le processus de lecture (lancé au besoin) : son numéro, sa priorité (`priority`)."""
+        return self.submit(priority)
+
+    def _drop(self) -> None:
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            self._terminate(pool)
+
+    def kill(self) -> None:
+        """Le processus arrêté tout de suite (Annuler, fin de l'application) ; plus rien n'est lu ensuite."""
+        with self._lock:
+            self.killed = True
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            self._terminate(pool)
+
+    def close(self) -> None:
+        """Le processus rendu (fin de la mise à jour)."""
+        with self._lock:
+            pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+
 class IndexJob:
     """Une mise à jour de l'index dans un fil de calcul : `task` (avancement, Annuler), `result` (les comptes) ou
-    `error` à la fin, `done`. L'interface la suit sans attendre (minuterie) : elle n'est jamais bloquée."""
+    `error` à la fin, `done`. L'interface la suit sans attendre (minuterie) : elle n'est jamais bloquée. Sans `reader`
+    ni `describer` (et PROCESS vrai), les fichiers sont lus dans un processus de priorité basse (`ProcessReader`,
+    rendu à la fin) ; avec un `reader`, dans le fil (une pause après chaque fichier)."""
 
-    def __init__(self, index: ShapeIndex, folders, exts, params: Params, reader=None, hidden=None):
+    def __init__(self, index: ShapeIndex, folders, exts, params: Params, reader=None, hidden=None, describer=None):
         self.index = index
         self.task = progress.Task('index')
         self.result: dict | None = None
         self.error: BaseException | None = None
         self.done = False
-        self._args = (list(folders), tuple(exts), params, reader, hidden)
+        self._own = describer is None and reader is None and PROCESS
+        if self._own:
+            describer = ProcessReader()
+        self.describer = describer
+        self._args = (list(folders), tuple(exts), params, reader, hidden, describer)
         self.thread = threading.Thread(target=self._work, name='vd-index-formes', daemon=True)
 
     def _work(self) -> None:
@@ -951,6 +1236,11 @@ class IndexJob:
         except BaseException as ex:                      # noqa: BLE001 — rendue à l'interface
             self.error = ex
         finally:
+            if self._own:
+                try:
+                    self.describer.close()
+                except Exception:                        # noqa: BLE001 — (déjà arrêté)
+                    pass
             progress.detach(token)
             self.done = True
 
@@ -960,6 +1250,9 @@ class IndexJob:
 
     def cancel(self) -> None:
         self.task.cancel()
+        kill = getattr(self.describer, 'kill', None)
+        if kill is not None:                             # le processus de lecture arrêté aussitôt
+            kill()
 
     @property
     def running(self) -> bool:

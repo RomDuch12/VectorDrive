@@ -14,7 +14,11 @@ Un modèle :
 Ses opérations désignent ses outils par leur `id` ; à l'application, un
 outil du modèle est retrouvé dans le réglage du document (même numéro et
 même nature, à 0,01 mm près sur le diamètre ; sinon même nom, même nature
-et même taille : diamètre, ou angle et pointe d'un cône), ou ajouté.
+et même taille : diamètre, ou angle et pointe d'un cône), ou ajouté. Un
+modèle repris d'un process de TauDrive (`from_taudrive`) : un laser n'est
+retrouvé qu'aux mêmes puissance, fréquence et vitesse, et un laser ajouté
+garde son numéro T (l'entrée du magasin de la machine), même porté par un
+autre laser du réglage.
 Version 2 : les reprises de gamme sont liées au parcours précédent ; celles
 des modèles d'avant le sont à leur application.
 Les opérations reçoivent de nouveaux identifiants ; leurs couleurs
@@ -33,6 +37,19 @@ from . import model
 KIND = 'fao'
 #: version des modèles écrits : 2, reprises de gamme liées au parcours précédent (choix de l'utilisateur gardé)
 VERSION = 2
+#: origine des modèles et des outils repris d'un process de TauDrive (`cam.tauprocess`)
+TAUDRIVE = 'TauDrive'
+
+
+def from_taudrive(tpl: dict) -> bool:
+    """Modèle repris d'un process de TauDrive (écrit 'taudrive' par la version 1.70.0)."""
+    return str(tpl.get('origine') or '').lower() == TAUDRIVE.lower()
+
+
+def keeps_number(tpl: dict, tool: model.CamTool) -> bool:
+    """L'outil `tool` du modèle garde-t-il son numéro T, même pris ? Un laser d'un modèle de TauDrive : son T est
+    l'entrée du magasin de la machine, et ses réglages sont sur l'outil."""
+    return from_taudrive(tpl) and tool.kind == 'laser' and tool.number > 0
 
 
 def _version(tpl: dict) -> int:
@@ -306,15 +323,27 @@ def delete_imported(root: str) -> int:
 
 
 # --- application -------------------------------------------------------------------------------------
-def _match(setup: model.CamSetup, t: model.CamTool) -> model.CamTool | None:
+def _match(setup: model.CamSetup, t: model.CamTool, settings: bool = False) -> model.CamTool | None:
+    """L'outil du réglage qui vaut l'outil `t` d'un modèle, ou None ; `settings` (modèle de TauDrive,
+    `from_taudrive`) : un laser seulement aux mêmes réglages (`_same_laser`)."""
     for s in setup.tools:
         if s.number == t.number and s.kind == t.kind and abs(s.diameter - t.diameter) <= 0.01 \
-                and (s.kind != 'conique' or abs(s.angle - t.angle) <= 0.01):
+                and (s.kind != 'conique' or abs(s.angle - t.angle) <= 0.01) and (not settings or _same_laser(s, t)):
             return s
     for s in setup.tools:                       # même nom : aussi la même sorte et la même taille (deux fiches TypeEdit
         if t.name and s.name == t.name and s.kind == t.kind and _same_size(s, t):     # peuvent porter le même nom)
-            return s
+            if not settings or _same_laser(s, t):
+                return s
     return None
+
+
+def _same_laser(a: model.CamTool, b: model.CamTool) -> bool:
+    """Deux lasers ne se valent qu'aux mêmes réglages : puissance, fréquence et vitesse sont sur l'outil, et les
+    process de TauDrive ont presque tous le même numéro T (01/12) ; les autres outils : vrai."""
+    if a.kind != 'laser' or b.kind != 'laser':
+        return True
+    return all(abs(float(getattr(a, k) or 0.0) - float(getattr(b, k) or 0.0)) <= 1e-6
+               for k in ('power', 'frequency', 'feed'))
 
 
 def _same_size(a: model.CamTool, b: model.CamTool) -> bool:
@@ -368,13 +397,13 @@ def apply(setup: model.CamSetup, tpl: dict, *, sources: list | None = None,
     taken = {t.number for t in s.tools}
     for d in tpl.get('tools') or []:
         t = model.CamTool.from_dict(d)
-        found = _match(s, t)
+        found = _match(s, t, from_taudrive(tpl))
         if found is not None:
             ids[t.id] = found.id
             continue
         new = copy.deepcopy(t)
         new.id = model.new_id()
-        if new.number in taken:
+        if new.number in taken and not keeps_number(tpl, new):     # laser de TauDrive : son T, même pris
             new.number = max(taken | {0}) + 1
         taken.add(new.number)
         s.tools.append(new)

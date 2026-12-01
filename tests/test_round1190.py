@@ -217,7 +217,7 @@ class Panel(unittest.TestCase):
         m3 = p.folders_menu(p.folder_list.visualItemRect(item).center(), exec_menu=False)
         self.addCleanup(m3.deleteLater)
         texts = [a.text() for a in m3.actions()]
-        self.assertIn('Ajouter un dossier…', texts)
+        self.assertIn('Ajouter des dossiers…', texts)          # (round form3 : plusieurs d'un coup)
         self.assertIsNotNone(m3.findChild(QMenu, 'disposition'))
         next(a for a in m3.actions() if a.text() == 'Retirer').trigger()
         self.assertEqual(p.current_folders(), [], 'retiré par son menu')

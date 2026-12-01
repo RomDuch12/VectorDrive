@@ -288,10 +288,10 @@ def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach) -> None:
         moves.append(Move('plunge', *a))
 
 
-def cleared(previous, setup, z: float, tol: float):
+def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8):
     """Surface (XY) que les parcours d'avant ont creusée jusqu'à la cote `z`
     ou plus bas (fraises : rayon de l'outil ; cônes : rayon à cette hauteur
-    au-dessus de la pointe) ; None : rien."""
+    au-dessus de la pointe) ; None : rien. `quad_segs` : segments par quart de cercle des empreintes."""
     from shapely import union_all
     from shapely.geometry import LineString, MultiPoint
     parts = []
@@ -323,9 +323,9 @@ def cleared(previous, setup, z: float, tol: float):
                         runs.append([a[:2], b[:2]])
             prev = here
         for r, runs in lines.items():
-            parts += [LineString(run).buffer(r, quad_segs=8) for run in runs]
+            parts += [LineString(run).buffer(r, quad_segs=quad_segs) for run in runs]
         for r, pts in dots.items():
-            parts.append(MultiPoint(pts).buffer(r, quad_segs=8))
+            parts.append(MultiPoint(pts).buffer(r, quad_segs=quad_segs))
     return union_all(parts) if parts else None
 
 

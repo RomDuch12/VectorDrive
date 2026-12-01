@@ -24,7 +24,9 @@ Lecture et écriture, **mode de compatibilité** compris :
 - CSV (séparateur `;` ou `,`), en-têtes VectorDrive ou symboles ISO 13399 /
   DIN 4000 (DC, DCON, OAL, LU, APMX, NOF, SIG, RE) ;
 - fichiers de données des fabricants (GTC / ISO 13399 en XML ou P21,
-  archive .zip) : lecture des propriétés usuelles, **expérimentale**.
+  archive .zip) : lecture des propriétés usuelles, **expérimentale** ;
+- process laser exportés de TauDrive (`*.process.json`, `cam.tauprocess`) :
+  des outils laser, et leurs modèles d'opération laser (pas des fraises).
 """
 from __future__ import annotations
 
@@ -352,7 +354,8 @@ def read_manufacturer(path, vendor: str = '') -> list[CamTool]:
 # --- import / export, toutes sortes ------------------------------------------------------------------
 
 IMPORT_FILTER = ('Outils (*.json *.Dbt *.dbt *.csv *.xml *.p21 *.stp *.step *.zip);;'
-                 'Bibliothèque VectorDrive ou NeoDrive (*.json);;Base TypeEdit (*.Dbt *.dbt);;CSV (*.csv);;'
+                 'Bibliothèque VectorDrive ou NeoDrive (*.json);;Process laser TauDrive (*.process.json);;'
+                 'Base TypeEdit (*.Dbt *.dbt);;CSV (*.csv);;'
                  'Données fabricant GTC / ISO 13399 (*.xml *.p21 *.stp *.step *.zip)')
 EXPORT_FILTER = ('Bibliothèque VectorDrive (*.json);;Base TypeEdit, mode de compatibilité (*.Dbt);;'
                  'CSV (*.csv);;tools.json de NeoDrive (*.neodrive.json)')
@@ -369,11 +372,26 @@ def import_file(path) -> tuple[list[CamTool], list[str]]:
     if ext == '.csv':
         return from_csv(p.read_text(encoding='utf-8-sig', errors='replace')), []
     if ext == '.json':
-        return from_json(p.read_text(encoding='utf-8')), []
+        from . import tauprocess
+        text = p.read_text(encoding='utf-8')
+        data = tauprocess.detect(p.name, text)       # process de TauDrive : des outils laser, pas des fraises (01/12)
+        if data is not None:
+            return tauprocess.import_data(data, p.name)
+        return from_json(text), []
     if ext in ('.xml', '.p21', '.stp', '.step', '.zip'):
         tools = read_manufacturer(p)
         return tools, ([] if tools else ['aucune propriété ISO 13399 (DC, OAL…) reconnue dans ce fichier'])
     raise ToolLibError(f'format non reconnu : {p.suffix}')
+
+
+def folder_name(path) -> str:
+    """Le dossier de Mes outils d'un fichier importé : son nom sans extension ; un fichier de process de TauDrive
+    sans son suffixe composé (« atelier » pour atelier.process.json)."""
+    p = pathlib.Path(path)
+    from .tauprocess import SUFFIX
+    if p.name.lower().endswith(SUFFIX) and len(p.name) > len(SUFFIX):
+        return p.name[:-len(SUFFIX)]
+    return p.stem
 
 
 def export_file(tools: list[CamTool], path) -> list[str]:
@@ -544,7 +562,7 @@ def import_tree(root, *, prefix: str = '') -> tuple[dict, list[str], list[str]]:
             if n:
                 notes += [f'{rel} : {x}' for x in n]
             continue
-        base = join_folder(prefix, *rel.parent.parts, f.stem)
+        base = join_folder(prefix, *rel.parent.parts, folder_name(f))
         for t in tools:
             sub = str(t.catalog.get('dossier_typeedit') or '') if f.suffix.lower() in ('.dbt', '.dbtsav') else ''
             name = join_folder(base, sub) if sub else base
@@ -606,7 +624,7 @@ def import_files(paths, *, prefix: str = '') -> tuple[dict, list[str], list[str]
         except Exception as ex:                      # un fichier illisible n'arrête pas le lot
             errors.append(f'{f.name} : {ex}')
             continue
-        base = join_folder(prefix, f.stem)
+        base = join_folder(prefix, folder_name(f))
         for t in tools:
             sub = str(t.catalog.get('dossier_typeedit') or '') if f.suffix.lower() in ('.dbt', '.dbtsav') else ''
             name = join_folder(base, sub) if sub else base

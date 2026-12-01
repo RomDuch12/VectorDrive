@@ -7815,3 +7815,104 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 ### v1.68.0 — Essais : l’onglet glissé indépendant de l’ordre
 
 - Rien ne change dans l’application : l’essai de l’onglet glissé à la souris ne dépend plus de l’état des boutons de la souris laissé par un essai d’avant.
+### v1.69.0 — Gravure en relief : pair-impair, et chaque outil entre l’outil d’avant et le logo
+
+- **Pair-impair** : avec « pas d’usinage entre le passage de la dernière fraise et le cadre extérieur », toutes les régions à usiner d’un cadre sont traitées pareil, l’intérieur d’un O (ou d’un logo en anneau) et un îlot dans ce trou compris : l’outil ne fait que son passage le long des formes, jamais entre deux passages que ne sépare aucune partie du logo. Avant, l’intérieur d’un O était vidé en entier.
+- **Gamme multi-outils** : la première fraise fait son passage le long des formes (elle n’est plus sautée) ; chaque outil suivant ne passe qu’entre le passage de l’outil d’avant et le logo — les angles et les passages étroits que l’outil d’avant n’a pas pu prendre —, jamais au-delà, ni entre deux formes éloignées, ni le long du cadre. Le cône final ne reprend que ce que la fraise a laissé, dans son passage.
+- L’option l’emporte toujours sur le nombre de passes limité. Une forme hors de tout cadre est usinée comme avant. Sans la case : rien ne change.
+### v1.70.0 — Process laser de TauDrive importés comme process laser, plus comme des fraises
+
+- **Bibliothèque d’outils › Importer** : un fichier de process exporté de TauDrive (`*.process.json`, ou l’ancienne liste de process sans en-tête) n’est plus lu comme des fraises. Chaque process devient **un outil laser** (puissance, fréquence, vitesse, numéro T, spot de 0,03 mm ; son commentaire en note) et **un modèle d’opération laser** lié à cet outil, rangé dans **Mes modèles › TauDrive** (et dans le dossier de la process dans TauDrive).
+- **Le modèle remplit le formulaire de calcul de trajectoire** : nombre de passages, pas de hachure, angle, rotation par passe, hachures croisées, retrait du remplissage, oscillation (wobble : forme, amplitude, pas), épaisseur et pas du trait du traitement. Une process avec un pas de hachure va dans **Gravure laser** (le contour gravé avec le remplissage, comme dans TauDrive), une process sans hachure dans **Laser** (marquage du trait). On la choisit dans la liste **Modèle** du formulaire de ces parcours, ou dans la palette.
+- **Rien n’est passé sous silence** : ce que VectorDrive ne sait pas reprendre (durée d’impulsion, descente entre passes, remplissage en anneaux, tracés enchaînés, cadre, marge et offset du traitement, champs inconnus d’une version plus récente) est dit dans le compte rendu de l’import et dans la description du modèle ; la process entière est gardée telle quelle dans le modèle. Une valeur illisible est remplacée par celle de TauDrive, et c’est dit aussi.
+- Une process de même nom réimportée remplace son modèle, comme dans TauDrive. Le dossier créé dans Mes outils porte le nom du fichier sans « .process.json » (« atelier »).
+- **Modèles laser** : appliquer un modèle ne reprend plus un laser du dessin réglé autrement (puissance, fréquence ou vitesse) du seul fait qu’il porte le même numéro T ; le laser du modèle est ajouté.
+- Les autres fichiers `.json` (bibliothèques VectorDrive ou NeoDrive, listes d’outils) sont lus comme avant.
+### v1.71.0 — Gravure en relief : le cône reprend les angles, la reprise reste dans sa bande
+
+- **Gamme avec un outil conique** : avec « pas d’usinage entre le passage de la dernière fraise et le cadre extérieur », le cône reprend aussi le fond que l’outil d’avant (fraise ou cône plus gros) a laissé dans les angles rentrants du logo, entre lui et les formes. Avant, une pointe de matière restait au fond de chaque angle (environ 0,3 mm derrière une fraise Ø 2, 0,1 mm derrière un cône à pointe de 1 mm). Il ne va toujours pas au-delà de l’outil d’avant, ni entre deux passages que ne sépare aucune partie du logo.
+- **Reprise des restes** : l’outil ne sort plus de la bande de l’outil d’avant. Une forme proche du cadre n’a plus tout l’interstice usiné jusqu’au cadre.
+- Infobulles de la case : les termes anglais harmonisés avec les autres.
+### v1.72.0 — Process laser de TauDrive : numéro T gardé, formulaire, réimport, bilan plus complet
+
+- **Numéro T** : un modèle repris d’un process de TauDrive garde le numéro T du process (l’entrée du magasin de la machine), même si un autre laser du dessin le porte déjà ; les deux lasers, réglés différemment, restent distincts. Le contrôle avant export le signale (« T… est appelé pour … outils ou réglages différents »), sans bloquer.
+- **Les autres modèles laser** (les vôtres, ceux des plugins) reprennent de nouveau le laser du dessin de même numéro, comme avant la version 1.70.0.
+- **Formulaire d’une opération** : essayer plusieurs modèles l’un après l’autre dans la liste « Modèle » n’ajoute plus un laser par modèle essayé ; seul l’outil du modèle finalement retenu va au dessin à l’OK.
+- **Réimport** : réimporter directement le même fichier de process (Importer…) met à jour ses outils dans leur dossier de Mes outils (« atelier ») au lieu d’en créer un second (« atelier (2) ») ; les autres outils du dossier restent, et les modèles sont remplacés. Par l’aperçu (plusieurs fichiers), les outils déjà présents sont décochés d’office comme doublons : recochez-les pour mettre leur modèle à jour.
+- **Bilan d’import plus complet** : un pas de hachure plus fin que 0,005 mm (VectorDrive ne descend pas en dessous), ou plus fin que les 3 décimales du formulaire, est signalé ; une entrée du fichier qui n’est pas un process est dite et ignorée.
+- **Lecture plus sûre** : un fichier `*.process.json` fait d’une liste de process sans réglage particulier est accepté (les valeurs de TauDrive d’office) ; un nombre démesuré est une valeur illisible, remplacée et signalée, au lieu d’une erreur.
+- **Trait épaissi** : sans écart donné dans le traitement, ses passages sont à 0,05 mm, comme dans TauDrive.
+- **Gravure laser d’un process avec hachure** : le contour est gravé aussi, après le remplissage de chaque passage (la description du modèle le dit).
+### v1.73.0 — Dessins semblables : indexation en priorité basse, chercher dans certains dossiers
+
+- **L’indexation ne ralentit plus le reste de l’application** : « Mettre à jour l’index » lit les dessins dans un programme à part, en priorité basse (le processeur, le disque et la mémoire passent d’abord à VectorDrive et aux autres programmes). Vous dessinez et calculez pendant ce temps comme si de rien n’était ; l’avancement, Annuler, l’enregistrement en cours de route et la mise à jour des seuls fichiers neufs ou changés ne changent pas. **Annuler s’arrête aussitôt**, sans attendre la fin du fichier en cours (ce qui est lu reste dans l’index). Un fichier qui ne se lit pas est dit illisible, comme avant.
+- **Chercher dans certains dossiers seulement** : dès deux dossiers indexés, l’onglet Recherche montre « Chercher dans », la liste des dossiers indexés à cocher ; la recherche (d’après la sélection, un fichier ou des critères) ne regarde que les dossiers cochés. Tous sont cochés d’office, un dossier ajouté aussi ; votre choix est retenu. Clic droit : Chercher dans tous, Seulement dans la sélection. L’index lui-même et les dossiers que l’assistant IA peut lire ne changent pas.
+- **Plusieurs dossiers d’un coup** : « Ajouter des dossiers… » ouvre une fenêtre où Ctrl + clic ou Maj + clic choisit plusieurs dossiers ; « Retirer » (bouton ou clic droit) retire tous les dossiers sélectionnés dans la liste de l’onglet Index.
+### v1.74.0 — Gravure en relief : la reprise derrière une fraise proche en diamètre, le cône pas jusqu’au cadre
+
+- **Reprise des restes** (gamme avec « pas d’usinage entre le passage de la dernière fraise et le cadre extérieur ») : la petite fraise passe là où son disque tient dans la bande de la fraise d’avant (ou dans ce qu’elle a déjà vidé). Avant (version précédente), dès que la petite fraise faisait plus de la moitié de la grande (Ø 2 puis Ø 1, Ø 3 puis Ø 2, Ø 4 puis Ø 3), elle ne reprenait rien dans un cadre : les angles du trou d’un O restaient tels que la grande les laissait, et entre deux formes à 2,2 mm l’une de l’autre une bande d’environ 1,2 mm restait à pleine hauteur.
+- **Outil conique** : son emprise en surface (pointe et flancs) tient aussi dans la bande de l’outil d’avant. Une forme à 1,5 mm du cadre : le cône ne descend plus jusqu’au cadre, la paroi du cadre n’est plus chanfreinée.
+### v1.75.0 — Process laser de TauDrive : réimport sans perte, formulaire, n° d’outil
+
+- **Réimport d’un process** (Importer… comme l’aperçu de l’import) : seul l’outil laser laissé tel que l’import d’avant l’a enregistré est remplacé par celui du fichier, à sa place dans Mes outils (même s’il a été rangé dans un autre dossier). Un outil retouché depuis (puissance, fréquence, machines…) ou une copie de cet outil est gardé, et l’outil importé est ajouté à côté ; le bilan le dit, outil par outil. Le modèle d’opération suit toujours le fichier.
+- **Aperçu de l’import** : l’outil qui en remplace un d’un import d’avant n’est plus compté comme doublon : il est coché d’office, avec la remarque « remplace celui d’un import d’avant ».
+- **Formulaire d’une opération** : l’outil d’un modèle essayé dans « Modèle » et choisi comme « Outil passé avant » est gardé (et versé au dessin à l’OK) ; un outil de modèle essayé puis abandonné quitte aussi les listes « Outil » et « Outil passé avant ».
+- **N° d’outil d’un process** : de 0 à 999, comme dans TauDrive ; au-delà, la valeur est illisible, remplacée et signalée au bilan.
+- **Vérification avant export** : le message d’un même T appelé pour plusieurs outils ou réglages est juste quelle que soit la machine (réglages pris dans son magasin ou envoyés par le programme) : donnez-leur des numéros distincts.
+- **Numéro T d’un process** : il n’est gardé tel quel (même déjà pris dans le dessin) qu’en passant par le modèle d’opération du process (Mes modèles › TauDrive) ; choisi seul dans Mes outils, l’outil laser suit la règle ordinaire.
+### v1.76.0 — Ctrl + double clic : le parcours calculé sans ouvrir la fenêtre
+
+- **Liste des opérations du panneau FAO** : Ctrl + double clic sur une opération (sur n’importe quelle colonne, le nom compris) calcule son parcours tout de suite, sans ouvrir son formulaire ni le champ de son nom. L’opération est choisie, la barre d’avancement, les avertissements et la liste des parcours sont ceux d’un calcul habituel ; la barre d’état dit « « … » : parcours calculé », ou l’avertissement du calcul s’il y en a un (opération d’un plugin absent…). L’œil, ⟳ et le bouton marche/arrêt gardent leur propre clic.
+- **Calque Trajectoires** (une ligne de parcours) et **liste « Usinages » de la vue 3D** : Ctrl + double clic recalcule de même le parcours de l’opération, sans son formulaire, avec les mêmes messages.
+- **Palette « Créer un parcours »** : Ctrl + double clic sur un parcours (ou une famille) crée l’opération sur les formes sélectionnées et la calcule sans montrer son formulaire, exactement comme si vous l’ouvriez et cliquiez aussitôt sur OK : mêmes valeurs d’office (modèle, ou dernier réglage retenu du parcours), même outil présélectionné. En mode expert, l’avis sur l’outil proposé s’affiche dans la barre d’état. Si le formulaire ne présélectionne aucun outil, il s’ouvre comme d’habitude et la barre d’état le dit. Un process et une gamme multi-outils gardent leur fenêtre.
+- **F10 › Raccourcis**, touches fixes : « Ctrl + double clic » est listé pour la liste des opérations, le calque Trajectoires, les usinages de la vue 3D et la palette.
+- Sur un parcours sans opération (programme relu), Ctrl + double clic ne calcule rien et le dit dans la barre d’état.
+- Le double clic simple ne change pas : sur le nom, il le renomme dans sa cellule ; ailleurs, il ouvre le formulaire. Les bulles d’aide le disent.
+### v1.77.0 — Process laser de TauDrive : réimport plus sûr
+
+- **Réimport d’un process** : un prix, une adresse ou une autre information ajoutés depuis à la fiche de l’outil laser comptent comme une retouche : l’outil est gardé (avant : remplacé, et l’information perdue). Seules les informations écrites par l’import lui-même (modèle lié, origine, fournisseur, référence) sont ignorées.
+- **Modèle supprimé** : si le modèle d’opération d’un process a été supprimé de Mes modèles, ses outils sont gardés et le bilan le dit (« modèle introuvable, outil gardé »).
+- **Importer un dossier** suit la même règle que Importer… : l’outil laissé tel que l’import d’avant l’a enregistré est remplacé, un outil retouché ou copié est gardé.
+- **Aperçu de l’import** : un process présent deux fois dans le fichier est signalé « répété dans l’import » (décoché), même s’il en remplace un.
+- **Import direct** : Mes outils montre ensuite le dossier où les outils sont réellement allés.
+- Précision sur la version précédente : l’outil remplacé garde sa place dans Mes outils (même rangé dans un autre dossier) à l’import direct (Importer… d’un seul fichier) ; par l’aperçu et par Importer un dossier, l’outil importé va dans le dossier choisi.
+### v1.78.0 — Gravure en relief : le cône ne perd plus la bande de la première fraise
+
+- **Gamme avec un outil conique** (« pas d’usinage entre le passage de la dernière fraise et le cadre extérieur ») : le cône garde la plus large des bandes des outils passés avant lui. Avant, une fraise intermédiaire qui n’avait pas pu entrer dans un interstice étroit le long du cadre rétrécissait la bande du cône : Ø 2 + Ø 1 + V60 laissait près de deux fois plus de matière au fond de l’interstice que Ø 2 + V60 seul (21,5 mm² contre 11,5 sur une forme à 1,5 mm du cadre) ; de même un cône à grosse pointe avant le cône fin.
+- La reprise et le cône ne débordent plus que dans ce que l’outil d’avant a vraiment coupé le long des formes, pas dans toute la poche qu’il aurait pu vider près du cadre.
+### v1.79.0 — Process laser de TauDrive : doublons de l’aperçu, question d’Importer un dossier
+
+- **Aperçu de l’import** : deux process de même nom rangés dans deux dossiers de TauDrive (« Laiton/Poli » et « Inox/Poli », dont les outils s’appellent tous deux « Laser — Poli ») ne sont plus pris pour des doublons, ni entre eux, ni avec l’outil d’un import d’avant d’un autre dossier : les deux restent cochés. Le même process présent deux fois reste un doublon.
+- **Importer un dossier** : quand des dossiers existent déjà, la question dit que « Ajouter à côté » met à jour les outils laser restés tels qu’un import d’avant les a enregistrés, et garde les outils retouchés ou copiés.
+- Précision sur la version précédente : à la comparaison d’un outil laser réimporté, le fournisseur et la référence de sa fiche ne sont pas écrits par l’import ; ce sont des recopies du fournisseur et de la référence de l’outil, comparés avec ses autres réglages.
+### v1.80.0 — Process laser de TauDrive : question d’Importer un dossier exacte
+
+- **Importer un dossier** : la question posée quand des dossiers existent déjà dit maintenant que les outils laser restés tels qu’un import d’avant les a enregistrés sont mis à jour avec « Remplacer » comme avec « Ajouter à côté » ; « Remplacer » vide les dossiers existants, « Ajouter à côté » garde les outils retouchés ou copiés. La bulle du bouton le nomme (en anglais : « Add alongside »).
+- Rectificatif : la « précision sur la version précédente » de la v1.79.0 (fournisseur et référence de la fiche) concernait la v1.77.0 (réimport plus sûr).
+### v1.81.0 — Gravure en relief : chaque outil d’une gamme part de ce que les précédents ont vraiment coupé
+
+- **Gamme** (« pas d’usinage entre le passage de la dernière fraise et le cadre extérieur ») : la reprise et l’outil conique comptent comme vidé ce que les outils d’avant ont réellement coupé (leurs parcours), et non plus la poche entière que chacun aurait pu vider. Une fraise intermédiaire qui ne passe pas dans un interstice le long du cadre ne fait plus sauter cet interstice à l’outil suivant : F2 + F1,5 + V60 laisse autant de matière que F2 + V60 (avant : 35,8 mm² contre 25,7, forme à 2,2 mm du cadre) ; F3 + F2 + F1 autant que F3 + F1 (avant : 29,3 mm² contre 0,2).
+- **Reprise des restes** : bornée par la plus large des bandes des outils passés avant elle, comme le cône.
+- **Fraise boule** : son rayon de coupe à sa profondeur (Ø 2 à 0,5 mm : 0,87) borne la bande des outils suivants, pas son demi-diamètre.
+### v1.82.0 — Gravure en relief : gamme juste avec un Z de départ, parcours à jour quand un outil d’avant change
+
+- **Gamme en relief avec un Z de départ ou un brut relevé** : la reprise et l’outil conique retrouvent ce que les outils d’avant ont coupé (avant : rien trouvé, passes dans le vide et angles moins bien repris).
+- **Parcours mémorisés** : retoucher ou désactiver une opération d’une gamme en relief refait la reprise et le cône qui en dépendent, même quand « Lier au parcours précédent » est décoché. Une opération désactivée ne compte pas comme passée.
+- **Panneau FAO** : recalculer une fraise refait aussi la reprise et le cône en relief qui la suivent ; le cône calculé seul reprend les parcours déjà calculés (environ 1 s de moins sur un gros logo).
+- **Inchangé** : la passe de finition du cône est la même calculée seule ou avec toutes ; hors relief, une gamme après une boule garde le demi-diamètre de la boule.
+### v1.83.0 — Gravure en relief : le cône d’une gamme calculé une fois par mise à jour
+
+- **Mise à jour des parcours** (formes déplacées, outil retouché dans « Choisir un outil », ordre changé par l’assistant) : une opération déjà refaite avec une opération d’avant de sa gamme n’est plus recalculée une seconde fois. Déplacer le logo d’une gamme F2 + F1 + V60 calcule le cône une fois au lieu de trois.
+- **Assistant** : changer l’ordre des opérations refait aussi la reprise et le cône d’une gamme en relief.
+- **Cône lié avec passe de finition et Z de départ** : les parcours d’avant sont lus à la même hauteur que la gravure ; le parcours est le même qu’avec un Z de départ nul (avant : moins de passes de finition).
+### v1.84.0 — Mise à jour des parcours : une opération dont le recalcul a été annulé est refaite
+
+- **Mise à jour des parcours** (formes déplacées, outil retouché, ordre changé par l’assistant) : une opération dont le recalcul a été annulé en cours de route est refaite ensuite, au lieu d’être gardée avec un parcours périmé. Seules la reprise et l’outil conique d’une gamme en relief sont épargnés d’un second calcul ; hors relief, rien ne change.
+- **Assistant** : changer l’ordre des opérations ne refait la reprise et le cône d’une gamme en relief que si les opérations d’avant de leur gamme changent.
+- **Lettres prismatiques, « reste jusqu’à l’outil d’avant »** : avec un Z de départ, le reste est trouvé (avant : « rien à reprendre »).
+### v1.85.0 — Gravure en relief : le cône d’une seconde gamme refait avec sa reprise
+
+- **Deux gammes en relief** : quand la reprise liée de la seconde gamme est refaite par le recalcul d’une opération de la première (formulaire validé, outil partagé retouché, ordre changé par l’assistant), l’outil conique de la seconde est refait lui aussi. Avant, il gardait un parcours calculé avec l’ancienne reprise, sans avertissement (risque de surcharge de l’outil conique). Un calcul annulé laisse le parcours marqué à refaire.
+### v1.86.0 — Gravure en relief : le cône d’une gamme calculé une fois après un formulaire
+
+- **Formulaire d’une opération, formulaire de son outil, calcul demandé par l’assistant** : une reprise ou un outil conique de gamme en relief déjà refait avec une opération d’avant n’est plus recalculé une seconde fois (deux gammes sur la même fraise : le cône de la seconde calculé une fois au lieu de deux).

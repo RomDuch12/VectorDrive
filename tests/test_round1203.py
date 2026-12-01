@@ -136,14 +136,7 @@ class Engraving3D(unittest.TestCase):
         b = run(rects=rects, finish_skip_frame=True, relief_band=True)
         self.assertTrue(same(a, b), BEFORE)
 
-    def test_islands_are_still_emptied(self):
-        rects = ((0, 0, 100, 60), (30, 15, 40, 30), (35, 20, 30, 20))    # un O : son intérieur n'est pas au cadre
-        band = run(rects=rects, finish_skip_frame=True, relief_band=True)
-        inner = box(35, 20, 65, 40)
-        self.assertTrue(any(inner.boundary.distance(p) > 5.0 and inner.contains(p) for p in points(band)), BEFORE)
-        outer = box(30, 15, 70, 45)
-        out = [p for p in points(band) if not outer.contains(p)]
-        self.assertTrue(out and max(outer.boundary.distance(p) for p in out) < D_FLAT + 0.02)
+    # (l'intérieur d'un O, vidé en entier ici, ne l'est plus — pair-impair, demande du 01/12 : test_round1212)
 
     def test_each_layer_reaches_the_final_passage(self):
         """Paliers comme TE13 (sans flancs, passe en Z) : à chaque palier la tranchée va jusqu'au passage de la
@@ -232,19 +225,8 @@ def gamme_ops(tools, band=True):
 
 
 class Gamme(unittest.TestCase):
-    def test_big_mill_skipped_cone_does_the_passage(self):
-        d, setup = gamme_ops([mill(2.0), cone()])
-        self.assertTrue(all(o.relief_band for o in setup.operations), BEFORE)
-        rough, fin = setup.operations
-        width = gamme.passage(setup, fin)
-        self.assertEqual(gamme.band_width(setup, rough), width)
-        self.assertIsNone(gamme.band_width(setup, fin))
-        tp = S.compute(d, setup, rough)
-        self.assertFalse(cuts(tp))                                         # la grosse fraise n'y tient pas
-        self.assertTrue(any('sauté' in w for w in tp.warnings))
-        tp = S.compute(d, setup, fin)
-        self.assertLess(far(tp, LOGO), width)                              # rien au-delà du passage du cône
-        self.assertAlmostEqual(levels(tp)[0], -DEPTH, 3)
+    # (la grosse fraise n'est plus sautée : elle fait son passage, le cône seulement entre lui et les formes —
+    # demande du 01/12 : test_round1212)
 
     def test_small_mill_stays_in_the_band(self):
         d, setup = gamme_ops([mill(0.2), cone()])                         # (pas plus large que la pointe : rrelief2)

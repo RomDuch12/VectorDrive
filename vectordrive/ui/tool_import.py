@@ -42,16 +42,21 @@ class ToolImportDialog(QDialog):
         self.library = list(library)
         self.tools = {t.id: t for ts in imported.values() for t in ts}
         self.dups: dict[str, str] = {}                  # id → raison
+        self.updates: dict[str, str] = {}               # id → outil d'un import d'avant qu'il remplace (01/12)
         seen: list = []
+        tpls = self._process_templates()
         for ts in imported.values():
             for t in ts:
-                d = toollib.find_duplicate(t, self.library)
+                old = self._replaced(t, tpls)
+                d = toollib.find_duplicate(t, self._comparable(t, self.library)) if old is None else None
+                again = toollib.find_duplicate(t, self._comparable(t, seen)) if d is None else None
                 if d is not None:
                     self.dups[t.id] = tr('déjà dans Mes outils : {0} ({1})').format(d.name, toollib.folder_of(d))
-                else:
-                    d = toollib.find_duplicate(t, seen)
-                    if d is not None:
-                        self.dups[t.id] = tr('répété dans l\'import : {0}').format(toollib.folder_of(d))
+                elif again is not None:                 # répété dans l'import, même s'il en remplace un (01/12)
+                    self.dups[t.id] = tr('répété dans l\'import : {0}').format(toollib.folder_of(again))
+                elif old is not None:                   # process de TauDrive réimporté : coché, il le remplace
+                    self.updates[t.id] = tr('remplace celui d’un import d’avant : {0} ({1})').format(
+                        old.name, toollib.folder_of(old))
                 seen.append(t)
         lay = QVBoxLayout(self)
         n = len(self.tools)
@@ -125,6 +130,38 @@ class ToolImportDialog(QDialog):
         self.tree.itemChanged.connect(lambda *_a: self._update_count())
         self._update_count()
 
+    def _process_templates(self) -> dict:
+        """Mes modèles, s'il y a dans l'import des process de TauDrive (`cam.tauprocess`) ; sinon {}."""
+        from ..cam import tauprocess
+        if not tauprocess.pending_names([t for ts in self.imported.values() for t in ts]):
+            return {}
+        from ..cam import templates
+        return templates.user_templates()
+
+    @staticmethod
+    def _process_name(t):
+        """Le modèle d'un outil de process de TauDrive : à enregistrer (`tauprocess.CATALOG_KEY`) ou enregistré
+        (`catalog['modele_fao']`) ; None pour un autre outil."""
+        from ..cam import tauprocess
+        r = (t.catalog or {}).get(tauprocess.CATALOG_KEY)
+        if isinstance(r, dict):
+            return tauprocess.template_name(r)
+        return (t.catalog or {}).get('modele_fao') or None
+
+    def _comparable(self, t, pool):
+        """Les outils de `pool` dont `t` peut être le doublon (`toollib.find_duplicate`) : deux outils de process de
+        TauDrive ne le sont que pour le même modèle (« Laiton/Poli » et « Inox/Poli » ont le même nom d'outil,
+        01/12)."""
+        key = self._process_name(t)
+        return pool if key is None else [x for x in pool if self._process_name(x) in (None, key)]
+
+    def _replaced(self, t, tpls: dict):
+        """L'outil de Mes outils que `t` remplacera à l'import (`ToolLibraryDialog._replace_imported`), ou None."""
+        if not tpls:
+            return None
+        from ..cam import tauprocess
+        return tauprocess.reimport(t, self.library, tpls)[0]
+
     # --- arbre ---------------------------------------------------------------------------------
     def _folder(self, nodes: dict, name: str) -> QTreeWidgetItem:
         parts = toollib.folder_parts(name) or [name]
@@ -149,7 +186,7 @@ class ToolImportDialog(QDialog):
             g = self._folder(nodes, folder)
             for t in ts:
                 why = self.dups.get(t.id, '')
-                it = QTreeWidgetItem([t.name, f'{t.diameter:g}', t.vendor, t.ref, why])
+                it = QTreeWidgetItem([t.name, f'{t.diameter:g}', t.vendor, t.ref, why or self.updates.get(t.id, '')])
                 it.setData(0, ROLE_TOOL, t.id)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 it.setCheckState(0, Qt.CheckState.Unchecked if why else Qt.CheckState.Checked)

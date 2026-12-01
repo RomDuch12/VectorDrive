@@ -100,6 +100,8 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             return
         # cadre ignoré (gravure en relief) : la ligne médiane du fond toucherait le cadre — les formes
         # hors cadre en ligne médiane, le fond du cadre en passes décalées (qui sautent le cadre)
+        if S.relief_band(op):                            # relief : toutes les régions d'un cadre (pair-impair, 01/12)
+            keep = S.frame_shells(keep)                  # en passes décalées, limitées au passage de l'outil
         inner = reg.difference(keep).buffer(0)
         if not inner.is_empty:
             _vcarve_axis(doc, setup, op, tool, tp, em, here, inner, tan_h, rt, depth_max, d_flat)
@@ -181,9 +183,11 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     limit = int(getattr(op, 'vcarve_max_steps', 0) or 0)
     framed = S.keep_exteriors(op, reg) if S.relief_band(op) else True
     lim = d_ring if reach is None else reach             # en paliers : le passage de la profondeur finale
+    shells = None
     if framed is not True:                               # relief : rien au-delà du passage de l'outil le long des
-        passes = [(d, z, g if d <= lim + 1e-9 else S.outside_frames(g, framed))   # formes (demande du 29/11) :
-                  for d, z, g in passes]                 # flancs et tour au fond gardés, fond du cadre retiré
+        shells = S.frame_shells(framed)                  # formes (29/11), dans toutes les régions d'un cadre — l'
+        passes = [(d, z, g if d <= lim + 1e-9 else S.outside_frames(g, shells))   # intérieur d'un O aussi (01/12) :
+                  for d, z, g in passes]                 # flancs et tour au fond gardés, fond retiré
         passes = [p for p in passes if p[2] is not None]
         tp.warnings.append('gravure 2,5D : ' + S.BAND_NOTE)
         if limit > 0:
@@ -284,7 +288,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     need = sorted({passes[link_pass(pi)][0] for group in groups for pi, _r in group})
     zones = dict(zip(need, workers.pmap(lambda d: S.erode(reg, d - 1e-6, qs), need)))
     if framed is not True and edges is not None:         # relief : pas de liaison au fond dans la matière laissée
-        beyond = framed.difference(edges.buffer(lim + 1e-6, quad_segs=qs))   # entre le passage et le cadre
+        beyond = reg.intersection(shells).difference(edges.buffer(lim + 1e-6, quad_segs=qs))   # au-delà du passage
         zones = {d: z.difference(beyond) for d, z in zones.items()}
     tests: dict = {}
     for gi, group in enumerate(groups):
@@ -341,6 +345,33 @@ def _vcarve_op(doc, setup, op, tool, tp, em, here) -> None:
     la pointe), les tirés d'angle jusqu'aux vrais coins ; à l'avance de finition (`Emitter.fin`). Une forme que la
     surépaisseur a fait disparaître est gravée en entier par la finition ; en ligne médiane, la ligne médiane de la
     forme exacte est reprise."""
+    with _previous_in_frame(op):                          # (comme ce qu'elle creuse : relief9)
+        return _vcarve_fin(doc, setup, op, tool, tp, em, here)
+
+
+class _previous_in_frame:
+    """Les parcours d'avant (`S.previous_toolpaths`, au Z réel) dans le repère de la stratégie de `op` : décalés de
+    −(Z de départ + relevé du brut 2D) le temps du bloc `with` (relief9, relief10)."""
+
+    def __init__(self, op):
+        self.dz = float(getattr(op, 'z_start', 0.0) or 0.0) + float(getattr(op, '_stock_rise', 0.0) or 0.0)
+        self.token = None
+
+    def __enter__(self):
+        from . import linkprev
+        prev = S.previous_toolpaths()
+        if self.dz and prev:
+            self.token = S._PREVIOUS.set([linkprev._shifted(p, -self.dz) for p in prev])
+        return self
+
+    def __exit__(self, *exc):
+        if self.token is not None:
+            S._PREVIOUS.reset(self.token)
+        return False
+
+
+def _vcarve_fin(doc, setup, op, tool, tp, em, here) -> None:
+    """`_vcarve_op`, les parcours d'avant dans le repère de la gravure."""
     import copy
     import types
     start = len(em.moves)
@@ -1359,7 +1390,8 @@ def _prismatic_op(doc, setup, op, tool, tp, em, here) -> None:
     dans TE13), puis au fond la bande que l'ébauche laisse entre elles, plus large que la pointe : en relief le
     Débordement depuis la forme exacte, sur l'OffsetXY ; en creux, des tours au pas du plat (`_prism_band`)."""
     import copy
-    _prismatic(doc, setup, op, tool, tp, em, here)
+    with _previous_in_frame(op):                          # le reste jusqu'à l'outil d'avant (`_PrismRest`, relief10)
+        _prismatic(doc, setup, op, tool, tp, em, here)
     off = float(op.stock or 0.0)
     if not getattr(op, 'vcarve_finish', False) or off <= 1e-9:
         return                                            # OffsetXY négatif : la finition ne couperait que de l'air

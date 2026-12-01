@@ -480,12 +480,14 @@ class Guard(QObject):
         only = isinstance(how, tuple) and len(how) == 2 and how[0] == 'selection'
         whole = set(cam._memo('_whole') or ()) if hasattr(cam, '_memo') else set()
         part = [o for o in ops if only and o.id not in whole]
-        n = 0
+        n, done = 0, set()
         for op in ops:
             if op in part:
                 continue
-            if cam.compute_op(op) is None:               # annulé : les autres non plus
-                break
+            if op.id not in done:                        # déjà refaite avec une opération d'avant (relief9)
+                if cam.compute_op(op) is None:           # annulé : les autres non plus
+                    break
+                done = cam._redone(cam.setup(), done)    # (relief : refaites ; annulées depuis : à refaire)
             n += 1
         msg = tr('{0} parcours recalculé(s)').format(n)
         if part:

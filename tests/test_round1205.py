@@ -170,21 +170,8 @@ class HoledIsland(unittest.TestCase):
         self.assertGreater(length_in(tp, corner), 0.05, BEFORE + 'angles de l’îlot non repris')
 
 
-class SkippedCone(unittest.TestCase):
-    """Mineur 3 : un cône sauté n'a rien fait — le suivant ne compte pas sur lui dans les îlots."""
-
-    def test_next_cone_does_the_islands(self):
-        d3, s3 = gamme_ops([mill(3.0), cone(1.0), cone(0.2)], rects=ISLAND)
-        mid, last = s3.operations[1], s3.operations[2]
-        self.assertFalse(S.compute(d3, s3, mid).moves)                     # le cône du milieu : sauté
-        d2, s2 = gamme_ops([mill(3.0), cone(0.2)], rects=ISLAND)            # le même, sans cône au milieu
-        island = box(35.01, 20.01, 64.99, 39.99)
-        want = length_in(S.compute(d2, s2, s2.operations[1]), island)
-        got = length_in(S.compute(d3, s3, last), island)
-        self.assertGreater(want, 1.0)
-        self.assertAlmostEqual(got, want, delta=0.01 * want, msg=BEFORE + 'îlot laissé au cône sauté')
-        self.assertTrue(gamme.skipped(s3, mid))
-        self.assertFalse(gamme.skipped(s3, last))
+# (Mineur 3 : plus d'outil sauté — chaque outil d'une gamme ne passe qu'entre le passage de l'outil d'avant et les
+# formes, demande du 01/12 : test_round1212)
 
 
 class BandEdge(unittest.TestCase):
@@ -195,11 +182,9 @@ class BandEdge(unittest.TestCase):
         fin = setup.operations[1]
         self.assertAlmostEqual(gamme.passage(setup, fin), 0.1 + DEPTH * TAN + 0.1, 6, BEFORE + 'son rayon en surface')
 
-    def test_mill_wider_than_the_tip_is_skipped(self):
-        d, setup = gamme_ops([mill(0.3), cone()])
-        tp = S.compute(d, setup, setup.operations[0])
-        self.assertEqual(len(cuts(tp)), 0, BEFORE + 'une paroi droite sous la pente du cône')
-        self.assertTrue(any('sauté' in w for w in tp.warnings))
+    # (une fraise plus large que la pointe n'est plus sautée : demande du 01/12, test_round1212)
+
+    def test_mill_as_wide_as_the_tip_stays_under_it(self):
         d, setup = gamme_ops([mill(0.2), cone()])
         tp = S.compute(d, setup, setup.operations[0])
         logos = box(20, 0.6, 40, 20.6).union(box(60, 0.6, 80, 20.6))
@@ -210,17 +195,12 @@ class BandEdge(unittest.TestCase):
 class Cleared(unittest.TestCase):
     """Mineur 5 : ce qu'une poche limitée au passage vide (pour la reprise des restes d'après)."""
 
-    def test_skipped_tool_clears_nothing(self):
-        d, setup = gamme_ops([mill(3.0), cone()])
-        rough = setup.operations[0]
-        got = S.cleared_by(d, rough, setup.tool(rough.tool_id), 0.01, setup=setup)
-        self.assertTrue(got is None or got.is_empty, BEFORE + 'la bande comptée vidée')
+    # (un outil n'est plus sauté, ni fait des tours au pas : demande du 01/12, test_round1212)
 
     def test_laps_and_unfinished_stock(self):
         d, setup = gamme_ops([mill(0.1), cone()])
         rough = setup.operations[0]
         got = S.cleared_by(d, rough, setup.tool(rough.tool_id), 0.01, setup=setup)
-        self.assertTrue(got.contains(Point(30, 20.6 + 0.45)), BEFORE + 'un seul tour compté')   # le 2e tour
         self.assertFalse(got.contains(Point(30, 20.6 + 0.1)))              # la surépaisseur, pas finie
         op = M.Operation(kind='poche', depth=DEPTH, tool_id=mill(2.0).id, stock=0.5, finish_skip_frame=True,
                          relief_band=True)
