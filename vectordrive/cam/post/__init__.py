@@ -9,6 +9,11 @@ Un post-processeur rend un ou plusieurs fichiers (`PostResult.files` :
 nom, texte) ; `stem` est le nom choisi pour le programme. Celui qui écrit des
 arcs le dit (attribut `arcs` de sa fonction) : ses parcours lui arrivent
 ajustés en arcs à la tolérance du réglage (`CamSetup.arc_fit`, cam.arcfit).
+Celui qui a un paramètre `machine_dir` reçoit, à l'écriture, le dossier tel que
+la machine le voit s'il diffère (sinon rien : noms seuls) ; avec l'attribut
+`full_paths` de sa fonction, il le reçoit toujours à l'écriture, en chemin
+complet (laser TAU : ClTerm ne cherche pas un fichier cité par son nom seul) ;
+en aperçu, comme les autres.
 
 Le cœur n'en contient aucun : les post-processeurs et les fiches machine
 viennent des plugins (`plugins.Api.add_post`, `add_post_provider` pour
@@ -17,6 +22,7 @@ parcours se calculent, se voient et se simulent, sans programme à écrire.
 """
 from __future__ import annotations
 
+import os
 import pathlib
 
 from dataclasses import dataclass, field
@@ -498,7 +504,10 @@ def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str 
     plugin, ou tiré d'une fiche machine par le plugin qui sait la lire) ;
     `out_dir` : dossier où les fichiers seront écrits — un post-processeur
     qui le demande (`machine_dir`) reçoit ce dossier tel que la machine le
-    voit (F10 › FAO › chemins des programmes) ; `origin` : l'origine du
+    voit (F10 › FAO › chemins des programmes), s'il diffère du dossier —
+    toujours, en chemin complet, si sa fonction a l'attribut `full_paths`
+    (la correspondance, sinon le chemin absolu du dossier), sauf en aperçu
+    (`preview` : comme les autres posts) ; `origin` : l'origine du
     dessin (x, y), zéro du programme comme dans TypeEdit (parcours et brut
     décalés) ; `doc` : le dessin, donné au post-processeur qui a un paramètre
     `doc` (et `origin`, s'il l'a aussi) pour qu'il écrive les opérations
@@ -533,9 +542,12 @@ def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str 
     extra = {}
     if out_dir and _accepts(fn, 'machine_dir'):
         from .. import ncpaths
-        seen = ncpaths.to_machine(str(out_dir))
-        if seen and seen.lower() != str(pathlib.Path(out_dir)).replace('/', '\\').lower():
-            extra['machine_dir'] = seen                  # sinon : noms seuls, à côté du travail
+        if getattr(fn, 'full_paths', False) and not preview:   # chemins complets à l'écriture (laser TAU) : la
+            extra['machine_dir'] = ncpaths.to_machine(os.path.abspath(str(out_dir)))   # correspondance, sinon
+        else:                                          # le dossier absolu ; aperçu : jamais un chemin du profil
+            seen = ncpaths.to_machine(str(out_dir))
+            if seen and seen.lower() != str(pathlib.Path(out_dir)).replace('/', '\\').lower():
+                extra['machine_dir'] = seen              # sinon : noms seuls, à côté du travail
     if doc is not None and _named(fn, 'doc'):           # le dessin : ses opérations propres à la machine
         extra['doc'] = doc
         if _named(fn, 'origin'):                       # leur zéro : l'origine du dessin (les parcours sont décalés)

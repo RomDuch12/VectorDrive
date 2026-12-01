@@ -80,8 +80,7 @@ class Reimport(Env):
         self.assertIn(mine, lasers, 'avant : l’outil retouché supprimé sans le demander')
         self.assertEqual(len(lasers), 2)
         self.assertIn('retouché ou copié depuis l’import, gardé', dlg.info.text())
-        tpl = TPL.user_templates()[NAME]
-        self.assertEqual(tpl['tools'][0]['power'], 55.0)                        # le modèle suit le fichier
+        self.assertIn(55.0, [t.power for t in lasers])                          # l'outil importé suit le fichier
 
     def test_retouched_power_is_kept_and_said(self):                    # (un essai par retouche : chacun son
         self.retouched_is_kept_and_said(lambda t: setattr(t, 'power', 70.0))   # setUp, l'environnement rétabli)
@@ -95,7 +94,7 @@ class Reimport(Env):
         dlg.select(mine)
         dlg.duplicate()
         copy = next(t for t in dlg.mine if t.kind == 'laser' and t is not mine)
-        self.assertEqual(copy.catalog.get('modele_fao'), NAME)                     # la copie garde le lien
+        self.assertEqual(copy.catalog.get('process_taudrive'), NAME)               # la copie garde la clé
         lasers = self.again(dlg)
         self.assertNotIn(mine, lasers)                                             # inchangé : remplacé
         self.assertIn(copy, lasers, 'avant : la copie supprimée')
@@ -126,7 +125,7 @@ class Reimport(Env):
         lasers = [t for t in dlg.mine if t.kind == 'laser']
         self.assertEqual([t.power for t in lasers], [55.0], 'avant : les deux gardés')
         self.assertNotIn(old, dlg.mine)
-        self.assertEqual(TPL.user_templates()[NAME]['tools'][0]['id'], lasers[0].id)
+        self.assertEqual(TPL.user_templates(), {})                              # rtaup : plus de modèle
 
     def test_preview_keeps_a_retouched_tool(self):
         dlg = self.first_import()
@@ -154,7 +153,10 @@ class Form(Env):
             names = []
             for power in (30.0, 60.0):
                 r = tauprocess.normalize(dict(LAITON, name=f'P{power:g}', power_percent=power, folder=''))
-                tpl = tauprocess.template_of(r, tauprocess.tool_of(r))
+                t = tauprocess.tool_of(r)                               # rtaup : un modèle comme ceux de la 1.86.0
+                tpl = TPL.single(model.Operation(kind='laser_gravure', tool_id=t.id, resolution=0.5), t,
+                                 tauprocess.process_key(r), preset='laser_gravure')
+                tpl['origine'] = TPL.TAUDRIVE
                 TPL.save_user(tpl)
                 names.append(tpl['name'])
             dlg = FieldsDialog(w.cam_panel, 'essai', model.Operation(kind='laser_gravure'), w.canvas.doc, [],

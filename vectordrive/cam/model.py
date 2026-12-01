@@ -41,7 +41,7 @@ KIND_ALIASES = {'cylindrique': 'fraise', 'droite': 'fraise', 'torique': 'fraise'
 FAMILY_KINDS = {'rayon': 'rayon', 'filetage': 'filetage', 'tslot': 'tslot', 'surfacage': 'surfacage'}
 #: champs de la fiche propres à certaines natures (masqués pour les autres) : attributs de l'outil et cotes
 #: (`geometry`) ; une nature absente d'ici (plugin, fichier plus récent) les montre tous
-TOOL_OPTIONAL = ('tip', 'angle', 'flutes', 'power', 'frequency', 'profile', 'R', 'pas', 'filets', 'hauteur')
+TOOL_OPTIONAL = ('tip', 'angle', 'flutes', 'power', 'frequency', 'pulse', 'profile', 'R', 'pas', 'filets', 'hauteur')
 TOOL_KIND_FIELDS = {
     'fraise': {'flutes', 'R'},
     'conique': {'tip', 'angle', 'flutes'},
@@ -51,7 +51,7 @@ TOOL_KIND_FIELDS = {
     'tslot': {'flutes', 'hauteur', 'profile'},
     'surfacage': {'flutes', 'R'},
     'foret': {'angle', 'flutes'},
-    'laser': {'power', 'frequency'},
+    'laser': {'power', 'frequency', 'pulse'},
     'couteau': {'tip'},
     'profil': {'flutes', 'profile'},
 }
@@ -180,6 +180,10 @@ class CamTool:
     stepover: float = 0.4           # recouvrement des poches (fraction du diamètre)
     power: float = 0.0              # laser : puissance (%)
     frequency: float = 0.0          # laser : fréquence (kHz)
+    #: laser : durée d'impulsion (ns, de 0 à `PULSE_MAX_NS`) ; 0 : non réglée — avec la fréquence, le couple F-T de
+    #: TauDrive (`couple`) ;
+    #: pas écrite dans les programmes : la machine la prend dans son magasin, par le numéro T (01/12)
+    pulse: int = 0
     notes: str = ''
     folder: str = ''                # dossier dans « Mes outils » (un import = un dossier ; vide : Mes outils)
     #: cotes du fabricant (D1 Ø de coupe, D2 queue, D3/L3 dégagement, L1 totale,
@@ -244,7 +248,46 @@ class CamTool:
         d = dict(d or {})
         if 'kind' in d:                                  # autre nom de nature : la nature (`normalize_kind`)
             d['kind'] = normalize_kind(d['kind'])
+        if 'pulse' in d:                                 # impulsion écrite à la main (« 60 », énorme) : un entier
+            d['pulse'] = min(PULSE_MAX_NS, max(0, int(round(as_number(d['pulse'])))))      # borné (01/12)
         return _from_dict(cls, d)
+
+
+#: origine des outils repris d'un process de TauDrive (`cam.tauprocess`) et des modèles qu'en faisait la 1.86.0
+TAUDRIVE = 'TauDrive'
+#: durée d'impulsion la plus longue (ns) : la borne d'un process dans le formulaire de TauDrive (`engrave/app.py`,
+#: impulsion de 1 à 65535 ns) — formulaire et fiche de l'outil, import, relecture
+PULSE_MAX_NS = 65535
+
+
+def as_number(v) -> float:
+    """Un nombre d'un champ relu (une chaîne « 60 » comprise) ; illisible ou non fini : 0."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return f if math.isfinite(f) else 0.0
+
+
+def from_taudrive(tool) -> bool:
+    """Outil repris d'un process de TauDrive (`catalog['origine']` ; « taudrive » écrit par la version 1.70.0)."""
+    c = tool.catalog if isinstance(tool.catalog, dict) else {}
+    return str(c.get('origine') or '').lower() == TAUDRIVE.lower()
+
+
+def keeps_number(tool) -> bool:
+    """L'outil garde-t-il son numéro T quand on l'emploie, même porté par un autre outil du dessin ? Un laser repris
+    d'un process de TauDrive : son T est l'entrée du magasin de la machine, qui en règle l'impulsion (01/12)."""
+    return tool.kind == 'laser' and tool.number > 0 and from_taudrive(tool)
+
+
+def couple(tool) -> str:
+    """Le couple F-T d'un laser, écrit comme dans TauDrive (`engrave/couples.Couple.key`) : « 200-60 » = 200 kHz,
+    60 ns ; '' sans durée d'impulsion réglée (ou pour un autre outil)."""
+    pulse = as_number(tool.pulse)
+    if tool.kind != 'laser' or pulse <= 0:
+        return ''
+    return f'{as_number(tool.frequency):g}-{pulse:g}'
 
 
 #: valeurs de `Operation.trace_mode` d'avant le relevé dans TE13

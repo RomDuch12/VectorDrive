@@ -1606,7 +1606,7 @@ class ToolLibraryDialog(QDialog):
             t.id = model.new_id()
         where = [toollib.folder_of(t) for t in tools]
         made = self._replace_imported(tools, keep_folder=True)   # process de TauDrive réimportés : mis à jour
-        made += self._save_processes(tools)              # process de TauDrive : leurs modèles d'opération laser
+        self._seal_processes(tools)                      # process de TauDrive : l'empreinte de leurs outils
         self.tools.extend(tools)
         self.persist()
         hint = self.offer_machine(tools) + made
@@ -1622,25 +1622,24 @@ class ToolLibraryDialog(QDialog):
 
     def _reimport_folder(self, base: str, tools) -> str:
         """Process de TauDrive réimportés directement (01/12) : le dossier `base` de Mes outils a déjà des outils
-        liés aux mêmes modèles (`catalog['modele_fao']`) — l'import y va, au lieu d'un dossier « base (2) ». Rend
+        des mêmes process (`tauprocess.stored_key`) — l'import y va, au lieu d'un dossier « base (2) ». Rend
         `base`, ou '' : pas un réimport."""
         from ..cam import tauprocess
-        names = tauprocess.pending_names(tools)
-        return base if names and any(toollib.folder_of(t) == base and (t.catalog or {}).get('modele_fao') in names
+        names = tauprocess.import_keys(tools)
+        return base if names and any(toollib.folder_of(t) == base and tauprocess.stored_key(t) in names
                                      for t in self.mine) else ''
 
     def _replace_imported(self, tools, keep_folder: bool = False) -> str:
-        """Process de TauDrive réimportés (01/12) : l'outil auquel le modèle de même nom est lié, s'il est tel que
-        l'import d'avant l'a enregistré (`tauprocess.unchanged`), est remplacé par celui de l'import (`keep_folder` :
-        rangé là où était l'ancien) ; un outil lié mais retouché depuis (réglages, machines) ou copié est gardé,
-        l'outil importé ajouté à côté — et c'est dit ; de même si le modèle a été supprimé de Mes modèles. Rend le
-        compte rendu à ajouter."""
+        """Process de TauDrive réimportés (01/12) : l'outil du même process, s'il est tel que l'import d'avant l'a
+        enregistré (`tauprocess.unchanged`), est remplacé par celui de l'import (`keep_folder` : rangé là où était
+        l'ancien) ; un outil du même process mais retouché depuis (réglages, machines, fiche) ou copié est gardé,
+        l'outil importé ajouté à côté — et c'est dit ; de même, avec son propre message, un outil de la 1.86.0 dont
+        le modèle n'existe plus (`tauprocess.orphan`). Rend le compte rendu à ajouter."""
         from ..cam import tauprocess
-        from ..cam import templates as TPL
-        tpls = TPL.user_templates()
+        tpls = tauprocess.legacy_templates(self.mine)    # (outils importés par la 1.86.0 : comparés à leur modèle)
         gone, kept, seen = set(), [], set()
         for t in tools:
-            old, others, lost = tauprocess.reimport(t, self.mine, tpls)
+            old, others = tauprocess.reimport(t, self.mine, tpls)
             if old is not None:
                 gone.add(id(old))
                 if keep_folder:
@@ -1648,36 +1647,26 @@ class ToolLibraryDialog(QDialog):
             for x in others:                             # (par identité : deux fiches peuvent être égales)
                 if id(x) not in seen:
                     seen.add(id(x))
-                    kept.append((x, lost))
+                    kept.append(x)
         if not gone and not kept:
             return ''
         self.mine[:] = [t for t in self.mine if id(t) not in gone]
         lines = []
         if gone:
             lines.append(tr('{0} outil(s) laser d’un import d’avant remplacé(s) par ceux du fichier').format(len(gone)))
-        lines += [(tr('« {0} » ({1}) : modèle introuvable, outil gardé ; l’outil importé est ajouté à côté') if lost
+        lines += [(tr('« {0} » ({1}) : outil d’un import d’avant dont le modèle n’existe plus : gardé à côté, à '
+                      'supprimer à la main s’il ne sert plus') if tauprocess.orphan(x, tpls)
                    else tr('« {0} » ({1}) : retouché ou copié depuis l’import, gardé ; l’outil importé est ajouté à '
-                           'côté')).format(x.name, toollib.folder_of(x)) for x, lost in kept][:8]
+                           'côté')).format(x.name, toollib.folder_of(x)) for x in kept][:8]
         return '\n' + '\n'.join(lines)
 
-    def _save_processes(self, tools, detail: bool = False) -> str:
-        """Process laser de TauDrive parmi les outils importés (`cam.tauprocess`, demande du 01/12) : leurs modèles
-        d'opération laser enregistrés dans Mes modèles › TauDrive, liés à leur outil, la palette de la FAO refaite.
-        Rend le compte rendu à ajouter (`detail` : avec ce qui n'a pas d'équivalent, que seul l'aperçu de l'import
-        a montré)."""
+    @staticmethod
+    def _seal_processes(tools) -> None:
+        """Process laser de TauDrive parmi les outils importés, rangés dans Mes outils (`cam.tauprocess`) : l'empreinte
+        de leurs réglages tels que l'import les enregistre, pour qu'un réimport sache s'ils sont restés tels quels
+        (demande du 01/12 : un outil laser seul par process, plus de modèle d'opération)."""
         from ..cam import tauprocess
-        made = tauprocess.save_templates(tools)
-        if not made:
-            return ''
-        pal = getattr(getattr(self.panel, 'win', None), 'cam_palette', None)
-        if pal is not None:
-            pal.refresh()
-        lines = [tr('{0} modèle(s) d’opération laser enregistré(s) dans Mes modèles › TauDrive : à choisir dans '
-                    '« Modèle » du formulaire d’un parcours laser').format(len(made))]
-        if detail:
-            lines += [tr('« {0} » — sans équivalent : {1}').format(t['name'], ' ; '.join(t['sans_equivalent']))
-                      for t in made if t.get('sans_equivalent')][:8]
-        return '\n' + '\n'.join(lines)
+        tauprocess.seal(tools)
 
     def import_dialog(self) -> int:
         """Un ou plusieurs fichiers : vus d'abord (ToolImportDialog), puis
@@ -1718,7 +1707,7 @@ class ToolLibraryDialog(QDialog):
             self.mine.extend(tools)
             n += len(tools)
         made = self._replace_imported([t for ts in chosen.values() for t in ts])
-        made += self._save_processes([t for ts in chosen.values() for t in ts], detail=True)
+        self._seal_processes([t for ts in chosen.values() for t in ts])
         self.tools = self.mine
         self.persist()
         hint = self.offer_machine([t for ts in chosen.values() for t in ts]) + made
@@ -1751,7 +1740,7 @@ class ToolLibraryDialog(QDialog):
                               len(clash), clash[0]), parent=self)
         rep = box.addButton(tr('Remplacer'), QMessageBox.ButtonRole.AcceptRole)
         side = box.addButton(tr('Ajouter à côté'), QMessageBox.ButtonRole.ActionRole)
-        if tauprocess.pending_names([t for ts in imported.values() for t in ts]):
+        if tauprocess.import_keys([t for ts in imported.values() for t in ts]):
             side.setToolTip(tr('Ajouter à côté : les dossiers importés s’ajoutent aux existants ; les outils laser '
                                'restés tels qu’un import d’avant les a enregistrés sont mis à jour, les retouchés ou '
                                'copiés gardés'))
@@ -1791,7 +1780,7 @@ class ToolLibraryDialog(QDialog):
         before = {id(t) for t in self.mine}
         n, names = toollib.add_folders(self.mine, imported, replace=bool(replace))
         made = self._replace_imported([t for t in self.mine if id(t) not in before])   # réimport : la même règle
-        made += self._save_processes([t for t in self.mine if id(t) not in before])
+        self._seal_processes([t for t in self.mine if id(t) not in before])
         self.tools = self.mine
         self.persist()
         hint = self.offer_machine([t for t in self.mine if id(t) not in before]) + made
@@ -1874,7 +1863,7 @@ class ToolLibraryDialog(QDialog):
         s = self.panel.setup()
         c = model.CamTool.from_dict(t.to_dict())
         c.id = model.new_id()
-        if any(x.number == c.number for x in s.tools):
+        if any(x.number == c.number for x in s.tools) and not model.keeps_number(c):   # laser de TauDrive : son T
             c.number = max(x.number for x in s.tools) + 1
         s.tools.append(c)
         self.panel.save(s)

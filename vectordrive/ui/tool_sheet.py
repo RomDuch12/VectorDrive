@@ -22,10 +22,12 @@ from ..i18n import tr
 FIELDS = (('name', 'text'), ('kind', 'kind'), ('number', 'int'), ('diameter', 'num'), ('tip', 'num'),
           ('angle', 'num'), ('cut_length', 'num'), ('stickout', 'num'), ('holder_diameter', 'num'),
           ('flutes', 'int'), ('spindle', 'num'), ('feed', 'num'), ('finish_feed', 'num'), ('plunge', 'num'), ('ramp_feed', 'num'),
-          ('step_down', 'num'), ('stepover', 'num'), ('power', 'num'), ('frequency', 'num'), ('vendor', 'text'),
+          ('step_down', 'num'), ('stepover', 'num'), ('power', 'num'), ('frequency', 'num'), ('pulse', 'int'),
+          ('vendor', 'text'),
           ('ref', 'text'), ('notes', 'text'))
 TITLES = {'name': 'Nom', 'tip': 'Pointe (mm)', 'holder_diameter': 'Ø de l\'écrou de pince / porte-outil (mm)',
-          'power': 'Puissance laser (%)', 'frequency': 'Fréquence laser (kHz)', 'notes': 'Notes'}
+          'power': 'Puissance laser (%)', 'frequency': 'Fréquence laser (kHz)',
+          'pulse': 'Durée d’impulsion laser (ns)', 'notes': 'Notes'}
 #: d'où vient l'outil : Mes outils, le document, un plugin (lecture seule), le document en lecture seule (outil d'un
 #: programme lu : modifiable dans la liste des outils de la FAO)
 MINE, DOC, PLUGIN, DOC_RO = 'mine', 'doc', 'plugin', 'doc_lecture'
@@ -101,6 +103,11 @@ class ToolSheet(QWidget):
                     w.setSingleStep(0.05)
                     w.setSuffix(' × Ø')
                 w.valueChanged.connect(self._touched)
+            if key == 'pulse':                           # couple F-T de TauDrive (01/12)
+                w.setRange(0, model.PULSE_MAX_NS)                # une seule borne (formulaire, fiche, import)
+                w.setToolTip(tr('Durée d’impulsion de la source (ns) ; avec la fréquence, le couple F-T de TauDrive '
+                                '(« 200-60 » : 200 kHz, 60 ns). Elle n’est pas écrite dans les programmes : la machine '
+                                'la prend dans son magasin, par le numéro T. 0 : non réglée'))
             self.w[key] = w
             form.addWidget(QLabel(tr(_title(key))), row, 0)
             form.addWidget(w, row, 1)

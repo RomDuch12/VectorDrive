@@ -15,10 +15,11 @@ Ses opérations désignent ses outils par leur `id` ; à l'application, un
 outil du modèle est retrouvé dans le réglage du document (même numéro et
 même nature, à 0,01 mm près sur le diamètre ; sinon même nom, même nature
 et même taille : diamètre, ou angle et pointe d'un cône), ou ajouté. Un
-modèle repris d'un process de TauDrive (`from_taudrive`) : un laser n'est
-retrouvé qu'aux mêmes puissance, fréquence et vitesse, et un laser ajouté
-garde son numéro T (l'entrée du magasin de la machine), même porté par un
-autre laser du réglage.
+modèle repris d'un process de TauDrive (`from_taudrive`, version 1.86.0),
+ou dont le laser en est repris (`model.from_taudrive`) : un laser n'est
+retrouvé qu'aux mêmes puissance, fréquence, impulsion et vitesse, et un
+laser ajouté garde son numéro T (l'entrée du magasin de la machine), même
+porté par un autre laser du réglage.
 Version 2 : les reprises de gamme sont liées au parcours précédent ; celles
 des modèles d'avant le sont à leur application.
 Les opérations reçoivent de nouveaux identifiants ; leurs couleurs
@@ -37,19 +38,21 @@ from . import model
 KIND = 'fao'
 #: version des modèles écrits : 2, reprises de gamme liées au parcours précédent (choix de l'utilisateur gardé)
 VERSION = 2
-#: origine des modèles et des outils repris d'un process de TauDrive (`cam.tauprocess`)
-TAUDRIVE = 'TauDrive'
+#: origine des modèles (version 1.86.0) et des outils repris d'un process de TauDrive (`cam.tauprocess`)
+TAUDRIVE = model.TAUDRIVE
 
 
 def from_taudrive(tpl: dict) -> bool:
-    """Modèle repris d'un process de TauDrive (écrit 'taudrive' par la version 1.70.0)."""
+    """Modèle repris d'un process de TauDrive (écrit 'taudrive' par la version 1.70.0) : la version 1.86.0 en
+    enregistrait un par process importé ; ils restent lisibles (01/12 : l'import ne fait plus que des outils)."""
     return str(tpl.get('origine') or '').lower() == TAUDRIVE.lower()
 
 
 def keeps_number(tpl: dict, tool: model.CamTool) -> bool:
-    """L'outil `tool` du modèle garde-t-il son numéro T, même pris ? Un laser d'un modèle de TauDrive : son T est
-    l'entrée du magasin de la machine, et ses réglages sont sur l'outil."""
-    return from_taudrive(tpl) and tool.kind == 'laser' and tool.number > 0
+    """L'outil `tool` du modèle garde-t-il son numéro T, même pris ? Un laser d'un modèle de TauDrive, ou repris d'un
+    process de TauDrive (`model.keeps_number`) : son T est l'entrée du magasin de la machine, et ses réglages sont
+    sur l'outil."""
+    return model.keeps_number(tool) or (from_taudrive(tpl) and tool.kind == 'laser' and tool.number > 0)
 
 
 def _version(tpl: dict) -> int:
@@ -325,7 +328,8 @@ def delete_imported(root: str) -> int:
 # --- application -------------------------------------------------------------------------------------
 def _match(setup: model.CamSetup, t: model.CamTool, settings: bool = False) -> model.CamTool | None:
     """L'outil du réglage qui vaut l'outil `t` d'un modèle, ou None ; `settings` (modèle de TauDrive,
-    `from_taudrive`) : un laser seulement aux mêmes réglages (`_same_laser`)."""
+    `from_taudrive`) ou laser repris de TauDrive : un laser seulement aux mêmes réglages (`_same_laser`)."""
+    settings = settings or model.from_taudrive(t)  # (les lasers de TauDrive portent presque tous le même T)
     for s in setup.tools:
         if s.number == t.number and s.kind == t.kind and abs(s.diameter - t.diameter) <= 0.01 \
                 and (s.kind != 'conique' or abs(s.angle - t.angle) <= 0.01) and (not settings or _same_laser(s, t)):
@@ -338,12 +342,22 @@ def _match(setup: model.CamSetup, t: model.CamTool, settings: bool = False) -> m
 
 
 def _same_laser(a: model.CamTool, b: model.CamTool) -> bool:
-    """Deux lasers ne se valent qu'aux mêmes réglages : puissance, fréquence et vitesse sont sur l'outil, et les
-    process de TauDrive ont presque tous le même numéro T (01/12) ; les autres outils : vrai."""
+    """Deux lasers ne se valent qu'aux mêmes réglages : puissance, couple F-T et vitesse sont sur l'outil, et les
+    process de TauDrive ont presque tous le même numéro T (01/12) ; les autres outils : vrai. L'impulsion n'est
+    comparée que si les deux en ont une : l'outil d'un modèle de la 1.86.0 n'en a pas, et vaut le laser réimporté
+    du même process."""
     if a.kind != 'laser' or b.kind != 'laser':
         return True
-    return all(abs(float(getattr(a, k) or 0.0) - float(getattr(b, k) or 0.0)) <= 1e-6
-               for k in ('power', 'frequency', 'feed'))
+    keys = ['power', 'frequency']
+    if model.as_number(a.pulse) > 0 and model.as_number(b.pulse) > 0:
+        keys.append('pulse')
+    feed = round(model.as_number(a.feed), FEED_DECIMALS) == round(model.as_number(b.feed), FEED_DECIMALS)
+    return feed and all(abs(model.as_number(getattr(a, k)) - model.as_number(getattr(b, k))) <= 1e-6 for k in keys)
+
+
+#: décimales de l'avance comparée de deux lasers : l'import la range à 3 décimales (celles de la fiche de l'outil),
+#: le laser d'un modèle de la 1.86.0 la garde brute (1666.66667 vaut 1666.667)
+FEED_DECIMALS = 3
 
 
 def _same_size(a: model.CamTool, b: model.CamTool) -> bool:

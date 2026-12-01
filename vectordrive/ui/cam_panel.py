@@ -33,7 +33,8 @@ LABELS = {
     'finish_feed': 'Avance de finition (mm/min)', 'feed_frame': 'Cadre de vitesses actif',
     'step_down': 'Passe en Z (mm)',
     'stepover': 'Recouvrement (fraction du Ø)', 'power': 'Puissance laser (%)',
-    'frequency': 'Fréquence laser (kHz)', 'tool_id': 'Outil', 'sources': 'Couleurs du dessin',
+    'frequency': 'Fréquence laser (kHz)', 'pulse': 'Durée d’impulsion laser (ns)',
+    'tool_id': 'Outil', 'sources': 'Couleurs du dessin',
     'depth': 'Profondeur (mm)', 'side': 'Côté', 'climb': 'Avalant', 'stock': 'Surépaisseur (mm)',
     'stock_z': 'Surépaisseur Z : au fond (mm)',
     'z_start': 'Z de départ : dessus de la matière (mm)',
@@ -630,7 +631,7 @@ TOOL_SECTIONS = [
     ('Outil', ('name', 'kind', 'number', 'ref', 'vendor', 'notes')),
     ('Géométrie', ('diameter', 'tip', 'angle', 'flutes', 'cut_length', 'stickout', 'holder_diameter')),
     ('Coupe', ('spindle', 'feed', 'finish_feed', 'plunge', 'ramp_feed', 'step_down', 'stepover')),
-    ('Laser', ('power', 'frequency')),
+    ('Laser', ('power', 'frequency', 'pulse')),
 ]
 #: champs propres à certaines stratégies : masqués pour les autres
 KIND_FIELDS = {
@@ -1639,6 +1640,13 @@ class FieldsDialog(QDialog):
             w.setRange(-1 if name == 'body3d' else 0, 9999)
             if name == 'body3d':                         # −1 : toute la pièce (pas le premier corps)
                 w.setSpecialValueText(tr('toute la pièce'))
+            if name == 'pulse' and isinstance(obj, model.CamTool):     # couple F-T de TauDrive (01/12)
+                w.setRange(0, model.PULSE_MAX_NS)                # une seule borne (formulaire, fiche, import)
+                w.setSuffix(' ns')
+                w.setSpecialValueText(tr('non réglée'))
+                w.setToolTip(tr('Durée d’impulsion de la source (ns) ; avec la fréquence, le couple F-T de TauDrive '
+                                '(« 200-60 » : 200 kHz, 60 ns). Elle n’est pas écrite dans les programmes : la machine '
+                                'la prend dans son magasin, par le numéro T. 0 : non réglée'))
             w.setValue(v)
         elif isinstance(v, float):
             w = ToolValueSpin() if name in ZERO_IS_TOOL and isinstance(obj, model.Operation) and v >= 0 \
@@ -2054,14 +2062,17 @@ class FieldsDialog(QDialog):
         t = self.library.get(key[4:])
         if t is None:
             return ''
-        same = next((c for c in self.doc_tools + self.new_tools
-                     if c.name == t.name and c.kind == t.kind and c.diameter == t.diameter), None)
+        from ..cam import templates as TPL
+        taudrive = model.from_taudrive(t)                  # deux lasers de TauDrive (même nom, même T) : aussi les
+        same = next((c for c in self.doc_tools + self.new_tools      # mêmes réglages (01/12) ; les autres outils,
+                     if c.name == t.name and c.kind == t.kind and c.diameter == t.diameter   # comme avant
+                     and (not taudrive or TPL._same_laser(c, t))), None)
         if same is not None:                               # déjà dans le document : pas de doublon
             return same.id
         c = model.CamTool.from_dict(t.to_dict())
         c.id, c.folder = model.new_id(), ''
         used = {x.number for x in self.doc_tools + self.new_tools}
-        if c.number in used or c.number <= 0:
+        if (c.number in used and not model.keeps_number(c)) or c.number <= 0:   # laser de TauDrive : son T (01/12)
             c.number = max(used | {0}) + 1
         self.new_tools.append(c)
         return c.id
@@ -4046,12 +4057,12 @@ class CamPanel(QWidget):
         return toollib.with_plugins(self.library_tools())
 
     def add_library_tool(self, tool) -> model.CamTool:
-        """Copie d'un outil de Mes outils dans les outils du document."""
+        """Copie d'un outil de Mes outils dans les outils du document (un laser de TauDrive garde son T)."""
         s = self.setup()
         c = model.CamTool.from_dict(tool.to_dict())
         c.id, c.folder = model.new_id(), ''
         used = {x.number for x in s.tools}
-        if c.number in used or c.number <= 0:
+        if (c.number in used and not model.keeps_number(c)) or c.number <= 0:
             c.number = max(used | {0}) + 1
         s.tools.append(c)
         self.save(s)
@@ -5230,11 +5241,11 @@ class CamPanel(QWidget):
 
     @staticmethod
     def _copy_tool(s: model.CamSetup, lib) -> model.CamTool:
-        """Copie d'un outil de Mes outils dans le document (numéro libre)."""
+        """Copie d'un outil de Mes outils dans le document (numéro libre ; un laser de TauDrive garde le sien)."""
         c = model.CamTool.from_dict(lib.to_dict())
         c.id, c.folder = model.new_id(), ''
         used = {x.number for x in s.tools}
-        if c.number in used or c.number <= 0:
+        if (c.number in used and not model.keeps_number(c)) or c.number <= 0:
             c.number = max(used | {0}) + 1
         s.tools.append(c)
         return c

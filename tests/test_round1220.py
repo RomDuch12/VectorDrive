@@ -78,13 +78,13 @@ class Reimport(Env):
         self.assertEqual(mine.catalog['prix'], '12,50 €')
         self.assertIn('retouché ou copié depuis l’import, gardé', dlg.info.text())
 
-    def test_deleted_template_is_said(self):                                 # point 2
-        dlg, mine = self.first_import()
-        self.assertTrue(TPL.delete_user(NAME))
+    def test_reimport_without_template_replaces_the_unchanged_tool(self):  # point 2 (rtaup : sans modèle)
+        dlg, mine = self.first_import()                 # rtaup : plus de modèle ; l'outil resté tel quel, remplacé
+        self.assertEqual(TPL.user_templates(), {})
         lasers = self.again(dlg)
-        self.assertIn(mine, lasers)
+        self.assertNotIn(mine, lasers)
         text = dlg.info.text()
-        self.assertIn('modèle introuvable, outil gardé', text)
+        self.assertNotIn('modèle introuvable', text)
         self.assertNotIn('retouché ou copié', text, 'avant : « retouché ou copié » pour un modèle supprimé')
 
     def test_direct_reimport_selects_the_folder_used(self):                   # point 5
@@ -107,7 +107,7 @@ class Reimport(Env):
         lasers = [t for t in dlg.mine if t.kind == 'laser']
         self.assertEqual([t.power for t in lasers], [55.0], 'avant : l’ancien gardé à côté')
         self.assertNotIn(old, dlg.mine)
-        self.assertEqual(TPL.user_templates()[NAME]['tools'][0]['id'], lasers[0].id)
+        self.assertEqual(TPL.user_templates(), {})                              # rtaup : plus de modèle
         retouched = lasers[0]                                                   # un retouché, lui, reste
         retouched.power = 70.0
         dlg.persist()

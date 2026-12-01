@@ -78,17 +78,11 @@ class Reading(Env):
                          ('Laser — Laiton poli', 80.0, 30.0, 120000.0, 2, 0.03, 0.0))
         self.assertEqual(a.notes, '2 mm de laiton poli, coupon du 14/03')
         self.assertEqual((b.power, b.frequency, b.feed, b.number), (20.0, 170.0, 60000.0, 5))
+        self.assertEqual((a.pulse, b.pulse), (200, 20))                 # rtaup : le couple F-T, impulsion comprise
         text = '\n'.join(notes)
         self.assertIn('2 process laser TauDrive (poste POSTE-ESSAI, écrit le 2026-12-01 09:30)', text)
-        self.assertIn('durée d’impulsion 200 ns', text)                                     # sans équivalent : dits
-        self.assertIn('descente entre passes (5 µm par passe)', text)
-        self.assertIn('tracés enchaînés', text)
-        self.assertIn('cadre rect, marge 1 mm', text)
-        self.assertIn('champ inconnu « futur »', text)
-        mark = next(x for x in notes if x.startswith('« Repérage »'))
-        self.assertIn('durée d’impulsion 20 ns', mark)
-        self.assertNotIn('descente', mark)                                                  # un passage : sans effet
-        self.assertNotIn('épaisseur', mark)                                                 # reprise au marquage
+        self.assertIn('champs inconnus, ignorés : futur', text)
+        self.assertNotIn('sans équivalent', text)                       # rtaup : hachures, passages… ignorés
         self.assertEqual(self.user_templates(), {})                     # rien d'enregistré à la lecture (aperçu)
 
     def test_list_without_header_and_bad_values(self):
@@ -96,8 +90,8 @@ class Reading(Env):
         tools, notes = toollib.import_file(process_file(self.dir, 'anciens.json', (bad,), head=False))
         self.assertEqual([(t.kind, t.power) for t in tools], [('laser', 100.0)], BEFORE)   # défaut de TauDrive
         text = '\n'.join(notes)
-        for k in ('power_percent', 'passes', 'wobble'):
-            self.assertIn(f'valeur illisible remplacée par celle d’origine : {k}', text)
+        self.assertIn('valeur illisible remplacée par celle d’origine : power_percent', text)
+        self.assertNotIn('passes', text)                                # rtaup : champs ignorés, pas lus
 
     def test_wrong_content_and_ordinary_libraries(self):
         p = pathlib.Path(self.dir) / 'codes.process.json'
@@ -139,37 +133,19 @@ class Library(Env):
         return dlg
 
     def test_import_creates_laser_tool_and_linked_operation_template(self):
+        # rtaup (01/12) : un outil laser seul par process, plus de modèle d'opération
         dlg = self.dialog()
         self.assertEqual(dlg.import_file(str(process_file(self.dir))), 2)
         self.assertEqual(sorted(t.kind for t in dlg.mine), ['laser', 'laser'], BEFORE)
-        tpls = self.user_templates()
-        self.assertEqual(sorted(tpls), ['TauDrive / Repérage', 'TauDrive/Laiton / Laiton poli'])
-        tpl = tpls['TauDrive/Laiton / Laiton poli']
-        self.assertEqual((tpl['preset'], tpl['dossier'], tpl['origine']), ('laser_gravure', 'TauDrive/Laiton',
-                                                                            'TauDrive'))
-        op = model.Operation.from_dict(tpl['operations'][0])
-        self.assertEqual((op.kind, op.name, op.laser_passes, op.resolution, op.hatch_angle, op.hatch_step,
-                          op.hatch_cross, op.hatch_inset, op.finish, op.wobble, op.wobble_amplitude,
-                          op.wobble_pitch),
-                         ('laser_gravure', 'Laiton poli', 3, 0.02, 45.0, 90.0, True, 0.015, True, 'circle', 0.1, 0.05))
-        (td,) = tpl['tools']
+        self.assertEqual(self.user_templates(), {})
         mine = next(t for t in dlg.mine if t.name == 'Laser — Laiton poli')
-        self.assertEqual((td['kind'], td['power'], td['frequency'], td['feed'], td['number']),
-                         ('laser', 80.0, 30.0, 120000.0, 2))
-        self.assertEqual((op.tool_id, td['id']), (mine.id, mine.id))                      # lié à son outil
-        self.assertEqual(mine.catalog.get('modele_fao'), 'TauDrive/Laiton / Laiton poli')
-        self.assertNotIn('process_taudrive', mine.catalog)
-        self.assertEqual(tpl['process_taudrive'], LAITON)                                  # gardé tel quel
-        self.assertIn('2 mm de laiton poli', tpl['description'])
-        self.assertIn('durée d’impulsion 200 ns', tpl['description'])
-        self.assertTrue(any('descente entre passes' in x for x in tpl['sans_equivalent']))
-        mark = self.user_templates()['TauDrive / Repérage']
-        self.assertEqual(mark['preset'], 'laser')
-        op2 = model.Operation.from_dict(mark['operations'][0])
-        self.assertEqual((op2.kind, op2.laser_passes, op2.line_width, op2.line_step), ('laser', 1, 0.2, 0.04))
+        self.assertEqual((mine.power, mine.frequency, mine.pulse, mine.feed, mine.number),
+                         (80.0, 30.0, 200, 120000.0, 2))
+        self.assertEqual(mine.catalog.get('process_taudrive'), 'TauDrive/Laiton / Laiton poli')
+        self.assertNotIn('modele_fao', mine.catalog)
         on_disk = {t.name: t for t in toollib.load(os.environ['VECTORDRIVE_TOOLS'])}
-        self.assertEqual(on_disk['Laser — Repérage'].kind, 'laser')
-        self.assertIn('modèle(s) d’opération laser', dlg.info.text())
+        self.assertEqual((on_disk['Laser — Repérage'].kind, on_disk['Laser — Repérage'].pulse), ('laser', 20))
+        self.assertNotIn('modèle', dlg.info.text())
 
     def test_folder_named_without_compound_suffix(self):
         src = pathlib.Path(self.dir) / 'source'
@@ -192,8 +168,8 @@ class Library(Env):
         box = dlg.import_preview(*toollib.import_files([process_file(self.dir)]), exec_dialog=False)
         self.addCleanup(box.deleteLater)
         self.assertEqual(dlg.add_chosen(box.chosen()), 2)
-        self.assertEqual(len(self.user_templates()), 2, BEFORE)
-        self.assertIn('sans équivalent : durée d’impulsion 200 ns', dlg.info.text())
+        self.assertEqual(self.user_templates(), {})                     # rtaup : plus de modèle d'opération
+        self.assertNotIn('sans équivalent', dlg.info.text())
 
 
 class Form(Env):
@@ -212,28 +188,16 @@ class Form(Env):
         self.w.close()
 
     def test_process_chosen_in_the_laser_operation_form(self):
-        from vectordrive.core import geom
-        from vectordrive.core.document import Shape
+        # rtaup (01/12) : plus de modèle ; les outils copiés dans le dessin gardent chacun leur T et leurs réglages
         from vectordrive.ui.toollib_dialog import ToolLibraryDialog
         w, p = self.w, self.w.cam_panel
-        light = dict(LAITON, hatch_mm=0.5, wobble_pitch_mm=0.5)    # calculé à la création : pas et wobble larges
-        other = dict(light, name='Laiton mat', power_percent=40.0, folder='')     # même T2, autre réglage
+        other = dict(LAITON, name='Laiton mat', power_percent=40.0, folder='')     # même T2, autre réglage
         dlg = ToolLibraryDialog(w, p, path=os.environ['VECTORDRIVE_TOOLS'])
         self.addCleanup(dlg.deleteLater)
-        dlg.import_file(str(process_file(self.dir, recipes=(light, other))))
-        names = p.templates_for('laser_gravure')
-        self.assertIn('TauDrive/Laiton / Laiton poli', names, BEFORE)
-        self.assertIn('TauDrive / Laiton mat', names)
-        sh = Shape(path=geom.Path([geom.rect(0, 0, 20, 10)]), tool=0)
-        w.canvas.doc.add(sh)
-        w.canvas.select([sh])
-        ops = [p.new_operation('laser_gravure', exec_dialog=False, template=n)
-               for n in ('TauDrive/Laiton / Laiton poli', 'TauDrive / Laiton mat')]
-        tools = {t.id: t for t in p.setup().tools}
-        self.assertEqual([(o.kind, o.resolution, o.hatch_angle, o.laser_passes, o.wobble) for o in ops],
-                         [('laser_gravure', 0.5, 45.0, 3, 'circle')] * 2)
-        self.assertEqual([(tools[o.tool_id].kind, tools[o.tool_id].power) for o in ops],
-                         [('laser', 80.0), ('laser', 40.0)])                               # chacun son laser
+        dlg.import_file(str(process_file(self.dir, recipes=(LAITON, other))))
+        self.assertFalse([n for n in p.templates_for('laser_gravure') if n.startswith('TauDrive')])
+        got = [p.add_library_tool(t) for t in dlg.mine if t.kind == 'laser']
+        self.assertEqual(sorted((t.number, t.power) for t in got), [(2, 40.0), (2, 80.0)])   # chacun son laser
 
 
 if __name__ == '__main__':

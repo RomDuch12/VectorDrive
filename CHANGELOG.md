@@ -7916,3 +7916,32 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 ### v1.86.0 — Gravure en relief : le cône d’une gamme calculé une fois après un formulaire
 
 - **Formulaire d’une opération, formulaire de son outil, calcul demandé par l’assistant** : une reprise ou un outil conique de gamme en relief déjà refait avec une opération d’avant n’est plus recalculé une seconde fois (deux gammes sur la même fraise : le cône de la seconde calculé une fois au lieu de deux).
+### v1.87.0 — Process laser de TauDrive : un outil laser seul, avec son couple F-T
+
+- **Importer des outils** un fichier de process de TauDrive (`*.process.json`) donne maintenant un **outil laser par process**, et rien d’autre : son numéro T, sa puissance, son **couple F-T** (fréquence en kHz et durée d’impulsion en ns), sa vitesse, son nom et son commentaire. Plus aucun modèle d’opération n’est créé (plus de « Mes modèles › TauDrive ») : passages, hachures, wobble, remplissage, traitement et descente entre passes sont ignorés, et l’opération se règle dans le formulaire laser habituel. Le bilan d’import se réduit au nombre d’outils importés ou remplacés, et aux champs inconnus éventuels, en une ligne.
+- **Durée d’impulsion** : nouveau champ de l’outil laser (0 = non réglée), dans le formulaire de l’outil et dans la fiche de « Choisir un outil ». Le couple s’écrit comme dans TauDrive, « 200-60 » (200 kHz, 60 ns), dans la liste des outils et dans leur bulle. L’impulsion n’est pas écrite dans les programmes : la machine la prend dans son magasin, par le numéro T (la bulle le dit).
+- Un laser importé de TauDrive **garde son numéro T** quand on le prend dans le dessin (formulaire d’opération, Mes outils, bibliothèque d’outils), même si un autre outil du dessin le porte déjà : la vérification avant l’écriture le signale toujours.
+- Réimport du même fichier : comme avant, l’outil resté tel quel est remplacé, un outil retouché (réglages, machines, prix, adresse) ou copié est gardé à côté.
+- Les modèles d’opération enregistrés par la version 1.86.0 restent lisibles dans « Modèle » et ne sont pas effacés ; les outils qu’elle a importés sont mis à jour par un réimport.
+### v1.88.0 — Laser TAU : chemins complets des fichiers dans le travail, à toute écriture
+
+- Un post-processeur peut demander des chemins complets : il reçoit alors toujours le dossier d’écriture tel que la machine le voit (F10 › FAO › chemins des programmes), sinon le chemin complet de ce dossier — plus jamais des noms seuls. C’est ce qu’il faut au laser TAU (ClTerm ne trouve pas un fichier .ISO cité par son nom seul dans le .CLJOB), pour toutes les écritures : Post-traitement, « Enregistrer… » de la fenêtre Programme, parcellisation, programmes en lot.
+- Les autres machines ne changent pas.
+### v1.89.0 — Aperçu du programme laser TAU : pas de chemin du poste
+
+- La fenêtre Programme (et le programme que l’assistant IA consulte) ne montre plus, pour le laser TAU, le chemin complet du dossier des programmes de ce poste : cet aperçu n’est pas écrit, et le travail s’enregistre souvent ailleurs. Comme pour les autres machines, il montre le dossier vu par la machine (F10 › FAO › chemins des programmes) s’il diffère, sinon les noms seuls.
+- À l’écriture (Post-traitement, « Enregistrer… », parcellisation, lots), le laser TAU reçoit toujours les chemins complets (version 1.88.0).
+### v1.90.0 — Process laser de TauDrive : modèles de la 1.86.0 et impulsion, corrections
+
+- Un **modèle d’opération enregistré par la version 1.86.0** reprend de nouveau le laser réimporté du même process : il n’ajoute plus un second laser au même numéro T (et la vérification avant l’écriture ne signale plus « T2 appelé pour 2 outils »). L’impulsion n’est comparée que si les deux lasers en ont une.
+- Réimport : un outil importé par la 1.86.0 dont le modèle a été supprimé est mis à jour s’il est resté tel quel, au lieu d’être gardé à côté comme « retouché ».
+- Une **durée d’impulsion** écrite à la main dans tools.json (« 60 » entre guillemets) est lue comme un nombre ; une valeur illisible vaut 0 et ne vide plus les listes d’outils.
+- Durée d’impulsion bornée à 2000 ns partout : formulaire de l’outil, fiche de « Choisir un outil », import des process.
+- Formulaire d’opération : un laser de Mes outils choisi à nouveau reprend sa copie du dessin, comme avant la v1.87.0 ; seuls les lasers de TauDrive doivent en plus avoir les mêmes réglages.
+- Un outil laser importé est écrit comme sa fiche l’enregistrerait : nom sans espaces autour, fins de ligne du commentaire, trois décimales. Enregistrer sa fiche sans rien changer ne le fait plus passer pour « retouché » au réimport suivant.
+### v1.91.0 — Process laser de TauDrive : outils d’avant gardés, impulsion jusqu’à 65535 ns
+
+- Réimport d’un fichier de process : un outil importé par la version 1.86.0 dont le modèle d’opération n’existe plus (supprimé, ou fichier illisible) n’est **jamais remplacé**. Il est gardé à côté, et le bilan le dit : « outil d’un import d’avant dont le modèle n’existe plus : gardé à côté, à supprimer à la main s’il ne sert plus ».
+- Durée d’impulsion : jusqu’à **65535 ns**, la borne des process de TauDrive, dans le formulaire de l’outil, la fiche et l’import. Une impulsion plus longue dans un fichier de process est rognée à 65535 ns, et c’est dit ; un outil relu avec une valeur hors bornes la voit ramenée dans les bornes.
+- Import : la puissance et la fréquence sont reprises telles quelles (sans arrondi). Un modèle d’opération de la version 1.86.0 reconnaît le laser réimporté même si sa vitesse n’était pas arrondie (1666,66667 contre 1666,667 mm/min).
+- Notes de l’outil importé : espace insécable et séparateurs de ligne écrits comme la zone de texte de la fiche les écrit. Enregistrer la fiche sans rien changer ne le fait pas passer pour « retouché ».

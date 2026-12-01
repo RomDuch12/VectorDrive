@@ -98,12 +98,9 @@ class Numbers(Env):
         self.assertFalse(r.blocking())
 
     def test_origin_constant(self):
-        from vectordrive.cam import tauprocess
-        tools, _n = self.notes({'recipes': [LAITON]})
-        tpl = tauprocess.template_of(tools[0].catalog[tauprocess.CATALOG_KEY], tools[0])
-        self.assertEqual((tpl['origine'], tools[0].catalog['origine']), (TPL.TAUDRIVE, TPL.TAUDRIVE),
-                         'avant : « taudrive » et « TauDrive »')
-        self.assertTrue(TPL.from_taudrive(tpl))
+        tools, _n = self.notes({'recipes': [LAITON]})                 # rtaup : plus de modèle, l'outil seul
+        self.assertEqual(tools[0].catalog['origine'], TPL.TAUDRIVE, 'avant : « taudrive » et « TauDrive »')
+        self.assertTrue(model.from_taudrive(tools[0]))
 
 
 class Reading(Env):
@@ -111,16 +108,14 @@ class Reading(Env):
         _t, notes = self.notes({'recipes': [dict(LAITON, name='Fin', hatch_mm=0.002),
                                             dict(LAITON, name='Arrondi', hatch_mm=0.0125)]})
         text = '\n'.join(notes)
-        self.assertIn('pas de hachure 0.002 mm : VectorDrive grave au pas de 0.005 mm au moins', text)
-        self.assertIn('pas de hachure 0.0125 mm : le formulaire l’arrondit', text)
-        self.assertNotIn('pas de hachure 0.5', text)
+        self.assertNotIn('pas de hachure', text)                        # rtaup : les hachures sont ignorées
 
     def test_line_step_zero_takes_taudrive_default(self):                  # point 4
         from vectordrive.cam import tauprocess
         r = tauprocess.normalize(dict(LAITON, hatch_mm=0.0, treatment={'frame': 'none', 'line_width_mm': 0.2,
                                                                      'line_step_mm': 0.0}))
-        o = tauprocess.operation_of(r, tauprocess.tool_of(r))
-        self.assertEqual((o.kind, o.line_width, o.line_step), ('laser', 0.2, 0.05), 'avant : écart 0')
+        self.assertNotIn('treatment', r)                                # rtaup : le traitement est ignoré
+        self.assertEqual(r['inconnus'], [])
 
     def test_giant_integer_is_an_unreadable_value(self):                   # point 5
         tools, notes = self.notes('{"recipes": [{"name": "G", "power_percent": 1%s}]}' % ('0' * 400))
@@ -143,8 +138,7 @@ class Reading(Env):
     def test_texts(self):                                                  # point 8
         from vectordrive.cam import tauprocess
         self.assertFalse(hasattr(tauprocess, 'import_file'))
-        r = tauprocess.normalize(LAITON)
-        self.assertIn('contour gravé après le remplissage', tauprocess.describe(r))
+        self.assertFalse(hasattr(tauprocess, 'describe'))               # rtaup : plus de description de modèle
         _t, notes = self.notes({'recipes': [LAITON, 'x']})
         self.assertNotIn('une process', '\n'.join(notes))
 
@@ -174,8 +168,7 @@ class Library(Env):
         lasers = [t for t in dlg.mine if t.kind == 'laser']
         self.assertEqual([(t.folder, t.power) for t in lasers], [('atelier', 55.0)], 'avant : « atelier (2) »')
         self.assertIn('Fraise à moi', [t.name for t in dlg.mine])                   # les autres outils restent
-        tpl = TPL.user_templates()['TauDrive/Laiton / Laiton poli']
-        self.assertEqual((tpl['tools'][0]['id'], tpl['tools'][0]['power']), (lasers[0].id, 55.0))
+        self.assertEqual(TPL.user_templates(), {})                      # rtaup : plus de modèle d'opération
 
 
 class Form(Env):
@@ -190,8 +183,10 @@ class Form(Env):
             names = []
             for power in (30.0, 60.0, 90.0):
                 r = tauprocess.normalize(dict(LAITON, name=f'P{power:g}', power_percent=power, folder=''))
-                t = tauprocess.tool_of(r)
-                tpl = tauprocess.template_of(r, t)
+                t = tauprocess.tool_of(r)                               # rtaup : un modèle comme ceux de la 1.86.0
+                tpl = TPL.single(model.Operation(kind='laser_gravure', tool_id=t.id, resolution=0.5), t,
+                                 tauprocess.process_key(r), preset='laser_gravure')
+                tpl['origine'] = TPL.TAUDRIVE
                 TPL.save_user(tpl)
                 names.append(tpl['name'])
             p = w.cam_panel

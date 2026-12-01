@@ -26,7 +26,8 @@ Lecture et écriture, **mode de compatibilité** compris :
 - fichiers de données des fabricants (GTC / ISO 13399 en XML ou P21,
   archive .zip) : lecture des propriétés usuelles, **expérimentale** ;
 - process laser exportés de TauDrive (`*.process.json`, `cam.tauprocess`) :
-  des outils laser, et leurs modèles d'opération laser (pas des fraises).
+  un outil laser par process — T, puissance, couple F-T, vitesse (pas des
+  fraises) ; l'opération se règle dans le formulaire laser.
 """
 from __future__ import annotations
 
@@ -376,7 +377,7 @@ def import_file(path) -> tuple[list[CamTool], list[str]]:
         text = p.read_text(encoding='utf-8')
         data = tauprocess.detect(p.name, text)       # process de TauDrive : des outils laser, pas des fraises (01/12)
         if data is not None:
-            return tauprocess.import_data(data, p.name)
+            return tauprocess.import_data(data)
         return from_json(text), []
     if ext in ('.xml', '.p21', '.stp', '.step', '.zip'):
         tools = read_manufacturer(p)
@@ -821,6 +822,9 @@ def specs(t: CamTool) -> str:
         parts.append(f'L{t.cut_length:g}')
     if t.flutes and t.flutes > 1:
         parts.append(f'Z{t.flutes}')
+    from .model import couple
+    if couple(t):                                        # laser : son couple F-T, écrit comme dans TauDrive (01/12)
+        parts.append(f'F-T {couple(t)}')
     return ' '.join(parts)
 
 
@@ -833,6 +837,16 @@ def summary(t: CamTool, machine_labels: dict | None = None) -> str:
     """Fiche de l'outil en quelques lignes (infobulles, choix d'un outil)."""
     from .model import TOOL_KINDS
     lines = [f'T{t.number}  {t.name}', f'{TOOL_KINDS.get(t.kind, t.kind)} — {specs(t)}']
+    if t.kind == 'laser':                                # puissance, couple F-T (demande du 01/12)
+        from ..i18n import tr
+        from .model import as_number, couple
+        bits = [f'{as_number(t.power):g} %', f'{as_number(t.frequency):g} kHz']    # (une valeur écrite à la main)
+        if couple(t):
+            bits.append(tr('impulsion {0} ns (couple F-T {1})').format(f'{as_number(t.pulse):g}', couple(t)))
+        lines.append(tr('Laser : {0}').format(' — '.join(bits)))
+        if couple(t):
+            lines.append(tr('L’impulsion n’est pas écrite dans le programme : la machine la prend dans son magasin '
+                            '(T{0})').format(t.number))
     if t.vendor or t.ref:
         lines.append(f'{t.vendor} {t.ref}'.strip())
     if t.spindle or t.feed:

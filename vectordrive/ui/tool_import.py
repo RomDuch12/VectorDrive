@@ -131,34 +131,28 @@ class ToolImportDialog(QDialog):
         self._update_count()
 
     def _process_templates(self) -> dict:
-        """Mes modèles, s'il y a dans l'import des process de TauDrive (`cam.tauprocess`) ; sinon {}."""
+        """Mes modèles, s'il y a dans l'import des process de TauDrive (`cam.tauprocess`) et dans Mes outils un outil
+        importé par la 1.86.0, lié à son modèle (`tauprocess.legacy_templates`) ; sinon {}."""
         from ..cam import tauprocess
-        if not tauprocess.pending_names([t for ts in self.imported.values() for t in ts]):
+        if not tauprocess.import_keys([t for ts in self.imported.values() for t in ts]):
             return {}
-        from ..cam import templates
-        return templates.user_templates()
+        return tauprocess.legacy_templates(self.library)
 
     @staticmethod
     def _process_name(t):
-        """Le modèle d'un outil de process de TauDrive : à enregistrer (`tauprocess.CATALOG_KEY`) ou enregistré
-        (`catalog['modele_fao']`) ; None pour un autre outil."""
+        """La clé du process d'un outil repris de TauDrive (`tauprocess.key_of`) ; None pour un autre outil."""
         from ..cam import tauprocess
-        r = (t.catalog or {}).get(tauprocess.CATALOG_KEY)
-        if isinstance(r, dict):
-            return tauprocess.template_name(r)
-        return (t.catalog or {}).get('modele_fao') or None
+        return tauprocess.key_of(t)
 
     def _comparable(self, t, pool):
         """Les outils de `pool` dont `t` peut être le doublon (`toollib.find_duplicate`) : deux outils de process de
-        TauDrive ne le sont que pour le même modèle (« Laiton/Poli » et « Inox/Poli » ont le même nom d'outil,
+        TauDrive ne le sont que pour le même process (« Laiton/Poli » et « Inox/Poli » ont le même nom d'outil,
         01/12)."""
         key = self._process_name(t)
         return pool if key is None else [x for x in pool if self._process_name(x) in (None, key)]
 
     def _replaced(self, t, tpls: dict):
         """L'outil de Mes outils que `t` remplacera à l'import (`ToolLibraryDialog._replace_imported`), ou None."""
-        if not tpls:
-            return None
         from ..cam import tauprocess
         return tauprocess.reimport(t, self.library, tpls)[0]
 

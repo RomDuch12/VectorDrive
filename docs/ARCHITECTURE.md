@@ -124,7 +124,13 @@ def register(api):
 - `CamSetup.post_options[clé]` : réglages propres à un post-processeur, gardés
   avec le dessin ;
 - un post-processeur qui a un paramètre `machine_dir` reçoit le dossier
-  d'écriture tel que la machine le voit (F10 › FAO › chemins des programmes).
+  d'écriture tel que la machine le voit (F10 › FAO › chemins des programmes),
+  s'il diffère (sinon rien : noms seuls) ; avec `write.full_paths = True`, il
+  le reçoit toujours en chemin complet (la correspondance, sinon le chemin
+  absolu du dossier) : une commande qui ne cherche pas un fichier cité par
+  son nom seul (laser TAU) ; en aperçu (fenêtre Programme), comme les autres.
+  L'attribut est porté par la fonction enregistrée (une lambda ou un
+  `functools.partial` qui l'enveloppe le perd).
 
 ## Éditions
 

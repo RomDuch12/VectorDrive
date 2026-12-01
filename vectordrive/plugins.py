@@ -314,7 +314,14 @@ class Api:
 
     # --- FAO -------------------------------------------------------------------------
     def add_post(self, key: str, label: str, write: Callable) -> None:
-        """Post-processeur : write(toolpaths, setup, *, title, machine, stem, box_mm) → PostResult."""
+        """Post-processeur : write(toolpaths, setup, *, title, machine, stem, box_mm) → PostResult. Paramètres
+        facultatifs (donnés seulement s'il les a) : `machine_dir` (à l'écriture, le dossier tel que la machine le voit,
+        s'il diffère), `doc`, `origin`, `preview`, `attach` (voir `cam.post.run`). Attributs facultatifs de `write` :
+        `arcs` (parcours ajustés en arcs), `wire_edm` (électroérosion à fil), `program_zero`, `doc_operations`,
+        `full_paths` (`machine_dir` toujours donné à l'écriture, en chemin complet : la correspondance, sinon le
+        chemin absolu du dossier — pour une commande qui ne cherche pas un fichier cité par son nom seul ; en aperçu,
+        comme les autres). Ces attributs doivent être portés par la fonction enregistrée elle-même (une lambda ou un
+        `functools.partial` qui l'enveloppe les perd)."""
         self._r.posts[key] = (label, write)
 
     def add_operation_provider(self, key: str, provider) -> None:

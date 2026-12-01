@@ -403,7 +403,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
     for tp in live:
         t = setup.tool(tp.tool_id)
         if t is not None and t.number:
-            by_number.setdefault(t.number, set()).add((t.kind, round(t.diameter, 4), t.power, t.frequency))
+            by_number.setdefault(t.number, set()).add((t.kind, round(t.diameter, 4), t.power, t.frequency,
+                                                       t.pulse))
     for n, sets in sorted(by_number.items()):
         if len(sets) > 1:
             add((ATTENTION, f'T{n} est appelé pour {len(sets)} outils ou réglages différents : selon la machine, '
