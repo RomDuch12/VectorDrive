@@ -4,6 +4,7 @@ recherche (plusieurs mots, sans casse ni accents), des filtres, une étoile qui 
 la liste) ; le choix, à la souris ou au clavier, fait comme un choix dans la liste d'avant."""
 import os
 import unittest
+from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 
@@ -13,6 +14,7 @@ from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QLineEdit, QVBoxLayout, QWidget  # noqa: E402
 
 from vectordrive import portable  # noqa: E402
+from vectordrive.core import fontformats, fonts  # noqa: E402
 from vectordrive.core import text as TX  # noqa: E402
 from vectordrive.core.document import Layer, Text  # noqa: E402
 from vectordrive.core.geom import Affine  # noqa: E402
@@ -34,6 +36,15 @@ class Base(unittest.TestCase):
     def setUp(self):
         forget()
         self.addCleanup(forget)
+        # sans format de polices (les .fon à traits du poste, lus par le cœur depuis le 01/12, seraient des polices
+        # « lues par un format ») : intégrées et système seulement, comme l'attendent ces essais
+        p = mock.patch.dict(fontformats.FORMATS, clear=True)
+        p.start()
+        self.addCleanup(fonts.rebase)                                      # après : le point de départ de `rescan`
+        self.addCleanup(p.stop)
+        self.addCleanup(fonts.refresh)
+        fonts.refresh()
+        fonts.rebase()                                                     # sans quoi l'ouverture referait la liste
         self.win = QWidget()
         self.win.resize(600, 700)                                          # l'écran hors écran : 800 × 800
         lay = QVBoxLayout(self.win)

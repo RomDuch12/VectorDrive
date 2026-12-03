@@ -26,6 +26,7 @@ class PreflightDialog(QDialog):
                          'la décision vous revient.'))
         head.setWordWrap(True)
         lay.addWidget(head)
+        self.head = head
         self.text = QTextBrowser()
         self.text.setHtml(PF.summary_html(report, tr))
         lay.addWidget(self.text, 1)
@@ -51,6 +52,14 @@ class PreflightDialog(QDialog):
             ok.setAutoDefault(False)
             ok.setDefault(False)
             bb.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+        if report.locked:                                # vérification des rapides : sortie bloquée (F10)
+            ok = bb.button(QDialogButtonBox.StandardButton.Ok)
+            ok.setEnabled(False)
+            ok.setToolTip(tr('Sortie bloquée par la vérification des rapides (F10 › FAO)'))
+            head.setText(tr('Sortie bloquée : {0} déplacement(s) rapide(s) suspect(s) (F10 › FAO › Vérification des '
+                            'rapides : bloquer la sortie). Corrigez-les, ou changez ce réglage.').format(
+                len(report.locked)))
+            head.setStyleSheet('color: #c92a2a; font-weight: bold;')
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)

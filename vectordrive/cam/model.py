@@ -224,7 +224,7 @@ class CamTool:
                 d = max(d, float((self.geometry or {}).get('D2') or 0.0))
             except (TypeError, ValueError):
                 pass
-        return d
+        return d                                         # fiche incohérente (Ø ≤ pointe) : `cone_body_note`
 
     def radius_at(self, depth: float) -> float:
         """Rayon de coupe à la profondeur `depth` (> 0) sous la pointe."""
@@ -904,3 +904,26 @@ def history_lines(tool, labels: dict | None = None) -> list:
 
 def store(doc, setup: CamSetup) -> None:
     doc.extra['fao'] = setup.to_dict()
+
+
+def cone_body_guess(tool) -> float:
+    """Outil conique sans Ø de queue connu : le Ø du cône en haut de sa longueur de coupe (pointe + 2 × longueur ×
+    tan(angle / 2)) ; 0 si l'angle ou la longueur manquent."""
+    a, L = float(getattr(tool, 'angle', 0.0) or 0.0), float(getattr(tool, 'cut_length', 0.0) or 0.0)
+    if not 0 < a < 180 or L <= 0:
+        return 0.0
+    return float(tool.tip or 0.0) + 2 * L * math.tan(math.radians(a) / 2)
+
+
+def cone_body_note(tool) -> tuple | None:
+    """Fiche conique incohérente (cas réel) : le corps (le Ø, ou D2 s'il est plus grand) ne dépasse pas la pointe —
+    le cône est vu comme un cylindre de la largeur de sa pointe (profondeur automatique nulle, gravure bornée). Rend
+    (Ø vu, pointe, Ø du cône en haut de sa longueur de coupe : `cone_body_guess`, 0 si la longueur ou l'angle
+    manquent), sinon None. L'estimation n'est que montrée : elle ne change ni le corps de l'outil ni ses profondeurs
+    (une pointe fine descendue à toute sa longueur de coupe casserait)."""
+    if getattr(tool, 'kind', '') != 'conique':
+        return None
+    seen, tip = float(tool.body_diameter() or 0.0), float(tool.tip or 0.0)
+    if seen > tip + 1e-9:
+        return None
+    return seen, tip, cone_body_guess(tool)

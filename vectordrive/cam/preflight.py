@@ -33,6 +33,9 @@ class Report:
     zero: str = ''                                  # où tombe le zéro du programme sur la plaque (vide : non dit)
     #: (niveau, texte), le plus grave d'abord
     notes: list = field(default_factory=list)
+    #: rapides suspects (`cam.rapid_check.Issue`) ; textes de ceux qui bloquent la sortie (réglage F10)
+    rapids: list = field(default_factory=list)
+    locked: list = field(default_factory=list)
 
     def blocking(self) -> list[str]:
         return [t for lv, t in self.notes if lv == BLOQUANT]
@@ -298,11 +301,14 @@ def safety(doc, setup, toolpaths, post_warnings=()) -> list:
     return out
 
 
-def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_paths=None, zero=None) -> Report:
+def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_paths=None, zero=None,
+            rapids=None) -> Report:
     """Récapitulatif et points à regarder (cam.timing pour la durée) ;
     `all_paths` : tous les parcours de la liste, cochés ou non (opération
     active absente du programme) ; `zero` : (texte, repérable) de
-    `cam.post.zero_text`, le zéro du programme sur la plaque."""
+    `cam.post.zero_text`, le zéro du programme sur la plaque ; `rapids` : les
+    rapides suspects déjà cherchés (`cam.rapid_check`, parcours et programme
+    écrit), sinon ceux des parcours."""
     from . import timing
     from ..core.document import Text
     r = Report()
@@ -369,6 +375,11 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
             add((ATTENTION, f'« {tp.name or "parcours"} » descend à {-low:.2f} mm, plus que le dépassement de '
                             f'« {t.name} » ({so:g} mm) : le porte-outil touchera la pièce là où la matière reste '
                             '— simuler pour voir où.'))
+    # déplacements rapides : dans la matière, contre elle, sous le Z de sécurité (demande du 02/12)
+    from . import rapid_check
+    r.rapids = list(rapids) if rapids is not None else rapid_check.check_output(live, setup, doc)  # sûr
+    for note in rapid_check.notes(r.rapids):
+        add(note)
     # espace de travail : l'outil ou le porte-outil dans l'étau, le mandrin, une bride…
     from ..core import workspace
     for h in workspace.collisions_all(live, setup, doc):          # chaque prise contre son espace
@@ -410,6 +421,16 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
             add((ATTENTION, f'T{n} est appelé pour {len(sets)} outils ou réglages différents : selon la machine, '
                             f'c’est son magasin ou le programme qui règle T{n}, et un de ces usages n’aura pas ses '
                             'réglages — donnez-leur des numéros distincts.'))
+    from .model import cone_body_note
+    for t in [setup.tool(i) for i in dict.fromkeys(tp.tool_id for tp in live)]:
+        note = cone_body_note(t) if t is not None else None
+        if note:                                                   # fiche conique incohérente (cas réel)
+            guess = (f'd’après sa longueur de coupe et son angle, son corps ferait {note[2]:.2f} mm' if note[2] > 0
+                     else 'sa longueur de coupe ou son angle manque : son corps ne peut pas être déduit')
+            add((ATTENTION, f'« {t.name} » : Ø {note[0]:g} mm, pas plus que sa pointe ({note[1]:g} mm), sans Ø de '
+                            'queue (D2) plus grand : le cône est vu comme un cylindre (profondeur automatique nulle, '
+                            f'gravure bornée à sa pointe) ; {guess} — renseignez le Ø réel ou D2 dans la fiche de '
+                            'l’outil.'))
     for tp in live:
         t = setup.tool(tp.tool_id)
         if t is not None and t.kind == 'laser' and t.power <= 0:

@@ -47,8 +47,9 @@ LABELS = {
     'drill_points': 'Points percés', 'drill_mode': 'Perçage en passes',
     'drill_feed_retract': 'Remontée en vitesse de travail (sinon rapide)',
     'tab_width': 'Largeur des pontets (mm)', 'tab_height': 'Hauteur des pontets (mm)',
-    'ramp': 'Entrée en rampe', 'safe_z': 'Dégagement (mm)', 'clear_z': 'Approche (mm)',
-    'safe_z_faced': 'Dégagement sur une zone déjà usinée : surfaçage ou poche d’avant (mm, 0 : sans)',
+    'ramp': 'Entrée en rampe', 'safe_z': 'Z de sécurité haut : au-dessus du brut jamais usiné (mm)',
+    'clear_z': 'Approche : descente rapide verticale avant la plongée (mm)',
+    'safe_z_faced': 'Z de sécurité bas : au-dessus d’une zone déjà usinée — surfaçage, poche d’avant (mm, 0 : sans)',
     'ramp_angle': 'Angle de rampe (°, 0 = 5°)', 'ramp_max': 'Distance maxi de la rampe (mm, 0 = sans limite)',
     'pass_order': 'Passes multiples',
     'link_passes': 'Connecter les passes (rester dans la matière, descente en rampe)',
@@ -357,6 +358,21 @@ SPEED_FIELDS = ('feed', 'plunge', 'spindle', 'finish_feed')
 FEED_FRAMES = (('ebauche', 'Ébauche', ('feed', 'plunge', 'spindle')), ('finition', 'Finition', ('finish_feed',)))
 #: champs à 0 qui prennent une valeur tirée de l'outil (la distance entre passes : une part de son diamètre)
 ZERO_IS_TOOL = TOOL_DEFAULT + ('stepover_mm',)
+#: bulles des deux Z de sécurité et de l'approche (demande du 02/12 : « réglage des 2 Z sécurité »)
+HEIGHT_TIPS = {
+    'safe_z': 'Les traversées en rapide d’une forme à l’autre passent à cette hauteur au-dessus de ce qui n’est pas '
+              'encore usiné ; l’outil y remonte en rapide avant de traverser. Une fiche machine TypeEdit (.MAH) dont '
+              'la hauteur entre contours (Zp) est plus haute relève les traversées à Zp',
+    'safe_z_faced': 'Plus bas que le Z de sécurité haut : une traversée dont tout le trajet reste au-dessus de ce '
+                    'qu’un surfaçage ou une poche d’avant a vidé (à la fraise) passe à cette hauteur ; ailleurs, le Z '
+                    'haut. 0 : toujours le Z haut. Une hauteur entre contours (Zp) plus haute dans la fiche machine '
+                    'relève ces traversées à Zp, et le programme le dit',
+    'clear_z': 'L’outil descend en rapide à cette hauteur, à la verticale de son départ, puis plonge en avance. Elle '
+               'ne sert jamais aux traversées d’une forme à l’autre. Programme DATRON (SimPL) : plus basse que '
+               'l’approche de la fiche machine (Zg), la descente rapide s’arrête à Zg et la plongée continue en '
+               'avance ; le programme le dit. Le programme ISO ne lit pas Zg : seule la hauteur entre contours (Zp), '
+               'comptée au-dessus du dessus de la matière, y relève les traversées',
+}
 #: disposition des cases gardée avant que « Profondeurs » passe au-dessus d'« Entrées et liaisons » : échangées une fois
 SWAPPED_KEY = 'fao/cases_operation2_profondeurs'
 
@@ -1654,6 +1670,8 @@ class FieldsDialog(QDialog):
             w.setDecimals(3)
             w.setRange(-100000, 1000000)
             w.setValue(v)
+            if name in HEIGHT_TIPS and isinstance(obj, model.Operation):    # les deux Z de sécurité, l'approche
+                w.setToolTip(tr(HEIGHT_TIPS[name]))
             if name == 'ramp_angle' and isinstance(obj, model.Operation):   # 89° au plus (demande du 16/11)
                 w.setRange(0.0, strategies.RAMP_ANGLE_MAX)
                 w.setValue(min(max(v, 0.0), strategies.RAMP_ANGLE_MAX))
@@ -7384,7 +7402,7 @@ class CamPanel(QWidget):
             QMessageBox.warning(self, tr('Post-traitement'), tr('Aucun programme écrit.') + '\n\n' +
                                 '\n'.join('• ' + w for w in probe.warnings[:20]))
             return
-        if tps and not self.preflight(tps, probe.warnings):      # sans parcours : rien à vérifier
+        if tps and not self.preflight(tps, probe.warnings, files=probe.files):   # sans parcours : rien à vérifier
             return
         from ..plugins import REGISTRY
         special = REGISTRY.post_exports.get(key) or REGISTRY.post_exports.get(post.family(key))
@@ -7611,34 +7629,92 @@ class CamPanel(QWidget):
     def preflight_enabled(self) -> bool:
         return self.win.settings.value('fao/verifier', 'true') in (True, 'true')
 
-    def preflight(self, tps, warnings=(), *, exec_dialog: bool = True) -> bool:
+    def preflight(self, tps, warnings=(), *, exec_dialog: bool = True, files=None) -> bool:
         """Vérification avant l'écriture (cam.preflight), si elle est active :
         rend False si l'opérateur renonce. Coupée, un arrêt qui manque entre
         deux prises est quand même signalé (la machine enchaînerait sans que la
-        pièce soit retournée)."""
+        pièce soit retournée). Les rapides des parcours et du programme écrit
+        `files` (relu) sont vérifiés (cam.rapid_check) ; le réglage F10 « bloquer
+        la sortie » refuse l'écriture s'il en trouve, vérification coupée ou non."""
         from ..cam import post
         from ..cam import preflight as PF
+        from ..cam import rapid_check as RC
         s = self.setup()
         missing = any(lv == PF.BLOQUANT for lv, _t in PF.setup_changes(self.doc, s, tps)) \
             and bool(PF.add_stops(self.doc, model.CamSetup.from_dict(s.to_dict()), tps))     # il en ajouterait
+        mode = RC.block_mode(self.win.settings)
         if not self.preflight_enabled():
+            locked = RC.locking(self.rapid_issues(tps, files), mode) if mode != 'non' else []
+            if locked:
+                return self._rapid_guard(locked, exec_dialog)
             problems = PF.safety(self.doc, s, tps, warnings)
             return self._safety_guard(tps, problems, missing, exec_dialog) if problems else True
         from ..cam import timing as TM
         from .preflight_dialog import PreflightDialog
+        rapids = self.rapid_issues(tps, files)
         rep = PF.inspect(self.doc, s, tps, post_warnings=warnings,
                          timing_spec=TM.spec_from_settings(self.win.settings), all_paths=self.toolpaths,
-                         zero=post.zero_text(self.doc.plate, self.program_origin()))
+                         zero=post.zero_text(self.doc.plate, self.program_origin()), rapids=rapids)
+        rep.locked = RC.locking(rapids, mode)
         self.last_preflight = PreflightDialog(self, rep, add_stops=(lambda: self.add_stops(tps)) if missing else None)
         if not exec_dialog:
-            return True
-        ok = bool(self.last_preflight.exec())
+            return not rep.locked
+        ok = bool(self.last_preflight.exec()) and not rep.locked
         if self.last_preflight.stops_added:
             self.info.setText(tr('{0} arrêt(s) ajouté(s) entre les prises : relancer l\'écriture du programme')
                               .format(len(self.last_preflight.stops_added)))
         if ok and self.last_preflight.skip_next_time():
             self.win.settings.setValue('fao/verifier', False)
         return ok
+
+    def rapid_issues(self, tps, files=None) -> list:
+        """Les rapides suspects (cam.rapid_check, demande du 02/12) : ceux du programme écrit `files` [(nom, texte)]
+        relu s'il en a de vérifiables (le brut : la plaque dans le repère du programme), sinon ceux des parcours `tps`
+        — un même rapide n'est compté qu'une fois. Calcul suivi (avancement, Annuler) ; les réglages sont lus ici,
+        pas dans le calcul. Annuler (cas « annule ») ou une erreur (cas « erreur ») : rien n'est vérifié, la
+        sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : sans plaque, haut du brut gardé."""
+        from ..cam import ncpaths
+        from ..cam import rapid_check as RC
+        from .progress import Cancelled, run
+        s = self.setup()
+        st = self.win.settings
+        normal = getattr(s, 'output_orient', 'normal') in ('normal', '', None)   # sinon parcours tournés : sans plaque
+        try:
+            by_op = {o.id: RC.safe_heights(o, st) for o in s.operations}
+            ops = [o for o in s.operations if getattr(o, 'enabled', True)]
+            heights = RC.safe_heights(None, st, ops=ops or None)
+            rules = ncpaths.mappings()
+            box = self.rapid_box()
+            top = RC.material_of(self.doc, s, list(tps or ()))[1]
+            return run(self.win, tr('Vérification des rapides'), RC.check_output, list(tps or ()), s,
+                       self.doc if normal else None, list(files or ()), box=box, top=top, heights=heights,
+                       heights_by_op=by_op, rules=rules)
+        except Cancelled:
+            return [RC.Issue('annule', detail='Vérification des rapides annulée : les rapides ne sont pas vérifiés.')]
+        except Exception as ex:                          # noqa: BLE001 — dite ; bloque si F10 « bloquer »
+            return [RC.Issue('erreur', detail=f'Vérification des rapides impossible ({ex}) : les rapides ne sont '
+                                              'pas vérifiés.')]
+
+    def rapid_box(self):
+        """Le brut dans le repère du programme écrit : la plaque décalée du zéro du programme ; None avec une
+        orientation de sortie (le programme dit alors son brut, ou la matière est prise partout)."""
+        box = self._stock_box()
+        if box is None or getattr(self.setup(), 'output_orient', 'normal') not in ('normal', '', None):  # tourné
+            return None
+        ox, oy = self.program_origin() or (0.0, 0.0)
+        return (box[0] - ox, box[1] - oy, box[2], box[3] - ox, box[4] - oy, box[5])
+
+    def _rapid_guard(self, locked: list, exec_dialog: bool = True) -> bool:
+        """Vérification coupée, mais le réglage F10 bloque la sortie pour des rapides suspects : rien n'est écrit."""
+        shown = locked[:8] + ([tr('… et {0} autre(s)').format(len(locked) - 8)] if len(locked) > 8 else [])
+        box = QMessageBox(QMessageBox.Icon.Warning, tr('Avant d\'écrire le programme'),
+                          tr('Sortie bloquée par la vérification des rapides (F10 › FAO) :') + '\n\n'
+                          + '\n\n'.join('• ' + t for t in shown), parent=self)
+        self.last_guard = box
+        if exec_dialog:
+            box.exec()
+            box.deleteLater()
+        return False
 
     def _safety_guard(self, tps, problems: list, missing: bool, exec_dialog: bool = True) -> bool:
         """Vérification coupée, mais le programme serait faux (`problems`,

@@ -32,6 +32,18 @@ FLAT_RIDGE = 0.02
 #: gravure en paliers : crêtes laissées à un palier, en part de la passe en Z
 #: (le palier suivant engage au plus la passe × (1 + LAYER_RIDGE))
 LAYER_RIDGE = 0.25
+#: finition au cône (règle 877) : son trajet n'a pas de passes décalées à compter
+FINISH_LIMIT_OFF = ('nombre de passes limité sans effet (la Finition, comme TypeEdit, suit chaque contour à la '
+                    'profondeur, sans passes décalées à compter)')
+#: fond repris de la finition liée : le fond d'un parcours d'avant, jusqu'à cette hauteur au-dessus de sa cote la plus
+#: basse (crêtes du fond plat FLAT_RIDGE et tolérance de la liaison)
+FLOOR_BAND = 0.03
+#: fond repris : les parcours d'avant dont le fond compte — pas un surfaçage ni une mise à niveau, larges et peu
+#: profonds, qui feraient reprendre toute la région à la pointe
+FLOOR_KINDS = ('poche', 'reste', 'vcarve', 'gravure')
+#: corps de l'outil pas plus grand que sa pointe (`model.cone_body_note`) : profondeur automatique nulle
+AUTO_ZERO = ('profondeur automatique nulle : le Ø de l’outil (ou D2) ne dépasse pas sa pointe — renseignez le Ø réel '
+             'ou D2, ou une profondeur')
 
 
 def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, reach=None) -> None:
@@ -39,14 +51,27 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     if tool.kind != 'conique' or not 0 < tool.angle < 180:
         tp.warnings.append('gravure 2,5D : choisir un outil conique (angle au sommet)')
         return
+    if op.depth <= 0 and _body(tool) <= tool.tip + 1e-9:  # la passe nommée comme elle l'est plus bas
+        what = 'gamme' if getattr(op, 'gamme_rule', 0) >= 885 else 'finition' if (
+            getattr(op, 'finish_rule', 0) >= 877 and getattr(op, 'vcarve_edges_only', False)
+            and getattr(op, 'vcarve_mode', 'passes') == 'passes') else 'gravure 2,5D'
+        tp.warnings.append(what + ' : ' + AUTO_ZERO)
     if getattr(op, 'gamme_rule', 0) >= 885:
         from .gamme import cone_step
         cone_step(doc, setup, op, tool, tp, em, here)
         return
     if getattr(op, 'finish_rule', 0) >= 877 and getattr(op, 'vcarve_edges_only', False) \
-            and getattr(op, 'vcarve_mode', 'passes') == 'passes' and not getattr(op, 'link_previous', False):
+            and getattr(op, 'vcarve_mode', 'passes') == 'passes':
+        # liée au parcours précédent aussi (cas réel) : le même trajet, que `linkprev.remaining_only` réduit ensuite à
+        # ce qui enlève de la matière — avant, les passes décalées ci-dessous, coupées par le nombre de passes limité
+        # (1 : le premier flanc seul, à 0,373 mm pour une pointe de 0,2) et sans axe médian dans les creux plus larges
+        # que deux premiers retraits : les creux du S n'étaient pas dégagés
         from .finish import finish_te
         finish_te(doc, setup, op, tool, tp, em, here)
+        if int(getattr(op, 'vcarve_max_steps', 0) or 0) > 0:
+            tp.warnings.append('finition : ' + FINISH_LIMIT_OFF)
+        if getattr(op, 'link_previous', False):          # le fond repris, comme avant (`_linked_floor`)
+            _linked_floor(doc, setup, op, tool, tp, em)
         return
     geoms = [g for it in S.source_items(doc, op) if (g := S.item_geometry(it))]
     tol = setup.tolerance
@@ -194,7 +219,9 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             tp.warnings.append('gravure 2,5D : ' + S.LIMIT_OFF)
         limit = 0
     if limit > 0 and len(passes) > limit:                # TypeEdit : nombre de pas limité, depuis le bord
-        tp.warnings.append(f'gravure 2,5D : {limit} passe(s) sur {len(passes)} (nombre de passes limité)')
+        reach_z = max(-z for _d, z, _g in passes[:limit])
+        cut = f' : profondeur atteinte {reach_z:.3f} mm sur {depth_max:g}' if reach_z < depth_max - 1e-6 else ''
+        tp.warnings.append(f'gravure 2,5D : {limit} passe(s) sur {len(passes)} (nombre de passes limité)' + cut)
         passes = passes[:limit]
     # parties plus étroites que le premier retrait (passage entre deux motifs, pointe d'un angle aigu) :
     # aucune passe décalée n'y entre, la pointe suit leur ligne médiane (comme TypeEdit)
@@ -328,12 +355,12 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     _check_depth(tp, tool, cotes)
 
 
-def _check_depth(tp, tool, cotes) -> None:
+def _check_depth(tp, tool, cotes, what: str = 'gravure 2,5D') -> None:
     """Avertit si un palier (ou la gravure en une fois) dépasse 3 passes de
-    l'outil."""
+    l'outil (`what` : le nom de la passe)."""
     per_pass = max(a - b for a, b in zip([0.0] + cotes, cotes))
     if per_pass > (tool.step_down or per_pass) * 3:
-        tp.warnings.append(f'gravure 2,5D : {per_pass:.2f} mm de profondeur en une passe — '
+        tp.warnings.append(f'{what} : {per_pass:.2f} mm de profondeur en une passe — '
                            'vérifier la tenue de l\'outil (ou régler la passe en Z de la gravure)')
 
 
@@ -511,6 +538,98 @@ def _gray(image: Image, nx: int, ny: int):
     g = flat.convertToFormat(QImage.Format.Format_Grayscale8)
     arr = np.frombuffer(g.constBits(), np.uint8, g.sizeInBytes()).reshape(g.height(), g.bytesPerLine())
     return arr[:, :g.width()].astype(float) / 255.0
+
+
+def _linked_floor(doc, setup, op, tool, tp, em) -> None:
+    """Fond repris d'une finition au cône liée au parcours précédent (règle 877) : la Finition (`finish.finish_te`)
+    ne vide aucun fond. Comme avant le round 1253 (passes décalées liées) : des passes concentriques à la profondeur
+    de la Finition, là où une poche, un reste matière ou une gravure d'avant (`FLOOR_KINDS`) a fait son fond (sa cote
+    la plus basse, à `FLOOR_BAND` près) sans descendre jusqu'à elle — zone large vidée moins profond par l'outil
+    d'avant. Le cône y reste tout entier, jusqu'à la surface : rien dans la matière jamais touchée (autour d'un
+    relief : laissée à la poche), ni sous le mur de la poche d'avant ; « relief limité au passage de l'outil » : rien
+    dans les cadres. Zone par zone, les liaisons au fond restent dans la zone (`mill_rings`), sinon par le dégagement.
+    `linkprev.remaining_only` garde ensuite ce qui enlève de la matière."""
+    from shapely import union_all
+    from . import linkprev
+    prev = linkprev.cutting(S.previous_toolpaths())
+    if not prev:
+        return
+    tol = setup.tolerance
+    reg = S.region([g for it in S.source_items(doc, op) if (g := S.item_geometry(it))], tol)
+    stock = max(0.0, float(op.stock or 0.0))
+    if stock > 0.0 and not reg.is_empty:                 # comme `_vcarve`
+        reg = reg.buffer(-stock, join_style='mitre').buffer(0)
+    if reg.is_empty:
+        return
+    tan_h = math.tan(math.radians(tool.angle) / 2)
+    rt = tool.tip / 2
+    depth = abs(op.depth) if op.depth > 0 else (_body(tool) / 2 - rt) / tan_h   # comme `finish_te`
+    if depth <= linkprev.TOL_Z:
+        return
+    d_flat = rt + depth * tan_h
+    qs = S._quad_segs(max(d_flat, tol), tol)
+    allowed = S.erode(reg, d_flat, qs)                   # la pointe au fond, à la place des contours de la Finition
+    todo = linkprev.uncleared(reg, prev, setup, -depth, tol)
+    if allowed.is_empty or todo is None or todo.is_empty:
+        return
+    kinds = {o.id: o.kind for o in setup.operations}
+    r_open = max(tol, rt / 2)                            # sans les liserés plus fins que la pointe
+    near = rt + 2 * (rt + FLAT_RIDGE * tan_h) + max(0.01, op.resolution or 0.05)   # comme `_vcarve` liée
+    r_top = tool.radius_at(depth)                        # le cône à la surface (borné par son corps)
+    zones, tops = [], []
+    for p in prev:
+        if (getattr(p, 'kind', None) or kinds.get(getattr(p, 'op_id', None))) not in FLOOR_KINDS:
+            continue                                     # surfaçage, mise à niveau : larges et peu profonds
+        z_low = min(m.z for m in p.moves if m.kind != 'rapid')
+        if z_low >= -linkprev.TOL_Z or z_low <= -depth + linkprev.TOL_Z:
+            continue                                     # rien creusé, ou déjà à fond
+        f = linkprev.cleared([p], setup, z_low + FLOOR_BAND, tol)
+        left = todo.intersection(f).buffer(-r_open).buffer(r_open) if f is not None else None
+        if left is None or left.is_empty:
+            continue
+        # la portée autour de ce qui reste, puis le cône tout entier dans ce fond (avant : portée ajoutée après
+        # coup, jusqu'à 0,4 mm sous le mur de la poche d'avant)
+        zones.append(S.erode(f, r_top, qs).intersection(left.buffer(near, quad_segs=qs)))
+        tops.append(-z_low)
+    if not zones:
+        return
+    base = allowed.intersection(union_all(zones)).buffer(0)
+    framed = S.keep_exteriors(op, reg) if S.relief_band(op) else True
+    if framed is not True and not base.is_empty:
+        base = S.outside_frames(base, S.frame_shells(framed))
+    if base is None or base.is_empty:
+        return
+    # en paliers sous le fond d'avant le plus haut : ceux de la gravure (« Gravure en paliers »), sinon d'au plus
+    # 3 passes de l'outil (le seuil de `_check_depth`) — avant : toute la profondeur en une passe (3 mm sous un
+    # fond à 0,5 pour la pointe de 0,2, plongée droite)
+    top = min(tops)
+    vstep = max(0.0, float(getattr(op, 'vcarve_step', 0.0) or 0.0))
+    if vstep > 0:
+        zs = [z for z in S.levels(depth, vstep) if z < -top - linkprev.TOL_Z] or [-depth]
+    else:
+        zs = [z - top for z in S.levels(depth - top, 3 * float(tool.step_down or 0.0))]
+    if vstep > 0:                                        # les paliers réglés ; ceux du calcul tiennent le seuil
+        _check_depth(tp, tool, [z + top for z in zs], 'fond repris')
+    ramp = S.ramp_angle_of(op) if op.ramp else None
+    em.retract()                                         # fin de la Finition : remontée, pas de liaison au fond
+    for part in S._nearest_first(S._solid_parts(base), em.pos[:2] if em.pos is not None else (0.0, 0.0)):
+        fs = _floor_step(op, rt, tan_h)
+        gs = [(float(k), g) for k, g in enumerate(S.concentric(part, fs, tol))]
+        n = len(gs)                                      # les retraits seuls (la liste grandit des passes à mi-pas)
+        for k in range(n):                               # le milieu de chaque bande plus étroite que le pas suivant :
+            half = S.erode(part, (k + 0.5) * fs, qs)     # une passe à mi-pas (avant : une crête jusqu'à
+            if half.is_empty:                            # (pas − pointe / 2) / tan, au milieu des bandes)
+                break
+            if k + 1 < n:
+                half = half.difference(gs[k + 1][1].buffer(fs / 2 + tol, quad_segs=qs)).buffer(0)
+            if not half.is_empty:
+                gs.append((k + 0.5, half))
+        rings = []
+        for _k, g in sorted(gs, key=lambda kg: -kg[0]):  # du centre vers le bord
+            rings += S.rings_of(g, not op.climb)
+        if rings:                                        # liaisons au fond dans cette zone seulement (avant : toute
+            S.mill_rings(em, rings, zs, part.buffer(tol), ramp)   # la forme réduite, à travers la matière)
+            em.retract()
 
 
 def _body(tool) -> float:

@@ -33,7 +33,8 @@ KINDS = {'libre': 'Cote alignée', 'horizontale': 'Cote horizontale', 'verticale
          'ordonnee': 'Cote en ordonnée', 'repere': 'Repère (flèche et texte)'}
 SYMBOLS = {'pleine': 'Flèche pleine', 'ouverte': 'Flèche ouverte', 'oblique': 'Trait oblique', 'point': 'Point',
            'aucun': 'Aucun (trait seul)'}
-LINES = {'interieure': 'Entre les lignes d\'attache', 'exterieure': 'À l\'extérieur', 'aucune': 'Sans ligne de cote'}
+LINES = {'interieure': 'Flèches dedans (entre les lignes d’attache)', 'exterieure': 'Flèches dehors (à l’extérieur)',
+         'aucune': 'Sans ligne de cote'}
 ORIENT = {'alignee': 'Le long de la cote', 'horizontale': 'Horizontal', 'verticale': 'Vertical'}
 UNITS = {'': 'Aucune', 'mm': 'mm', 'cm': 'cm', 'm': 'm', 'in': 'pouces (″)'}
 INSPECT = {'': 'Aucune', 'ronde': 'Cadre à bouts ronds', 'angulaire': 'Cadre à bouts pointus',
@@ -44,6 +45,14 @@ LINEAR = ('libre', 'horizontale', 'verticale')
 #: cadres d'inspection posés par `_text` pendant `build`
 _FRAMES = contextvars.ContextVar('dims_frames', default=None)
 _SCALE = {'': 1.0, 'mm': 1.0, 'cm': 0.1, 'm': 0.001, 'in': 1 / 25.4}
+#: position du texte ('' : d'après l'écart, comme avant : 0 → dans la ligne, sinon au-dessus)
+TEXT_POS = {'': 'D’après l’écart (0 : dans la ligne)', 'dessus': 'Côté extérieur (loin de l’objet)',
+            'dessous': 'Côté objet',
+            'ligne': 'Dans la ligne (ligne coupée)', 'centre': 'Centré sur la ligne (ligne entière)'}
+SEPS = {',': 'Virgule (12,5)', '.': 'Point (12.5)'}
+#: réglages ajoutés le 02/12 et leur valeur d'origine : écrits seulement s'ils en diffèrent (les cotes d'avant
+#: restent identiques dans les fichiers)
+NEW = {'arrow_angle': 0.0, 'text_pos': '', 'zeros': True, 'sep': ',', 'unit_show': True}
 
 
 @dataclass
@@ -68,6 +77,29 @@ class DimStyle:
     inspect: str = ''               # cote d'inspection : '', 'ronde', 'angulaire', 'sans' (voir INSPECT)
     inspect_label: str = ''         # à gauche de la valeur
     inspect_rate: str = ''          # taux d'inspection, à droite de la valeur
+    arrow_angle: float = 0.0        # ouverture des flèches pleines et ouvertes (°, 0 : celle d'origine)
+    text_pos: str = ''              # position du texte (voir TEXT_POS)
+    zeros: bool = True              # zéros de fin gardés (12,50 ; sinon 12,5)
+    sep: str = ','                  # séparateur décimal (voir SEPS)
+    unit_show: bool = True          # unité écrite après le nombre
+
+
+def number(v: float, decimals: int, zeros: bool = True, sep: str = ',') -> str:
+    """Le nombre d'une cote : `decimals` décimales, zéros de fin ôtés si `zeros` est faux, séparateur `sep`."""
+    s = f'{v:.{max(0, int(decimals))}f}'
+    if s.startswith('-') and not s.strip('-0.'):         # « -0,00 » : zéro
+        s = s[1:]
+    if not zeros and '.' in s:
+        s = s.rstrip('0').rstrip('.')
+    return s.replace('.', sep if sep in SEPS else ',')
+
+
+def text_place(st, kind: str = '') -> str:
+    """Position du texte : 'dessus' (côté extérieur, loin de l'objet), 'dessous' (côté objet), 'ligne' (coupée)
+    ou 'centre' ; sans choix, d'après l'écart. Une cote radiale (`kind`) n'a pas de côté : d'après l'écart."""
+    p = st.text_pos if st.text_pos in TEXT_POS else ''
+    p = '' if kind == 'radiale' and p in ('dessus', 'dessous') else p
+    return p or ('ligne' if st.text_offset <= 1e-9 else 'dessus')
 
 
 @dataclass
@@ -107,11 +139,10 @@ class Dim:
             return (s.prefix + s.suffix) or '?'
         v = self.value()
         if self.kind == 'angulaire':
-            num, unit = f'{v:.{max(0, s.decimals)}f}', '°'
+            num, unit = number(v, s.decimals, s.zeros, s.sep), '°'
         else:
-            num = f'{v * _SCALE.get(s.unit, 1.0):.{max(0, s.decimals)}f}'
-            unit = '' if not s.unit else ('″' if s.unit == 'in' else ' ' + s.unit)
-        num = num.replace('.', ',')
+            num = number(v * _SCALE.get(s.unit, 1.0), s.decimals, s.zeros, s.sep)
+            unit = '' if not s.unit or not s.unit_show else ('″' if s.unit == 'in' else ' ' + s.unit)
         pre = ('Ø' if self.kind == 'radiale' and s.diameter else 'R' if self.kind == 'radiale' else
                ('X ' if ordinate_axis(self) == 'x' else 'Y ') if self.kind == 'ordonnee' else '') + s.prefix
         return f'{pre}{num}{unit}{s.suffix}'
@@ -122,6 +153,7 @@ class Dim:
 def to_dict(d: Dim) -> dict:
     out = asdict(d)
     out['points'] = [list(map(float, p)) for p in d.points]
+    out['style'] = {k: v for k, v in out['style'].items() if k not in NEW or v != NEW[k]}
     return out
 
 
@@ -180,8 +212,9 @@ def _direction(dim: Dim):
     return ((x2 - x1) / L, (y2 - y1) / L)
 
 
-def _symbol(kind: str, tip, d, size: float):
-    """(traits, plein) d'un symbole en `tip`, corps vers la direction d."""
+def _symbol(kind: str, tip, d, size: float, angle: float = 0.0):
+    """(traits, plein) d'un symbole en `tip`, corps vers la direction d ; `angle` : ouverture d'une flèche
+    pleine ou ouverte (°, 0 : celle d'origine)."""
     nx, ny = -d[1], d[0]
     if kind == 'aucun' or size <= 0:
         return [], []
@@ -193,6 +226,8 @@ def _symbol(kind: str, tip, d, size: float):
         b = (tip[0] - (d[0] + nx) * h * 0.7071, tip[1] - (d[1] + ny) * h * 0.7071)
         return [geom.polyline([b, a])], []
     hw = size * 0.18 if kind == 'pleine' else size * 0.3
+    if angle > 1e-9:
+        hw = size * math.tan(math.radians(min(angle, 170.0) / 2))
     bx, by = tip[0] + d[0] * size, tip[1] + d[1] * size
     p, q = (bx + nx * hw, by + ny * hw), (bx - nx * hw, by - ny * hw)
     if kind == 'ouverte':
@@ -254,9 +289,14 @@ def _text(dim: Dim, mid, ang: float, normal, side: float):
         ang = 90.0
     elif ang > 90.0001 or ang < -89.9999:
         ang -= 180.0                                     # toujours lisible
-    if st.text_offset <= 1e-9:                           # dans la ligne : centré dessus
-        base = (mid[0] - normal[0] * 0, mid[1])
+    place = text_place(st, dim.kind)
+    if place in ('ligne', 'centre'):                     # dans la ligne (coupée) ou sur elle : centré dessus
         m = Affine.translation(*mid) @ Affine.rotation(ang) @ Affine.translation(0, -st.text_height / 2)
+    elif st.text_pos in ('dessus', 'dessous') and dim.kind != 'radiale':   # côté choisi (sans effet sur un rayon)
+        sg = side if st.text_pos == 'dessus' else -side  # side : loin de l'objet coté
+        reach = _reach(t, frame, st.text_height, ang, normal)
+        off = st.text_offset - reach[0] if sg >= 0 else -st.text_offset - reach[1]
+        m = Affine.translation(mid[0] + normal[0] * off, mid[1] + normal[1] * off) @ Affine.rotation(ang)
     else:
         off = st.text_offset + pad if side >= 0 else -(st.text_offset + pad + st.text_height)
         base = (mid[0] + normal[0] * off, mid[1] + normal[1] * off)
@@ -264,6 +304,21 @@ def _text(dim: Dim, mid, ang: float, normal, side: float):
     if frame and (got := _FRAMES.get()) is not None:
         got.extend(c.transformed(m) for c in frame)
     return t.transformed(m), half
+
+
+def _reach(t, frame, h: float, ang: float, normal):
+    """(min, max) du texte `t` (et de son cadre), posé à l'origine et tourné de `ang`, le long de `normal` : sa
+    largeur réelle, mais une hauteur fixe de 0 à `h` (la ligne de base ne saute pas selon les chiffres, la virgule) ;
+    le cadre d'une cote d'inspection, tel quel."""
+    tb = t.bbox()
+    boxes = ([(tb[0], 0.0, tb[2], h)] if tb else []) + [b for b in (Path([c]).bbox() for c in frame) if b]
+    x0, x1 = min((b[0] for b in boxes), default=0.0), max((b[2] for b in boxes), default=0.0)
+    y0, y1 = min([0.0] + [b[1] for b in boxes]), max([h] + [b[3] for b in boxes])
+    r = math.radians(ang)
+    px = math.cos(r) * normal[0] + math.sin(r) * normal[1]
+    py = -math.sin(r) * normal[0] + math.cos(r) * normal[1]
+    proj = [x * px + y * py for x in (x0, x1) for y in (y0, y1)]
+    return min(proj), max(proj)
 
 
 def arc_sweep(points):
@@ -358,7 +413,7 @@ def _leader(dim: Dim) -> list[Path]:
     land = (elbow[0] + sg * max(0.0, st.ext_beyond), elbow[1])
     lines = [geom.polyline([tip, elbow, land])]
     u = ((elbow[0] - tip[0]) / d, (elbow[1] - tip[1]) / d)
-    ln, filled = _symbol(st.start, tip, u, st.symbol)
+    ln, filled = _symbol(st.start, tip, u, st.symbol, st.arrow_angle)
     lines += ln
     from . import text as T
     t = T.layout(dim.label(), st.font, st.text_height, align='left')
@@ -393,7 +448,7 @@ def _linear(dim: Dim) -> list[Path]:
     side = 1.0 if dim.offset >= 0 else -1.0
     txt, half = _text(dim, mid, math.degrees(math.atan2(u[1], u[0])), n, side)
     if st.line == 'interieure':
-        cut = st.text_offset <= 1e-9 and st.orientation == 'alignee'     # ligne coupée par le texte
+        cut = text_place(st) == 'ligne' and st.orientation == 'alignee'     # ligne coupée par le texte
         jog = _jog(dim, a, b, u, n, half + 1.0 if cut else None) if len(dim.points) > 2 else None
         if jog is not None:
             pieces, zig = jog
@@ -412,7 +467,7 @@ def _linear(dim: Dim) -> list[Path]:
     else:
         heads = ()
     for tip, d, kind in heads:
-        ln, fl = _symbol(kind, tip, d, st.symbol)
+        ln, fl = _symbol(kind, tip, d, st.symbol, st.arrow_angle)
         lines += ln
         filled += fl
     return [Path(lines), Path(filled), txt]
@@ -443,7 +498,7 @@ def _angular(dim: Dim) -> list[Path]:
         t = math.radians(a)
         tip = (v[0] + r * math.cos(t), v[1] + r * math.sin(t))
         d = (-math.sin(t) * s2, math.cos(t) * s2)          # tangent, vers l'intérieur de l'arc
-        ln, fl = _symbol(kind, tip, d, st.symbol)
+        ln, fl = _symbol(kind, tip, d, st.symbol, st.arrow_angle)
         lines += ln
         filled += fl
     am = math.radians(a1 + sweep / 2)
@@ -460,6 +515,10 @@ def _angular(dim: Dim) -> list[Path]:
             w2 = (bb[2] - bb[0]) / 2
         h = st.text_height
         reach = st.text_offset + abs(normal[0]) * w2 + abs(normal[1]) * (h / 2 + pad) + 0.5
+        if st.text_pos in ('ligne', 'centre'):           # position choisie : sur l'arc, ou vers le sommet
+            reach = 0.0
+        elif st.text_pos == 'dessous':
+            reach = -reach
         cx, cy = mid[0] + normal[0] * reach, mid[1] + normal[1] * reach
         m = Affine.translation(cx, cy - h / 2)
         txt = t.transformed(m)
@@ -499,7 +558,8 @@ def _arc_length(dim: Dim) -> list[Path]:
     for a, kind, s2 in ((a1, st.start, sgn), (a1 + sweep, st.end, -sgn)):
         t = math.radians(a)
         tip = (c[0] + R * math.cos(t), c[1] + R * math.sin(t))
-        ln, fl = _symbol(kind, tip, (-math.sin(t) * s2, math.cos(t) * s2), st.symbol)
+        ln, fl = _symbol(kind, tip, (-math.sin(t) * s2, math.cos(t) * s2), st.symbol,
+                         st.arrow_angle)
         lines += ln
         filled += fl
     am = math.radians(a1 + sweep / 2)
@@ -596,7 +656,7 @@ def _radial(dim: Dim) -> list[Path]:
     lines = [geom.polyline((jog or [start]) + [p, out])] if st.line != 'aucune' else []
     filled = []
     for tip, d, kind in ((p, (-u[0], -u[1]), st.end), ) + (((start, u, st.start),) if st.diameter else ()):
-        ln, fl = _symbol(kind, tip, d, st.symbol)
+        ln, fl = _symbol(kind, tip, d, st.symbol, st.arrow_angle)
         lines += ln
         filled += fl
     n = (-u[1], u[0])
@@ -604,11 +664,13 @@ def _radial(dim: Dim) -> list[Path]:
     return [Path(lines), Path(filled), txt]
 
 
-def quick(points, bbox, style: DimStyle | None = None, mode: str = 'chaine', gap: float = 8.0) -> list[Dim]:
+def quick(points, bbox, style: DimStyle | None = None, mode: str = 'chaine', gap: float = 8.0,
+          step: float = 0.0) -> list[Dim]:
     """Cotation rapide (comme QDIM en DAO) : `points` (centres des cercles,
     coins des autres objets…) cotés en X sous la boîte `bbox` et en Y à sa
-    gauche — en chaîne (d'un point au suivant) ou depuis une ligne de base
-    (tout depuis le premier, lignes décalées). Rend les cotes."""
+    gauche, à `gap` d'elle — en chaîne (d'un point au suivant) ou depuis une
+    ligne de base (tout depuis le premier, lignes décalées de `step` ; 0 :
+    2,2 × la hauteur du texte). Rend les cotes."""
     style = style or DimStyle()
     x0, y0, x1, y1 = bbox
     out = []
@@ -617,7 +679,7 @@ def quick(points, bbox, style: DimStyle | None = None, mode: str = 'chaine', gap
         if len(vals) < 2:
             continue
         ref = [min(points, key=lambda p, v=v: abs((p[0] if axis == 'x' else p[1]) - v)) for v in vals]
-        step = 2.2 * style.text_height
+        step = step if step > 1e-9 else 2.2 * style.text_height
         for k in range(1, len(ref)):
             a = ref[0] if mode == 'base' else ref[k - 1]
             b = ref[k]

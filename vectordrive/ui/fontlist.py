@@ -1,7 +1,9 @@
 """La liste des polices dépliée d'une `FontBox` : haute comme la fenêtre, une recherche (plusieurs mots, sans casse ni
 accents), des filtres (toutes, favorites, intégrées, celles d'un format de plugin qui a son filtre — « TypeEdit » —,
 les autres lues par un plugin, SVG, système) et des favorites marquées d'une
-étoile (un clic sur l'étoile ; gardées dans les réglages, en tête de la liste). Chaque police du système est montrée
+étoile (un clic sur l'étoile ; gardées dans les réglages, en tête de la liste). Les polices nommées par les textes du
+dessin qui n'y sont pas (collées depuis TypeEdit, non installées…) y sont ajoutées, marquées « Employée par le
+dessin » ; en bas, les fichiers de polices non lus (`font_diag`). Chaque police du système est montrée
 dans son propre dessin. « Reconnaître la sélection » : les polices les plus proches des lettres en courbes
 sélectionnées (`core.fontmatch`), parmi celles du filtre choisi, en tête de la liste."""
 from __future__ import annotations
@@ -31,8 +33,8 @@ GROUP_ROLE = Qt.ItemDataRole.UserRole + 3
 #: clé d'un filtre de format de plugin : ce préfixe et son libellé (gardée comme les autres dans FILTER_KEY)
 GROUP_PREFIX = 'groupe:'
 #: catégories des polices, dans l'ordre de la liste (rôle KIND_ROLE des éléments de la FontBox)
-KINDS = (('integree', 'Intégrées à VectorDrive'), ('plugin', 'Lues par un plugin'), ('svg', 'Polices SVG'),
-         ('systeme', 'Polices du système'))
+KINDS = (('dessin', 'Employées par le dessin'), ('integree', 'Intégrées à VectorDrive'),
+         ('plugin', 'Lues par un plugin'), ('svg', 'Polices SVG'), ('systeme', 'Polices du système'))
 FILTERS = (('toutes', 'Toutes'), ('favorites', '★ Favorites'), ('integree', 'Intégrées'), ('plugin', 'Plugins'),
            ('svg', 'SVG'), ('systeme', 'Système'))
 #: largeur de la colonne de l'étoile, largeur minimale de la liste, fenêtre trop basse pour la liste (px)
@@ -52,9 +54,29 @@ def fold(s: str) -> str:
 
 
 def matches(name: str, query: str) -> bool:
-    """Tous les mots de la recherche sont dans le nom (sans casse ni accents)."""
+    """Tous les mots de la recherche sont dans le nom (sans casse ni accents), ou la recherche entière, sans espaces
+    ni tirets, dans le nom écrit de même : « ultracondensed » trouve « Univers Ultra Condensed », « ultra condensed »
+    trouve « UniversUltraCondensed » (et « Univers-CondensedMedium »)."""
     n = fold(name)
-    return all(w in n for w in fold(query).split())
+    if all(w in n for w in fold(query).split()):
+        return True
+    q = ''.join(c for c in fold(query) if c.isalnum())
+    return bool(q) and q in ''.join(c for c in n if c.isalnum())
+
+
+def drawing_window(widget):
+    """La fenêtre de dessin d'où vient ce widget (sa fenêtre, ou celle d'où sa fenêtre a été ouverte), sinon la
+    fenêtre de dessin visible."""
+    w = widget.window()
+    seen = set()
+    while w is not None and id(w) not in seen:
+        seen.add(id(w))
+        if hasattr(getattr(w, 'canvas', None), 'selection'):
+            return w
+        p = w.parentWidget()
+        w = p.window() if p is not None else None
+    return next((t for t in QApplication.topLevelWidgets()
+                 if t.isVisible() and hasattr(getattr(t, 'canvas', None), 'selection')), None)
 
 
 def _settings(settings=None):
@@ -286,6 +308,14 @@ class FontPopup(QFrame):
         self.info = QLabel(self)
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
+        self.unread_button = QToolButton(self)           # fichiers de polices non lus : la liste, pour voir un manque
+        self.unread_button.setAutoRaise(True)
+        self.unread_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.unread_button.setToolTip(tr('Les fichiers des dossiers de polices que VectorDrive ne lit pas (.fon '
+                                         'bitmap, formats inconnus, fichiers abîmés…)'))
+        self.unread_button.clicked.connect(lambda _=False: self.show_unread())
+        self.unread_button.hide()
+        lay.addWidget(self.unread_button, 0, Qt.AlignmentFlag.AlignLeft)
 
     def _filter_button(self, text: str) -> QToolButton:
         b = QToolButton(self)
@@ -463,9 +493,28 @@ class FontPopup(QFrame):
         self.setAttribute(Qt.WidgetAttribute.WA_NoMouseReplay, False)
         self.place()
         self.refill()
+        self.sync_unread()
         self.show()
         self.raise_()
         self.search.setFocus()
+
+    def sync_unread(self) -> None:
+        """Le bouton des fichiers de polices non lus : leur nombre, caché s'il n'y en a pas."""
+        from ..core import fonts
+        from .font_diag import summary
+        try:
+            text = summary(fonts.unread())
+        except Exception:                                 # noqa: BLE001 — inventaire en défaut : pas de bouton
+            text = ''
+        self.unread_button.setText(text)
+        self.unread_button.setVisible(bool(text))
+
+    def show_unread(self, show: bool = True):
+        """La liste fermée, la fenêtre des fichiers de polices non lus ouverte (sans bloquer) ; rend la fenêtre."""
+        from .font_diag import show_unread
+        self.hide()
+        win = self.box.window()
+        return show_unread(win if win is not self.box else None, show=show)
 
     def place(self) -> None:
         """Sous la FontBox jusqu'au bas de la fenêtre ; si la place y manque et qu'il y en a plus au-dessus : au-dessus,
@@ -503,16 +552,7 @@ class FontPopup(QFrame):
     def main_window(self):
         """La fenêtre de dessin d'où la liste est ouverte (celle de la liste déroulante, ou celle d'où sa fenêtre a été
         ouverte), sinon la fenêtre de dessin visible."""
-        w = self.box.window()
-        seen = set()
-        while w is not None and id(w) not in seen:
-            seen.add(id(w))
-            if hasattr(getattr(w, 'canvas', None), 'selection'):
-                return w
-            p = w.parentWidget()
-            w = p.window() if p is not None else None
-        return next((t for t in QApplication.topLevelWidgets()
-                     if t.isVisible() and hasattr(getattr(t, 'canvas', None), 'selection')), None)
+        return drawing_window(self.box)
 
     def _selected(self) -> list:
         win = self.main_window()

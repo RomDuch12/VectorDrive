@@ -452,6 +452,11 @@ class ToolLibraryDialog(QDialog):
         self.preview = QLabel()
         self.preview.setFixedSize(*PREVIEW)
         side.addWidget(self.preview)
+        self.body_note = QLabel()                        # fiche conique incohérente (`_show_body_note`)
+        self.body_note.setWordWrap(True)
+        self.body_note.setMaximumWidth(PREVIEW[0])
+        self.body_note.hide()
+        side.addWidget(self.body_note)
         self.drawings = QLabel()
         self.drawings.setWordWrap(True)
         self.drawings.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -1299,6 +1304,7 @@ class ToolLibraryDialog(QDialog):
             return                                        # de saisie gardée telle quelle
         if t is None:
             self._sync_drawing_buttons()                 # plus d'outil choisi : plus de dessin à ouvrir
+            self.body_note.hide()
             return
         self._loading = True
         try:
@@ -1331,6 +1337,7 @@ class ToolLibraryDialog(QDialog):
         self.w['notes'].setPlainText(t.notes)
         self.preview.setPixmap(silhouette(t))
         self.preview.setToolTip(toollib.summary(t, self._mlabels()))
+        self._show_body_note(t)
         self.drawings.setText('\n'.join(f'{k.upper()} : {v}' for k, v in t.drawings.items() if k in ('dxf', 'step')))
 
     # --- nature, profil, clavier (demande du 29/11) --------------------------------------------------------
@@ -1451,8 +1458,26 @@ class ToolLibraryDialog(QDialog):
         try:
             self._form_into(probe)
             self.preview.setPixmap(silhouette(probe))
+            self._show_body_note(probe)                  # l'avis suit la saisie (Ø, D2, longueur, angle)
         except Exception:                                # cotes en cours de saisie, incohérentes
             pass
+
+    def _show_body_note(self, t) -> None:
+        """Fiche conique incohérente (cas réel) : l'avis sous l'aperçu, à part des messages de la fenêtre."""
+        note = model.cone_body_note(t)
+        if note is None:
+            text = ''
+        elif note[2] > 0:
+            text = tr('Fiche incohérente : Ø {0} mm, pas plus que la pointe ({1} mm), sans Ø de queue (D2) plus '
+                      'grand : le cône est vu comme un cylindre (gravure bornée à sa pointe) ; d’après la longueur de '
+                      'coupe et l’angle, son corps ferait {2} mm — renseignez le Ø réel ou D2').format(
+                f'{note[0]:g}', f'{note[1]:g}', f'{note[2]:.2f}')
+        else:
+            text = tr('Fiche incohérente : Ø {0} mm, pas plus que la pointe ({1} mm), sans Ø de queue (D2) plus '
+                      'grand : le cône est vu comme un cylindre (gravure bornée à sa pointe) ; longueur de coupe ou '
+                      'angle manquant — renseignez le Ø réel ou D2').format(f'{note[0]:g}', f'{note[1]:g}')
+        self.body_note.setText(text)
+        self.body_note.setVisible(bool(text))
 
     def _form_into(self, t, note: bool = False) -> None:
         """La fiche dans l'outil `t` (`note` : les changements de vitesses dans son historique)."""

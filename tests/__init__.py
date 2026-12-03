@@ -67,6 +67,8 @@ def reseed() -> None:
 
 
 os.environ.setdefault('VECTORDRIVE_CACHE', _dir)
+# polices déclarées à Windows : jamais le vrai registre (un essai pose son lecteur, `fonts.REGISTRY_READER`)
+os.environ['VECTORDRIVE_FONT_REGISTRY'] = '0'
 # Mes outils : jamais la bibliothèque de l'utilisateur (le panneau FAO y prend des outils)
 os.environ.setdefault('VECTORDRIVE_TOOLS', os.path.join(_dir, 'outils', 'tools.json'))
 # modèles d'usinage et de dessin : jamais ceux de l'utilisateur

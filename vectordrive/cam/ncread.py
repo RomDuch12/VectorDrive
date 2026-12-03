@@ -568,8 +568,10 @@ def read_iso(text: str, name: str = 'Programme ISO', ij_abs=None) -> Toolpath:
     tp.feeds = []                                         # avance programmée de chaque mouvement (mm/min)
     feed = 0.0
     label = ''
-    for raw in text.splitlines():
+    tp.lines = []                                         # ligne du programme de chaque mouvement (1 : la première)
+    for no, raw in enumerate(text.splitlines(), 1):
         tp.feeds.extend([feed] * (len(tp.moves) - len(tp.feeds)))
+        tp.lines.extend([no - 1] * (len(tp.moves) - len(tp.lines)))
         line = _clean(raw)
         if not line.strip() or line.strip().startswith('%'):
             continue
@@ -711,6 +713,7 @@ def read_iso(text: str, name: str = 'Programme ISO', ij_abs=None) -> Toolpath:
             tp.moves.append(Move('plunge' if plunge else 'feed', nx, ny, nz))
         x, y, z = nx, ny, nz
     tp.feeds.extend([feed] * (len(tp.moves) - len(tp.feeds)))
+    tp.lines.extend([len(text.splitlines())] * (len(tp.moves) - len(tp.lines)))
     if ij_abs is None and undecided and ij_seen_abs:      # cercles entiers avant le premier arc tranché
         return read_iso(text, name, ij_abs=True)
     if ij_abs is None and ij_mode is None and undecided and gap_rel > 0.01 and gap_rel > 10.0 * gap_abs:
@@ -750,8 +753,10 @@ def read_heidenhain(text: str, name: str = 'Programme Heidenhain') -> Toolpath:
     tp.tool_changes = []
     tp.feeds = []
     feed = 0.0
-    for raw in text.splitlines():
+    tp.lines = []                                         # ligne du programme de chaque mouvement (1 : la première)
+    for no, raw in enumerate(text.splitlines(), 1):
         tp.feeds.extend([feed] * (len(tp.moves) - len(tp.feeds)))
+        tp.lines.extend([no - 1] * (len(tp.moves) - len(tp.lines)))
         line = raw.split(';', 1)[0].upper()
         qm = re.match(r'\s*\d*\s*Q(\d+)\s*=\s*([-+]?\s*\d*\.?\d+)', line)
         if qm and cycle is not None:                     # paramètre du cycle en cours de définition
@@ -848,6 +853,7 @@ def read_heidenhain(text: str, name: str = 'Programme Heidenhain') -> Toolpath:
             heading = (ey, -ex) if cw else (-ey, ex)
         x, y, z = nx, ny, nz
     tp.feeds.extend([feed] * (len(tp.moves) - len(tp.feeds)))
+    tp.lines.extend([len(text.splitlines())] * (len(tp.moves) - len(tp.lines)))
     if skipped:
         tp.warnings.append(f'programme Heidenhain : {skipped} cycle(s) ou arc(s) tangent(s) non suivi(s)')
     if not tp.moves:

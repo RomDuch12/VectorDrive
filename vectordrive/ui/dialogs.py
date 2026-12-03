@@ -1046,8 +1046,11 @@ class FontBox(QComboBox):
             self._add(n, 'svg', tr('Police SVG'))
         if svg:
             self.insertSeparator(self.count())
+        # une police Type 1 que Qt énumère aussi (pilote GDI) : une fois, sous « PostScript »
+        core = {fonts._key(n) for n in gv if any(fontformats.of(fonts.PLUGIN_FONTS.get(n, '')) is c
+                                                  for c in fontformats.CORE)}
         for n in others:
-            if n not in tt:
+            if n not in tt and fonts._key(n) not in core:
                 self._add(n, 'systeme')
 
     def reload(self) -> None:
@@ -1075,6 +1078,10 @@ class FontBox(QComboBox):
                 pass
         if fonts.generation() != self._gen:
             self.reload()
+        try:
+            self.add_drawing_fonts()
+        except Exception:                                  # noqa: BLE001 — dessin illisible : la liste telle quelle
+            pass
         if self._popup is None:
             from .fontlist import FontPopup
             self._popup = FontPopup(self)                  # rattachée à la fenêtre : partie avec elle, ou avec nous
@@ -1082,6 +1089,48 @@ class FontBox(QComboBox):
             self._popup.destroyed.connect(self._popup_gone)
             self.destroyed.connect(self._popup.deleteLater)
         self._popup.open_for()
+
+    def add_drawing_fonts(self, names=None) -> list[str]:
+        """Les polices nommées par les textes du dessin (`names`, sinon celles du dessin de la fenêtre) qui ne sont
+        pas dans la liste — collées depuis TypeEdit, non installées, ou connues sous un autre nom — : ajoutées à la
+        fin, marquées « dans le dessin » (on peut les chercher et les choisir : le texte garde ce nom ; une police
+        absente reste dessinée comme avant). Celles que le dessin n'emploie plus (autre dessin, texte effacé) sont
+        retirées, le texte tapé gardé. Rend les noms ajoutés. Les noms se comparent sans casse ni espaces."""
+        from ..core import fonts
+        from .fontlist import KIND_ROLE
+        if names is None:
+            from ..core import missing_fonts
+            from .fontlist import drawing_window
+            win = drawing_window(self)
+            doc = getattr(getattr(win, 'canvas', None), 'doc', None)
+            names = missing_fonts.used(doc) if doc is not None else []
+        want = {fonts._key(n) for n in names}
+        stale = [i for i in range(self.count())
+                 if self.itemData(i, KIND_ROLE) == 'dessin' and fonts._key(self.itemText(i)) not in want]
+        if stale:
+            text = self.currentText()
+            was = self.blockSignals(True)
+            try:
+                for i in reversed(stale):
+                    self.removeItem(i)
+                self.setCurrentFont(text)
+            finally:
+                self.blockSignals(was)
+        have = {fonts._key(self.itemText(i)) for i in range(self.count()) if self.itemText(i)}
+        added = []
+        for n in names:
+            k = fonts._key(n)
+            if not k or k in have:
+                continue
+            have.add(k)
+            if fonts.is_available(n):
+                tip = tr('Employée par le dessin (police de ce poste, sous un autre nom dans la liste)')
+            else:
+                tip = tr('Employée par le dessin, non installée sur ce poste : dessinée dans une police '
+                         'de remplacement')
+            self._add(n, 'dessin', tip)
+            added.append(n)
+        return added
 
     def _popup_gone(self, *_a) -> None:
         self._popup = None

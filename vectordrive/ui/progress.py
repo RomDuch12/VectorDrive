@@ -32,6 +32,14 @@ SHOW_MS = 350
 #: réglage F10 › Performances : pendant un calcul, le processus passe en priorité basse (Windows)
 LOW_PRIORITY = False
 _LOW_DEPTH = 0                  # calculs imbriqués : la priorité revient à la fin du dernier
+#: calculs suivis (`run`) en cours, imbriqués compris : un minuteur qui en lancerait un autre attend (`busy`)
+RUNNING = 0
+
+
+def busy() -> bool:
+    """Un calcul suivi (`run`) est-il en cours ? Sa boucle d'attente laisse passer les minuteurs : qui lancerait un
+    autre calcul (vérification d'office…) attend sa fin plutôt que de l'imbriquer."""
+    return RUNNING > 0
 
 
 def _set_low_priority(on: bool) -> None:
@@ -98,6 +106,7 @@ def run(parent, title: str, fn, *args, **kwargs):
     """Exécute fn(*args, **kwargs) avec avancement et Annuler ; rend son
     résultat, lève `Cancelled` si l'utilisateur annule, ou l'exception du
     calcul."""
+    global RUNNING
     task = P.Task(title)
     box: dict = {}
     ctx = contextvars.copy_context()
@@ -160,10 +169,12 @@ def run(parent, title: str, fn, *args, **kwargs):
 
     timer.timeout.connect(tick)
     timer.start()
+    RUNNING += 1
     try:
         if not box.get('done'):
             loop.exec()
     finally:
+        RUNNING -= 1
         timer.stop()
         if dlg is not None:
             _DIALOGS.remove(dlg)

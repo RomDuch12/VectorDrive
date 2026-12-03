@@ -49,6 +49,17 @@ def spin(n=4):
         app.processEvents()
 
 
+def forget():
+    """Les réglages des colonnes (`panneaux_colonnes/`) effacés : rien ne passe d'un essai à l'autre, même d'un
+    essai qui échoue (relecture du round 1240)."""
+    from vectordrive.portable import settings
+    st = settings()
+    for k in list(st.allKeys()):
+        if k.startswith('panneaux_colonnes/'):
+            st.remove(k)
+    st.sync()
+
+
 class Base(unittest.TestCase):
 
     def setUp(self):
@@ -63,6 +74,8 @@ class Base(unittest.TestCase):
         api.add_panel('essai_params', 'ESSAI — Paramètres programme', part('paramètres', 300), posts=('essai_col',),
                       host='programme')
         api.add_panel('essai_ops', 'ESSAI — Opérations', part('opérations'), posts=('essai_col',), host='programme')
+        forget()
+        self.addCleanup(forget)                          # (après la fermeture de la fenêtre : inscrit avant elle)
         self.w = MainWindow()
         self.addCleanup(self.close)
         self.p = self.w.program_panel
@@ -174,13 +187,48 @@ class TextColumn(Base):
     def test_hidden_right_panels_stay_in_one_column(self):
         w = self.w
         w.show()
-        w.dock_program.setFloating(True)                                    # fenêtre Programme détachée (d'office)
+        w.settings.remove('panneaux_colonnes/place/programme')              # à droite d'office (sa colonne retenue
+        w.dock_program.setFloating(True)                                    # par un essai d'avant oubliée)
         w.columns.set_shown('droite', False)                                # la colonne de droite cachée
         spin()
         self.choose('essai_col')
-        w.show_program(refresh=False)                                       # fenêtre Programme détachée (d'office)
+        w.show_program(refresh=False)                                       # ouverte dans sa colonne (01/12)
+        spin()
+        d, dp = w.dock_program_text, w.dock_program
+        self.assertIs(d.widget(), self.p.viewer)
+        self.assertFalse(dp.isFloating())
+        w.columns.set_shown('droite', False)                                # cachée avec le texte, puis remontrée
+        spin()
+        w.columns.set_shown('droite', True)
+        spin()
+        shown = [k for k in w.columns.column('droite') if k not in (d, dp) and not k.isHidden()]
+        self.assertTrue(shown)
+        self.assertFalse(dp.isHidden())                                     # la fenêtre Programme revient avec elle
+        self.assertFalse(d.isHidden())                                      # et son texte
+        self.assertEqual(w.columns.side(d), 'droite')
+        self.assertEqual(w.columns.side(dp), 'droite')
+        others = [b for b in w.columns.blocks('droite') if d not in b and dp not in b]
+        self.assertEqual(len({x(w, b[0]) for b in others if w.columns.in_front(b[0])}), 1,
+                         'avant : chaque panneau caché remis en colonne à part')
+        self.assertLess(x(w, d), x(w, dp))                                  # [texte][fenêtre Programme][les autres]
+        self.assertLess(x(w, dp), min(x(w, k) for k in shown if w.columns.in_front(k)))
+
+    def test_hidden_right_panels_program_detached(self):
+        """La fenêtre Programme détachée par l'utilisateur, la colonne de droite cachée puis remontrée : le texte
+        revient avec elle, à gauche des autres panneaux, tous dans une colonne (relecture du round 1238)."""
+        from vectordrive.ui.columns import PROGRAM_FLOAT_KEY
+        w = self.w
+        w.show()
+        w.settings.setValue(PROGRAM_FLOAT_KEY, True)                        # détachée par l'utilisateur
+        self.addCleanup(w.settings.remove, PROGRAM_FLOAT_KEY)
+        w.dock_program.setFloating(True)
+        w.columns.set_shown('droite', False)
+        spin()
+        self.choose('essai_col')
+        w.show_program(refresh=False)
         spin()
         d = w.dock_program_text
+        self.assertTrue(w.dock_program.isFloating())
         self.assertIs(d.widget(), self.p.viewer)
         w.columns.set_shown('droite', False)                                # cachée avec le texte, puis remontrée
         spin()

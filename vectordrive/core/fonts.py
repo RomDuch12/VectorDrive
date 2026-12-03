@@ -5,8 +5,14 @@ Les contours restent exacts : quadratiques TrueType → `Conic` (w = 1),
 cubiques OpenType/CFF → `Cubic`. Aucune approximation avant l'affichage.
 
 Dossiers cherchés : polices Windows (système et utilisateur), et ceux
-qu'ajoutent les plugins (`add_dirs`). Les formats de polices propriétaires sont
-lus par les plugins (`fontformats`) : sur le poste, jamais redistribués.
+qu'ajoutent les plugins (`add_dirs`) ; plus les fichiers que le registre de
+Windows déclare ailleurs (`registry_fonts`, lecture seule), sous le nom qu'il
+leur donne (celui que montrent TypeEdit et les autres logiciels). Les formats
+de polices propriétaires sont lus par les plugins (`fontformats`) : sur le
+poste, jamais redistribués ; PostScript Type 1 et .fon à traits de Windows : par
+le cœur, avec la même API (`fontformats.CORE`). Les fichiers des dossiers de
+polices du système qui ne sont pas lus (.fon bitmap, formats inconnus, fichiers
+abîmés) : `unread`, pour que le manque se voie.
 
 Polices monotrait intégrées (`BUILTIN`) : « VD Trait » (`core.strokefont`) et
 « VD Géo » (`core.strokegeo`, linéale géométrique) ; toujours là, repérées par
@@ -67,8 +73,8 @@ _WINDOWS_DIRS, FONT_DIRS = _platform_dirs(sys.platform, pathlib.Path.home(), os.
 #: dossiers des polices installées dans le système (sous Windows, les siens seulement), hors ceux des plugins et des
 #: réglages : les autres logiciels (TypeEdit) y trouvent les mêmes polices
 SYSTEM_FONT_DIRS: tuple = _WINDOWS_DIRS if sys.platform == 'win32' else tuple(FONT_DIRS)
-#: familles (clés) qu'une police TrueType / OpenType de SYSTEM_FONT_DIRS fournit, quel que soit le fichier retenu
-#: par `families` (rempli avec lui)
+#: familles (clés) qu'une police de SYSTEM_FONT_DIRS que Windows lit (TrueType, OpenType, format installable du cœur :
+#: Type 1) fournit, quel que soit le fichier retenu par `families` (rempli avec lui, règles : `_claim`)
 SYSTEM_KEYS: set = set()
 #: nom de famille affiché des polices TrueType / OpenType trouvées, par clé (listes de polices : celles que Qt ne
 #: connaît pas, installées après son lancement ou dans un dossier ajouté)
@@ -82,8 +88,104 @@ _QUICK: list | None = None
 _HISTORY: list = []
 #: un inventaire à la fois (les fils de calcul des aperçus en demandent aussi)
 _LOCK = threading.RLock()
+#: changements de polices (`families.cache_clear`, `font_changed`) : un inventaire commencé avant n'est ni gardé ni
+#: écrit dans polices.json
+_CHANGES = [0]
+#: dernier inventaire fait (génération, inventaire) : les fils qui attendaient le verrou le prennent s'il est encore
+#: de la génération courante, au lieu de refaire chacun l'inventaire
+_LAST: list = [None]
+#: polices.json périmé qu'on n'a pu ni effacer ni vider (tenu par un autre programme) : jamais relu, jusqu'à ce qu'un
+#: inventaire le remplace
+_DISTRUST: set = set()
+#: temporaires de polices.json (`polices.json.<pid>-<fil>.tmp`) laissés par un processus arrêté en pleine écriture :
+#: effacés à l'écriture suivante passé cet âge (secondes)
+TEMP_AGE = 3600
+#: remplacement de polices.json refusé un instant (antivirus, indexeur) : autant de nouvelles tentatives, espacées
+REPLACE_RETRIES, REPLACE_WAIT = 3, 0.05
 #: fichiers de polices lus par le cœur ; les plugins en ajoutent (`fontformats`)
 FONT_EXT = ('.ttf', '.otf', '.ttc', '.svg')
+
+
+#: fichiers des dossiers de polices qui ne sont pas des polices ; .pfm / .afm : métriques d'une police Type 1 (non
+#: lus s'ils sont seuls)
+NOT_FONTS = ('.ini', '.dat', '.xml', '.compositefont', '.inf', '.db', '.lnk', '.txt')
+TYPE1_METRICS = ('.pfm', '.afm')
+#: fichiers de polices non lus par le dernier inventaire : [chemin, raison, précision] — raison : 'bitmap' (.fon
+#: d'écran), 'inconnu' (format non lu ; précision : l'extension), 'abime' (illisible ; précision : l'erreur),
+#: 'metriques' (.pfm / .afm sans sa police), 'absent' (déclaré à Windows, fichier introuvable ; précision : le nom)
+UNREAD: list = []
+#: lecteur des polices déclarées à Windows : () → [(nom de la valeur, chaîne ou liste de chaînes, type de la valeur)]
+#: (type 2, REG_EXPAND_SZ : %…% développés ; paires sans type acceptées) ; None : le registre (lecture seule), sauf
+#: VECTORDRIVE_FONT_REGISTRY=0 (les essais : jamais le vrai registre) ; un essai pose le sien
+REGISTRY_READER = None
+_REG_KEYS = (('HKEY_LOCAL_MACHINE', r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'),
+             ('HKEY_CURRENT_USER', r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'),
+             ('HKEY_LOCAL_MACHINE', r'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Type 1 Installer\Type 1 Fonts'))
+
+
+def _read_registry() -> list:
+    """Les valeurs des clés de polices du registre de Windows, en lecture seule (jamais d'écriture)."""
+    import winreg
+    out = []
+    for hive, sub in _REG_KEYS:
+        try:
+            key = winreg.OpenKey(getattr(winreg, hive), sub, 0, winreg.KEY_READ)
+        except OSError:
+            continue
+        with key:
+            i = 0
+            while True:
+                try:
+                    name, val, _typ = winreg.EnumValue(key, i)
+                except OSError:
+                    break
+                i += 1
+                out.append((name, val, _typ))
+    return out
+
+
+def registry_fonts() -> list:
+    """Les polices déclarées à Windows : [(noms déclarés, chemins absolus)] — lecteur : (nom, valeur[, type]) ; les
+    %…% développés pour une valeur REG_EXPAND_SZ seulement — nom sans « (TrueType) », « (Type 1) »…,
+    une collection « A & B » : deux noms ; valeur relative : dans le dossier des polices de Windows ; une police Type 1
+    (« Type 1 Installer ») : son .pfm et son .pfb. Lecteur en défaut ou hors Windows : rien."""
+    import re
+    rd = REGISTRY_READER
+    if rd is None:
+        if sys.platform != 'win32' or os.environ.get('VECTORDRIVE_FONT_REGISTRY') == '0':
+            return []
+        rd = _read_registry
+    try:
+        raw = list(rd())
+    except Exception:                                  # noqa: BLE001 — registre illisible : les dossiers seuls
+        return []
+    base = pathlib.Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
+    out = []
+    for item in raw:
+        name, val = item[0], item[1]
+        expand = len(item) > 2 and item[2] == 2                 # winreg.REG_EXPAND_SZ
+        vals = val if isinstance(val, (list, tuple)) else [val]
+        paths = []
+        for v in vals:
+            if not isinstance(v, str) or '.' not in pathlib.PurePath(v.strip()).name:
+                continue                               # « T » en tête d'une valeur Type 1 : pas un fichier
+            p = pathlib.Path(os.path.expandvars(v.strip()) if expand else v.strip())
+            paths.append(str(p if p.is_absolute() else base / p))
+        names = [n.strip() for n in re.sub(r'\s*\([^()]*\)\s*$', '', str(name)).split(' & ') if n.strip()]
+        if names and paths:
+            out.append((names, paths))
+    return out
+
+
+def _norm(p) -> str:
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def unread() -> list:
+    """Les fichiers des dossiers de polices du système (et de celui des polices ajoutées, et ceux que déclare
+    Windows) que VectorDrive ne lit pas : [(chemin, raison, précision)] (raisons : `UNREAD`)."""
+    families()
+    return [tuple(e) for e in UNREAD]
 
 
 def _font_ext() -> tuple:
@@ -165,10 +267,14 @@ def _signature() -> list:
     from . import fontformats
     sig.append(['formats', sorted(f'{e} {f.reader}' for e, f in fontformats.FORMATS.items())])
     # un format en plus ou en moins, ou son lecteur changé (plugin mis à jour) : inventaire refait
+    sig.append(['registre', sorted([n, p] for n, p in registry_fonts())])
+    # une police déclarée à Windows ou retirée (hors des dossiers de polices aussi) : inventaire refait
     return sig
 
 
-CACHE_VERSION = 5                                     # 5 : noms affichés des familles (round 989)
+# versions du cache : 6 : Type 1, .fon, registre, non lus (01/12) ; 7 : noms ; 8 : rang des styles, famille TrueType
+# non droite faible ; 9 : poids d'avant l'échelle 100-900, « Bold » sans .pfm
+CACHE_VERSION = 9
 
 
 def _seen(sig: list, fam: dict) -> dict:
@@ -180,21 +286,103 @@ def _seen(sig: list, fam: dict) -> dict:
     return fam
 
 
-@functools.lru_cache(maxsize=1)
 def families() -> dict[str, tuple[str, int]]:
     """Nom de famille (et nom complet) normalisé → (fichier, indice dans
     une collection .ttc). ~1 s sur un poste Windows la première fois, puis
     lu dans un cache disque tant que les dossiers de polices ne changent pas.
-    Un inventaire à la fois : un fil d'aperçu attend celui en cours."""
+    Un inventaire à la fois : un fil d'aperçu attend celui en cours. Une police changée pendant l'inventaire
+    (`font_changed`, `refresh`, d'un autre fil) : l'inventaire est refait, trois fois au plus. Au troisième tour
+    encore changé, ce troisième inventaire est rendu tel quel — il peut ne pas voir le dernier changement — et le cache
+    en mémoire est oublié : l'appel suivant refait l'inventaire. polices.json n'a été écrit que si le changement est
+    venu après son remplacement : `_families` le retire alors lui-même (`_drop_cache` : effacé, vidé ou plus relu)
+    quand le changement tombe entre le remplacement et sa vérification ; sinon `font_changed`, venu après, le retire
+    de même ; une police ajoutée change la signature des dossiers."""
+    fam: dict = {}
+    for _ in range(3):
+        gen, fam = _families_kept()
+        if gen == _CHANGES[0]:                           # gardé ou non, un inventaire n'est valable que pour sa
+            return fam                                   # génération : jamais celui d'avant un changement
+        _families_kept.cache_clear()
+    return fam                                           # trois fois changé : le dernier, non gardé
+
+
+@functools.lru_cache(maxsize=1)
+def _families_kept() -> tuple[int, dict]:
+    """(génération lue sous le verrou au début de l'inventaire, inventaire)."""
     with _LOCK:
-        return _families()
+        last = _LAST[0]
+        if last is not None and last[0] == _CHANGES[0]:  # un autre fil vient de le faire, rien n'a changé depuis
+            return last
+        gen = _CHANGES[0]
+        got = _LAST[0] = gen, _families(gen)
+        return got
 
 
-def _families() -> dict[str, tuple[str, int]]:
+def _forget_families() -> None:
+    """`families.cache_clear` : l'inventaire gardé est oublié, celui en cours (un autre fil) ne sera pas gardé."""
+    _CHANGES[0] += 1
+    _families_kept.cache_clear()
+
+
+families.cache_clear = _forget_families
+
+
+def _sweep_temps(cf: pathlib.Path) -> None:
+    """Les temporaires de polices.json de plus de `TEMP_AGE` (processus arrêté en pleine écriture) : effacés ; un
+    temporaire récent est peut-être celui d'un autre processus en train d'écrire."""
+    import time
+    now = time.time()
+    try:
+        found = list(cf.parent.glob(f'{cf.name}.*.tmp'))
+    except OSError:
+        return
+    for p in found:                                      # un par un : un temporaire disparu entre `glob` et `stat`
+        try:                                             # (son processus l'a remplacé) ou tenu n'arrête pas le reste
+            if now - p.stat().st_mtime > TEMP_AGE:
+                p.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _replace_cache(tmp: pathlib.Path, cf: pathlib.Path, gen: int) -> None:
+    """`os.replace(tmp, cf)`, retenté `REPLACE_RETRIES` fois à `REPLACE_WAIT` d'intervalle s'il est refusé un instant
+    (fichier ouvert par un antivirus ou l'indexeur) — pas si une police a changé entre-temps (InterruptedError)."""
+    import time
+    for attempt in range(REPLACE_RETRIES + 1):
+        try:
+            os.replace(tmp, cf)
+            return
+        except PermissionError:
+            if attempt == REPLACE_RETRIES:
+                raise
+        time.sleep(REPLACE_WAIT)
+        if _CHANGES[0] != gen:
+            raise InterruptedError
+
+
+def _drop_cache(cf: pathlib.Path) -> None:
+    """polices.json périmé : effacé ; tenu par un autre programme (antivirus, indexeur) : vidé (illisible, jamais
+    relu comme valable) ; sinon tenu pour périmé jusqu'à ce qu'un inventaire le remplace (`_DISTRUST`)."""
+    try:
+        cf.unlink(missing_ok=True)
+        return
+    except OSError:
+        pass
+    try:
+        cf.write_text('', encoding='utf-8')
+        return
+    except OSError:
+        pass
+    _DISTRUST.add(_norm(cf))
+
+
+def _families(gen: int) -> dict[str, tuple[str, int]]:
     import json
     sig = _signature()
     cf = cache_file()
     try:
+        if _norm(cf) in _DISTRUST:                       # périmé, ni effacé ni vidé : pas relu
+            raise OSError
         data = json.loads(cf.read_text(encoding='utf-8'))
         if data.get('version') == CACHE_VERSION and data.get('sig') == sig:
             PLUGIN_FONTS.clear()
@@ -205,76 +393,250 @@ def _families() -> dict[str, tuple[str, int]]:
             SYSTEM_KEYS.update(data.get('systeme', []))
             NAMES.clear()
             NAMES.update(data.get('noms', {}))
+            UNREAD[:] = [list(e) for e in data.get('non_lus', [])]
             return _seen(sig, {k: (v[0], int(v[1])) for k, v in data['familles'].items()})
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         pass
     out = _scan()
-    try:
-        cf.parent.mkdir(parents=True, exist_ok=True)
-        cf.write_text(json.dumps({'version': CACHE_VERSION, 'sig': sig, 'plugins': PLUGIN_FONTS, 'svg': SVG_FONTS,
-                                  'systeme': sorted(SYSTEM_KEYS), 'noms': NAMES, 'familles': {k: list(v) for k, v in out.items()}}, ensure_ascii=False),
-                      encoding='utf-8')
-    except OSError:
-        pass
+    text = json.dumps({'version': CACHE_VERSION, 'sig': sig, 'plugins': PLUGIN_FONTS, 'svg': SVG_FONTS,
+                       'systeme': sorted(SYSTEM_KEYS), 'noms': NAMES, 'non_lus': UNREAD,
+                       'familles': {k: list(v) for k, v in out.items()}}, ensure_ascii=False)
+    if _CHANGES[0] != gen:                               # une police changée pendant l'inventaire : `families` le
+        return out                                       # refait ; rien d'écrit sous la signature du début
+    tmp = cf.with_name(f'{cf.name}.{os.getpid()}-{threading.get_ident()}.tmp')
+    try:                                                 # écrit à côté, puis remplacé d'un coup : jamais un
+        cf.parent.mkdir(parents=True, exist_ok=True)     # polices.json à demi écrit ou d'une génération passée
+        _sweep_temps(cf)
+        tmp.write_text(text, encoding='utf-8')
+        if _CHANGES[0] != gen:                           # changée pendant l'écriture : le temporaire seul, effacé
+            raise InterruptedError
+        _replace_cache(tmp, cf, gen)
+    except OSError:                                      # (InterruptedError compris) ; polices.json inchangé
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return out if _CHANGES[0] != gen else _seen(sig, out)
+    _DISTRUST.discard(_norm(cf))
+    if _CHANGES[0] != gen:                               # entre le dernier test et le remplacement : effacé
+        _drop_cache(cf)
+        return out
     return _seen(sig, out)
 
 
+def _scan_jobs() -> tuple[list, dict]:
+    """([(fichier, police du système ?, au diagnostic ?)] à inventorier — les dossiers, puis les fichiers que Windows
+    déclare hors d'eux —, {chemin normalisé : noms déclarés à Windows}). Un fichier déclaré introuvable : `UNREAD`."""
+    reg = registry_fonts()
+    declared: dict = {}
+    for names, paths in reg:
+        for p in paths:
+            got = declared.setdefault(_norm(p), [])
+            got.extend(n for n in names if n not in got)
+    dirs = [d for d in _dirs() if d.is_dir()]
+    mine = user_font_dir()
+    jobs = []
+    for d in dirs:
+        system = d in SYSTEM_FONT_DIRS
+        for f in d.rglob('*'):
+            jobs.append((f, system, system or d == mine))
+    roots = [_norm(d).rstrip('\\/') + os.sep for d in dirs]
+    told: set = set()
+    for names, paths in reg:
+        for p in paths:
+            if not os.path.isfile(p):                    # déclaré, introuvable (dans Windows\Fonts aussi), une fois
+                if _norm(p) not in told:
+                    told.add(_norm(p))
+                    UNREAD.append([str(p), 'absent', names[0]])
+            elif not any(_norm(p).startswith(r) for r in roots):
+                jobs.append((pathlib.Path(p), True, True))
+    return jobs, declared
+
+
+def _metrics_alone(f: pathlib.Path, type1_seen: set) -> bool:
+    """Un .pfm / .afm sans sa police Type 1, là où `type1.companion` le cherche : même nom, à côté ; rangé dans un
+    dossier « pfm » / « afm », aussi dans le dossier parent (C:\\psfonts\\pfm) ou un dossier frère (C:\\psfonts\\pfb
+    et C:\\psfonts\\pfm) — `type1_seen` : (dossier, nom) et ('^' + dossier parent, nom) des polices Type 1."""
+    stem = f.stem.lower()
+    if (_norm(f.parent), stem) in type1_seen:
+        return False
+    if f.parent.name.lower() != f.suffix.lower()[1:]:
+        return True
+    up = _norm(f.parent.parent)
+    return not ((up, stem) in type1_seen or ('^' + up, stem) in type1_seen)
+
+
+def _style_rank(name: str, weight: int | None = None, italic: bool | None = None) -> tuple:
+    """Rang d'un style pour une clé commune aux styles d'une famille (plus petit : plus près du droit) : droit,
+    italique, gras, gras italique — gras : poids d'au moins 700 (.pfm, table OS/2), sinon « Bold » dans le nom (poids
+    700 supposé, sinon 400 : même écart qu'un poids lu) ; italique : pente, ou « Italic » / « Oblique » dans le nom ; à
+    égalité, l'écart du poids à 400."""
+    import re
+    words = set(re.split(r'[\s\-_,]+', re.sub(r'(italic|oblique)', r' \1', (name or '').lower())))
+    if weight is None:
+        weight = 700 if words & {'bold', 'black', 'heavy', 'gras'} else 400
+    slant = bool(italic) or bool(words & {'italic', 'oblique', 'italique'})
+    return 2 * (weight >= 700) + slant, abs(weight - 400)
+
+
+def _claim(out: dict, weak: dict, k: str, val: tuple, strong: bool, system: bool, rank: tuple = (0, 0)) -> None:
+    """La clé `k` pour ce fichier (`val`). Un nom propre (`strong` : nom affiché, nom complet d'une TrueType,
+    famille de son style droit, nom déclaré à Windows — même celui d'un style gras : les textes s'y réfèrent) prend
+    une place libre ou celle d'un alias d'un autre fichier ; entre noms propres, le premier reste. Un alias, un nom de
+    fichier ou la famille d'un style non droit (faible ; `weak` : clé → `rank`, `_style_rank`) prend une place libre
+    ou celle d'un alias de rang moins bon : la famille commune aux styles va au plus proche du droit, quel que soit
+    l'ordre du parcours. Clés du système (`system` : une police d'un dossier du système que les autres logiciels
+    lisent) : celles de ses noms propres, et de ses alias tant qu'un alias tient la place (le sien, ou celui d'un
+    autre dossier qui l'a battu : TypeEdit la trouve) — retirées si un nom propre d'un autre fichier la reprend."""
+    if strong:
+        if k not in out or k in weak:
+            if k in weak:
+                del weak[k]
+                SYSTEM_KEYS.discard(k)
+            out[k] = val
+        if system:
+            SYSTEM_KEYS.add(k)
+        return
+    if k not in out or (k in weak and rank < weak[k]):
+        out[k] = val
+        weak[k] = rank
+    if system and k in weak:
+        SYSTEM_KEYS.add(k)
+
+
+def _scan_named(f: pathlib.Path, fmt, system: bool, diag: bool, given: list, out: dict, weak=None) -> None:
+    """Une police d'un format (plugin, Type 1, .fon à traits) ou SVG : ses clés (nom affiché, alias, noms déclarés
+    à Windows, nom du fichier) et son nom affiché — celui que Windows lui donne s'il la déclare. Son nom et ceux de
+    Windows l'emportent sur les alias et le nom de fichier d'un autre fichier (`weak` : ces clés-là, et leur rang) :
+    la famille commune aux quatre styles va au style le plus proche du droit (`_style_rank` : poids et pente du .pfm
+    d'une Type 1, sinon son nom). Un fichier d'un format du cœur qui n'est pas une police (.fon bitmap) ou illisible :
+    au diagnostic."""
+    from . import svgfonts, type1
+    aka: list = []
+    try:
+        name = fmt.font_name(f) if fmt is not None else svgfonts.font_name(f)
+        if fmt is not None and fmt.aliases is not None and name:
+            aka = list(fmt.aliases(f))
+    except Exception as ex:                              # noqa: BLE001 — lecteur d'un plugin en défaut : le nom du
+        if fmt is not None and fmt.named_only:           # fichier ; format du cœur : fichier abîmé, au diagnostic
+            if diag:
+                UNREAD.append([str(f), 'abime', str(ex)[:200]])
+            return
+        name = None
+    if fmt is None and not name:                         # SVG : un dessin, pas une police
+        return
+    if fmt is not None and fmt.named_only and not name:  # .fon bitmap : pas une police à graver
+        if diag:
+            why = fmt.why(f) if fmt.why is not None else 'abime'
+            UNREAD.append([str(f), why, f.suffix.lower() if why == 'inconnu' else ''])
+        return
+    shown = (given[0] if given else None) or name
+    weak = {} if weak is None else weak
+    strong = {k for k in (_key(n) for n in (shown or '', name or '', *given)) if k}
+    keys = strong | {k for k in (_key(n) for n in (*aka, f.stem.strip())) if k}
+    installed = system and fmt is not None and fmt.installable   # Windows la lit : installée pour les autres logiciels
+    st = type1.style(f) if fmt is not None and f.suffix.lower() in type1.EXTENSIONS else None
+    rank = _style_rank(name or '', *st) if st else _style_rank(name or '')
+    for k in sorted(keys):
+        _claim(out, weak, k, (str(f), 0), k in strong, installed, rank)
+    if shown:
+        (SVG_FONTS if fmt is None else PLUGIN_FONTS).setdefault(shown, str(f))
+
+
 def _scan() -> dict[str, tuple[str, int]]:
+    from . import type1
+    type1.listings(True)                                 # dossiers des Type 1 listés une fois pour tout l'inventaire
+    try:
+        return _scan_all()
+    finally:
+        type1.listings(False)
+
+
+def _scan_all() -> dict[str, tuple[str, int]]:
     from fontTools.ttLib import TTCollection, TTFont
-    from . import fontformats, svgfonts
+    from . import fontformats, type1
     out: dict[str, tuple[str, int]] = {}
     PLUGIN_FONTS.clear()
     SVG_FONTS.clear()
     SYSTEM_KEYS.clear()
     NAMES.clear()
+    UNREAD.clear()
     exts = _font_ext()
-    for d in _dirs():
-        if not d.is_dir():
+    jobs, declared = _scan_jobs()
+    done: set = set()
+    type1_seen: set = set()                              # (dossier, nom) des polices Type 1 : leurs .pfm / .afm
+    weak: dict = {}                                      # alias, nom de fichier, famille TrueType non droite → rang
+    later = []                                           # fichiers qui ne sont pas des polices lues
+    for f, system, diag in jobs:
+        nf = _norm(f)
+        if nf in done:
             continue
-        system = d in SYSTEM_FONT_DIRS
-        for f in d.rglob('*'):
-            if f.suffix.lower() not in exts:
-                continue
-            fmt = fontformats.of(f)
-            svg = fmt is None and _is_svg(f)
-            if fmt is not None or svg:
-                try:
-                    name = fmt.font_name(f) if fmt is not None else svgfonts.font_name(f)
-                except Exception:                        # lecteur d'un plugin en défaut : le nom du fichier
-                    name = None
-                if svg and not name:                     # un dessin, pas une police
-                    continue
-                for n in {name or '', f.stem.strip()}:
-                    if n:
-                        out.setdefault(_key(n), (str(f), 0))
-                if name:
-                    (SVG_FONTS if svg else PLUGIN_FONTS).setdefault(name, str(f))
-                continue
+        done.add(nf)
+        ext = f.suffix.lower()
+        if ext not in exts:
+            if diag and ext not in NOT_FONTS and f.is_file():
+                later.append((f, ext))
+            continue
+        given = declared.get(nf, [])                     # noms que Windows lui donne
+        fmt = fontformats.of(f)
+        if fmt is not None or _is_svg(f):
+            if ext in type1.EXTENSIONS:
+                type1_seen.add((_norm(f.parent), f.stem.lower()))
+                type1_seen.add(('^' + _norm(f.parent.parent), f.stem.lower()))
+            _scan_named(f, fmt, system, diag, given, out, weak)
+            continue
+        try:
+            fonts = TTCollection(str(f)).fonts if ext == '.ttc' else [TTFont(str(f), lazy=True)]
+        except Exception as ex:                          # noqa: BLE001
+            if diag:
+                UNREAD.append([str(f), 'abime', str(ex)[:200]])
+            continue
+        own: dict = {}                                   # clé → indice dans la collection
+        for idx, ft in enumerate(fonts):
             try:
-                fonts = TTCollection(str(f)).fonts if f.suffix.lower() == '.ttc' else [TTFont(str(f), lazy=True)]
+                names = ft['name']
             except Exception:
-                continue
-            for idx, ft in enumerate(fonts):
-                try:
-                    names = ft['name']
-                except Exception:
-                    ft.close()
-                    continue
-                fam = names.getDebugName(1) or ''
-                sub = names.getDebugName(2) or ''
-                full = names.getDebugName(4) or ''
-                for n in {full, fam if sub.lower() in ('regular', 'normal', 'standard', 'roman', '') else ''}:
-                    if n:
-                        out.setdefault(_key(n), (str(f), idx))
-                        if system:
-                            SYSTEM_KEYS.add(_key(n))
-                if fam:
-                    out.setdefault(_key(fam), (str(f), idx))
-                    NAMES.setdefault(_key(fam), fam)
-                    if system:
-                        SYSTEM_KEYS.add(_key(fam))
                 ft.close()
+                continue
+            fam = names.getDebugName(1) or ''
+            sub = names.getDebugName(2) or ''
+            full = names.getDebugName(4) or ''
+            upright = sub.lower() in ('regular', 'normal', 'standard', 'roman', '')
+            for n in {full, fam if upright else ''}:
+                if n:                                    # noms propres : avant l'alias d'une Type 1 lue avant
+                    _claim(out, weak, _key(n), (str(f), idx), True, system)
+                    own.setdefault(_key(n), idx)
+            if fam:
+                if not upright:                          # famille d'un style gras / italique : faible (face d'un .pfm)
+                    _claim(out, weak, _key(fam), (str(f), idx), False, system, _tt_rank(ft, sub))
+                own.setdefault(_key(fam), idx)
+                NAMES.setdefault(_key(fam), fam)
+            ft.close()
+        for n in given:                                  # le nom que Windows lui donne : les textes s'y réfèrent aussi
+            k = _key(n)
+            if k:
+                _claim(out, weak, k, (str(f), own.get(k, 0)), True, system)
+    for f, ext in later:                                 # au diagnostic
+        if ext not in TYPE1_METRICS:
+            UNREAD.append([str(f), 'inconnu', ext or '?'])
+        elif _metrics_alone(f, type1_seen):
+            UNREAD.append([str(f), 'metriques', ext])
     return out
+
+
+def _tt_rank(ft, sub: str) -> tuple:
+    """`_style_rank` d'une TrueType / OpenType : poids et pente de sa table OS/2, sinon son nom de style. Poids de 1 à
+    9 (échelle d'avant 100-900) : × 100 ; nul ou hors échelle : le bit « gras » (5) de fsSelection, sinon le nom."""
+    try:
+        os2 = ft['OS/2']
+        weight, sel = int(os2.usWeightClass), int(os2.fsSelection)
+    except Exception:                                    # noqa: BLE001 — table absente ou abîmée : le nom
+        return _style_rank(sub)
+    if 1 <= weight <= 9:
+        weight *= 100
+    elif weight < 100:
+        weight = 700 if sel & 0x20 else None
+    return _style_rank(sub, weight, bool(sel & 1))
 
 
 def keys_of(name: str) -> set:
@@ -295,6 +657,7 @@ def _quick_signature() -> list:
             out.append([str(d), None, 0])
     from . import fontformats
     out.append(sorted(f'{e} {f.reader}' for e, f in fontformats.FORMATS.items()))
+    out.append(sorted([n, p] for n, p in registry_fonts()))     # une police déclarée à Windows hors des dossiers
     return out
 
 
@@ -376,10 +739,10 @@ def is_variable(name: str) -> bool:
 
 
 def installed(name: str) -> bool:
-    """Police TrueType ou OpenType installée dans le système (un de ses dossiers de polices) : un autre logiciel,
-    TypeEdit par exemple, la trouve aussi — même si VectorDrive en prend une copie d'un dossier ajouté. Non pour les
-    polices intégrées de VectorDrive, les polices SVG et celles des seuls dossiers de VectorDrive (polices ajoutées,
-    dossiers des réglages ou des plugins)."""
+    """Police installée dans le système (un de ses dossiers de polices ; TrueType, OpenType, Type 1) : un autre
+    logiciel, TypeEdit par exemple, la trouve aussi — même si VectorDrive en prend une copie d'un dossier ajouté. Non
+    pour les polices intégrées de VectorDrive, les polices SVG et celles des seuls dossiers de VectorDrive (polices
+    ajoutées, dossiers des réglages ou des plugins)."""
     if builtin_named(name) is not None:
         return False
     families()                                         # inventaire, et SYSTEM_KEYS, à jour
@@ -621,10 +984,8 @@ def font_changed() -> None:
     """Une police vient d'être réécrite : oublier tout ce qu'on en a gardé, jusqu'à l'inventaire sur le disque :
     son nom a pu changer sans que la signature des dossiers bouge."""
     from . import fontformats, svgfonts
-    try:
-        cache_file().unlink(missing_ok=True)
-    except OSError:
-        pass
+    _CHANGES[0] += 1                                     # avant d'effacer polices.json : un inventaire en cours
+    _drop_cache(cache_file())                            # tenu par un autre programme : vidé ou non relu
     refresh()
     glyph.cache_clear()
     metrics.cache_clear()

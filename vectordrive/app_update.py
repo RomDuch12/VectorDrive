@@ -32,6 +32,7 @@ from __future__ import annotations
 import base64
 import datetime
 import filecmp
+import fnmatch
 import json
 import os
 import pathlib
@@ -951,8 +952,10 @@ def carry_settings(old_app_dir, new_app_dir, *, ini: bool = True, keep: bool = F
 # --- reprendre une ancienne version portable (demandes du 27/11) ----------------------------------------------------
 #: les dossiers favoris (fenêtre Ouvrir) et les dossiers de la bibli : comptés dans le bilan d'une reprise
 FAVORITES_KEY, BIBLI_KEY = 'navigateur/favoris', 'navigateur/dossiers'
-#: dans `donnees` : ce qui ne dit rien de l'usage d'une version (caches, journal) — pas compté dans son contenu
-_NOT_CONTENT = {'polices.json', 'favoris_index.json', 'symboles_textes.json', 'erreurs.txt', 'formes_polices'}
+#: dans `donnees` : ce qui ne dit rien de l'usage d'une version (caches, journal, temporaires de l'inventaire des
+#: polices laissés par un arrêt en pleine écriture : motif) — pas compté dans son contenu
+_NOT_CONTENT = {'polices.json', 'favoris_index.json', 'symboles_textes.json', 'erreurs.txt', 'formes_polices',
+                'polices.json.*.tmp'}
 #: la session d'une version portable, dans `donnees`
 SESSION_SUB = 'session'
 #: « Mes outils », dans `donnees` : fusionnés à la reprise (jamais remplacés ni perdus)
@@ -1061,16 +1064,20 @@ def old_app_of(folder) -> pathlib.Path | None:
 
 
 def _count_files(base: pathlib.Path, skip=(), cap: int = 200_000) -> int:
-    """Les fichiers d'un dossier (liens jamais suivis) ; `skip` : noms de dossiers ou de fichiers du premier niveau
-    laissés de côté."""
+    """Les fichiers d'un dossier (liens jamais suivis) ; `skip` : noms (ou motifs « * ») de dossiers ou de fichiers
+    du premier niveau laissés de côté."""
     n = 0
     if not base.is_dir() or _is_link(base):
         return 0
+    motifs = [m.lower() for m in skip if '*' in m]
+
+    def left(x):
+        return x in skip or any(fnmatch.fnmatchcase(x.lower(), m) for m in motifs)
     for folder, dirs, names in os.walk(base):
         here = pathlib.Path(folder)
         top = here == base
-        dirs[:] = [d for d in dirs if not _is_link(here / d) and not (top and d in skip)]
-        n += sum(1 for x in names if not (top and x in skip))
+        dirs[:] = [d for d in dirs if not _is_link(here / d) and not (top and left(d))]
+        n += sum(1 for x in names if not (top and left(x)))
         if n >= cap:
             break
     return n

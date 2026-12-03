@@ -268,11 +268,23 @@ SPEC: list[tuple[str, list[Opt]]] = [
         Opt('fao/bibliotheque', 'Bibliothèque d\'outils (Mes outils) : fichier', 'file', '',
             tip='Fichier tools.json de Mes outils ; vide : outils/tools.json du dossier des données de VectorDrive'),
         Opt('fao/machines', 'Dossier des fiches machine TypeEdit (.MAH)', 'folder', ''),
-        F('fao/z_degagement', 'Hauteur de dégagement des nouvelles opérations', 2.0, 0, 200, ' mm'),
-        F('fao/z_surface', 'Dégagement des nouvelles opérations sur une zone déjà usinée (0 = sans)', 0.2, 0, 50, ' mm',
-          tip='Au-dessus de ce qu’un surfaçage ou une poche d’avant a vidé, les liaisons passent à cette hauteur au '
-              'lieu du dégagement : l’autre reste pour traverser ce qui n’est pas usiné'),
-        F('fao/z_approche', 'Hauteur d\'approche des nouvelles opérations', 0.5, 0, 100, ' mm'),
+        F('fao/z_degagement', 'Z de sécurité haut des nouvelles opérations : au-dessus du brut jamais usiné', 2.0, 0,
+          200, ' mm', tip='Traversées en rapide d’une forme à l’autre et remontées en rapide avant de traverser ; '
+                          'chaque opération garde le sien (formulaire › Entrées et liaisons). Une fiche machine '
+                          'TypeEdit (.MAH) dont la hauteur entre contours (Zp) est plus haute relève les traversées '
+                          'à Zp'),
+        F('fao/z_surface', 'Z de sécurité bas des nouvelles opérations : au-dessus des zones déjà usinées (0 = sans)',
+          0.2, 0, 50, ' mm',
+          tip='Une traversée dont tout le trajet reste au-dessus de ce qu’un surfaçage ou une poche d’avant a vidé '
+              'passe à cette hauteur ; au-dessus de ce qui n’est pas usiné, le Z de sécurité haut. Une hauteur entre '
+              'contours (Zp) plus haute dans la fiche machine relève ces traversées à Zp, et le programme le dit'),
+        F('fao/z_approche', 'Hauteur d\'approche des nouvelles opérations (descente verticale avant la plongée)',
+          0.5, 0, 100, ' mm',
+          tip='Jamais pour les traversées d’une forme à l’autre : elles passent au Z de sécurité haut, ou bas '
+              'au-dessus de ce qui est déjà usiné. Programme DATRON (SimPL) : plus basse que l’approche de la fiche '
+              'machine (Zg), la descente rapide s’arrête à Zg et la plongée continue en avance ; le programme le '
+              'dit. Le programme ISO ne lit pas Zg : seule la hauteur entre contours (Zp), comptée au-dessus du '
+              'dessus de la matière, y relève les traversées'),
         C('fao/depart', 'Départ des contours fermés des nouvelles opérations', 'proche',
           [('proche', 'Au plus près (moins de déplacements)'), ('dessin', 'Point de départ du dessin (comme TypeEdit)')],
           tip='Les points de départ choisis à la main (Mode Point) sont toujours respectés'),
@@ -288,6 +300,15 @@ SPEC: list[tuple[str, list[Opt]]] = [
           tip='Le plus gros outil adapté qui atteint tous les détails (outils du document et Mes outils de la '
               'machine) est choisi d’office ; la vérification s’écrit sous l’outil'),
         B('fao/rapides', 'Afficher les rapides', True),
+        C('fao/rapides_bloquer', 'Vérification des rapides : bloquer la sortie du programme', 'non',
+          [('non', 'Non : avertir seulement'), ('matiere', 'Si un rapide entre dans la matière ou la frôle'),
+           ('tous', 'Pour tout rapide suspect (sous le Z de sécurité compris)')],
+          tip='Avant l’écriture, chaque déplacement rapide des parcours et du programme relu est comparé à la '
+              'matière (brut, zones déjà usinées, profil de l’outil) ; les cas sont toujours montrés'),
+        F('fao/rapides_seuil', 'Vérification des rapides : hauteur minimale au-dessus de la matière (0 = le Z de '
+          'sécurité de la zone traversée)', 0.0, 0, 50, ' mm',
+          tip='0 : au-dessus du brut jamais usiné, le dégagement de l’opération ; au-dessus d’une zone déjà usinée, '
+              'son dégagement sur l’usiné'),
         C('fao/formes_parcours', 'Forme à la base d’un parcours calculé, déplacée ou modifiée', 'demander',
           [('demander', 'Demander : dupliquer le dessin ou mettre à jour les parcours'),
            ('clignoter', 'Son contour clignote 2 s (Ctrl+Z pour revenir)'),

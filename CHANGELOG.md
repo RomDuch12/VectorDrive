@@ -7945,3 +7945,243 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Durée d’impulsion : jusqu’à **65535 ns**, la borne des process de TauDrive, dans le formulaire de l’outil, la fiche et l’import. Une impulsion plus longue dans un fichier de process est rognée à 65535 ns, et c’est dit ; un outil relu avec une valeur hors bornes la voit ramenée dans les bornes.
 - Import : la puissance et la fréquence sont reprises telles quelles (sans arrondi). Un modèle d’opération de la version 1.86.0 reconnaît le laser réimporté même si sa vitesse n’était pas arrondie (1666,66667 contre 1666,667 mm/min).
 - Notes de l’outil importé : espace insécable et séparateurs de ligne écrits comme la zone de texte de la fiche les écrit. Enregistrer la fiche sans rien changer ne le fait pas passer pour « retouché ».
+### v1.92.0 — Fenêtre Programme : toujours seule dans sa colonne, pour toutes les machines
+
+- **La fenêtre Programme s’ouvre dans une colonne à elle**, pour toutes les machines : Datron, laser TAU, fraiseuses, Robocut… Avant, elle s’ouvrait détachée, et une fois ancrée, sans parties de plugin, elle se mettait en onglet avec les panneaux de la colonne. Elle va du côté où on l’a rangée (à droite d’office), contre le dessin ; les autres panneaux de ce côté passent dans une colonne à côté, au bord, chacun avec son onglet (comme la colonne Datron depuis le 29/11).
+- **Jamais en onglet ni dans une pile** : « Au-dessus de » et « Au-dessous de » restent grisés pour elle, et elle n’est jamais proposée comme repère. Reposée à la souris dans des onglets ou sous un panneau, elle en ressort dans sa colonne. Un panneau reposé sur elle prend son onglet dans la colonne d’à côté. « Seul à gauche » / « Seul à droite » lui donnent sa colonne de ce côté.
+- **Fermée, sa colonne disparaît** et les autres reprennent la place ; **rouverte, elle revient dans sa colonne**.
+- **Détachée par vous** (« Détacher seul » ou le bouton de sa barre) : elle reste détachée, même rouverte. « Ancrer » la remet dans sa colonne.
+- **Dispositions d’avant** : les réglages qui la mettaient en onglet ou dans une pile sont relus sans erreur, puis retirés. Une session où elle était en onglet, ou détachée d’office et montrée, la retrouve dans sa colonne.
+### v1.93.0 — Polices : PostScript Type 1, polices déclarées à Windows, .fon à traits, polices du dessin
+
+- **Les polices PostScript Type 1 (.pfb, .pfa) sont lues** — celles que Windows et TypeEdit montrent depuis Windows\Fonts (Univers Condensed Medium, Univers UltraCondensed…) et que VectorDrive ne voyait pas. Elles portent le nom que Windows leur donne (celui de leur .pfm), se trouvent aussi sous leurs autres noms (nom PostScript « Univers-CondensedMedium », nom complet), avec leurs contours exacts, leurs chasses et le crénage de leur .afm. Elles ont leur filtre « PostScript » dans la liste des polices. Un texte dans une police Type 1 installée reste un texte modifiable dans un VND (TypeEdit la connaît).
+- **Polices déclarées à Windows ailleurs que dans ses dossiers de polices** (dans C:\psfonts, par exemple) : trouvées aussi, sous le nom que Windows leur donne. Le registre est seulement lu, jamais modifié.
+- **Les polices à traits de Windows (Modern, Roman, Script : .fon) sont lues comme polices monotrait** : traits ouverts, gravés en un passage, comme VD Trait et VD Géo (filtre « .fon »). Les .fon bitmap (polices d’écran) restent ignorés.
+- **Fichiers de polices non lus** : en bas de la liste des polices, « N fichier(s) de polices non lus… » ouvre leur liste, rangée par raison (.fon bitmap, format non lu, fichier abîmé, métriques .pfm/.afm sans leur police, police déclarée à Windows dont le fichier manque), avec un bouton Copier : un manque se voit.
+- **Les polices employées par le dessin sont dans la liste des polices**, même non installées sur ce poste (texte collé depuis TypeEdit…), sous « Employées par le dessin » : on les trouve par la recherche et on peut les choisir ; le texte garde son nom et reste dessiné comme avant tant que la police manque.
+- **Recherche de police tolérante** : « ultracondensed » trouve « Univers Ultra Condensed », « ultra condensed » trouve « UniversUltraCondensed ».
+- L’inventaire des polices est refait une fois au premier lancement.
+### v1.94.0 — Polices : chaque style Type 1 sous son nom, .fon à traits en courbes dans un VND
+
+- **Une famille PostScript Type 1 à plusieurs styles** (droit, gras, italique, gras italique d’une même face) : chaque nom rend son style. Avant, « Univers Condensed Medium » pouvait rendre le fichier gras de la même face.
+- **Les polices à traits de Windows (Modern, Roman, Script) s’écrivent en courbes dans un VND**, comme prévu (TypeEdit ne les relit pas forcément).
+- **Lettres accentuées d’une police Type 1** : une lettre absente de la police n’est plus remplacée par une autre (« á » dessiné en « Æ »).
+- Interligne d’une police Type 1 : ascendante et descendante de son .afm quand il les donne.
+- Fichiers de polices non lus : une police déclarée à Windows dont le fichier manque dans Windows\Fonts est signalée ; un .pfm rangé dans un dossier « pfm » voisin du .pfb n’est plus signalé seul ; un .fon 32 bits est classé « format non lu » (et non « abîmé ») ; les chemins du registre écrits avec %WINDIR%… sont suivis.
+- Liste des polices : une police du dessin que le dessin n’emploie plus en sort ; une police Type 1 que Windows montre aussi n’apparaît qu’une fois (sous « PostScript »).
+### v1.95.0 — Fenêtre Programme dans sa colonne : détachée à la souris, colonne cachée, place rendue au dessin
+
+- **Détachée à la souris** (sa barre glissée hors de la colonne, ou double-cliquée) : elle reste détachée, comme avec « Détacher seul ». Le bouton Programme ne la réancre plus. Glissée puis reposée dans une colonne, elle reprend sa colonne à elle.
+- **Lancement sans session** (session coupée dans les options, nouvelle fenêtre) : une fenêtre Programme détachée le reste.
+- **Colonne cachée puis remontrée** : la fenêtre Programme ancrée revient avec elle, et son texte aussi.
+- **Fermée, sa place va au dessin** et non plus à la colonne voisine. Rouverte, chacun reprend sa largeur.
+- **Le texte du programme** (le SimPL de la colonne Datron) reposé à la souris dans des onglets ou sous un panneau ressort dans sa colonne à part. Un panneau reposé sur lui va dans la colonne d’à côté.
+- Un panneau reposé à la souris sur la fenêtre Programme n’est plus retenu au-dessus ou au-dessous d’un autre. Fermer la FAO ne défait plus ce rangement fait à la main.
+### v1.96.0 — Polices : noms des polices Type 1 et TrueType mieux départagés
+
+- **Une police TrueType garde son nom** même quand une police PostScript Type 1 lue avant porte ce nom comme simple nom de famille (« Univers » rend bien univers.ttf).
+- **Une famille Type 1 installée sans son style droit** se trouve aussi par son nom de face (celui du .pfm), qui rend un de ses styles.
+- **Lettres d’une police Type 1 au codage standard complété** (Euro…) : plus de lettre accentuée remplacée par une autre.
+- « Installée » (texte gardé modifiable dans un VND) : seulement pour un nom que fournit vraiment une police installée dans Windows.
+- Fichiers de polices non lus : une police déclarée deux fois à Windows dont le fichier manque n’est listée qu’une fois ; un .pfm est dit « seul » exactement quand VectorDrive ne sait pas le rattacher à sa police.
+- L’inventaire des polices est refait une fois au premier lancement.
+### v1.97.0 — Fenêtre Programme dans sa colonne : la largeur réglée à la souris respectée
+
+- **Largeur réglée à la souris** pendant que la fenêtre Programme est fermée : à sa réouverture, l’ancienne largeur n’est plus imposée. C’était déjà le cas pour le texte du programme. Fermée avec son texte (colonne Datron), les deux largeurs retenues sont oubliées.
+- **« Détacher »** n’est plus pris pour une fermeture : ancrée de nouveau, la fenêtre Programme ne reprend plus une ancienne largeur. Pareil pour le texte du programme.
+- **Remontrée par l’application** (l’onglet FAO du ruban…) après une fermeture : sa largeur retenue n’est plus gardée pour plus tard.
+- **Détachée à la souris** : fermer la FAO ne rend plus la disposition d’avant.
+- **Reposée en haut ou en bas de la fenêtre**, hors des colonnes : elle n’est plus retenue « détachée ».
+### v1.98.0 — Polices : polices de symboles Type 1, familles sans style droit
+
+- **Polices de symboles PostScript Type 1** (Symbol…) : « a » rend de nouveau α, comme sous Windows et dans TypeEdit ; un texte en Symbol venu de TypeEdit ne s’affiche plus vide.
+- **Une famille installée sans son style droit** se trouve par son nom de famille, qui rend le style le plus proche du droit (italique, puis gras, puis gras italique), quel que soit l’ordre des fichiers ; polices TrueType et Type 1 suivent la même règle.
+- « Installée » (texte gardé modifiable dans un VND) : une police Type 1 du système le reste quand une police d’un autre dossier porte le même nom de famille.
+- Fichiers .pfm / .afm rangés dans un dossier « PFM » / « AFM » en capitales : trouvés sur tout disque.
+- L’inventaire des polices est refait une fois au premier lancement.
+### v1.99.0 — Fenêtre Programme dans sa colonne : rétablie sans largeurs périmées
+
+- **Rangée par l’onglet CAD puis rétablie** par un onglet FAO : la fenêtre Programme reprend sa largeur, prise au dessin. Une colonne voisine changée entre-temps garde sa largeur, au lieu de revenir à celle d’avant. Sans changement, chacun reprend sa largeur comme avant.
+- **Plus de minuterie armée pour rien** quand un panneau du programme est masqué sans qu’aucune largeur ne soit retenue (fenêtre cachée, fin de l’application).
+- Un séparateur de colonnes tiré à la souris reste compté quand le panneau masqué ou montré n’avait aucune largeur retenue.
+### v1.100.0 — Polices : inventaire plus rapide, lettres des polices Type 1 latines
+
+- **Inventaire des polices plus rapide** avec des polices PostScript Type 1 : chaque dossier n’est plus lu qu’une fois (avant : plusieurs fois par police, long sur un partage réseau).
+- **Polices Type 1 latines au codage Mac** (ou presque standard) : une lettre absente de la police reste absente au lieu d’en prendre une autre (« Š » ne rend plus « ä »).
+- Familles sans style droit : les polices aux anciennes graisses (1 à 9) et les polices Type 1 sans .pfm nommées « Bold » sont départagées comme les autres.
+- La reconnaissance des polices refait une fois les formes des polices Type 1 (celles des polices de symboles étaient vides).
+- L’inventaire des polices est refait une fois au premier lancement.
+### v1.101.0 — Fenêtre Programme dans sa colonne : rétablie avec son texte, aux bonnes largeurs
+
+- **Rangée par l’onglet CAD puis rétablie** avec le texte du programme d’une machine à parties (colonne Datron), ou avec sa colonne cachée puis remontrée : le texte et les colonnes voisines masqués en même temps qu’elle reprennent leur largeur d’avant.
+- Une colonne voisine changée par l’application pendant que la fenêtre Programme est rangée (un panneau ouvert…) garde sa largeur, comme si elle avait été changée par Qt.
+### v1.102.0 — Polices : aperçus fiables pendant l’inventaire, polices de symboles Type 1
+
+- **Inventaire des polices** : les dossiers des polices PostScript Type 1 et leurs fichiers .pfm sont lus bien moins souvent (avant : plusieurs fois pour chaque police, long sur un partage réseau).
+- **Aperçu d’une police pendant l’inventaire** : il ne reste plus vide (ni aux mesures de remplacement) jusqu’au prochain changement de police.
+- **Police de symboles Type 1 dont le .pfm est abîmé** : lue comme sans .pfm, « a » rend α.
+- Police de symboles qui ne nomme que quelques lettres : plus prise pour une police latine.
+- **À savoir** : depuis la version 1.98.0, une famille TrueType dont le fichier gras est lu avant le droit (« Nom-Bold.ttf » et « Nom-Regular.ttf ») rend le droit sous le nom de la famille ; un dessin qui nommait la famille seule et s’affichait en gras s’affiche en droit.
+### v1.103.0 — Fenêtre Programme et texte du programme : une seule règle pour les largeurs rendues
+
+- **À la réouverture**, la fenêtre Programme et le texte du programme suivent la même règle. Ils reprennent leur largeur, prise au dessin. Une colonne voisine reprend la sienne d’avant la fermeture si rien ne l’a changée depuis ; sinon, elle garde sa largeur actuelle.
+- **Machine à parties (colonne Datron), onglet CAD puis FAO** : une colonne voisine élargie entre-temps par l’application garde sa largeur. Le texte ne la remet plus à l’ancienne, et la fenêtre Programme et le texte reprennent chacun la leur.
+- **Le texte revenu seul**, puis élargi, garde sa largeur quand la fenêtre Programme revient.
+### v1.104.0 — Polices : inventaire sûr quand une police change pendant qu’il tourne
+
+- **Une police ajoutée ou réécrite pendant l’inventaire des polices** : l’inventaire est refait au lieu de garder (et d’enregistrer pour les lancements suivants) une liste où elle manque.
+### v1.105.0 — Cotation et cotation rapide : tous les réglages, par un clic droit sur le bouton
+
+- **Un clic droit sur le bouton Cote, Coter ou Cotation rapide** ouvre maintenant les réglages des prochaines cotes, en tête du menu du bouton comme pour les autres outils. La fenêtre est la même pour les trois boutons, avec ses réglages en groupes :
+  - **Flèches** : forme au départ et à l’arrivée (pleine, ouverte, trait oblique, point, aucune), taille, **ouverture** (en degrés ; 0 garde celle d’avant), **flèches dedans ou dehors**.
+  - **Lignes d’attache et décalages** : leur débord au-delà de la ligne de cote, et leur écart à l’objet coté.
+  - **Texte** : police, hauteur, **position** (au-dessus de la ligne, sous la ligne, dans la ligne coupée ou centré sur la ligne entière), écart à la ligne, orientation, préfixe et suffixe.
+  - **Unités** : mm, cm, m ou pouces, nombre de décimales, **zéros de fin** gardés ou ôtés (12,50 ou 12,5), **séparateur décimal** (virgule ou point), **unité écrite ou non** après le nombre.
+  - **Cotation rapide** : en chaîne ou depuis une ligne de base, **distance de la ligne de cote à l’objet**, **pas entre les cotes empilées** (0 : comme avant, 2,2 fois la hauteur du texte). La fenêtre de la cotation rapide a aussi ce pas.
+- Les réglages sont gardés d’une fois à l’autre et vont à toutes les nouvelles cotes (outil Cote, cotes automatiques, cotation rapide).
+- **Des cotes sélectionnées** : la case « Appliquer aussi aux cotes sélectionnées » leur donne ces réglages d’un coup (Ctrl+Z annule). Une cote de diamètre reste une cote de diamètre, et une cote d’inspection garde son cadre.
+- Les cotes déjà posées et celles des fichiers d’avant ne changent pas : les nouveaux réglages ne sont écrits dans le fichier que s’ils sont changés.
+### v1.106.0 — Polices : inventaire sûr entre fenêtres et aperçus
+
+- **Une police changée pendant l’inventaire des polices** : aucune liste où elle manque n’est plus donnée à un aperçu calculé au même moment, ni enregistrée pour les lancements suivants.
+### v1.107.0 — Deux Z de sécurité dans tous les programmes machine, remontées en rapide
+
+- **Deux Z de sécurité, nommés pour ce qu’ils sont** (formulaire d’une opération › Entrées et liaisons, et F10 › FAO pour les nouvelles opérations) : le **Z de sécurité haut**, au-dessus du brut jamais usiné (2 mm d’office), et le **Z de sécurité bas**, plus bas, au-dessus de ce qu’un surfaçage ou une poche d’avant a déjà vidé (0,2 mm d’office). Une traversée en rapide d’une forme à l’autre passe au Z haut ; elle ne descend au Z bas que si tout son trajet reste au-dessus de zones déjà usinées. Une bulle sur chaque champ le dit.
+- **La hauteur d’approche ne sert plus qu’à la descente** : l’outil y descend en rapide, à la verticale de son départ, puis plonge. Elle ne sert jamais aux traversées.
+- **Programme DATRON (SimPL)** : les traversées passaient toutes à 0,5 mm (la hauteur entre contours de la fiche machine) au lieu du Z de sécurité, et chaque remontée se faisait en avance de plongée (`Feed Plunge`, `Line Z=2`) avant de redescendre à 0,5 pour traverser : l’outil rayait la pièce d’une poche à l’autre. Désormais le programme suit les deux Z de sécurité de l’opération (jamais plus bas que la hauteur entre contours de la fiche), **toute remontée verticale se fait en rapide**, et l’outil ne redescend plus pour remonter. Les cycles de trous vont d’un trou au suivant au Z de sécurité haut.
+- **Export SimPl du dessin** : un réglage « Z de sécurité » (2 mm d’office) pour les traversées et les remontées, séparé de l’approche.
+- Les dessins enregistrés gardent leurs hauteurs telles quelles.
+### v1.108.0 — Réglages des cotes : corrections, et les cotes automatiques de Coter dans la même fenêtre
+
+- **Appliquer les réglages aux cotes sélectionnées garde leurs textes** : le texte d’un repère n’est plus remplacé par « ? », et le préfixe ou le suffixe propre d’une cote (« L= », « env. »…) reste, sauf si vous en saisissez un dans la fenêtre.
+- **Position du texte : « Côté extérieur (loin de l’objet) » ou « Côté objet »**, à la place de « Au-dessus » et « Sous la ligne », qui étaient faux pour une cote posée sous l’objet (les cotes en X de la cotation rapide). Le texte est entièrement du côté choisi, quel que soit le sens de la cote.
+- **Clic droit sur Coter** : la fenêtre a aussi les réglages des **cotes automatiques** (largeur, hauteur, leurs côtés, écart au cadre, chaque objet à part, diamètre des cercles), repris à la prochaine cotation d’un cadre (un modèle choisi avant n’est plus imposé).
+- Seuls les réglages changés dans la fenêtre sont gardés : la hauteur de texte des cotes réglée dans les options (F10) n’est plus figée en validant la fenêtre sans y toucher.
+- Une cote proche de zéro s’écrit « 0,00 » (et non « -0,00 »).
+- Aucune annulation vide si aucune cote n’a pu être recalculée.
+### v1.109.0 — Polices : inventaire en cache sûr avec un antivirus
+
+- **Inventaire des polices en cache** : écrit d’un seul coup, et jamais relu périmé quand un antivirus ou l’indexeur de Windows empêche de l’effacer (une police renommée ou réécrite est bien vue).
+- Plusieurs aperçus qui demandent les polices en même temps : un seul inventaire.
+### v1.110.0 — Finition au cône liée au parcours précédent : les creux étroits dégagés comme dans TypeEdit
+
+- Une finition au cône (« bords seuls ») liée au parcours précédent suit maintenant le trajet de la Finition de TypeEdit : contours à fond, axe médian là où la place manque, tirés d’angle ; seul ce qui enlève encore de la matière est gardé. Avant, elle ne faisait que des passes décalées, coupées par le « nombre de passes limité » : avec 1, le seul premier flanc, à 0,373 mm pour une pointe de 0,2, et les creux de lettres comme ceux du S n’étaient pas dégagés.
+- Gravure 2,5D au nombre de passes limité : l’avertissement dit la profondeur atteinte (ex. « profondeur atteinte 0.373 mm sur 1.5 »).
+- Outil conique dont le Ø ne dépasse pas la pointe et sans Ø de queue (D2) : corps déduit de la longueur de coupe et de l’angle, signalé dans la fiche de l’outil et au contrôle avant la sortie du programme.
+### v1.111.0 — Vérification des déplacements rapides
+
+- **Chaque déplacement rapide est vérifié avant l’écriture du programme**, dans les parcours et dans le programme écrit, relu (ISO, Heidenhain, SimPL). Il est comparé à la matière : le brut, ce qui est déjà usiné au fil du programme (surfaçage, poches), et le profil de l’outil (rayon, cône, boule).
+- Sont signalés, avec la ligne du programme (ou le rang du mouvement), la position, la hauteur de la matière dessous et l’outil :
+  - un rapide qui entre dans la matière ;
+  - un rapide oblique qui y plonge ;
+  - une descente rapide qui s’y arrête ou s’arrête contre elle ;
+  - un rapide qui la frôle (moins de 0,05 mm) ;
+  - un rapide plus bas que le Z de sécurité de la zone traversée : le dégagement au-dessus du brut jamais usiné, le dégagement sur l’usiné au-dessus d’une zone déjà usinée.
+- Une remontée verticale en rapide n’est jamais signalée : l’outil sort par où il est entré.
+- **Programme SimPL qui appelle des modules** (usermodule, comme un programme d’ensemble qui appelle des modules) : les programmes appelés sont suivis s’ils sont lisibles, avec les décalages ShiftWcsInc. Un module lancé à un décalage qui ne tombe pas sur la surface laissée par le surfaçage est signalé. Exemple : surfaçage à +0,04 avec 0,1 de passe, surface à -0,06, modules lancés à -0,02, soit 0,04 mm au-dessus de la surface.
+- Les cas sont dans la fenêtre de vérification avant l’écriture. **F10 › FAO › Vérification des rapides : bloquer la sortie** : non (d’office), si un rapide entre dans la matière ou la frôle, ou pour tout rapide suspect. Il bloque aussi quand la vérification avant l’écriture est coupée. Un second réglage donne une hauteur minimale au-dessus de la matière à la place des Z de sécurité.
+- **Fenêtre Programme** : bouton « Rapides ». Les cas sont en tête du plan du programme, un clic mène à la ligne. Vérifiés d’office jusqu’à 5000 lignes ; au-delà, au bouton.
+### v1.112.0 — Réglages des cotes : texte bien aligné, préfixes et modèles respectés
+
+- **Texte « Côté extérieur » ou « Côté objet »** : sa ligne de base ne bouge plus selon les chiffres. Dans une chaîne de cotes, « 10 » et « 12,5 » sont alignés (la virgule décalait le texte). Ces deux choix n’ont pas de sens pour une cote radiale : la fenêtre d’une cote radiale ne les propose plus, et elle garde la position d’avant.
+- **Appliquer aux cotes sélectionnées** : leur préfixe et leur suffixe ne changent que si vous les modifiez dans la fenêtre. Vous pouvez aussi les effacer d’un coup en vidant le champ. Un préfixe seulement affiché (celui des prochaines cotes) ne remplace plus le leur.
+- **Double-clic sur une cote posée** : son préfixe et son suffixe (le texte d’un repère, par exemple « Note ») ne passent plus aux cotes suivantes.
+- **Cotes automatiques dans la fenêtre commune** : le groupe montre les valeurs du modèle choisi dans Coter. Il n’est enregistré que si vous le changez, et le modèle choisi n’est retiré que dans ce cas. L’écart au cadre accepte les mêmes valeurs que la fenêtre de Coter (négatives comprises, 4 décimales).
+- Valider la fenêtre sans rien changer n’écrit rien.
+### v1.113.0 — Polices : inventaire en cache, finitions
+
+- **Inventaire des polices en cache** : réécrit même quand un antivirus le tient ouvert un instant ; les fichiers provisoires laissés par un arrêt en pleine écriture sont effacés à la prochaine écriture de l’inventaire, une fois l’heure passée.
+- Reprise d’une version portable : ces fichiers provisoires ne sont ni comptés dans ce qu’elle contient ni recopiés.
+### v1.114.0 — Z de sécurité : bulles justes, programme DATRON plus sûr
+
+- **Bulles des deux Z de sécurité et de l’approche** (formulaire d’une opération, F10 › FAO) : elles disent désormais qu’une fiche machine TypeEdit (.MAH) dont la hauteur entre contours (Zp) est plus haute relève les traversées à Zp, et qu’une approche de la fiche (Zg) plus haute arrête la descente rapide à Zg, la plongée continuant en avance.
+- **Programme DATRON (SimPL)** : une ligne d’avertissement par programme compte les traversées relevées à Zp et les descentes rapides arrêtées à Zg, avec la valeur de la fiche.
+- **Programme DATRON (SimPL)** : une remontée rapide qui s’arrête sous Zp, suivie d’une coupe (parcours relu d’un fichier NC ou TypeEdit), reste à sa cote ; elle n’est plus relevée à Zp, ce qui faisait couper la ligne suivante en rampe depuis Zp et l’arc suivant en l’air. Seule une remontée suivie d’une traversée est relevée.
+- **Programme DATRON (SimPL)** : une liaison basse (approche sous le Z bas) ne remonte plus avant de redescendre ; la descente ne monte jamais.
+### v1.115.0 — Réglages des cotes : la cote radiale garde sa place de texte
+
+- **Double-clic sur une cote radiale** : son texte reste à sa place, même avec un écart de texte à 0. Le côté choisi avant pour elle (« Côté extérieur » ou « Côté objet ») n’apparaît pas dans sa fenêtre, qui affiche « D’après l’écart » : la cote le garde tant qu’on ne choisit pas une autre position. Valider la fenêtre ne change plus ni le côté du texte ni le diamètre (Ø) des prochaines cotes.
+- **Appliquer aux cotes sélectionnées** ne donne plus de côté de texte aux cotes radiales, qui gardent le leur.
+- Les réglages de la cotation rapide ne sont plus enregistrés si on ne les change pas.
+### v1.116.0 — Finition au cône liée : le fond repris de nouveau ; cône sans D2 : profondeur automatique comme avant
+
+- Finition au cône (« bords seuls ») liée au parcours précédent : en plus du trajet de la Finition de TypeEdit (v1.110.0), elle reprend de nouveau le fond là où l’outil d’avant a vidé moins profond qu’elle (une zone large). Le fond qu’aucun outil d’avant n’a touché (autour d’un relief) reste à la poche, et seul ce qui enlève encore de la matière est gardé. Correction de la note de la v1.110.0 : avant elle, la finition liée ne faisait pas « que des passes décalées », elle reprenait aussi ce fond.
+- Finition au cône : le « nombre de passes limité » n’a pas d’effet (la Finition suit chaque contour à la profondeur, comme TypeEdit) ; un avertissement le dit maintenant.
+- Outil conique dont le Ø (ou D2) ne dépasse pas la pointe : la v1.110.0 déduisait son corps de la longueur de coupe, et la profondeur automatique (profondeur 0) descendait alors à toute la longueur de coupe, au risque de casser la pointe. Le corps reste celui de la fiche, comme avant la v1.110.0 ; le corps déduit n’est plus que montré dans l’avis. L’avis dit aussi quand la longueur de coupe ou l’angle manque, et quand D2 ne dépasse pas la pointe.
+- Bibliothèque d’outils : cet avis a sa place sous l’aperçu de la fiche ; il n’efface plus les autres messages de la fenêtre et suit la saisie (Ø, D2, longueur, angle).
+### v1.117.0 — Polices : nettoyage des fichiers provisoires
+
+- **Inventaire des polices en cache** : un fichier provisoire disparu pendant le nettoyage (mis en place à l’instant par une autre fenêtre ou instance de l’application qui l’écrivait) n’empêche plus d’effacer les autres.
+### v1.118.0 — Hauteur d’approche : bulle juste selon le programme, avertissement DATRON exact
+
+- **Bulle de la hauteur d’approche** (formulaire d’une opération, F10 › FAO) : seul le programme DATRON (SimPL) arrête la descente rapide à l’approche de la fiche machine (Zg). Le programme ISO ne lit pas Zg : seule sa hauteur entre contours (Zp), comptée au-dessus du dessus de la matière, relève les traversées.
+- **Programme DATRON (SimPL)** : l’avertissement des traversées relevées à Zp reste juste quand Zp dépasse aussi le Z de sécurité haut (il ne parlait que du Z bas).
+- **Programme DATRON (SimPL), mode cylindrique** : un rapide vertical n’est plus pris pour une traversée. Plus de « Rapid Y=0 » inutile, et les comptes de l’avertissement sont les mêmes qu’à plat.
+### v1.119.0 — Vérification des déplacements rapides : corrections
+
+- **Électroérosion à fil, laser et programmes sans Z** (2D, programme de fil relu) : plus vérifiés. Chacun de leurs rapides était signalé comme frôlant la matière, et bloquait la sortie si le réglage le demandait.
+- **Un même rapide n’est plus compté deux fois** (parcours et programme écrit) : le programme écrit est vérifié s’il peut l’être, sinon les parcours.
+- **« Bloquer la sortie : pour tout rapide suspect »** ne bloque plus que pour des rapides. Un programme appelé introuvable, un décalage ou une relecture impossible restent des avis.
+- **Gros programmes** : la vérification montre son avancement et peut être annulée ; la lecture du programme ne recharge plus les bibliothèques d’outils. Dans la fenêtre Programme, le résultat est gardé tant que le programme et le réglage FAO ne changent pas.
+- Une erreur de la vérification n’empêche jamais l’écriture du programme : elle est dite.
+- Un rapide qui quitte le point où une coupe s’arrête n’est plus dit « frôle la matière » au départ.
+- SimPL : « Arc … radius= » lu ; ShiftWcsAbs, SetWcs, LoadWcs signalés comme non suivis ; le décalage d’un module qui ne passe pas sur le surfaçage n’est plus comparé à celui-ci.
+- Un lecteur réseau absent (programme appelé sur T:\ par exemple) n’est plus interrogé à chaque fois.
+- Plan de la fenêtre Programme : un clic mène à la ligne dans le fichier montré (et non celui d’avant).
+### v1.120.0 — Réglages des cotes : la cote radiale et les côtés du texte
+
+- **« Côté extérieur » et « Côté objet » ne s’appliquent pas à la cote radiale**, même avec un écart de texte à 0 : son texte se place d’après l’écart, comme sans choix (à 0, dans la ligne). Les mêmes réglages donnent donc le même dessin, que la cote soit neuve ou réglée après coup. Les dessins déjà enregistrés ne changent pas à l’ouverture : une cote n’est redessinée que si on la modifie.
+- **Appliquer aux cotes sélectionnées** donne à une cote radiale la position demandée. Une cote radiale qui avait déjà un côté le garde quand on lui en demande un autre (même dessin).
+- **Double-clic sur une cote radiale** : une position choisie exprès (« Dans la ligne », « Centré sur la ligne »…) devient aussi celle des prochaines cotes ; sans choix de position, celle des prochaines cotes ne change pas.
+### v1.121.0 — Finition au cône liée : le fond repris reste dans la zone vidée
+
+- Finition au cône liée au parcours précédent (fond repris de la v1.116.0) : d’un fond à l’autre, l’outil remonte au lieu de passer au fond à travers la matière jamais touchée, où la pointe fine creusait une rainure à pleine profondeur (risque de casse). Après les contours de la Finition aussi, il remonte avant de reprendre le fond.
+- Le fond repris ne déborde plus sous le mur de la poche d’avant (environ 0,4 mm) : le cône reste tout entier dans le fond de l’outil d’avant, jusqu’à la surface.
+- Un surfaçage ou une mise à niveau d’avant ne fait plus reprendre toute la surface à la pointe : seuls les fonds de poche, de reste matière et de gravure comptent.
+- Le fond repris va à la profondeur de la Finition (d’anciens dessins le bornaient au corps de l’outil, pas la Finition).
+- Gravure 2,5D et Finition au cône en profondeur automatique, avec un outil dont le Ø (ou D2) ne dépasse pas la pointe : un avertissement dit que la profondeur est nulle (la Finition ne faisait rien, sans le dire).
+### v1.122.0 — Finition au cône liée : le fond repris en paliers, sans crête au milieu
+
+- Finition au cône liée au parcours précédent : sans « Gravure en paliers », le fond repris descend maintenant en paliers d’au plus trois passes en Z de l’outil, sous le fond laissé par l’outil d’avant. Avant, il descendait d’un coup à pleine profondeur, avec une plongée droite de la pointe fine (3 mm sous un fond à 0,5 mm, par exemple). Avec des paliers réglés plus grands que trois passes de l’outil, un avertissement le dit.
+- Le fond repris ne laisse plus de crête au milieu des bandes étroites (entre une lettre et le bord de la poche, par exemple) : une passe à mi-pas y est ajoutée.
+- L’avertissement de profondeur automatique nulle nomme la passe concernée (« finition », « gamme » ou « gravure 2,5D »).
+### v1.123.0 — Vérification des déplacements rapides : corrections
+
+- **Programme sans Z qui descend dans la pièce** (fraisage 2D à Z négatif, par exemple) : de nouveau vérifié. Seuls le fil, le laser et les tracés qui restent au haut du brut ou au-dessus sont laissés de côté.
+- SimPL : un rapide qui suit un module resté bas, ou qui suit un premier « Line » juste après un changement d’outil, est vérifié.
+- **Programme lu par un plugin** : son propre lecteur est utilisé pour la vérification.
+- Un rapide qui quitte une coupe en montant dans une paroi intacte est signalé.
+- **Vérification annulée alors que F10 › FAO › Vérification des rapides : bloquer la sortie est réglé** : le programme n’est pas écrit.
+- **Fenêtre Programme** : la vérification ne se fait plus pendant la mise à jour en direct du programme. Elle se fait quand le texte n’a plus changé depuis un moment, ou au bouton « Rapides », qui la refait toujours. Le résultat gardé suit aussi la date des programmes appelés.
+- Sortie tournée : la hauteur du brut est prise en compte.
+### v1.124.0 — Finition au cône liée : plus d’avertissement à tort sur les paliers du fond repris
+
+- Finition au cône liée au parcours précédent : les paliers que VectorDrive choisit pour le fond repris (au plus trois passes en Z de l’outil) ne déclenchent plus l’avertissement « profondeur en une passe » à cause d’un arrondi (0,6005 mm pour 0,6). Des paliers réglés à la main trop grands restent signalés.
+### v1.125.0 — Vérification des déplacements rapides : fenêtre Programme et surépaisseur
+
+- **Fenêtre Programme** : la vérification d’office attend la fin d’un autre calcul en cours (parcours, vérification avant l’écriture) au lieu de s’y ajouter. Si le programme change pendant la vérification, le résultat, périmé, n’est pas montré : le nouveau texte est vérifié à son tour.
+- Le texte du programme montré seul au centre est vérifié lui aussi.
+- **Vérification annulée** : elle n’est plus relancée d’office tant que le texte du programme ne change pas (le bouton « Rapides » la refait).
+- Les dates des programmes appelés ne sont plus relues à chaque mise à jour du programme (au plus toutes les 30 s), et jamais pour un programme trop long pour la vérification d’office.
+- **Brut avec surépaisseur** : un rapide au-dessus de la plaque mais dans la surépaisseur est signalé, aussi depuis la fenêtre Programme. Un programme d’électroérosion à fil écrit sans Z reste ignoré.
+- **Vérification en défaut alors que F10 › FAO › Vérification des rapides : bloquer la sortie est réglé** : le programme n’est pas écrit, comme après Annuler.
+### v1.126.0 — Vérification des déplacements rapides : programmes Heidenhain et cycles
+
+- **Programmes Heidenhain** : les Z incrémentaux (IZ) ou donnés par un paramètre Q ou R, et les cycles de perçage (CYCL DEF, G81 à G89), comptent comme un Z : le programme est vérifié.
+- Un programme de fraisage (ou de nature inconnue) écarté faute de Z donne un avis au lieu de rien ; pas d’avis pour une sortie fil ou laser.
+- **Parcours dont la vérification échoue** : la sortie est bloquée si F10 › FAO › Vérification des rapides : bloquer la sortie est réglé, comme pour une vérification annulée.
+### v1.127.0 — Vérification des déplacements rapides : cycles de perçage
+
+- **Programmes ISO** : les cycles de perçage G81 à G89 comptent comme un Z, sauf pour une sortie fil ou laser (un cycle de recherche de bord d’un programme fil ne le fait plus relire comme un fraisage).
+- **Programmes Heidenhain** : seuls les cycles de perçage 200 à 205 (CYCL DEF), les seuls tracés par la relecture, comptent comme un Z.
+- Programme écrit relu sans rapide à vérifier : si la vérification des parcours échoue ensuite, un simple avis, qui ne bloque pas la sortie.
+### v1.128.0 — Vérification des déplacements rapides : échec de la vérification des parcours
+
+- **Programme de fraisage sans Z, ou dont un programme appelé est introuvable** : si la vérification des parcours échoue ensuite, rien n’a été vérifié ; la sortie est bloquée quand F10 › FAO › Vérification des rapides : bloquer la sortie est réglé.
+- Quand c’est la vérification des parcours qui échoue après un programme relu sans rapide à vérifier, l’avis le dit ainsi, et non plus « relecture du programme impossible ».
+### v1.129.0 — Fenêtre Programme : le bouton « Rapides » n’élargit plus la colonne
+
+- **Bouton « Rapides » au pied de la fenêtre Programme** : quand la place manque, son libellé est raccourci (« Rap… », au moins « R… ») au lieu d’élargir la colonne ; le dessin garde sa largeur minimale sur un écran de 1920 px, aussi quand la fenêtre est rétrécie. La place revenue, le libellé est de nouveau entier.
+### v1.130.0 — Fenêtre Programme : le bouton « Rapides » stable à 125 et 150 %
+
+- **Bouton « Rapides » au pied de la fenêtre Programme** : sa largeur ne bouge plus d’un pixel selon que son libellé est entier ou raccourci (écrans à 125 ou 150 % : la mise en page pouvait boucler, le bouton clignoter) ; la place de son libellé suit la marge du style ; raccourci de nouveau quand la police ou le style changent ; les lecteurs d’écran lisent « Rapides » même raccourci.

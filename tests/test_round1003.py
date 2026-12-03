@@ -128,9 +128,12 @@ class Button(Base):
         b.click()
         app.processEvents()
         self.assertFalse(d.isHidden())
-        self.assertTrue(d.isFloating())                             # une fenêtre à part, d'office
-        self.assertGreaterEqual(d.width(), 400)
+        self.assertFalse(d.isFloating())                            # sa colonne à elle, d'office (depuis le 01/12)
+        self.assertEqual(self.w.columns.side(d), 'droite')
+        self.assertFalse(self.w.tabifiedDockWidgets(d))
         self.assertIn('cam_program', self.w.A)
+        self.assertTrue(self.w.columns.toggle_floating(d))          # détachée par l'utilisateur : une fenêtre à part
+        app.processEvents()
         d.setGeometry(120, 90, 500, 480)                            # placée ailleurs, fermée, rouverte : elle y reste
         app.processEvents()
         size = d.size()
@@ -143,7 +146,9 @@ class Button(Base):
         from vectordrive.ui.overlay import _keeps_wheel
         d = self.w.dock_program
         cols = self.w.columns
-        self.w.show_program()
+        from vectordrive.ui.columns import PROGRAM_FLOAT_KEY
+        self.w.settings.setValue(PROGRAM_FLOAT_KEY, True)           # détachée par l'utilisateur (01/12 : sinon dans
+        self.w.show_program()                                       # sa colonne)
         app.processEvents()
         bar = d.titleBarWidget()
         self.assertEqual(list(bar.buttons), ['plein', 'detacher', 'fermer'])

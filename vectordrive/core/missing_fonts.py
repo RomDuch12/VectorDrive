@@ -36,6 +36,18 @@ def absent(it) -> list[str]:
     return sorted(f for f in used if not F.is_available(f))
 
 
+def used(doc) -> list[str]:
+    """Les polices nommées par les textes du dessin (la leur, celles de leurs lettres), dans l'ordre où elles
+    viennent, chacune une fois ; installées ou non (collées depuis TypeEdit…)."""
+    out: dict = {}
+    for it in doc.iter_leaves():
+        if isinstance(it, Text):
+            for f in (it.font, *(fx.get('font') for fx in TX.char_fx(it).values())):
+                if isinstance(f, str) and f.strip():
+                    out.setdefault(f.strip(), None)
+    return list(out)
+
+
 def missing_font(it) -> bool:
     """Texte dessiné dans une police de remplacement : une de ses polices manque sur le poste, et c'est un texte
     TypeEdit d'origine (dessiné à la lecture) ou un texte sans tracé. Un texte relu avec son tracé (VDZ, compagnon

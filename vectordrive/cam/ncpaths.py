@@ -81,8 +81,10 @@ def resolve(path: str, caller: str | None = None, rules=None) -> str | None:
     import time
     for c in candidates(path, caller, rules):
         server = c[2:].split('\\', 1)[0].lower() if c.startswith('\\\\') else ''
-        if server and time.monotonic() - _DOWN.get(server, -1e9) < DOWN_S:
-            continue                                     # partage injoignable il y a peu : pas d'attente
+        drive = c[:2].lower() if len(c) > 2 and c[1] == ':' and c[2] == '\\' else ''
+        key = server or drive
+        if key and time.monotonic() - _DOWN.get(key, -1e9) < DOWN_S:
+            continue                                     # partage ou lecteur injoignable il y a peu : pas d'attente
         t0 = time.monotonic()
         try:
             if os.path.isfile(c):
@@ -91,9 +93,12 @@ def resolve(path: str, caller: str | None = None, rules=None) -> str | None:
             pass
         if server and time.monotonic() - t0 > SLOW_S:      # échec lent : serveur hors d'atteinte
             _DOWN[server] = time.monotonic()
+        elif drive and (time.monotonic() - t0 > SLOW_S or not os.path.isdir(drive + '\\')):
+            _DOWN[drive] = time.monotonic()               # lettre de lecteur absente (lecteur réseau) ou lente
     return None
 
 
-#: serveurs réseau injoignables (atelier hors d'atteinte) : sautés pendant DOWN_S secondes
+#: serveurs réseau injoignables (atelier hors d'atteinte), lettres de lecteur absentes ('t:') : sautés
+#: pendant DOWN_S secondes
 _DOWN: dict = {}
 DOWN_S, SLOW_S = 60.0, 0.5

@@ -1134,13 +1134,16 @@ def curves_reason(t: Text) -> str | None:
         return WHY_FONT
     if not F.is_available(t.font):                    # pas la police de remplacement de find_font
         return WHY_MISSING
-    if t.font in F.PLUGIN_FONTS:
+    found = F.find_font(t.font)
+    fmt = fontformats.of(found[0]) if found else None
+    if fmt is not None and any(fmt is c for c in fontformats.CORE):
+        if not fmt.installable:                        # .fon à traits : rien ne dit que TypeEdit les relit
+            return WHY_FONT
+    elif t.font in F.PLUGIN_FONTS or fmt is not None:
         return None                                    # police de TypeEdit, lue par un plugin
     if t.font == F._key(t.font):
         return WHY_NAME
-    found = F.find_font(t.font)
-    if found and fontformats.of(found[0]) is not None:
-        return None
+    # Type 1 (lue par le cœur) : installée dans Windows, TypeEdit la trouve ; sinon en courbes
     if not F.installed(t.font):
         return WHY_FONT
     return WHY_VARIABLE if F.is_variable(t.font) else None

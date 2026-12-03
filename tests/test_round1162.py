@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QDockWidget, QLabel, QVBoxLayout, QW
 
 from vectordrive import plugins  # noqa: E402
 from vectordrive.cam import post  # noqa: E402
+from vectordrive.ui.columns import PROGRAM_FLOAT_KEY  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 PREFIX = 'panneaux_colonnes/'
@@ -91,6 +92,17 @@ def writer(toolpaths, setup, *, title='', machine=None, stem='p', box_mm=None, m
 
 def x_of(w, dock):
     return dock.mapTo(w, QPoint(0, 0)).x()
+
+
+def settled(columns):
+    """La place du dessin refaite tout de suite (sa minuterie de 40 ms, `_room_soon`, arrêtée puis jouée) : les
+    largeurs lues ensuite ne changent plus d'elles-mêmes (relecture du round 1238)."""
+    pump()
+    timer = getattr(columns, '_room_timer', None)
+    if timer is not None and timer.isActive():
+        timer.stop()
+        columns._room_all()
+    pump()
 
 
 class Base(unittest.TestCase):
@@ -282,6 +294,7 @@ class DatronColumn(Base):
     def test_anchored_beside_its_text(self):
         w = self.w
         self.choose('essai_col')
+        w.settings.setValue(PROGRAM_FLOAT_KEY, True)                           # détachée par l'utilisateur (01/12)
         w.show_program(refresh=False)                                           # fenêtre détachée, texte ancré
         pump()
         dp, text = w.dock_program, w.dock_program_text
@@ -302,6 +315,9 @@ class DatronColumn(Base):
         self.c.move(dp, 'droite')                                               # ancrée sous une autre machine
         w.show_program(refresh=False)
         pump()
+        layers = self.dock('layers')                                            # en onglet : une disposition d'avant
+        self.c._quiet(lambda: (w.tabifyDockWidget(layers, dp), dp.setVisible(True), dp.raise_()))   # (jamais d'elle-
+        pump()                                                                  # même depuis le 01/12)
         self.assertTrue(w.tabifiedDockWidgets(dp))
         self.choose('essai_col')                                                # puis la machine à parties
         pump()
@@ -487,14 +503,14 @@ class TextWidth(Base):
 
     def widths(self):
         w = self.w
-        pump()
+        settled(self.c)                                  # (relecture du round 1240 : pas un simple `pump()`)
         return w.dock_program_text.width(), w.dock_program.width(), w.centralWidget().width()
 
     def closed_gives_room(self, before, close, near=None):
         t0, p0, c0 = before
         self.assertGreater(t0, 60)
         close()
-        pump()
+        settled(self.c)
         self.assertTrue(self.w.dock_program_text.isHidden())
         near = near or self.w.dock_program
         self.assertAlmostEqual(near.width(), p0, delta=8)                       # la voisine garde sa largeur
@@ -583,10 +599,11 @@ class TextWidth(Base):
 
     def test_closed_on_the_left_by_the_eye(self):
         w, dp, d = self.datron('gauche')
-        before = self.widths()
+        settled(self.c)                                  # la fenêtre Programme à sa largeur (sinon elle la prenait
+        before = self.widths()                           # pendant l'essai : 820 au lieu de 479, relecture du 1238)
         self.closed_gives_room(before, lambda: self.c.show_in(d, 'gauche', False))
         self.c.show_in(d, 'gauche', True)
-        pump()
+        settled(self.c)
         self.same(self.widths(), before)
 
     def test_closed_with_the_program_window(self):
@@ -595,7 +612,7 @@ class TextWidth(Base):
         near = next(k for k in self.c.column('droite') if k not in (dp, d) and not k.isHidden() and self.c.in_front(k))
         n0 = near.width()                                # 29/11 : la colonne Datron a sa colonne, les onglets la leur
         dp.close()                                                              # le texte la suit (text_follow)
-        pump()
+        settled(self.c)
         self.assertTrue(d.isHidden())
         self.assertAlmostEqual(near.width(), n0, delta=8)
         self.assertAlmostEqual(w.centralWidget().width(), c0 + t0 + p0 + 2 * self.c._gap(), delta=12, msg=BEFORE_B)
@@ -624,8 +641,9 @@ class TextWidth(Base):
     def test_column_hidden_and_shown_again(self):
         w = self.w
         self.choose('essai_col')
+        w.settings.setValue(PROGRAM_FLOAT_KEY, True)                           # détachée par l'utilisateur (01/12)
         w.show_program(refresh=False)                                           # fenêtre Programme détachée
-        pump()
+        settled(self.c)
         d = w.dock_program_text
         self.assertTrue(w.dock_program.isFloating())
         self.assertEqual(self.c.side(d), 'droite')
@@ -634,28 +652,28 @@ class TextWidth(Base):
         self.c.set_shown('droite', False)
         pump()
         self.c.set_shown('droite', True)
-        pump()
+        settled(self.c)
         self.assertFalse(d.isHidden())
         self.same((d.width(), near.width(), w.centralWidget().width()), (t0, n0, c0))
         self.closed_gives_room((t0, n0, c0), lambda: self.c.close(d), near=near)
         self.c.set_shown('droite', False)
         pump()
         self.c.set_shown('droite', True)
-        pump()
+        settled(self.c)
         self.assertTrue(d.isHidden())                                           # fermé, il ne revient pas
         self.assertAlmostEqual(w.centralWidget().width(), c0 + t0, delta=12)
 
     def test_detached_nothing_moves(self):
         w, dp, d = self.datron('droite')
         self.c.toggle_floating(d)
-        pump()
+        settled(self.c)
         self.assertTrue(d.isFloating())
         p1, c1 = dp.width(), w.centralWidget().width()
         self.c.close(d)
-        pump()
+        settled(self.c)
         self.assertEqual((dp.width(), w.centralWidget().width()), (p1, c1))
         w.show_program(refresh=False)
-        pump()
+        settled(self.c)
         self.assertTrue(d.isFloating())
         self.assertFalse(d.isHidden())
         self.assertEqual((dp.width(), w.centralWidget().width()), (p1, c1))
@@ -675,7 +693,7 @@ class TextWidth(Base):
         self.assertEqual(floor, min(DRAWING_MIN, c0))
         d._vd_room = (4000, keep, shrunk, floor)                                # plus large que la fenêtre
         w.show_program(refresh=False)
-        pump()
+        settled(self.c)
         self.assertFalse(d.isHidden())
         self.assertGreaterEqual(w.centralWidget().width(), floor - 12)          # le dessin garde son minimum
 

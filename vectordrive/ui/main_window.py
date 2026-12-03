@@ -3182,7 +3182,9 @@ class MainWindow(QMainWindow):
         self.dock_cam = d4
         self.dock_paths = d5
         from .program_window import ProgramPanel
-        self.program_panel = ProgramPanel(self)          # le programme machine, dans sa fenêtre (détaché d'office)
+        # le programme machine : caché jusqu'à sa première ouverture, puis dans sa colonne à lui (demande du 01/12 ;
+        # avant, détaché d'office)
+        self.program_panel = ProgramPanel(self)
         d6 = QDockWidget(tr('Programme machine'), self)
         d6.setObjectName('programme')
         d6.setWidget(self.program_panel)
@@ -6802,8 +6804,9 @@ class MainWindow(QMainWindow):
         return ov.set_active(not ov.active if on is None else on)
 
     def show_program(self, refresh: bool = True) -> None:
-        """Le programme machine dans sa fenêtre (`ui.program_window`) : montrée, devant, à jour. La première fois,
-        détachée et sans place à elle (pas remise par la session, ou hors de l'écran) : posée sur la moitié droite du
+        """Le programme machine dans sa fenêtre (`ui.program_window`) : montrée, devant, à jour, toujours dans sa
+        colonne à elle, pour toute machine (demande du 01/12 : `Columns.place_program`). Détachée par l'utilisateur, la
+        première fois sans place à elle (pas remise par la session, ou hors de l'écran) : posée sur la moitié droite du
         dessin. `refresh` faux : pas réécrit d'office (la fenêtre montrée suit « en direct », avec ses garde-fous)."""
         if self.program_centered():                      # déjà au centre, à la place du dessin : mis à jour
             if getattr(self, '_program_part', None) is not self.program_panel:
@@ -6814,6 +6817,9 @@ class MainWindow(QMainWindow):
             return
         d = self.dock_program
         first, self._program_shown = not getattr(self, '_program_shown', False), True
+        cols = getattr(self, 'columns', None)
+        if cols is not None and d.isFloating():
+            cols.place_program()                         # détachée d'office : dans sa colonne à elle (01/12)
         d.setVisible(True)
         scr = self.screen().availableGeometry() if self.screen() is not None else None
         kept = getattr(self, '_panels_restored', False) and scr is not None and scr.contains(d.frameGeometry())
@@ -6823,9 +6829,8 @@ class MainWindow(QMainWindow):
             w = max(420, min(760, st.width() // 2))
             d.setGeometry(tl.x() + st.width() - w, tl.y(), w, max(360, st.height()))
         d.raise_()
-        cols = getattr(self, 'columns', None)
         if cols is not None:
-            cols.free_program()                          # à parties, encore en onglet : sortie de son groupe (25/11)
+            cols.place_program()                         # encore en onglet ou dans une pile : sortie dans sa colonne
         self.program_panel.place_viewer()                # des parties montrées : le texte dans sa colonne
         self.program_panel.text_follow()
         if refresh:
@@ -13390,6 +13395,7 @@ class MainWindow(QMainWindow):
     def _settings_of(self) -> dict:
         """{commande : la fonction qui ouvre ses réglages} hors des formes (`form_dialog.TOOL_KINDS`)."""
         return {'tool_dim': self.dim_options, 'tool_dim_arc': self.dim_options, 'tool_dim_jogged': self.dim_options,
+                'smart_dims': self.dim_options, 'quick_dims': self.dims_settings,
                 'snap_polar': self.polar_step_dialog, 'tool_boundary': self.boundary_gap_dialog,
                 'punch': self.punch_settings, 'tool_punchout': self.punch_settings,
                 'tool_rect3': lambda: self.tool_form_dialog('rect'),
@@ -13601,16 +13607,55 @@ class MainWindow(QMainWindow):
         """Options de cotation : de la cote sélectionnée, sinon des
         prochaines cotes (TypeEdit : Ctrl+clic sur l'outil Cote)."""
         from ..core import dims
-        from . import dim_dialog as DD
         sel = self.canvas.selection
         if len(sel) == 1 and dims.dim_of(sel[0]) is not None:
             return self.edit_dim(sel[0], exec_dialog=exec_dialog)
-        dlg = DD.DimDialog(self, DD.default_style(self.settings, self.canvas.dim_text))
+        return self.dims_settings(exec_dialog=exec_dialog)
+
+    def dims_settings(self, *, exec_dialog: bool = True):
+        """Réglages des prochaines cotes (clic droit sur Cote, Coter ou Cotation rapide ; demande du 02/12) :
+        flèches, textes, décalages, unités et cotation rapide, gardés dans le profil ; appliqués aussi aux cotes
+        sélectionnées si on le coche. `exec_dialog` faux : la fenêtre rendue sans l'attendre (essais)."""
+        from ..core import dims
+        from . import dim_dialog as DD
+        picked = [g for g in self.canvas.selection if dims.dim_of(g) is not None]
+        dlg = DD.DimDialog(self, DD.default_style(self.settings, self.canvas.dim_text),
+                           quick=DD.quick_settings(self.settings), apply_count=len(picked),
+                           frame=DD.frame_settings(self.settings))
         if not exec_dialog:
+            dlg.finished.connect(lambda r, d=dlg: self._dims_settings_done(d, picked) if r else None)
             return dlg
         if dlg.exec():
-            DD.save_style(self.settings, dlg.style())
+            self._dims_settings_done(dlg, picked)
         return None
+
+    def _dims_settings_done(self, dlg, picked: list) -> int:
+        """Réglages acceptés : ceux changés gardés ; aux cotes `picked` si la case est cochée (annulable). Rend
+        leur nombre."""
+        from ..core import dims
+        from . import dim_dialog as DD
+        st = dlg.style()
+        changed = dlg.changed()
+        DD.save_changes(self.settings, changed)          # (la hauteur de texte des options n'est pas figée)
+        DD.save_quick(self.settings, dlg.quick_changed())    # changés seulement
+        DD.save_frame(self.settings, dlg.frame_changed())    # changés seulement (le modèle choisi reste sinon)
+        if not picked or dlg.apply_sel is None or not dlg.apply_sel.isChecked():
+            return 0
+        todo = []
+        for g in picked:
+            d = dims.dim_of(g)
+            if d is not None:
+                d.style = DD.restyled(d.style, st, d.kind, changed)
+                if dims.drawable(d):                     # une cote que ces réglages rendraient nulle : laissée
+                    todo.append((g, d))
+        if not todo:                                     # rien de changé : pas d'annulation vide
+            return 0
+        self.push_undo()
+        n = sum(bool(dims.rebuild(g, d)) for g, d in todo)
+        self.canvas.invalidate()
+        self._on_doc_changed()
+        self.statusBar().showMessage(tr('{0} cote(s) mise(s) à jour.').format(n), 5000)
+        return n
 
     def edit_dim(self, g, *, exec_dialog: bool = True, dim=None):
         """Cote posée : ses options (aperçu en direct, annulable)."""
@@ -13647,7 +13692,9 @@ class MainWindow(QMainWindow):
                     return
                 self.push_undo()
                 dims.rebuild(g, d)
-                DD.save_style(self.settings, copy.deepcopy(d.style))
+                own = d.kind == 'radiale' and 'text_pos' not in dlg.changed()     # position choisie : passe
+                keep = ('prefix', 'suffix', 'diameter') + (('text_pos',) if own else ())
+                DD.save_style(self.settings, copy.deepcopy(d.style), keep=keep)   # (texte d'un repère, Ø, côté)
                 self._on_doc_changed()
             self.canvas.invalidate()
         if not exec_dialog:
@@ -19155,7 +19202,8 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(tr('Sélectionnez les objets à coter.'), 5000)
             return []
         p = self._ask('quick_dims', tr('Cotation rapide'),
-                      [('mode', str, 'chaine', tr('Cotes')), ('gap', float, 8.0, tr('Écart à l\'objet (mm)'))],
+                      [('mode', str, 'chaine', tr('Cotes')), ('gap', float, 8.0, tr('Écart à l\'objet (mm)')),
+                       ('step', float, 0.0, tr('Pas entre cotes empilées (mm, 0 : 2,2 × la hauteur du texte)'))],
                       choices={'mode': [('chaine', tr('En chaîne')), ('base', tr('Depuis une ligne de base'))]},
                       params=params)
         if p is None:
@@ -19173,7 +19221,7 @@ class MainWindow(QMainWindow):
         if not pts or not bb:
             return []
         style = DD.default_style(self.settings, self.canvas.dim_text)
-        dims = D.quick(pts, bb, style, p['mode'], float(p['gap']))
+        dims = D.quick(pts, bb, style, p['mode'], float(p['gap']), float(p.get('step') or 0.0))
         if not dims:
             self.statusBar().showMessage(tr('Rien à coter.'), 5000)
             return []

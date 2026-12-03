@@ -15,11 +15,11 @@ from __future__ import annotations
 
 import re
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QRectF, QSize, Qt, QTimer
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap, QSyntaxHighlighter, QTextCharFormat,
                            QTextCursor, QTextFormat)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton,
-                               QTextEdit, QVBoxLayout, QWidget)
+                               QTextEdit, QToolButton, QVBoxLayout, QWidget)
 
 from ..i18n import tr
 from .code_view import CodeView, fold_regions
@@ -43,6 +43,16 @@ SECTION_KEY = 'fao/programme_parties'
 TEXT_COLUMN_KEY = 'fao/programme_texte_colonne'
 #: tailles du texte permises (points)
 TEXT_SIZES = (6, 32)
+#: vérification des rapides (cam.rapid_check) d'office jusqu'à tant de lignes ; au-delà, au bouton « Rapides »
+RAPID_AUTO_LINES = 5000
+#: cas montrés au plus dans le plan
+RAPID_LISTED = 300
+#: marque de la branche des rapides dans le plan
+RAPID_ROLE = 0x0101
+#: vérification d'office quand le texte n'a plus changé depuis tant de millisecondes
+RAPID_STABLE_MS = 1500
+#: dates des programmes appelés (des lectures, du réseau peut-être) relues au plus une fois par tant de secondes
+RAPID_DATES_S = 30.0
 
 
 def _flag(v, default: bool) -> bool:
@@ -166,6 +176,72 @@ class Highlighter(QSyntaxHighlighter):
         for _role, rx, fmt in self.rules:
             for m in rx.finditer(text):
                 self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+def _text_width(fm, text: str) -> int:
+    """La largeur d'un libellé de bouton telle que `QToolButton.sizeHint` la mesure (pas `horizontalAdvance` : avec
+    des avances fractionnaires, les deux peuvent différer d'un pixel)."""
+    return fm.size(Qt.TextFlag.TextShowMnemonic, text).width()
+
+
+class ElidedButton(QToolButton):
+    """Un bouton à libellé du pied compact (« Rapides ») : le libellé entier s'il a la place — la largeur souhaitée
+    reste la sienne —, élidé (« Rap… ») quand le pied est serré, au moins sa première lettre suivie de « … ». Sa
+    largeur minimale est celle de ce libellé le plus court : le bouton n'élargit pas la colonne (un écran de 1920 px,
+    le dessin garde `DATRON_DRAWING_MIN`). Son nom accessible : le libellé entier."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.full = text
+        self.setText(text)
+        self.setAccessibleName(text)                     # le libellé entier, même élidé (lecteurs d'écran)
+
+    def shortest(self) -> str:
+        """Le libellé le plus court montré : sa première lettre suivie de « … »."""
+        return self.full[:1] + '…'
+
+    def sizeHint(self) -> QSize:                         # noqa: N802 (API Qt) — celle du libellé entier
+        s = super().sizeHint()                           # (mesuré comme Qt : l'écart s'annule exactement, la largeur
+        fm = self.fontMetrics()                          # souhaitée ne bouge pas selon le texte montré)
+        s.setWidth(s.width() + _text_width(fm, self.full) - _text_width(fm, self.text()))
+        return s
+
+    def minimumSizeHint(self) -> QSize:                  # noqa: N802 (API Qt) — celle du libellé le plus court
+        return QSize(self.fontMetrics().horizontalAdvance(self.shortest()) + 8, super().minimumSizeHint().height())
+
+    def chrome(self) -> int:
+        """La marge du style autour du libellé : la largeur d'un bouton au contenu vide (`QStyle.sizeFromContents`) ;
+        8 px à défaut."""
+        from PySide6.QtWidgets import QStyle, QStyleOptionToolButton
+        try:
+            opt = QStyleOptionToolButton()
+            self.initStyleOption(opt)
+            w = self.style().sizeFromContents(QStyle.ContentsType.CT_ToolButton, opt, QSize(0, 0), self).width()
+        except Exception:                                # noqa: BLE001 — style sans réponse : la marge du pied
+            return 8
+        return w if w > 0 else 8
+
+    def resizeEvent(self, e) -> None:                    # noqa: N802 (API Qt)
+        super().resizeEvent(e)
+        self._elide()
+
+    def changeEvent(self, e) -> None:                    # noqa: N802 (API Qt) — police ou style changés : élidé de
+        super().changeEvent(e)                           # nouveau (la largeur du libellé a changé)
+        if e.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange):
+            self._elide()
+
+    def _elide(self) -> None:
+        if getattr(self, 'full', None) is None:          # (pendant la construction)
+            return
+        fm = self.fontMetrics()
+        room = self.width() - self.chrome()
+        text = self.full
+        if _text_width(fm, text) > room:
+            text = fm.elidedText(self.full, Qt.TextElideMode.ElideRight, max(room, 0))
+            if len(text) < len(self.shortest()):
+                text = self.shortest()
+        if text != self.text():
+            self.setText(text)
 
 
 def _fold(s: str) -> str:
@@ -313,6 +389,13 @@ class ProgramPanel(QWidget):
         self.view_menu.aboutToShow.connect(self._fill_view_menu)
         b.setMenu(self.view_menu)
         foot.addWidget(b)
+        b = self.buttons['rapids'] = ElidedButton(tr('Rapides'))   # vérifier les rapides (demande du 02/12) : élidé
+        b.setAutoRaise(True)
+        b.setToolTip(tr('Vérifier les déplacements rapides du programme : dans la matière, contre elle, sous le Z de '
+                        'sécurité (brut jamais usiné, zone déjà usinée) ; les cas en tête du plan, un clic mène à la '
+                        'ligne'))
+        b.clicked.connect(lambda _=False: self.check_rapids(force=True, show=True))
+        foot.addWidget(b)
         b = self.buttons['update_here'] = QToolButton()  # ⟳ : le texte seul au centre se met à jour lui aussi
         b.setText('⟳')
         b.setAutoRaise(True)
@@ -348,7 +431,8 @@ class ProgramPanel(QWidget):
             b = foot.itemAt(i).widget()
             if isinstance(b, QToolButton):
                 arrow = 10 if b.menu() is not None else 0
-                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(b.text()) + 8 + arrow)
+                least = b.shortest() if isinstance(b, ElidedButton) else b.text()    # « Rapides » : « R… »
+                b.setMinimumWidth(b.fontMetrics().horizontalAdvance(least) + 8 + arrow)
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(LIVE_MS)
@@ -748,8 +832,8 @@ class ProgramPanel(QWidget):
     def _live_refresh(self) -> None:
         """La mise à jour en direct : pas pendant un calcul, pas pour un très long programme (« Mettre à jour »)."""
         cp = self.win.cam_panel
-        if getattr(cp, '_computing', False):
-            self.timer.start()                           # après le calcul
+        if getattr(cp, '_computing', False) or getattr(self, '_rapid_busy', False):
+            self.timer.start()                           # après le calcul (parcours, vérification des rapides)
             return
         moves = sum(len(tp.moves) for tp in cp.toolpaths if getattr(tp, 'on', True))
         if moves > LIVE_MAX_MOVES:
@@ -781,6 +865,7 @@ class ProgramPanel(QWidget):
         self.file.setVisible(len(self.files) > 1)
         self.file.setCurrentIndex(keep if 0 <= keep < len(self.files) else (0 if self.files else -1))
         self._loading = False
+        self._rapid_auto()                               # pas de calcul ici (minuteur en direct) : plus tard
         self._show_file(self.file.currentIndex())
         self.follow_op(scroll=False)
         self.timer.stop()                                # ce qu'il a lui-même déclenché ne le relance pas
@@ -810,6 +895,16 @@ class ProgramPanel(QWidget):
             parts.append('⚠ ' + tr('{0} opération(s) active(s) à l’arrêt : hors du programme').format(stopped))
         if self.warnings:
             parts.append(tr('{0} avertissement(s)').format(len(self.warnings)))
+        from ..cam.rapid_check import RAPID_KINDS
+        found = getattr(self, 'rapid_issues', None) or []
+        rapids = [r for r in found if r.kind in RAPID_KINDS]
+        if rapids:
+            parts.append('⚠ ' + tr('{0} rapide(s) à vérifier (plan du programme)').format(len(rapids)))
+        if len(found) > len(rapids):                     # avis : relecture, programme appelé, décalage
+            parts.append('⚠ ' + tr('{0} avis de la vérification des rapides (plan du programme)')
+                         .format(len(found) - len(rapids)))
+        if not found and self.files and not getattr(self, 'rapids_done', True):
+            parts.append(tr('rapides non vérifiés : « Rapides »'))
         if self.note:
             parts.append(self.note)
         self.status.setText(' ; '.join(parts))
@@ -875,6 +970,7 @@ class ProgramPanel(QWidget):
         tree = self.outline
         rows = self.outline_rows(i)
         if rows == getattr(self, '_outline_shown', None) and tree.topLevelItemCount():
+            self._fill_rapids(i)                         # les rapides : liens vers le fichier montré
             return                                       # le même plan : sa ligne choisie, ses branches gardées
         self._outline_shown = rows
         tree.clear()
@@ -888,6 +984,177 @@ class ProgramPanel(QWidget):
             (stack[-1][1].addChild if stack else tree.addTopLevelItem)(it)
             stack.append((last, it))
         tree.expandAll()
+        self._fill_rapids(i)
+
+    def check_rapids(self, force: bool = False, show: bool = False) -> list:
+        """Les rapides du programme montré vérifiés (cam.rapid_check) : d'office jusqu'à RAPID_AUTO_LINES lignes,
+        sinon au bouton « Rapides » (`force`, qui refait aussi le calcul) ; les cas en tête du plan. Même texte, même
+        réglage FAO, même brut, mêmes programmes appelés : le résultat d'avant ; vérification annulée : retenue
+        jusqu'au prochain changement du texte (`force` la refait). Programme réécrit pendant le calcul : résultat
+        périmé, pas montré (`_rapid_auto` reprend avec le nouveau texte). `show` : la ligne d'état refaite."""
+        if getattr(self, '_rapid_busy', False):          # pendant le calcul (son avancement) : pas un second
+            return getattr(self, 'rapid_issues', None) or []
+        timer = getattr(self, 'rapid_timer', None)
+        if timer is not None:
+            timer.stop()
+        self.rapid_issues = []
+        b = self.buttons.get('rapids')
+        if b is not None:
+            b.setEnabled(bool(self.files))
+        lines = sum(t.count('\n') + 1 for _n, t in self.files)
+        self.rapids_done = bool(self.files) and (force or lines <= RAPID_AUTO_LINES)
+        if self.rapids_done:
+            key = self._rapid_key(fresh=force)
+            cache = getattr(self, '_rapid_cache', None)
+            kept = None if force else self._rapid_kept()
+            if not force and key is not None and cache is not None and cache[0] == key:
+                self.rapid_issues = list(cache[1])
+            elif kept is not None:
+                self.rapid_issues = kept                 # annulée : retenue jusqu'au prochain changement du texte
+            else:
+                from ..cam import rapid_check as RC
+                files = list(self.files)
+                self._rapid_busy = True
+                try:
+                    found = self.win.cam_panel.rapid_issues((), files)
+                except Exception as ex:                  # noqa: BLE001 — relecture en défaut : dite dans le plan
+                    found = [RC.Issue('relecture', detail=tr('Vérification des rapides impossible : {0}').format(ex))]
+                finally:
+                    self._rapid_busy = False
+                if key is not None and not any(i.kind in ('relecture',) + RC.UNCHECKED_KINDS for i in found):
+                    self._rapid_cache = (key, list(found))   # annulé, en défaut : pas gardé
+                cancelled = any(i.kind == 'annule' for i in found)
+                self._rapid_cancel = (self._text_key(files), list(found)) if cancelled else None
+                if self.files != files:                  # réécrit pendant le calcul : résultat périmé, pas montré
+                    self._rapid_auto()
+                    return self.rapid_issues
+                self.rapid_issues = found
+        self._fill_rapids()
+        if show:
+            self._show_file(self.file.currentIndex())
+        return self.rapid_issues
+
+    def _rapid_kept(self) -> list | None:
+        """La vérification annulée de ce texte même (retenue jusqu'à son prochain changement), sinon None."""
+        kept = getattr(self, '_rapid_cancel', None)
+        if kept is None or not self.files or kept[0] != self._text_key(self.files):
+            return None
+        return list(kept[1])
+
+    def _rapid_auto(self) -> None:
+        """Au rafraîchissement (minuteur en direct compris), jamais de calcul : le résultat gardé s'il vaut encore (ou
+        la vérification annulée de ce même texte) ; sinon, programme court, un calcul quand le texte n'a plus changé
+        depuis RAPID_STABLE_MS (hors de `refresh`, sans boucle imbriquée) ; long, au bouton « Rapides »."""
+        from PySide6.QtCore import QTimer
+        if getattr(self, '_rapid_busy', False):          # rafraîchi pendant un calcul (son avancement) : il finit
+            return
+        if getattr(self, 'rapid_timer', None) is None:
+            self.rapid_timer = QTimer(self)
+            self.rapid_timer.setSingleShot(True)
+            self.rapid_timer.setInterval(RAPID_STABLE_MS)
+            self.rapid_timer.timeout.connect(lambda: self._rapid_due())
+        self.rapid_timer.stop()
+        b = self.buttons.get('rapids')
+        if b is not None:
+            b.setEnabled(bool(self.files))
+        key = self._rapid_key() if self.files else None
+        cache = getattr(self, '_rapid_cache', None)
+        kept = self._rapid_kept()
+        if key is not None and cache is not None and cache[0] == key:
+            self.rapid_issues, self.rapids_done = list(cache[1]), True
+        elif kept is not None:
+            self.rapid_issues, self.rapids_done = kept, True        # annulée : pas relancée d'office
+        else:
+            self.rapid_issues, self.rapids_done = [], False
+            lines = sum(t.count('\n') + 1 for _n, t in self.files)
+            if self.files and lines <= RAPID_AUTO_LINES:
+                self.rapid_timer.start()
+        self._fill_rapids()
+
+    def _rapid_due(self) -> None:
+        """Le texte n'a plus changé : la vérification d'office, le programme à l'écran (le panneau, ou son texte seul
+        au centre : `_seen`). Un autre calcul suivi en cours (parcours, vérification d'avant l'écriture : sa boucle
+        d'attente laisse passer ce minuteur) : pas de calcul imbriqué, le minuteur est réarmé."""
+        from . import progress
+        if getattr(self, '_loading', False) or getattr(self, '_rapid_busy', False) or not self._seen():
+            return
+        if progress.busy() or getattr(self.win.cam_panel, '_computing', False):
+            self.rapid_timer.start()                     # après ce calcul
+            return
+        self.check_rapids(show=True)
+
+    @staticmethod
+    def _text_key(files) -> str:
+        """Empreinte des seuls fichiers [(nom, texte)] du programme."""
+        import hashlib
+        h = hashlib.sha1()
+        for n, t in files:
+            h.update(str(n).encode('utf-8', 'replace') + b'\0' + str(t).encode('utf-8', 'replace') + b'\0')
+        return h.hexdigest()
+
+    def _rapid_key(self, fresh: bool = False) -> str | None:
+        """Empreinte de ce dont dépend la vérification : les fichiers, le réglage FAO, le brut, les Z de F10, les
+        programmes appelés et leurs dates (`_called` : relues au plus une fois par RAPID_DATES_S secondes, `fresh` :
+        maintenant)."""
+        import hashlib
+        import json
+        h = hashlib.sha1()
+        text = self._text_key(self.files)
+        h.update(text.encode('ascii'))
+        try:
+            cp = self.win.cam_panel
+            h.update(json.dumps(cp.setup().to_dict(), sort_keys=True, default=str).encode('utf-8'))
+            h.update(repr(cp.rapid_box()).encode('utf-8'))
+            for k in ('fao/rapides_seuil', 'fao/z_degagement', 'fao/z_surface', 'fao/z_approche',
+                      'fao/chemins_programmes'):
+                h.update(repr(self.win.settings.value(k)).encode('utf-8'))
+            h.update(repr(self._called(text, fresh)).encode('utf-8', 'replace'))
+        except Exception:                                # noqa: BLE001 — réglage illisible : rien de gardé
+            return None
+        return h.hexdigest()
+
+    def _called(self, text: str, fresh: bool = False) -> list:
+        """Les programmes appelés et leurs dates (`rapid_check.called_programs` : des lectures, du réseau peut-être),
+        gardés RAPID_DATES_S secondes pour un même texte (`text` : son empreinte ; `fresh` : relus maintenant) ; rien
+        au-delà de RAPID_AUTO_LINES lignes (vérifié au bouton seulement, sans relire à chaque rafraîchissement)."""
+        import time
+        from ..cam import ncpaths
+        from ..cam import rapid_check as RC
+        if sum(t.count('\n') + 1 for _n, t in self.files) > RAPID_AUTO_LINES:
+            return []
+        kept = getattr(self, '_called_kept', None)
+        now = time.monotonic()
+        if not fresh and kept is not None and kept[0] == text and now - kept[1] < RAPID_DATES_S:
+            return kept[2]
+        found = RC.called_programs(self.files, ncpaths.mappings())
+        self._called_kept = (text, now, found)
+        return found
+
+    def _fill_rapids(self, i: int | None = None) -> None:
+        """La branche « Rapides à vérifier » en tête du plan : un cas par ligne (un clic : sa ligne, dans le fichier
+        montré, `i`, sinon celui de la liste) ; retirée s'il n'y en a pas."""
+        from PySide6.QtWidgets import QTreeWidgetItem
+        from ..cam import rapid_check as RC
+        tree = self.outline
+        for k in range(tree.topLevelItemCount() - 1, -1, -1):
+            if tree.topLevelItem(k).data(0, RAPID_ROLE) == 'rapides':
+                tree.takeTopLevelItem(k)
+        issues = getattr(self, 'rapid_issues', None) or []
+        if not issues:
+            return
+        fi = self.file.currentIndex() if i is None else i
+        shown = self.files[fi][0] if 0 <= fi < len(self.files) else None
+        head = QTreeWidgetItem(['⚠ ' + tr('Rapides à vérifier ({0})').format(len(issues)), ''])
+        head.setData(0, RAPID_ROLE, 'rapides')
+        head.setToolTip(0, RC.summary(issues))
+        for iss in issues[:RAPID_LISTED]:
+            it = QTreeWidgetItem([iss.text(), str(iss.line) if iss.line else ''])
+            it.setToolTip(0, iss.text())
+            if iss.line and iss.name == shown:
+                it.setData(0, Qt.ItemDataRole.UserRole, (iss.line - 1, iss.line - 1, ''))
+            head.addChild(it)
+        tree.insertTopLevelItem(0, head)
+        head.setExpanded(len(issues) <= 20)
 
     def set_outline_shown(self, on: bool) -> None:
         """☰ et le menu Vue : le plan du programme déplié (`on`) ou replié en bande ; retenu."""

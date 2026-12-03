@@ -917,10 +917,14 @@ class Emitter:
             self.pos = (self.pos[0], self.pos[1], self.safe)
 
 
-def rapid_retracts(moves: list, safe: float) -> int:
-    """Toute remontée verticale jusqu'au dégagement se fait en rapide : l'outil sort par où il est entré. Une
-    remontée en plusieurs mouvements (jusqu'à l'approche, puis au dégagement) passe en rapide tout entière ; une
-    remontée qui s'arrête plus bas (liaison au fond…) reste comme elle est. Rend le nombre de mouvements changés."""
+def rapid_retracts(moves: list, safe: float, clear: float | None = None) -> int:
+    """Toute remontée verticale jusqu'au dégagement (ou jusqu'à la hauteur d'approche `clear`, si elle est plus
+    basse : demande du 02/12, « Toute remontée verticale peut se faire en rapide ») se fait en rapide : l'outil sort
+    par où il est entré. Une remontée en plusieurs mouvements (jusqu'à l'approche, puis au dégagement) passe en rapide
+    tout entière ; une remontée qui s'arrête plus bas, dans la matière (liaison au fond…), reste comme elle est. Rend
+    le nombre de mouvements changés."""
+    if clear is not None:
+        safe = min(safe, clear)
     n, i, count = 0, 0, len(moves)
     prev = None
     while i < count:
@@ -5212,7 +5216,7 @@ def compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> T
         _wrap(op, setup, tool, tp)
     _multicopy(doc, op, tp, em.safe)
     if not getattr(op, 'drill_feed_retract', False):     # sauf remontée demandée en vitesse de travail (alésage)
-        rapid_retracts(tp.moves, op.safe_z)
+        rapid_retracts(tp.moves, op.safe_z, op.clear_z)
     z0 = float(getattr(op, 'z_start', 0.0) or 0.0)
     if z0:                                               # Z de départ : tout le parcours suit le dessus de la matière
         for m in tp.moves:
