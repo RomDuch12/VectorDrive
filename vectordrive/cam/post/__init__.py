@@ -334,10 +334,27 @@ def _file_part(text: str) -> str:
     return out.strip(' .') or 'sans_nom'
 
 
-def _program_groups(toolpaths, how: str, plan_of=None) -> list:
+def _program_groups(toolpaths, how: str, plan_of=None, lot_of=None) -> list:
     """Les programmes à écrire (TE : Grouper) : [(suffixe du fichier, parcours)], dans l'ordre de la liste. 'plan' : un par plan
-    (`plan_of(parcours)` rend son nom) ; 'parcours' : un par opération, numérotés ; sinon tout dans un fichier, sans suffixe."""
+    (`plan_of(parcours)` rend son nom) ; 'parcours' : un par opération, numérotés ; 'lot' : un par lot nommé de la gamme
+    de production (`lot_of(parcours)` rend son nom, '' : hors lot, sans suffixe) ; sinon tout dans un fichier, sans
+    suffixe."""
     paths = list(toolpaths)
+    if how == 'lot' and lot_of is not None:
+        out = {}
+        for tp in paths:
+            out.setdefault(lot_of(tp) or '', []).append(tp)
+        if len(out) > 1 or '' not in out:
+            groups, taken = [], set()
+            for name, group in out.items():              # deux lots, un même morceau de nom (« a/b », « a_b ») :
+                suffix = base = _file_part(name) if name else ''     # numérotés, jamais le même fichier
+                k = 2
+                while suffix.casefold() in taken:
+                    suffix, k = f'{base}_{k}', k + 1
+                taken.add(suffix.casefold())
+                groups.append((suffix, group))
+            return groups
+        return [('', paths)]
     if how == 'plan' and plan_of is not None:
         out: dict = {}
         for tp in paths:
@@ -353,14 +370,14 @@ def _program_groups(toolpaths, how: str, plan_of=None) -> list:
     return [('', paths)]
 
 
-def program_groups(toolpaths, how: str, plan_of=None) -> list:
+def program_groups(toolpaths, how: str, plan_of=None, lot_of=None) -> list:
     """Les programmes à écrire (`_program_groups`). Électroérosion à fil (round 1178) : ses parcours (ceux qui
     vont au programme) répartis dans plusieurs programmes ne se contrôlent plus ensemble (ordre des opérations,
     chutes) : chacun y va en copie, avec un avertissement bloquant que le post-processeur reprend."""
     import copy
     from ..wire_edm import BLOCKING, split_wire
     paths = list(toolpaths)                             # une fois (un itérateur ne se relit pas)
-    groups = _program_groups(paths, how, plan_of)
+    groups = _program_groups(paths, how, plan_of, lot_of)
     spread = sum(1 for _suffix, part in groups if split_wire(part)[1])
     if spread < 2:
         return groups

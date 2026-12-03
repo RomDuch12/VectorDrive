@@ -23,11 +23,23 @@ indexés) coche les dossiers où chercher, tous d'office (`formes/recherche_excl
 d'ajout choisit plusieurs dossiers d'un coup (Ctrl, Maj), « Retirer » retire tous les dossiers sélectionnés. La mise à
 jour lit les fichiers dans un processus de priorité basse (`core.shape_index.ProcessReader`).
 
+Demande du 03/12 (« Recherche dessin : possibilité d'ameliorer l'indexage de facon itérative car non concluant en
+précision pour l'instant (naviguer dans les fichiers TE) ») :
+- un avis sur chaque résultat — « Bon », « Mauvais », « C'est celui-là » (boutons sous les résultats, clic droit) —
+  retenu (`core.shape_learn`) : les recherches suivantes en tiennent compte (poids appris, et les avis donnés à une
+  recherche semblable), si « Apprendre de mes avis » est coché (onglet Ressemblance, où l'on voit ce qui est appris
+  et où on l'oublie) ;
+- naviguer dans les fichiers trouvés : précédent et suivant (◀ ▶), Entrée ou double clic ouvre, « Aperçu du
+  fichier » (le dessin entier, lu à la demande), « Montrer dans l'Explorateur », « Dessins du même dossier » ; une
+  fiche trouvée par l'une de ses pièces (une plaque d'une planche) a cette pièce encadrée sur son croquis ;
+- l'index dit combien de fiches sont à relire pour les descripteurs neufs (relues à la mise à jour suivante).
+
 Tous les réglages sont retenus (`formes/…`) ; la liste des dossiers est aussi celle où l'assistant IA peut lire
 (`agent.folder_tools`)."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 
@@ -36,10 +48,11 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListView,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressBar, QPushButton,
-                               QSizePolicy, QSpinBox, QTabWidget, QTreeView, QTreeWidget, QTreeWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QTabWidget, QToolButton, QTreeView, QTreeWidget,
+                               QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..core import shape_index as SI
+from ..core import shape_learn as SL
 from ..i18n import tr
 
 KEY_FOLDERS = 'formes/dossiers'
@@ -52,6 +65,15 @@ KEY_CRITERIA = 'formes/criteres'
 KEY_SCOPE = 'formes/recherche_exclus'
 #: « Chercher dans » : tant de dossiers visibles au plus (au-delà, la liste défile)
 SCOPE_ROWS = 4
+#: apprendre des avis donnés sur les résultats (demande du 03/12) : vrai d'office
+KEY_LEARN = 'formes/apprendre'
+#: les avis sur un résultat : (avis, signe, libellé, bulle) ; le signe seul dans une colonne étroite
+VERDICTS = ((SL.GOOD, '✓', 'Bon', 'Ce résultat est bon : les recherches suivantes en tiennent compte'),
+            (SL.BAD, '✗', 'Mauvais', 'Ce résultat est mauvais : les recherches suivantes en tiennent compte'),
+            (SL.THIS, '★', 'C’est celui-là', 'C’est le dessin cherché : il passera en tête d’une recherche '
+                                             'semblable, et les résultats classés au-dessus comptent comme mauvais'))
+#: la couleur de la pièce trouvée, encadrée sur le croquis
+PART_COLOR = '#d03020'
 #: taille des croquis de la liste, de l'aperçu (px)
 ICON_PX = 48
 PREVIEW_PX = 160
@@ -75,6 +97,14 @@ CRITERIA_LABELS = {
     'fill': ('Remplissage', 'Aire pleine rapportée à celle de l’enveloppe convexe'),
     'size': ('Taille', 'Comptée seulement si la taille compte'),
     'position': ('Emplacement', 'Compté seulement si l’emplacement compte'),
+    'spread': ('Distances entre traits', 'Tous les contours : comment les distances entre leurs points se '
+                                             'répartissent (ni la taille ni l’orientation ne comptent)'),
+    'radial': ('Autour du centre', 'Tous les contours : leur éloignement du centre du dessin'),
+    'strokes': ('Directions des traits', 'Tous les contours : les directions de leurs traits (l’orientation trouvée '
+                                         'si elle ne compte pas)'),
+    'detail': ('Tailles des contours', 'Beaucoup de petits contours (un texte) ou quelques grands (un logo)'),
+    'words': ('Mots des textes', 'Les mots du dessin cherché retrouvés dans ceux du fichier (compté seulement si '
+                                 'les deux ont des textes)'),
 }
 
 
@@ -139,8 +169,30 @@ def index():
     return SI.shared()
 
 
-def sketch_pixmap(sketch, px: int, color='#202020') -> QPixmap:
-    """Le croquis d'une fiche d'index (coordonnées 0 à 255, Y vers le haut) dessiné sur fond blanc."""
+def learner():
+    """Les avis de l'utilisateur sur les résultats, partagés (à côté de l'index)."""
+    return SL.shared()
+
+
+def learning(settings) -> bool:
+    """« Apprendre de mes avis » (vrai d'office)."""
+    return str(settings.value(KEY_LEARN, 'true')).lower() not in ('false', '0')
+
+
+def part_box(rec) -> list | None:
+    """L'encombrement (0 à 255, dans le carré du croquis) de la pièce par laquelle une fiche a été trouvée."""
+    if not isinstance(rec, dict):
+        return None
+    i, parts = rec.get('part'), rec.get('parts') or []
+    if isinstance(i, int) and not isinstance(i, bool) and 0 <= i < len(parts) and isinstance(parts[i], dict):
+        box = parts[i].get('box')
+        return box if isinstance(box, list) and len(box) == 4 else None
+    return None
+
+
+def sketch_pixmap(sketch, px: int, color='#202020', box=None) -> QPixmap:
+    """Le croquis d'une fiche d'index (coordonnées 0 à 255, Y vers le haut) dessiné sur fond blanc ; `box` : la pièce
+    trouvée, encadrée."""
     pm = QPixmap(px, px)
     pm.fill(QColor('white'))
     p = QPainter(pm)
@@ -152,6 +204,12 @@ def sketch_pixmap(sketch, px: int, color='#202020') -> QPixmap:
         pts = [QPointF(m + flat[i] * k, px - m - flat[i + 1] * k) for i in range(0, len(flat) - 1, 2)]
         if len(pts) >= 2:
             p.drawPolyline(pts)
+    if box:
+        p.setPen(QPen(QColor(PART_COLOR), max(1.5, px / 60)))
+        x0, y0, x1, y1 = box
+        g = 2
+        p.drawRect(int(m + x0 * k) - g, int(px - m - y1 * k) - g, int((x1 - x0) * k) + 2 * g,
+                   int((y1 - y0) * k) + 2 * g)
     p.end()
     return pm
 
@@ -348,7 +406,8 @@ class ShapeSearchPanel(QWidget):
         self.results.setHeaderLabels([tr('Score'), tr('Fichier'), tr('Dimensions'), tr('Contours'), tr('Dossier')])
         self.results.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.results.setIconSize(QPixmap(ICON_PX, ICON_PX).size())
-        self.results.setToolTip(tr('Double clic : ouvrir le dessin'))
+        self.results.setToolTip(tr('Double clic ou Entrée : ouvrir le dessin. Clic droit : aperçu, Explorateur, '
+                                   'dessins du même dossier, votre avis'))
         self.results.itemDoubleClicked.connect(lambda it, _c=0: self.open_result(it))
         self.results.currentItemChanged.connect(lambda cur, _p=None: self._preview(cur))
         head = self.results.header()
@@ -378,7 +437,53 @@ class ShapeSearchPanel(QWidget):
         side.addLayout(info, 1)
         body.addLayout(side)
         col.addLayout(body, 1)
+        nav = QHBoxLayout()                              # (demande du 03/12) précédent, suivant, votre avis
+        nav.setSpacing(2)
+        self.prev_b = self._tool('◀', tr('Résultat précédent'), lambda: self.step(-1))
+        self.next_b = self._tool('▶', tr('Résultat suivant'), lambda: self.step(1))
+        nav.addWidget(self.prev_b)
+        nav.addWidget(self.next_b)
+        nav.addSpacing(6)
+        self.verdict_buttons = {}
+        for v, sign, label, tip in VERDICTS:
+            b = self._tool(sign, tr(tip), lambda v=v: self.judge(v))      # (le libellé s'il a la place : `_fold`)
+            b.setCheckable(True)
+            b.setMinimumWidth(b.sizeHint().width())      # (au moins le signe : le libellé n'élargit jamais la colonne)
+            self.verdict_buttons[v] = (b, sign, tr(label))
+            nav.addWidget(b)
+        nav.addStretch(1)
+        col.addLayout(nav)
+        self._query = None                               # la signature de la dernière recherche (pour les avis)
+        self.results.installEventFilter(self)            # Entrée dans les résultats : ouvrir
         return page
+
+    def eventFilter(self, obj, ev) -> bool:              # noqa: N802 (API Qt)
+        from PySide6.QtCore import QEvent
+        if obj is getattr(self, 'results', None) and ev.type() == QEvent.Type.KeyPress \
+                and ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.results.currentItem() is not None:
+            self.open_result(self.results.currentItem())
+            return True
+        return super().eventFilter(obj, ev)
+
+    def _fit_verdicts(self) -> None:
+        """Les boutons d'avis : leur libellé s'ils ont tous la place dans la largeur du panneau, le signe seul sinon
+        (colonne étroite)."""
+        full = [f'{sign} {label}' for _b, sign, label in self.verdict_buttons.values()]
+        fm = self.fontMetrics()
+        need = sum(fm.horizontalAdvance(t) + 24 for t in full) + 2 * (self.prev_b.sizeHint().width() + 2) + 40
+        wide = not self.narrow and self.width() >= need
+        for (b, sign, label), text in zip(self.verdict_buttons.values(), full):
+            t = text if wide else sign
+            if b.text() != t:
+                b.setText(t)
+
+    def _tool(self, text: str, tip: str, fn) -> QToolButton:
+        b = QToolButton()
+        b.setText(text)
+        b.setToolTip(tip)
+        b.setAutoRaise(False)
+        b.clicked.connect(lambda _=False: fn())
+        return b
 
     # --- onglet Ressemblance -----------------------------------------------------------------------------
     def _match_page(self) -> QWidget:
@@ -392,6 +497,11 @@ class ShapeSearchPanel(QWidget):
         for b in self.inv.values():
             v.addLayout(b._vd_row)
         col.addWidget(inv)
+        self.parts_b = _check(tr('Chercher aussi parmi les pièces des dessins (une plaque d’une planche, un logo dans '
+                                 'son cadre)'),
+                              tr('Un dessin ressemble aussi par l’une de ses pièces : chaque contour fermé avec ce qu’il '
+                                 'contient, son contenu seul, les groupes de traits voisins'))
+        col.addLayout(self.parts_b._vd_row)
         wg, wv = _section(tr('Poids des critères (0 : ignoré)'))
         form = _form()
         wv.addLayout(form)
@@ -416,6 +526,19 @@ class ShapeSearchPanel(QWidget):
         reset = QPushButton(tr('Valeurs d’office'))
         reset.clicked.connect(lambda _=False: self._show_match(SI.Match()))
         col.addWidget(reset)
+        lb, lv = _section(tr('Apprentissage'))           # (demande du 03/12)
+        self.learn_b = _check(tr('Apprendre de mes avis (Bon, Mauvais, C’est celui-là)'),
+                              tr('Les poids des critères ajustés d’après vos avis, et vos avis repris par une '
+                                 'recherche semblable ; tout reste sur ce poste'))
+        lv.addLayout(self.learn_b._vd_row)
+        self.learn_status = QLabel()
+        self.learn_status.setWordWrap(True)
+        self.learn_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        lv.addWidget(self.learn_status)
+        forget = QPushButton(tr('Oublier mes avis'))
+        forget.clicked.connect(lambda _=False: self.forget_verdicts())
+        lv.addWidget(forget)
+        col.addWidget(lb)
         col.addStretch(1)
         return page
 
@@ -510,8 +633,9 @@ class ShapeSearchPanel(QWidget):
         réglages périmés n'écrasent pas ceux qu'une autre fenêtre a changés)."""
         def hook(signal, key):
             signal.connect(lambda *_a, k=key: self._touched(k))
-        for b in self.inv.values():
+        for b in list(self.inv.values()) + [self.parts_b]:
             hook(b.toggled, KEY_MATCH)
+        hook(self.learn_b.toggled, KEY_LEARN)
         for b in list(self.weights.values()) + [self.severity, self.threshold, self.limit]:
             hook(b.valueChanged, KEY_MATCH)
         for b in (self.p_min, self.p_rel, self.p_points, self.p_prec, self.p_max):
@@ -561,6 +685,8 @@ class ShapeSearchPanel(QWidget):
         k = self.source.findData(str(s.value(KEY_SOURCE, 'selection') or 'selection'))
         self.source.setCurrentIndex(max(0, k))
         self._show_match(match(s))
+        self.learn_b.setChecked(learning(s))
+        self._show_learning()
         P = params(s)
         self.p_min.setValue(P.min_size)
         self.p_rel.setValue(P.min_rel)
@@ -583,6 +709,7 @@ class ShapeSearchPanel(QWidget):
     def _show_match(self, m: SI.Match) -> None:
         for f, b in self.inv.items():
             b.setChecked(bool(getattr(m, f)))
+        self.parts_b.setChecked(bool(m.parts))
         for c, b in self.weights.items():
             b.setValue(float(getattr(m, 'w_' + c)))
         self.severity.setValue(m.severity)
@@ -591,6 +718,7 @@ class ShapeSearchPanel(QWidget):
 
     def current_match(self) -> SI.Match:
         d = {f: b.isChecked() for f, b in self.inv.items()}
+        d['parts'] = self.parts_b.isChecked()
         d.update({'w_' + c: b.value() for c, b in self.weights.items()})
         d.update(severity=self.severity.value(), threshold=self.threshold.value(), limit=self.limit.value())
         return SI.from_dict(SI.Match, d)
@@ -645,7 +773,8 @@ class ShapeSearchPanel(QWidget):
                  KEY_PARAMS: lambda: json.dumps(dataclasses.asdict(self.current_params())),
                  KEY_EXTS: lambda: ' '.join(self.current_exts()),
                  KEY_CRITERIA: lambda: self._criteria_json(),
-                 KEY_SCOPE: lambda: json.dumps(self.excluded_folders(), ensure_ascii=False)}
+                 KEY_SCOPE: lambda: json.dumps(self.excluded_folders(), ensure_ascii=False),
+                 KEY_LEARN: lambda: 'true' if self.learn_b.isChecked() else 'false'}
         for key in sorted(self._dirty_keys):
             self.settings.setValue(key, value[key]())
         self._dirty_keys.clear()
@@ -692,7 +821,8 @@ class ShapeSearchPanel(QWidget):
 
     def keyPressEvent(self, ev) -> None:                  # noqa: N802 (API Qt)
         """Entrée dans un champ de l'onglet Recherche (un nombre des critères compris) : chercher — le bouton par
-        défaut d'une fenêtre de dialogue ne joue pas dans un panneau."""
+        défaut d'une fenêtre de dialogue ne joue pas dans un panneau. (Dans les résultats : `eventFilter` ouvre le
+        résultat courant.)"""
         if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.tabs.currentIndex() == 0 \
                 and not self.results.hasFocus():
             ev.accept()
@@ -723,6 +853,7 @@ class ShapeSearchPanel(QWidget):
             for c in WIDE_COLUMNS:
                 self.results.setColumnHidden(c, narrow)
             self.details.setMaximumWidth(NO_MAX if narrow else PREVIEW_PX)
+        self._fit_verdicts()                             # (demande du 03/12) le libellé des avis s'il a la place
         px = max(PREVIEW_MIN, min(PREVIEW_PX, (self.width() - 24) // 3)) if narrow else PREVIEW_PX
         if px != self.preview.minimumWidth():
             self.preview.setFixedSize(px, px)
@@ -733,15 +864,29 @@ class ShapeSearchPanel(QWidget):
         self._fold()
 
     def results_menu(self, pos, exec_menu: bool = True):
-        """Clic droit sur un résultat : l'ouvrir, et « Disposition › » ; ailleurs, le menu du panneau (demande du
+        """Clic droit sur un résultat : l'ouvrir, son aperçu, le montrer dans l'Explorateur, les dessins du même
+        dossier, votre avis (demande du 03/12), et « Disposition › » ; ailleurs, le menu du panneau (demande du
         28/11). Rend le menu (None : hors d'une colonne, sans résultat)."""
         from .columns import add_layout_menu, panel_menu
         it = self.results.itemAt(pos)
         if it is None:
             m = panel_menu(self.results)
         else:
+            self.results.setCurrentItem(it)
             m = QMenu(self)
             m.addAction(tr('Ouvrir'), lambda: self.open_result(it))
+            m.addAction(tr('Aperçu du fichier'), lambda: self.preview_file(it))
+            m.addAction(tr('Montrer dans l’Explorateur'), lambda: self.reveal_result(it))
+            m.addAction(tr('Dessins du même dossier'), lambda: self.same_folder(it))
+            if it.text(0):                               # (un résultat d'une recherche par ressemblance)
+                m.addSeparator()
+                now = self.verdict_of(it)
+                for v, sign, label, _tip in VERDICTS:
+                    a = m.addAction(f'{sign} {tr(label)}', lambda v=v: self.judge(v, it))
+                    a.setCheckable(True)
+                    a.setChecked(now == v)
+                if now:
+                    m.addAction(tr('Retirer mon avis'), lambda: self.judge(0, it))
             add_layout_menu(m, self.results)
         if m is not None and exec_menu:
             m.exec(self.results.viewport().mapToGlobal(pos))
@@ -926,6 +1071,9 @@ class ShapeSearchPanel(QWidget):
             text += '\n' + tr('Index non enregistré : {0}').format(idx.error)
         if stale:
             text += ' ' + tr('{0} à relire (réglages changés).').format(stale)
+        old = idx.outdated(self.current_params(), roots) if hasattr(idx, 'outdated') else 0
+        if old:                                          # (demande du 03/12) relues à la prochaine mise à jour
+            text += ' ' + tr('{0} à relire pour les descripteurs améliorés (cherchables en attendant).').format(old)
         if j is not None and isinstance(j.error, SI.Busy):     # celle d'une autre fenêtre du programme
             text = tr('Une mise à jour de l’index est déjà en cours (une autre fenêtre) : réessayez quand elle sera '
                       'finie.') + '\n' + text
@@ -982,6 +1130,7 @@ class ShapeSearchPanel(QWidget):
         self.results.clear()
         self.preview.clear()
         self.details.clear()
+        self._query = None
         idx = index()
         roots = self.current_folders()                   # les fiches des dossiers retirés : jamais montrées
         P = self.current_params()
@@ -993,7 +1142,7 @@ class ShapeSearchPanel(QWidget):
         if not roots:
             self.status.setText(tr('Aucun dossier coché dans « Chercher dans » : cochez-en au moins un.'))
             return []
-        rows = []
+        rows, sims_of = [], []
         if self.source.currentData() == 'criteres':
             def rng(a, b):
                 lo, hi = a.value(), b.value()
@@ -1011,17 +1160,22 @@ class ShapeSearchPanel(QWidget):
             if sig is None:
                 self.status.setText(why or tr('Rien à comparer : aucun contour assez grand.'))
                 return []
-            found = idx.search(sig, self.current_match(), P, folders=roots, exclude=[skip] if skip else ())
+            learn = learner() if self.learn_b.isChecked() else None
+            found = idx.search(sig, self.current_match(), P, folders=roots, exclude=[skip] if skip else (),
+                               learn=learn)
             rows = [(s, r) for s, r, _sims in found]
-        for s, r in rows:
-            self._add_row(s, r)
+            self._query = sig
+            sims_of = [sims for _s, _r, sims in found]
+        for i, (s, r) in enumerate(rows):
+            self._add_row(s, r, sims_of[i] if s is not None else None)
         if self.results.topLevelItemCount():
             self.results.setCurrentItem(self.results.topLevelItem(0))
         n = len(idx.records(P, roots))
         self.status.setText(tr('{0} résultat(s) parmi {1} dessins indexés.').format(len(rows), n))
+        self._show_learning()
         return rows
 
-    def _add_row(self, s, rec) -> None:
+    def _add_row(self, s, rec, sims=None) -> None:
         p = pathlib.Path(rec['path'])
         from ..i18n import decimal_sep
         sep = decimal_sep()
@@ -1030,20 +1184,27 @@ class ShapeSearchPanel(QWidget):
                               str(p.parent)])
         it.setData(0, Qt.ItemDataRole.UserRole, rec['path'])
         it.setData(1, Qt.ItemDataRole.UserRole, rec)
-        it.setIcon(1, QIcon(sketch_pixmap(rec.get('sketch'), ICON_PX)))
+        it.setData(2, Qt.ItemDataRole.UserRole, dict(sims or {}))
+        it.setData(3, Qt.ItemDataRole.UserRole, s)
+        it.setIcon(1, QIcon(sketch_pixmap(rec.get('sketch'), ICON_PX, box=part_box(rec))))
         it.setToolTip(1, rec['path'])
         self.results.addTopLevelItem(it)
+        self._mark(it)
 
     def _preview(self, it) -> None:
         if it is None:
             self.preview.clear()
             self.details.clear()
+            self._show_verdict(None)
             return
         rec = it.data(1, Qt.ItemDataRole.UserRole) or {}
-        self.preview.setPixmap(sketch_pixmap(rec.get('sketch'), self.preview.minimumWidth()))
+        self.preview.setPixmap(sketch_pixmap(rec.get('sketch'), self.preview.minimumWidth(), box=part_box(rec)))
+        self._show_verdict(it)
         p = pathlib.Path(rec.get('path', ''))
         lines = [p.name, tr('{0} mm, {1} contours').format(it.text(2), rec.get('contours', 0)),
                  tr('Dossier : {0}').format(p.parent)]   # (leurs colonnes retirées dans une colonne étroite)
+        if part_box(rec):
+            lines.append(tr('Trouvé par l’une de ses pièces (encadrée)'))
         if rec.get('layers'):
             lines.append(tr('Calques : {0}').format(', '.join(L['name'] for L in rec['layers'][:8])))
         if rec.get('texts'):
@@ -1058,3 +1219,166 @@ class ShapeSearchPanel(QWidget):
             QMessageBox.warning(self, tr('Dessins semblables'), tr('Fichier introuvable : {0}').format(path))
             return False
         return bool(self.win.open_path(path))
+
+    # --- naviguer dans les résultats, votre avis (demande du 03/12) ------------------------------------------------
+    def step(self, delta: int) -> bool:
+        """Le résultat précédent (-1) ou suivant (1) choisi (son croquis, ses détails) ; rend faux au bout."""
+        n = self.results.topLevelItemCount()
+        if not n:
+            return False
+        cur = self.results.currentItem()
+        i = self.results.indexOfTopLevelItem(cur) if cur is not None else -1
+        j = max(0, min(n - 1, i + delta)) if i >= 0 else 0
+        if j == i:
+            return False
+        it = self.results.topLevelItem(j)
+        self.results.setCurrentItem(it)
+        self.results.scrollToItem(it)
+        return True
+
+    def verdict_of(self, it) -> int:
+        """L'avis donné sur ce résultat pour la recherche affichée (0 : aucun)."""
+        if it is None or self._query is None or it.data(3, Qt.ItemDataRole.UserRole) is None:
+            return 0
+        return learner().verdict(self._query, it.data(0, Qt.ItemDataRole.UserRole))
+
+    def _mark(self, it) -> None:
+        """Le score d'un résultat précédé du signe de votre avis."""
+        s = it.data(3, Qt.ItemDataRole.UserRole)
+        if s is None:
+            return
+        v = self.verdict_of(it)
+        sign = next((x[1] for x in VERDICTS if x[0] == v), '')
+        it.setText(0, f'{sign} {s:.0f} %' if sign else f'{s:.0f} %')
+
+    def _show_verdict(self, it) -> None:
+        v = self.verdict_of(it)
+        ok = it is not None and self._query is not None and it.data(3, Qt.ItemDataRole.UserRole) is not None
+        for k, (b, _sign, _label) in self.verdict_buttons.items():
+            b.setEnabled(ok)
+            b.setChecked(ok and v == k)
+
+    def judge(self, verdict: int, it=None) -> bool:
+        """Votre avis sur un résultat (GOOD, BAD, THIS ; 0 : retiré ; le même avis redonné : retiré), retenu pour les
+        recherches suivantes ; « c'est celui-là » : les résultats sans avis classés au-dessus comptent comme
+        mauvais. Rend faux hors d'une recherche par ressemblance."""
+        it = it if it is not None else self.results.currentItem()
+        if it is None or self._query is None or it.data(3, Qt.ItemDataRole.UserRole) is None:
+            self.status.setText(tr('Un avis se donne sur un résultat d’une recherche par ressemblance.'))
+            self._show_verdict(it)
+            return False
+        L = learner()
+        path = it.data(0, Qt.ItemDataRole.UserRole)
+        if verdict and verdict == L.verdict(self._query, path):
+            verdict = 0                                  # (le bouton enfoncé recliqué : l'avis retiré)
+        above = []
+        if verdict == SL.THIS:
+            for i in range(self.results.indexOfTopLevelItem(it)):
+                o = self.results.topLevelItem(i)
+                if self.verdict_of(o) == 0:              # (sans avis : un « mauvais » n'est pas compté deux fois)
+                    above.append(o.data(2, Qt.ItemDataRole.UserRole) or {})
+        L.add(self._query, path, verdict, it.data(2, Qt.ItemDataRole.UserRole) or {}, above)
+        self._mark(it)
+        self._show_verdict(it)
+        n = sum(L.counts()[k] for k in ('good', 'bad', 'this'))
+        if L.error:
+            self.status.setText(tr('Avis non enregistré : {0}').format(L.error))
+        elif not verdict:
+            self.status.setText(tr('Avis retiré.'))
+        elif self.learn_b.isChecked():
+            self.status.setText(tr('Avis retenu ({0} en tout) : les recherches suivantes en tiennent compte.')
+                                .format(n))
+        else:
+            self.status.setText(tr('Avis retenu ({0} en tout) ; l’apprentissage est coupé (onglet Ressemblance).')
+                                .format(n))
+        self._show_learning()
+        return True
+
+    def preview_file(self, it=None) -> bool:
+        """L'aperçu du fichier entier (lu à la demande, pas seulement le croquis de l'index) à la place du croquis."""
+        it = it if it is not None else self.results.currentItem()
+        path = it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
+        if not path or not os.path.isfile(path):
+            self.status.setText(tr('Fichier introuvable : {0}').format(path or '—'))
+            return False
+        from .progress import Cancelled, run
+        from .symbols import preview_image
+        px = self.preview.minimumWidth()
+        try:
+            img = run(self, tr('Aperçu de {0}').format(pathlib.Path(path).name), lambda: preview_image(path, px))
+        except Cancelled:
+            return False
+        except Exception as ex:                          # noqa: BLE001 — illisible : dit
+            img = None
+            self.status.setText(tr('Aperçu impossible : {0}').format(ex))
+        if img is None or img.isNull():
+            if not self.status.text().startswith(tr('Aperçu impossible')):
+                self.status.setText(tr('Aperçu impossible : {0}').format(pathlib.Path(path).name))
+            return False
+        if self.results.currentItem() is it:
+            self.preview.setPixmap(QPixmap.fromImage(img))
+        return True
+
+    def reveal_result(self, it=None) -> bool:
+        """Le fichier d'un résultat montré dans l'Explorateur (son dossier ouvert, lui sélectionné)."""
+        it = it if it is not None else self.results.currentItem()
+        path = it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
+        if not path:
+            return False
+        reveal = getattr(self.win, 'reveal_file', None)
+        if reveal is not None:
+            return bool(reveal(path))
+        from .reveal import reveal as show
+        return bool(show(path))
+
+    def same_folder(self, it=None) -> list:
+        """Les dessins indexés du dossier d'un résultat (sans ses sous-dossiers), par nom : parcourir les fichiers
+        voisins ; rend les fiches montrées."""
+        it = it if it is not None else self.results.currentItem()
+        path = it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
+        if not path:
+            return []
+        folder = str(pathlib.Path(path).parent)
+        key = SI.key_of(folder)
+        recs = [r for r in index().find(folders=[folder], limit=1000000)
+                if os.path.dirname(SI.key_of(r['path'])) == key][:self.limit.value()]
+        self.results.clear()
+        self._query = None
+        for r in recs:
+            self._add_row(None, r)
+        keep = next((i for i, r in enumerate(recs) if SI.key_of(r['path']) == SI.key_of(path)), 0)
+        if recs:
+            self.results.setCurrentItem(self.results.topLevelItem(keep))
+        self.status.setText(tr('{0} dessins indexés dans {1}').format(len(recs), folder))
+        return recs
+
+    def forget_verdicts(self, confirm: bool = True) -> bool:
+        """Tous vos avis oubliés (et ce qui en était appris), après confirmation."""
+        if confirm and QMessageBox.question(
+                self, tr('Dessins semblables'), tr('Oublier tous vos avis sur les résultats, et ce qui en a été '
+                                                   'appris ?')) != QMessageBox.StandardButton.Yes:
+            return False
+        learner().forget()
+        for i in range(self.results.topLevelItemCount()):
+            self._mark(self.results.topLevelItem(i))
+        self._show_verdict(self.results.currentItem())
+        self._show_learning()
+        return True
+
+    def _show_learning(self) -> None:
+        """Ce qui est appris : le nombre d'avis, les poids les plus changés."""
+        L = learner()
+        c = L.counts()
+        if not (c['good'] or c['bad'] or c['this']):
+            self.learn_status.setText(tr('Aucun avis pour l’instant : jugez des résultats (✓ ✗ ★ sous la liste).'))
+            return
+        text = tr('{0} bons, {1} mauvais, {2} « c’est celui-là », sur {3} recherches.').format(
+            c['good'], c['bad'], c['this'], c['queries'])
+        mult = L.multipliers(self.current_match())
+        moved = sorted(((abs(math.log(v)), k, v) for k, v in mult.items() if abs(v - 1) >= 0.05),
+                       reverse=True)[:4]
+        if moved:
+            from ..i18n import decimal_sep
+            text += '\n' + tr('Poids appris : {0}').format(', '.join(
+                f'{tr(CRITERIA_LABELS[k][0])} ×{v:.1f}'.replace('.', decimal_sep()) for _a, k, v in moved))
+        self.learn_status.setText(text)

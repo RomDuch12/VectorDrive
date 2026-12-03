@@ -45,6 +45,23 @@
   au lancement aussi. Les réglages d'avant qui la mettaient en onglet ou dans une pile sont retirés à chaque lancement
   (`_program_keys`), une disposition d'avant où elle était en onglet est refaite. Fermée, sa place va au dessin, pas à
   la colonne voisine (comme le texte, `_text_closed`) ; une colonne cachée puis remontrée la ramène avec son texte.
+- Demande du 03/12 (« les options audessusdessous de doivent associer le panel en question avec l'autre et conserver
+  les autres onglets de la colonne tels quel. Cela créé un onglet groupe qui n'affecte pas les autre ») : « Au-dessus
+  de › X » / « Au-dessous de › X » font un onglet groupe — un panneau de plus (`groupe_N`, `is_group`) dont le contenu
+  empile les panneaux, chacun avec sa barre — à la place de l'onglet de X, les autres onglets tels quels (`group_with`,
+  `make_group`) ; X déjà dans un groupe : le panneau y entre, contre lui. Un panneau du groupe (`group_of`) masqué,
+  envoyé dans une colonne, détaché ou mis en plein écran en sort (`leave_group`) ; réduit à un panneau, le groupe est
+  défait (`ungroup`) ; le groupe masqué, ses panneaux le sont avec lui. « Groupes » dans la fenêtre d'une colonne (clic
+  droit sur son bouton) : créer, ajouter, retirer, défaire (`fill_groups_menu`). Retenus (`GROUPS_KEY`), refaits au
+  lancement (`_groups_restore`). Une pile retenue avant (`partage/`, `split_with`) reste une pile. Suite : la fenêtre
+  Programme, jamais dans un groupe, remontrée dans une colonne partagée — en onglet, au-dessus ou au-dessous d'un
+  panneau (l'onglet FAO du ruban…) — en sort au tour suivant, sa colonne à elle (`_program_check`, « Panel Datron
+  programme machine : ne se rajoute pas à une colonne existante, doit obtenir sa colonne seul »). Relecture : un
+  panneau du groupe caché d'ailleurs que par l'utilisateur (la FAO fermée, la machine changée, l'onglet CAD) y reste
+  (`_vd_away`) — seuls sa croix, « Masquer », l'œil et sa commande déclenchée l'en sortent (`_member_command`) — ; le
+  groupe suit ses panneaux (`group_follow` : caché quand aucun n'est montré, remontré avec le premier qui revient) et
+  ne montre jamais un panneau qui doit rester caché (`_member_allowed`) ; un panneau montré hors de nos fonctions dans
+  la colonne de la fenêtre Programme : elle est regardée au tour suivant.
 - Un panneau envoyé dans une colonne y prend son onglet, dans le groupe d'onglets de la colonne — jamais avec un
   panneau rangé à part ; sa colonne est retenue. Un panneau masqué, montré par son bouton, sa commande ou le menu de Qt,
   y prend aussi son onglet : il n'est jamais empilé avec un autre, sauf « Au-dessus de » / « Au-dessous de » choisi
@@ -85,7 +102,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFrame, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
-                               QMenu, QScrollArea, QSizeGrip, QSizePolicy, QTabBar, QToolButton, QVBoxLayout, QWidget)
+                               QMenu, QScrollArea, QSizeGrip, QSizePolicy, QSplitter, QTabBar, QToolButton, QVBoxLayout,
+                               QWidget)
 
 from ..i18n import tr
 
@@ -174,6 +192,10 @@ PROGRAM_SET_KEY = f'{KEY}/programme_reglee'
 #: réglage : la fenêtre Programme détachée par l'utilisateur (« Détacher seul », le bouton de sa barre) — vrai : elle
 #: le reste ; sinon elle s'ouvre toujours dans sa colonne à elle (demande du 01/12)
 PROGRAM_FLOAT_KEY = f'{KEY}/programme_detachee'
+#: réglages : les onglets groupes (demande du 03/12) — `groupes/<nom du groupe>` = les noms de ses panneaux, de haut en
+#: bas, séparés par des virgules ; le groupe est un panneau de plus, nommé `groupe_1`, `groupe_2`…
+GROUPS_KEY = f'{KEY}/groupes'
+GROUP_PREFIX = 'groupe_'
 #: la largeur laissée au dessin, au moins, quand le texte du programme rouvert élargit sa colonne (px)
 DRAWING_MIN = 320
 #: la largeur gardée au dessin à côté de la colonne Datron, sa colonne d'onglets à côté d'elle (29/11) (px)
@@ -254,6 +276,8 @@ class Columns(QObject):
         self._sep_down = False                           # un séparateur de colonnes tiré à la souris (25/11)
         self._freeing = False                            # `free_program` en cours (`put_text_dock` la rappelle)
         self._adopt_new()
+        self._groups_restore()                           # les onglets groupes retenus (03/12), avant les places
+        self._order_prune()                              # (l'ordre retenu : ni doublon, ni groupe oublié)
         self.restore()
         act = getattr(win, 'A', {}).get('cam_panel')     # la FAO fermée par le menu Affichage : par l'utilisateur
         if act is not None:                              # (29/11, `_fao_closed`)
@@ -625,15 +649,19 @@ class Columns(QObject):
         return True
 
     def side(self, dock) -> str | None:
-        """'gauche' ou 'droite' : la colonne où le panneau est ancré ; None : détaché, ou ailleurs."""
+        """'gauche' ou 'droite' : la colonne où le panneau est ancré (celle de son onglet groupe, 03/12) ; None :
+        détaché, ou ailleurs."""
+        g = self.group_of(dock)
+        if g is not None:
+            return self.side(g)
         if dock.isFloating():
             return None
         area = self.win.dockWidgetArea(dock)
         return next((s for s, a in AREAS.items() if a == area), None)
 
     def column(self, side: str) -> list:
-        """Les panneaux ancrés dans la colonne `side`, cachés compris."""
-        return [d for d in self.docks() if self.side(d) == side]
+        """Les panneaux ancrés dans la colonne `side`, cachés compris (pas ceux d'un onglet groupe : le groupe)."""
+        return [d for d in self.docks() if self.side(d) == side and self.group_of(d) is None]
 
     def in_front(self, dock) -> bool:
         """Le panneau montré est-il devant, dans son groupe d'onglets (pas recouvert par un voisin) ?"""
@@ -669,6 +697,10 @@ class Columns(QObject):
         montré de préférence), et mis devant. `show` faux (au lancement) : rangé sans être montré ni mis devant."""
         if side not in AREAS:
             return
+        if self.group_of(dock) is not None:              # dans un onglet groupe (03/12) : rangé sans être montré,
+            if not show:                                 # il y reste ; envoyé dans une colonne, il en sort
+                return
+            self.leave_group(dock, show=True, settle=False)
         prog = getattr(self.win, 'program_panel', None)
         if dock is getattr(self.win, 'dock_program_text', None) and prog is not None:
             self._quiet(lambda: dock.setFloating(False))  # la colonne du texte : collée à celle du programme,
@@ -866,8 +898,8 @@ class Columns(QObject):
     def _apart(self, dock) -> bool:
         """`dock` est-il montré, ancré, hors de tout groupe d'onglets (sauf la colonne Datron) ?"""
         try:
-            if dock.isHidden() or dock.isFloating():
-                return False
+            if dock.isHidden() or dock.isFloating() or self.group_of(dock) is not None:
+                return False                             # (un panneau groupé : dans son groupe, jamais « à part »)
         except RuntimeError:
             return False
         mates = self.win.tabifiedDockWidgets(dock)
@@ -894,8 +926,8 @@ class Columns(QObject):
         son choix d'abord, puis ceux rangés par rapport à lui (un repère peut en avoir un au-dessus et un au-dessous,
         28/11) ; tous cochés au menu."""
         here = self.side(dock)
-        if here is None or not self._apart(dock):
-            return []
+        if here is None or self.group_of(dock) is not None or not self._apart(dock):
+            return []                                    # (un onglet groupe : `fill_layout`, 03/12)
         by = {d.objectName(): d for d in self.docks()}
         name, shares, out = dock.objectName(), self._shares_where(), []
 
@@ -935,6 +967,9 @@ class Columns(QObject):
                 return 'detache', None
         except RuntimeError:
             return 'masque', None
+        g = self.group_of(dock)                          # dans un onglet groupe (03/12) : ('groupe', le groupe)
+        if g is not None:
+            return ('masque', None) if g.isHidden() else ('groupe', g)
         here = self.side(dock)
         if here is None:
             return 'hors', None
@@ -1090,7 +1125,8 @@ class Columns(QObject):
         for n in sorted(names):
             d = next((x for x in self.docks() if x.objectName() == n), None)
             try:
-                if d is None or n in placed or d.isHidden() or d.isFloating() or self._datron(d):
+                if d is None or n in placed or d.isHidden() or d.isFloating() or self._datron(d) \
+                        or self.group_of(d) is not None:
                     continue
             except RuntimeError:                         # panneau détruit entre-temps
                 continue
@@ -1188,7 +1224,7 @@ class Columns(QObject):
         skip, sides, waiting = self.split_names() | self.chosen(), set(), False
         for d in docks:
             try:
-                if d.isFloating() or d.objectName() in skip or self._datron(d):
+                if d.isFloating() or d.objectName() in skip or self._datron(d) or self.group_of(d) is not None:
                     continue
                 if d.isHidden():
                     waiting = True
@@ -1797,7 +1833,8 @@ class Columns(QObject):
         seul de la colonne : les deux prennent leur onglet dans le groupe d'onglets de la colonne, plutôt qu'une paire
         à part (`_group_to_join`, demande du 27/11)."""
         side = self.side(other)
-        if side is None or dock is other or self._datron(dock) or self._datron(other):
+        if side is None or dock is other or self._datron(dock) or self._datron(other) \
+                or self.group_of(dock) is not None or self.group_of(other) is not None:
             return False                                 # (la fenêtre Programme : jamais en onglet, 01/12)
         group = self._group_to_join(dock, other, side) if remember else []
         if group:
@@ -1889,7 +1926,7 @@ class Columns(QObject):
         ceux qui avaient été mis en onglet avec lui, ne s'y retrouvent au lancement suivant. Rend vrai s'il est
         seul."""
         side = self.side(dock)
-        group = list(self.win.tabifiedDockWidgets(dock)) if side is not None else []
+        group = list(self.win.tabifiedDockWidgets(dock)) if side is not None and self.group_of(dock) is None else []
         if not group:
             return False
         hidden = dock.isHidden()
@@ -1924,7 +1961,9 @@ class Columns(QObject):
         l'un de l'autre. Depuis le 19/11, sous un panneau en onglets aussi, `other` quitte ses onglets : les deux
         au-dessus du groupe d'onglets, qui reste en bas de la colonne."""
         side = self.side(other)
-        if side is None or dock is other or self._datron(dock) or self._datron(other):
+        if side is None or dock is other or self._datron(dock) or self._datron(other) \
+                or not self.groupable(dock) or not self.groupable(other) \
+                or self.group_of(dock) is not None or self.group_of(other) is not None:
             return False                                 # (la colonne Datron : jamais dans une pile, 29/11)
         ov = self.overlay(dock, create=False)
         if ov is not None and ov.active:
@@ -2008,6 +2047,588 @@ class Columns(QObject):
             out.update((k, target))
         return out
 
+    # --- les onglets groupes (demande du 03/12) -------------------------------------------------------------------
+    def is_group(self, dock) -> bool:
+        """`dock` est-il un onglet groupe (le panneau qui empile ceux d'un groupe) ?"""
+        return dock is not None and getattr(dock, '_vd_members', None) is not None
+
+    def group_of(self, dock):
+        """L'onglet groupe où est `dock` ; None : dans aucun."""
+        g = getattr(dock, '_vd_in_group', None) if dock is not None else None
+        try:
+            return g if g is not None and any(m is dock for m in g._vd_members) else None
+        except (AttributeError, RuntimeError):           # groupe détruit entre-temps
+            return None
+
+    def groups(self) -> list:
+        return [d for d in self.docks() if self.is_group(d)]
+
+    def members(self, group) -> list:
+        """Les panneaux du groupe, de haut en bas."""
+        return list(getattr(group, '_vd_members', None) or [])
+
+    def groupable(self, dock) -> bool:
+        """`dock` peut-il entrer dans un groupe : ni un onglet groupe, ni la fenêtre Programme ou son texte ?"""
+        return dock is not None and not self.is_group(dock) and not self._datron(dock) \
+            and dock.objectName() not in NOT_PARTNERS
+
+    def _saved_groups(self) -> dict:
+        """{nom du groupe : [noms de ses panneaux, de haut en bas]} retenus."""
+        st = self._st()
+        st.beginGroup(GROUPS_KEY)
+        try:
+            return {k: [n for n in str(st.value(k, '') or '').split(',') if n] for k in st.childKeys()}
+        finally:
+            st.endGroup()
+
+    def _group_save(self, g) -> None:
+        self._st().setValue(f'{GROUPS_KEY}/{g.objectName()}', ','.join(m.objectName() for m in self.members(g)))
+
+    def _group_list(self, g) -> None:
+        """La liste des panneaux du groupe d'après son contenu (l'ordre du partage)."""
+        body = g.widget()
+        g._vd_members = [body.widget(i) for i in range(body.count()) if isinstance(body.widget(i), QDockWidget)]
+
+    def _group_titles(self, g) -> None:
+        """Le titre du groupe : ceux de ses panneaux (« Calques + Bibliothèque ») ; son libellé court de même."""
+        ms = self.members(g)
+        title = ' + '.join(full_title(m) for m in ms)
+        g.setProperty('vd_titre', title)
+        g.setProperty('vd_court', '+'.join(short_title(m) for m in ms))
+        bar = getattr(g, '_vd_bar', None)
+        if bar is not None:
+            bar.title.setText(title)
+        self._dress(g)
+        self.dress_later()
+
+    def _new_group(self, docks, name=None):
+        """Un onglet groupe neuf (pas encore rangé) : un partage vertical pour contenu."""
+        used = {d.objectName() for d in self.docks()} | set(self._saved_groups())
+        if not name:
+            i = 1
+            while f'{GROUP_PREFIX}{i}' in used:
+                i += 1
+            name = f'{GROUP_PREFIX}{i}'
+        g = QDockWidget(self.win)
+        g.setObjectName(name)
+        body = QSplitter(Qt.Orientation.Vertical)
+        body.setObjectName('groupe_corps')
+        body.setChildrenCollapsible(False)
+        g.setWidget(body)
+        g._vd_members = []
+        title = ' + '.join(full_title(m) for m in docks)
+        g.setProperty('vd_titre', title)
+        g.setProperty('vd_court', '+'.join(short_title(m) for m in docks))
+        g.setWindowTitle(title)
+        return g
+
+    def _bar_of(self, dock):
+        """(barre d'onglets, rang) de l'onglet de `dock` ; (None, -1) : aucun."""
+        try:
+            bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+        except RuntimeError:
+            return None, -1
+        for bar in bars:
+            for i in range(bar.count()):
+                if self.dock_at(bar, i) is dock:
+                    return bar, i
+        return None, -1
+
+    def _tab_slot(self, dock, leaving=()) -> tuple:
+        """(rang de l'onglet de `dock` dans sa barre sans ceux de `leaving`, son nom) : la place qu'un onglet groupe
+        prendra."""
+        bar, i = self._bar_of(dock)
+        if bar is None:
+            return -1, dock.objectName()
+        gone = sum(1 for k in range(i) if any(self.dock_at(bar, k) is d for d in leaving))
+        return i - gone, dock.objectName()
+
+    def _order_prune(self) -> None:
+        """L'ordre retenu des onglets (`ORDER_KEY`) sans doublon, ni nom d'un groupe qui n'est plus retenu (relecture
+        du round 1277 : un groupe y était ajouté à chaque lancement, un groupe défait y restait)."""
+        order, live = self.order(), set(self._saved_groups())
+        kept = []
+        for n in order:
+            if n not in kept and (not n.startswith(GROUP_PREFIX) or n in live):
+                kept.append(n)
+        if kept != order:
+            self._st().setValue(ORDER_KEY, ','.join(kept))
+
+    def _to_slot(self, g, slot, remember: bool = True) -> None:
+        """L'onglet du groupe `g` mis au rang `slot` (`_tab_slot` de son repère) ; l'ordre choisi des onglets
+        (`ORDER_KEY`) : le groupe au rang du repère, une seule fois, les autres panneaux au leur. Refait au lancement
+        (`remember` faux) et déjà dans l'ordre : son rang retenu gardé."""
+        index, name = slot
+        full = self.order()
+        order = [n for n in full if n != g.objectName()]
+        if order and (remember or len(order) == len(full)):
+            at = order.index(name) if name in order else len(order)
+            self._st().setValue(ORDER_KEY, ','.join(order[:at] + [g.objectName()] + order[at:]))
+        self.win.layout().activate()
+        bar, now = self._bar_of(g)
+        if bar is None or index < 0 or order:
+            self.order_tabs()
+            return
+        index = min(index, bar.count() - 1)
+        if now != index:
+            self._ordering = True                        # pas un onglet glissé (`_tab_dragged`)
+            try:
+                bar.moveTab(now, index)
+            finally:
+                self._ordering = False
+
+    def _into_group(self, g, dock, index=None) -> None:
+        """`dock` mis dans le contenu du groupe `g` (à la place `index`, sinon en bas) : hors de la fenêtre, sans
+        déplacement ni détachement à la souris (sa barre garde ses boutons, nos fonctions le sortent d'abord)."""
+        w = self.win
+        if dock.isFloating():
+            dock.setFloating(False)
+        if dock.parentWidget() is w:
+            w.removeDockWidget(dock)
+        if getattr(dock, '_vd_features', None) is None:
+            dock._vd_features = dock.features()
+        dock.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetClosable)   # (sa commande reste active)
+        body = g.widget()
+        body.insertWidget(body.count() if index is None else index, dock)
+        dock._vd_in_group = g
+        self._group_list(g)                              # (membre d'abord : ses évènements sont ceux d'un membre)
+        allowed = self._member_allowed(dock)             # montré avec le groupe, sauf s'il doit rester caché (la FAO
+        self._member_visible(dock, not g.isHidden() and allowed)   # fermée, une autre machine)
+        dock._vd_away = not allowed
+        if not getattr(dock, '_vd_command_hooked', False):   # sa commande déclenchée : l'utilisateur
+            dock._vd_command_hooked = True
+            dock.toggleViewAction().triggered.connect(lambda on, d=dock: self._member_command(d, on))
+
+    def _out_of_group(self, g, dock, side, show: bool) -> None:
+        """`dock` rendu à la fenêtre : en onglet à côté du groupe (son onglet dans la même barre), montré ou non."""
+        w = self.win
+        dock._vd_in_group = None
+        dock._vd_away = False
+        dock.setParent(w)
+        w.addDockWidget(AREAS.get(side, AREAS['droite']), dock)
+        feats = getattr(dock, '_vd_features', None)
+        if feats is not None:
+            dock.setFeatures(feats)
+            dock._vd_features = None
+        if side in AREAS and not g.isFloating():
+            w.tabifyDockWidget(g, dock)
+        dock.setVisible(show)
+        self._group_list(g)
+
+    def make_group(self, docks, at=None, side=None, name=None, remember: bool = True, show: bool = True):
+        """Un onglet groupe des panneaux `docks` (de haut en bas) dans la colonne `side` (sinon celle de `at`) : il
+        prend l'onglet de `at` (le repère) — dans son groupe d'onglets, sinon dans celui de la colonne —, les autres
+        onglets restent tels quels. Un panneau déjà dans un autre groupe en sort d'abord ; ceux qui étaient rangés
+        au-dessus ou au-dessous d'eux (`partage/`) reprennent leur onglet. Retenu (`remember`) ; montré et mis devant
+        (`show`). Rend le groupe, ou None (moins de deux panneaux)."""
+        out = []
+        for d in docks:
+            if self.groupable(d) and not any(d is o for o in out):
+                out.append(d)
+        if len(out) < 2:
+            return None
+        for d in out:
+            if self.group_of(d) is not None:
+                self.leave_group(d, show=False, settle=False)
+            ov = self.overlay(d, create=False)
+            if ov is not None and ov.active:
+                ov.set_active(False)
+        w, st = self.win, self._st()
+        if at is None or not any(at is d for d in out):
+            at = next((d for d in out if not d.isHidden() and not d.isFloating() and self.side(d) is not None), None)
+        if side not in AREAS:
+            want = str(st.value(f'{KEY}/place/{name}', '') or '') if name else ''
+            side = self.side(at) if at is not None and self.side(at) else want if want in AREAS else 'droite'
+        if at is not None and (at.isHidden() or at.isFloating() or self.side(at) != side):
+            at = None
+        mates = w.tabifiedDockWidgets(at) if at is not None else []
+        host = at if mates and self.host_ok(mates) else None
+        main = [m for m in self.main_group(side) if not any(m is d for d in out)]
+        # montré s'il a un panneau à montrer — pas un qui doit rester caché (relecture du round 1277)
+        visible = any(self._member_allowed(d) and (show or not d.isHidden()) for d in out)
+        before, names = self.split_names(), [d.objectName() for d in out]
+        slot = self._tab_slot(host, out) if host is not None else None
+        g = self._new_group(out, name)
+        self.adopt(g)
+
+        def do():
+            if host is None and not main and at is None and self._beside(side):
+                w.addDockWidget(AREAS[side], g, Qt.Orientation.Horizontal)   # jamais sous la fenêtre Programme
+            else:
+                w.addDockWidget(AREAS[side], g)
+            if host is not None:                         # dans le groupe d'onglets du repère, juste après lui
+                w.tabifyDockWidget(host, g)
+            elif main:
+                w.tabifyDockWidget(main[0], g)
+            elif at is not None:                         # seul : sa place, une fois sorti
+                w.tabifyDockWidget(at, g)
+            g.setVisible(visible)
+            for d in out:
+                self._into_group(g, d)
+            if show:
+                g.raise_()
+        self._quiet(do)
+        self._group_titles(g)
+        if slot is not None:                             # à la place de l'onglet du repère, les autres tels quels
+            self._to_slot(g, slot, remember)
+        if remember:
+            w._docks_before_cam = None                   # fermer la FAO ne défait pas ce choix
+            for n in names:
+                for key in ('partage', 'onglet', 'seul'):
+                    st.remove(f'{KEY}/{key}/{n}')
+                self._unsplit_from(n)
+            st.setValue(f'{KEY}/place/{g.objectName()}', side)
+            self._group_save(g)
+            self._release(before - self.split_names() - set(names))
+        if show:
+            self.settle(side)
+        self.sync()
+        return g
+
+    def group_with(self, dock, other, below: bool = True) -> bool:
+        """« Au-dessous de › » (`below`) ou « Au-dessus de › » `other` (demande du 03/12) : `dock` et `other` dans un
+        onglet groupe, `dock` au-dessous ou au-dessus de lui — `other` déjà dans un groupe : `dock` y entre, contre lui
+        (déjà dans ce groupe : il y change de place). Rend vrai s'ils sont dans le même groupe."""
+        if dock is other or not self.groupable(dock) or not self.groupable(other):
+            return False                                 # (la fenêtre Programme : sa colonne à elle, 01/12)
+        g = self.group_of(other)
+        if g is None:
+            g = self.make_group([other, dock] if below else [dock, other], at=other)
+            return g is not None and self.group_of(dock) is g
+        if self.group_of(dock) not in (None, g):
+            self.leave_group(dock, show=False, settle=False)
+        ov = self.overlay(dock, create=False)
+        if ov is not None and ov.active:
+            ov.set_active(False)
+        rest = [m for m in self.members(g) if m is not dock]
+        at = rest.index(other) + (1 if below else 0)
+        before, name = self.split_names(), dock.objectName()
+        if self.group_of(dock) is g:                     # dans ce groupe : à sa nouvelle place
+            order = rest[:at] + [dock] + rest[at:]
+            body = g.widget()
+            self._quiet(lambda: [body.insertWidget(i, m) for i, m in enumerate(order)])
+            self._group_list(g)
+        else:
+            self._quiet(lambda: (self._into_group(g, dock, at), g.raise_()))
+            st = self._st()
+            for key in ('partage', 'onglet', 'seul'):
+                st.remove(f'{KEY}/{key}/{name}')
+            self._unsplit_from(name)
+            self._release(before - self.split_names() - {name})
+        self.win._docks_before_cam = None
+        self._group_titles(g)
+        self._group_save(g)
+        side = self.side(g)
+        if side:
+            self.settle(side)
+        self.sync()
+        return self.group_of(dock) is g
+
+    def add_to_group(self, g, dock) -> bool:
+        """`dock` ajouté en bas du groupe `g` (« Groupes › … › Ajouter »)."""
+        ms = self.members(g)
+        return bool(ms) and self.group_with(dock, ms[-1], below=True)
+
+    def leave_group(self, dock, show: bool = True, settle: bool = True) -> bool:
+        """`dock` sorti de son groupe : son onglet à côté du groupe, montré et devant (`show`), sinon masqué. Le groupe
+        réduit à un panneau est défait. Rend vrai s'il en est sorti."""
+        g = self.group_of(dock)
+        if g is None:
+            return False
+        side = self.side(g)
+        show = show and self._member_allowed(dock)       # (pas un panneau qui doit rester caché)
+        self._quiet(lambda: self._out_of_group(g, dock, side, show))
+        if show:
+            self._quiet(dock.raise_)
+        if side:
+            self._st().setValue(f'{KEY}/place/{dock.objectName()}', side)
+        self.win._docks_before_cam = None
+        if len(self.members(g)) < 2:
+            self.ungroup(g, settle=settle)
+        else:
+            self._group_titles(g)
+            self._group_save(g)
+            if settle and side:
+                self.settle(side)
+        self.sync()
+        return True
+
+    def ungroup(self, g, settle: bool = True) -> None:
+        """Le groupe défait : ses panneaux reprennent chacun leur onglet à sa place (montrés s'il l'était, le premier
+        devant s'il l'était) ; l'onglet groupe disparaît, oublié."""
+        if not self.is_group(g):
+            return
+        ms, side = self.members(g), self.side(g)
+        shown = not g.isHidden()
+        front = shown and not g.isFloating() and self.in_front(g)
+
+        on = {id(m): shown and self._member_on(m) for m in ms}   # (pas un panneau qui doit rester caché)
+
+        def do():
+            for m in reversed(ms):
+                self._out_of_group(g, m, side, on[id(m)])
+            self.win.removeDockWidget(g)
+            if front and ms:
+                ms[0].raise_()
+        self._quiet(do)
+        st = self._st()
+        for m in ms:
+            if side:
+                st.setValue(f'{KEY}/place/{m.objectName()}', side)
+        self._docks = [d for d in self._docks if d is not g]
+        st.remove(f'{GROUPS_KEY}/{g.objectName()}')
+        st.remove(f'{KEY}/place/{g.objectName()}')
+        order = self.order()
+        if g.objectName() in order:                      # l'ordre retenu l'oublie aussi (relecture du round 1277)
+            st.setValue(ORDER_KEY, ','.join(n for n in order if n != g.objectName()))
+        g._vd_members = []
+        g.removeEventFilter(self)
+        g.setParent(None)                                # plus un enfant de la fenêtre : jamais repris (`_adopt_new`)
+        g.deleteLater()
+        if settle and side:
+            self.settle(side)
+        self.sync()
+
+    def _groups_restore(self) -> None:
+        """Les groupes retenus refaits (au lancement ; un panneau de plugin né plus tard : son groupe complété),
+        sans rien montrer ni mettre devant."""
+        by = {d.objectName(): d for d in self.docks() if self.groupable(d)}
+        for name, names in self._saved_groups().items():
+            g = next((d for d in self.docks() if d.objectName() == name and self.is_group(d)), None)
+            ms = [by[n] for n in names if n in by and self.group_of(by[n]) in (None, g)]
+            if g is None:
+                if len(ms) >= 2:
+                    want = str(self._st().value(f'{KEY}/place/{name}', '') or '')
+                    self.make_group(ms, side=want if want in AREAS else None, name=name, remember=False, show=False)
+                continue
+            for d in ms:
+                if self.group_of(d) is None:
+                    have = [m.objectName() for m in self.members(g)]
+                    i = names.index(d.objectName())
+                    at = len([n for n in names[:i] if n in have])
+                    self._quiet(lambda d=d, at=at: self._into_group(g, d, at))
+                    self._group_titles(g)
+
+    def _member_event(self, dock, g, ev) -> bool:
+        """Un évènement d'un panneau d'un groupe. Caché ou montré d'ailleurs que par son groupe — nos fonctions, la FAO
+        fermée ou ouverte, la machine changée, l'onglet CAD — : il reste dans le groupe (relecture du round 1277 : il en
+        sortait, le groupe défait et oublié), retenu comme tel (`_vd_away`), et le groupe suit (`group_follow` : caché
+        quand plus aucun panneau n'y est montré, remontré avec le premier qui revient). L'utilisateur seul l'en sort :
+        sa croix, « Masquer », l'œil (`close`), sa commande déclenchée (`_member_command`)."""
+        t = ev.type()
+        if t == QEvent.Type.ContextMenu and self._background_menu(dock, ev):
+            return True
+        if getattr(dock, '_vd_syncing', False):          # montré ou caché avec son groupe : rien
+            return False
+        if t == QEvent.Type.HideToParent and dock.isHidden():
+            dock._vd_away = True
+            self._group_follow_soon(g)
+        elif t == QEvent.Type.ShowToParent and not dock.isHidden():
+            dock._vd_away = False
+            if g.isHidden():
+                self._group_follow_soon(g)
+        return False
+
+    def _member_command(self, dock, on: bool) -> None:
+        """La commande d'un panneau d'un groupe déclenchée (`toggleViewAction` : le menu Affichage, l'utilisateur ; Qt
+        vient de le montrer ou de le cacher) : caché — il sort du groupe ; montré, le groupe caché — le groupe montré,
+        devant."""
+        try:
+            if self.group_of(dock) is None:
+                return
+        except RuntimeError:                             # panneau détruit entre-temps
+            return
+        if on:
+            self._member_shown(dock)
+        else:
+            self._member_hidden(dock)
+
+    def _member_hidden(self, dock) -> None:
+        try:
+            g = self.group_of(dock)
+            if g is not None and dock.isHidden():
+                self.leave_group(dock, show=False)
+        except RuntimeError:                             # panneau détruit entre-temps
+            pass
+
+    def _member_shown(self, dock) -> None:
+        try:
+            g = self.group_of(dock)
+            if g is None:
+                return
+            dock._vd_away = False
+            if not g.isHidden():
+                return
+        except RuntimeError:
+            return
+        side = self.side(g)
+        if side:
+            self.show_in(g, side, True)
+        else:
+            self._quiet(lambda: (g.setVisible(True), g.raise_()))
+
+    def _group_follow_soon(self, g) -> None:
+        """`group_follow` au tour suivant, une fois par groupe ; jamais la fenêtre pas montrée (round 1185 : pas de
+        minuterie pendant la destruction des fenêtres) — `settle_all` le fait à la première fois montrée."""
+        if not getattr(self, '_win_shown', False) or getattr(g, '_vd_follow_due', False):
+            return
+        g._vd_follow_due = True
+        QTimer.singleShot(0, self, lambda gg=g: self.group_follow(gg))
+
+    def group_follow(self, g, front: bool = False) -> None:
+        """Le groupe `g` suit ses panneaux (relecture du round 1277) : plus aucun montré (tous rangés par l'onglet
+        CAD, la FAO fermée…) — caché, plus d'onglet vide ; l'un d'eux revenu — montré avec lui (devant s'il l'était, ou
+        si `front`), son onglet dans le groupe d'onglets de sa colonne, jamais avec la fenêtre Programme. Déjà montré :
+        mis devant si `front`."""
+        try:
+            g._vd_follow_due = False
+            ms = self.members(g)
+            if not ms or not any(d is g for d in self._docks):
+                return                                   # défait entre-temps
+            on, hidden = any(not m.isHidden() for m in ms), g.isHidden()
+        except RuntimeError:                             # détruit entre-temps
+            return
+        if not on and not hidden:
+            g._vd_front = self.in_front(g)
+            self._quiet(lambda: g.setVisible(False))
+        elif on and hidden:
+            up = front or getattr(g, '_vd_front', False)
+            self._quiet(lambda: (g.setVisible(True), g.raise_() if up else None))
+            side, mates = self.side(g), self.win.tabifiedDockWidgets(g)
+            if side and not g.isFloating() and not (mates and self.host_ok(mates)):
+                self._take_tab(g, side)                  # seul, ou en onglet avec la fenêtre Programme : son onglet
+            self._program_check_soon()
+        elif on and front:
+            self._quiet(g.raise_)
+
+    def _group_event(self, g, ev) -> None:
+        """Le groupe masqué ou montré : ses panneaux le sont avec lui (leur commande dit vrai) — montré, pas un panneau
+        qui doit rester caché (la FAO fermée, une autre machine, caché d'ailleurs : relecture du round 1277) ; aucun à
+        montrer : de nouveau caché (`group_follow`)."""
+        t = ev.type()
+        if t not in (QEvent.Type.HideToParent, QEvent.Type.ShowToParent):
+            return
+        on = t == QEvent.Type.ShowToParent
+        if on == g.isHidden():
+            return
+        for m in self.members(g):
+            self._member_visible(m, on and (not m.isHidden() or self._member_on(m)))
+        if on:
+            self._group_follow_soon(g)
+
+    def _member_allowed(self, dock) -> bool:
+        """Un panneau d'un groupe peut-il être montré avec lui : pas un panneau FAO la FAO fermée, ni celui d'un plugin
+        d'une autre machine (ou dans sa propre fenêtre) ?"""
+        w = self.win
+        if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)):
+            act = getattr(w, 'A', {}).get('cam_panel')
+            return act is None or act.isChecked()
+        if dock.objectName().startswith('plugin_'):
+            return self._plugin_ok(dock)
+        return True
+
+    def _member_on(self, dock) -> bool:
+        """Montré avec son groupe : ni caché d'ailleurs (`_vd_away`), ni à garder caché (`_member_allowed`)."""
+        return not getattr(dock, '_vd_away', False) and self._member_allowed(dock)
+
+    @staticmethod
+    def _member_visible(m, on: bool) -> None:
+        """Un panneau d'un groupe montré ou masqué avec lui ; sa commande (celle du menu de Qt) le dit : le groupe
+        caché, Qt ne lui envoie ni `Show` ni `Hide`, qui la tiennent d'habitude à jour."""
+        if m.isHidden() == on:
+            m._vd_syncing = True
+            try:
+                m.setVisible(on)
+            finally:
+                m._vd_syncing = False
+        act = m.toggleViewAction()
+        if act.isChecked() != on:
+            blocked = act.blockSignals(True)
+            act.setChecked(on)
+            act.blockSignals(blocked)
+
+    def fill_groups_menu(self, m, side: str) -> None:
+        """« Groupes » de la fenêtre de la colonne `side` (demande du 03/12) : Nouveau groupe › A › avec B ; pour
+        chaque groupe (ceux de cette colonne d'abord) : Ajouter ›, Retirer ›, Défaire le groupe."""
+        m.clear()
+        for old in m.findChildren(QMenu, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            old.deleteLater()                            # les sous-menus d'avant (relecture du round 1277 : gardés)
+        m.setToolTipsVisible(True)
+        free = [d for d in self.ordered(side) if self.groupable(d) and self.group_of(d) is None]
+        new = QMenu(tr('Nouveau groupe'), m)
+        new.setObjectName('nouveau_groupe')
+        new.setToolTipsVisible(True)
+        m.addMenu(new)
+        new.menuAction().setEnabled(len(free) > 1)
+        for d in free:
+            sub = QMenu(full_title(d), new)
+            sub.setObjectName(d.objectName())
+            new.addMenu(sub)
+            for o in free:
+                if o is not d:
+                    a = sub.addAction(full_title(o))
+                    a.setToolTip(tr('Un onglet groupe dans cette colonne : {0} au-dessus de {1}').format(
+                        full_title(d), full_title(o)))
+                    a.triggered.connect(lambda _=False, x=d, y=o: self.make_group([x, y], at=x, side=side))
+        groups = sorted(self.groups(), key=lambda g: self.side(g) != side)
+        if groups:
+            m.addSeparator()
+        for g in groups:
+            sub = QMenu(full_title(g), m)
+            sub.setObjectName(g.objectName())
+            m.addMenu(sub)
+            add = QMenu(tr('Ajouter'), sub)
+            add.setObjectName('ajouter')
+            sub.addMenu(add)
+            add.menuAction().setEnabled(bool(free))
+            for d in free:
+                add.addAction(full_title(d)).triggered.connect(lambda _=False, x=d, gg=g: self.add_to_group(gg, x))
+            out = QMenu(tr('Retirer'), sub)
+            out.setObjectName('retirer')
+            sub.addMenu(out)
+            for d in self.members(g):
+                out.addAction(full_title(d)).triggered.connect(lambda _=False, x=d: self.leave_group(x))
+            a = sub.addAction(tr('Défaire le groupe'))
+            a.setObjectName('defaire_groupe')
+            a.triggered.connect(lambda _=False, gg=g: self.ungroup(gg))
+
+    # --- la fenêtre Programme jamais dans une colonne partagée (demande du 03/12) ----------------------------------
+    def _program_check_soon(self) -> None:
+        if getattr(self, '_program_due', False) or not getattr(self, '_win_shown', False):
+            return
+        self._program_due = True
+        QTimer.singleShot(0, self, self._program_check)
+
+    def _program_check(self) -> None:
+        """La fenêtre Programme montrée, ancrée, laissée dans une colonne partagée — en onglet, ou au-dessus ou
+        au-dessous d'un autre panneau (une disposition remise, un panneau remontré par nos fonctions…) — : sortie dans
+        sa colonne à elle, les autres à côté (`place_program`)."""
+        self._program_due = False
+        w = self.win
+        try:
+            dp = getattr(w, 'dock_program', None)
+            if not self._started or self._busy or self._settling or dp is None or dp.isHidden() \
+                    or dp.isFloating() or not w.isVisible() or w.isMinimized():
+                return
+            side = self.side(dp)
+            if side is None or not self._program_shared(dp, side):
+                return
+        except RuntimeError:                             # fenêtre détruite entre-temps
+            return
+        self.place_program(show=False)
+
+    def _program_shared(self, dp, side: str) -> bool:
+        """La fenêtre Programme partage-t-elle sa colonne : en onglet, ou un autre panneau montré à sa place (la même
+        colonne, au-dessus ou au-dessous d'elle) ?"""
+        w = self.win
+        if w.tabifiedDockWidgets(dp) or self._in_tabs(dp):
+            return True
+        w.layout().activate()
+        at = dp.mapTo(w, QPoint(0, 0)).x()
+        text = getattr(w, 'dock_program_text', None)
+        return any(abs(d.mapTo(w, QPoint(0, 0)).x() - at) <= 2 for d in self.column(side)
+                   if d is not dp and d is not text and not d.isHidden() and self.in_front(d))
+
     # --- la fenêtre d'une colonne (clic droit sur son bouton) ------------------------------------------------------
     def show_panel(self, side: str, button=None):
         """La fenêtre de la colonne `side`, sous son bouton (ou au milieu de la fenêtre) ; rouverte si elle l'était."""
@@ -2062,7 +2683,7 @@ class Columns(QObject):
             return False
         dock._vd_join_due = False                        # (regardé : le regard programmé à son Show n'a plus lieu)
         side = self.side(dock)
-        if side is None or dock is getattr(self.win, 'dock_program_text', None):
+        if side is None or dock is getattr(self.win, 'dock_program_text', None) or self.group_of(dock) is not None:
             return False
         if dock.objectName() in self.chosen():
             self._rejoin(dock)                           # rangé à part : de retour près de son repère (27/11)
@@ -2080,6 +2701,8 @@ class Columns(QObject):
         ne compte que les panneaux montrés dans `tabifiedDockWidgets` (vérifié au round 1162). Rend vrai s'il a été
         mis en onglet."""
         w = self.win
+        if self.group_of(dock) is not None:              # dans un onglet groupe : il y reste (03/12)
+            return False
         if self._datron(dock):                           # la colonne Datron elle-même : jamais en onglet — en onglet
             if dock is getattr(w, 'dock_program', None):   # (rangée cachée dans un groupe), elle en sort
                 self.free_program()
@@ -2123,6 +2746,8 @@ class Columns(QObject):
         placed, n, shares = self.placed(), 0, self._shares()
         for d in docks:
             try:
+                if self.group_of(d) is not None:         # dans un onglet groupe : il y reste (03/12)
+                    continue
                 if d.objectName() in shares and not d.isHidden():
                     self._rejoin(d)                      # « Au-dessus de / Au-dessous de » : à sa place (27/11)
                     self._call_back(d)
@@ -2148,8 +2773,19 @@ class Columns(QObject):
         if not on:
             self.close(dock)
             return
-        w = self.win
+        g = self.group_of(dock)                          # dans un onglet groupe montré de ce côté : le groupe montré
+        w = self.win                                     # (03/12) ; de l'autre côté : il en sort (`move`)
         act = getattr(w, 'A', {}).get('cam_panel')
+        if g is not None and self.side(g) == side:
+            dock._vd_away = False                        # demandé : montré avec lui — la FAO ouverte pour un panneau
+            if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)) and act is not None \
+                    and not act.isChecked():             # FAO (relecture du round 1277)
+                act.trigger()
+            if not g.isHidden() and dock.isHidden() and self._member_allowed(dock):
+                self._quiet(lambda: self._member_visible(dock, True))
+            self.show_in(g, side, True)
+            self._quiet(g.raise_)
+            return
         if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)) and act is not None \
                 and not act.isChecked():
             act.trigger()                                # la FAO ouverte : ses deux panneaux
@@ -2264,6 +2900,8 @@ class Columns(QObject):
 
     def toggle_overlay(self, dock) -> bool:
         w = self.win
+        if self.group_of(dock) is not None:              # d'un onglet groupe : il en sort d'abord (03/12)
+            self.leave_group(dock, show=True)
         if dock is getattr(w, 'dock_program', None) and callable(getattr(w, 'program_centered', None)) and \
                 w.program_centered():
             w.program_center(False)                      # pas de plein écran par-dessus le programme au centre
@@ -2277,6 +2915,8 @@ class Columns(QObject):
         """Détaché dans sa fenêtre, ou de retour dans sa colonne (en onglet avec les panneaux qui y sont) ; rend
         vrai s'il est détaché."""
         w = self.win
+        if self.group_of(dock) is not None:              # d'un onglet groupe : il en sort d'abord (03/12)
+            self.leave_group(dock, show=True)
         ov = self.overlay(dock, create=False)
         if ov is not None and ov.active:
             ov.set_active(False)                         # du plein écran : de retour à sa place d'avant
@@ -2307,6 +2947,10 @@ class Columns(QObject):
         if ov is not None and ov.active:
             ov.set_active(False)
         w = self.win
+        if self.group_of(dock) is not None:              # d'un onglet groupe : il en sort, masqué (03/12)
+            self.leave_group(dock, show=False)
+            if dock is not getattr(w, 'dock_cam', None):
+                return
         act = getattr(w, 'A', {}).get('cam_panel')
         fao = dock is getattr(w, 'dock_cam', None) and act is not None and act.isChecked()
         if fao:
@@ -2334,6 +2978,14 @@ class Columns(QObject):
         panneau coché (`state`), son entrée grisée (il y est déjà)."""
         kind, _other = self.state(dock)
         marks = {(w, id(o)) for w, o in self.partners(dock)}   # un repère : tous ses partenaires cochés (28/11)
+        mine = self.group_of(dock)                       # dans un onglet groupe : ses voisins du groupe cochés (03/12)
+        if mine is not None:
+            ms = self.members(mine)
+            i = next(k for k, x in enumerate(ms) if x is dock)
+            if i + 1 < len(ms):
+                marks.add(('dessus', id(ms[i + 1])))
+            if i > 0:
+                marks.add(('dessous', id(ms[i - 1])))
         waiting = self._waiting(dock)                    # dans les onglets, son choix gardé : « Seul à … » l'oublie
         tips = (tr('Son onglet dans le groupe d’onglets de la colonne de gauche'),
                 tr('Son onglet dans le groupe d’onglets de la colonne de droite'))
@@ -2350,9 +3002,10 @@ class Columns(QObject):
             a.triggered.connect(lambda _=False, s=side: self.set_alone(dock, s))
         here = self.side(dock)
         near = [d for d in self.docks() if d is not dock and self.side(d) is not None and not d.isHidden()
-                and d.objectName() not in NOT_PARTNERS]  # (la fenêtre Programme, son texte : la colonne Datron)
-        if self._datron(dock):                           # elle-même : toujours sa colonne à elle, jamais dans une
-            near = []                                    # pile (29/11)
+                and d.objectName() not in NOT_PARTNERS   # (la fenêtre Programme, son texte : la colonne Datron)
+                and not self.is_group(d)]                # (un groupe : ses panneaux, 03/12)
+        if self._datron(dock) or self.is_group(dock):    # elle-même : toujours sa colonne à elle, jamais dans une
+            near = []                                    # pile (29/11) ; un groupe n'entre pas dans un autre (03/12)
         near.sort(key=lambda d: self.side(d) != here)    # ceux de sa colonne d'abord
         for title, name, below in ((tr('Au-dessus de'), 'au_dessus_de', False),
                                    (tr('Au-dessous de'), 'au_dessous_de', True)):
@@ -2360,11 +3013,24 @@ class Columns(QObject):
             sub.setObjectName(name)
             m.addMenu(sub)
             sub.menuAction().setEnabled(bool(near))
+            sub.menuAction().setToolTip(tr('Un onglet groupe : les deux panneaux empilés dans un même onglet, les '
+                                           'autres onglets de la colonne tels quels'))
             for d in near:
                 a = sub.addAction(full_title(d))
                 a.setCheckable(True)
                 a.setChecked((('dessous' if below else 'dessus'), id(d)) in marks)
-                a.triggered.connect(lambda _=False, o=d, b=below: self.split_with(dock, o, b))
+                a.triggered.connect(lambda _=False, o=d, b=below: self.group_with(dock, o, b))
+        group = mine if mine is not None else dock if self.is_group(dock) else None
+        if mine is not None:
+            a = m.addAction(tr('Sortir du groupe'))
+            a.setObjectName('sortir_du_groupe')
+            a.setToolTip(tr('Son onglet à lui, à côté du groupe'))
+            a.triggered.connect(lambda _=False: self.leave_group(dock))
+        if group is not None:
+            a = m.addAction(tr('Défaire le groupe'))
+            a.setObjectName('defaire_groupe')
+            a.setToolTip(tr('Chaque panneau du groupe reprend son onglet'))
+            a.triggered.connect(lambda _=False, g=group: self.ungroup(g))
         fao = dock is getattr(self.win, 'dock_cam', None)   # la palette masquée ferme la FAO : dit
         a = m.addAction(tr('Masquer (ferme la FAO)') if fao else tr('Masquer'))
         a.setObjectName('masquer')
@@ -2434,6 +3100,7 @@ class Columns(QObject):
     def _scan(self) -> None:
         self._scan_due = False
         self._adopt_new()                                # un panneau créé après coup (plugin) : la même barre
+        self._groups_restore()                           # (dans son onglet groupe retenu, 03/12)
         self._watch_tabs()
         self.sync()
         self.dress_tabs()
@@ -2477,6 +3144,11 @@ class Columns(QObject):
                 self._room_soon()                        # la place du dessin à côté de la colonne Datron (29/11)
             return False
         if isinstance(obj, QDockWidget):
+            group = self.group_of(obj)                   # un panneau d'un onglet groupe (03/12) : à part
+            if group is not None:
+                return self._member_event(obj, group, ev)
+            if self.is_group(obj):
+                self._group_event(obj, ev)               # ses panneaux masqués ou montrés avec lui
             if t == QEvent.Type.ContextMenu and self._background_menu(obj, ev):
                 return True                              # le fond de son contenu (aucun menu propre) : son menu (27/11)
             if t == QEvent.Type.Close and getattr(self, '_win_shown', False):   # fermé par `close()` : l'utilisateur
@@ -2495,6 +3167,7 @@ class Columns(QObject):
                         self._closed_check(obj)
                 elif t == QEvent.Type.Show and not obj.isWindow():
                     self._text_opened(obj)               # rouverte : sa largeur, les voisines la leur
+                    self._program_check_soon()           # (jamais dans une colonne partagée, 03/12)
             if obj is getattr(self.win, 'dock_program_text', None):
                 if t == QEvent.Type.HideToParent and obj.isHidden() and not obj.isWindow():
                     if self._text_closed(obj) and getattr(self, '_win_shown', False):   # sa colonne rétrécit
@@ -2534,6 +3207,11 @@ class Columns(QObject):
                     obj._vd_join_due = True
                     QTimer.singleShot(0, lambda d=obj: self._join_group(d) if getattr(d, '_vd_join_due', False)
                                       else None)
+                    if obj is not getattr(self.win, 'dock_program', None) and not obj.isFloating() \
+                            and self._beside(self.side(obj) or ''):
+                        self._program_check_soon()       # remontré dans la colonne de la fenêtre Programme : elle y
+                        #                                  reste seule, après son `_join_group` (relecture du 1277 ;
+                        #                                  reposé à la souris : `_program_dropped`)
             elif t == QEvent.Type.ShowToParent and not obj.isVisible():
                 obj._vd_was_hidden = False               # montré fenêtre cachée (disposition du lancement) : laissé
             return False
@@ -2569,6 +3247,8 @@ class Columns(QObject):
 
     def settle_all(self) -> None:
         try:
+            for g in self.groups():                      # les groupes suivent leurs panneaux, cachés avant que la
+                self.group_follow(g)                     # fenêtre soit montrée (la machine, la FAO ; relecture du 1277)
             self._regroup_once()
             self.place_program(show=False)               # une disposition d'avant : dans sa colonne à elle (01/12)
             self._fao_layout_once()                      # (une fois par poste, 27/11)
@@ -3034,8 +3714,10 @@ class PanelRows(QWidget):
         kind, other = self.columns.state(dock)
         if kind == 'detache':
             return tr('détaché')
+        if kind == 'groupe' and other is not None:
+            return tr('dans {0}').format(full_title(other))
         if kind in SIDES:
-            return tr('seul')
+            return tr('onglet groupe') if self.columns.is_group(dock) else tr('seul')
         if kind == 'dessus' and other is not None:
             return tr('au-dessus de {0}').format(full_title(other))
         if kind == 'dessous' and other is not None:
@@ -3137,6 +3819,21 @@ class ColumnPanel(QFrame):
         self._due = False
         self._watching = False                           # le filtre « clic ailleurs » posé sur l'application
         self.order = []                                  # l'ordre des lignes, gardé tant qu'elle est ouverte (29/11)
+        # les onglets groupes (demande du 03/12) : créer, ajouter, retirer, défaire
+        b = self.groups_button = QToolButton()
+        b.setObjectName('groupes')
+        b.setText(tr('Groupes'))
+        b.setToolTip(tr('Onglets groupes : plusieurs panneaux empilés dans un même onglet de la colonne'))
+        b.setAutoRaise(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = self.groups_menu = QMenu(b)
+        menu.setObjectName('groupes')
+        menu.aboutToShow.connect(lambda: columns.fill_groups_menu(menu, side))
+        menu.triggered.connect(lambda _a: self.refresh_later())
+        columns.fill_groups_menu(menu, side)
+        b.setMenu(menu)
+        lay.addWidget(b, 0, Qt.AlignmentFlag.AlignLeft)
         self.refresh()
 
     def rows(self) -> list:
@@ -3168,7 +3865,7 @@ class ColumnPanel(QFrame):
         # après un choix : le bouton cliqué est encore là)
         self.body = PanelRows(self.columns, self.side, done=self.refresh_later, parent=self, order=self.order)
         self.eyes, self.choices = self.body.eyes, self.body.choices
-        lay.addWidget(self.body)
+        lay.insertWidget(0, self.body)                   # (le bouton « Groupes » dessous, 03/12)
         self.body.show()
         lay.activate()                                   # la taille de la fenêtre d'après ses lignes neuves
         right = self.geometry().right() if self.isVisible() else None

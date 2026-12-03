@@ -28,6 +28,21 @@ priorité basse (`lower_priority` : classe « inactive » et mode arrière-plan 
 un fil du programme partagerait le verrou de Python avec l'interface. Le fil de la mise à jour ne fait plus que
 parcourir les dossiers, attendre et ranger les fiches.
 
+Demande du 03/12 (« Recherche dessin : possibilité d'ameliorer l'indexage de facon itérative car non concluant en
+précision pour l'instant (naviguer dans les fichiers TE) ») — descripteurs de version 2 (`SIG_VERSION`) :
+- d'ensemble, tous les contours comptés, invariants par échelle, rotation et miroir : distances entre points des
+  traits (`spread`), répartition autour du centre (`radial`), directions des traits (`strokes`, la rotation trouvée
+  par décalage), tailles des contours (`detail` : beaucoup de petits contours, un texte ; quelques grands, un logo),
+  mots des textes (`words`, comptés seulement si les deux dessins en ont) ;
+- les pièces d'un dessin (`parts_of`) : chaque contour fermé avec ce qu'il contient (une plaque d'une planche, un
+  logo dans son cadre), son contenu sans lui, les groupes de traits voisins hors de tout contour ; un dessin
+  cherché ressemble à une fiche si elle lui ressemble entière ou par l'une de ses pièces (`Match.parts`) — sur une
+  planche TypeEdit, le plus grand contour (la planche, une plaque rectangulaire) ne décide plus de tout ;
+- une fiche d'une version plus ancienne est relue à la mise à jour suivante (incrémental, `outdated`) et reste
+  cherchable en attendant, sur les critères qu'elle a.
+L'apprentissage des retours de l'utilisateur (bon, mauvais, « c'est celui-là ») : `core.shape_learn`, passé à
+`ShapeIndex.search(learn=…)` ; le banc de mesure : `core.shape_bench`.
+
 Sans Qt."""
 from __future__ import annotations
 
@@ -53,8 +68,9 @@ INDEX_FILE = 'formes_index.json'
 DEFAULT_EXTS = ('.vdz', '.vnd', '.vnl', '.vnm', '.gvt', '.dxf', '.svg', '.smb', '.plt', '.hpgl')
 #: jamais indexés : lus par un autre logiciel (le lancer pour chaque fichier d'un dossier), ou des images
 NEVER_KEYS = ('dwg', 'inkscape', 'catia', 'metafile', 'image')
-#: les critères, dans l'ordre de la fenêtre
-CRITERIA = ('contour', 'moments', 'aspect', 'count', 'holes', 'fill', 'size', 'position')
+#: les critères, dans l'ordre de la fenêtre (les cinq derniers : descripteurs de version 2, demande du 03/12)
+CRITERIA = ('contour', 'moments', 'aspect', 'count', 'holes', 'fill', 'size', 'position', 'spread', 'radial',
+            'strokes', 'detail', 'words')
 #: croquis de la liste : au plus tant de contours, de points par contour (coordonnées de 0 à 255)
 SKETCH_CONTOURS = 12
 SKETCH_POINTS = 48
@@ -80,6 +96,30 @@ POLL_S = 0.2
 #: Windows (SetPriorityClass) : classe « inactive », mode arrière-plan (processeur, disque et mémoire)
 IDLE_PRIORITY_CLASS = 0x40
 PROCESS_MODE_BACKGROUND_BEGIN = 0x00100000
+#: la version des descripteurs d'une signature (clé `v`, 1 si absente) : une fiche plus ancienne est relue à la mise
+#: à jour suivante (demande du 03/12)
+SIG_VERSION = 2
+#: points répartis sur tous les contours (selon leur longueur) pour les histogrammes d'ensemble
+HIST_POINTS = 160
+#: histogrammes : distances entre points (rapportées à leur moyenne, de 0 à D2_MAX), distances au centre (de 0 à
+#: RADIAL_MAX), directions des traits (sur un demi-tour), tailles des contours (log2 de la part du dessin)
+D2_BINS, D2_MAX = 12, 3.0
+RADIAL_BINS, RADIAL_MAX = 10, 2.5
+STROKE_BINS = 24
+#: les directions : chaque trait partagé sur les cases voisines, à tant de cases de part et d'autre (tourner d'une
+#: fraction de case reste juste)
+STROKE_WIDTH = 2.0
+DETAIL_BINS, DETAIL_MIN = 8, -8.0
+#: mots des textes retenus dans une signature (sans casse ni accents, deux lettres au moins)
+MAX_WORDS = 80
+#: les pièces d'un dessin : au plus tant (les plus grandes), leur silhouette en tant de points, au moins tant de mm ;
+#: une pièce trouvée compte un peu moins que le dessin entier (PART_FACTOR)
+MAX_PARTS = 8
+PART_POINTS = 32
+PART_MIN_MM = 2.0
+PART_FACTOR = 0.97
+#: au plus tant de contours fermés pour le découpage en pièces (les plus grands)
+MAX_RINGS = 3000
 
 
 class Busy(RuntimeError):
@@ -126,17 +166,24 @@ class Match:
     w_fill: float = 1.0
     w_size: float = 1.0          # compté seulement si la taille compte
     w_position: float = 1.0      # compté seulement si l'emplacement compte
-    severity: float = 2.0        # exigence : chaque ressemblance élevée à cette puissance (1 : indulgent)
+    w_spread: float = 0.5        # descripteurs de version 2 (demande du 03/12 ; poids réglés sur `core.shape_bench`)
+    w_radial: float = 1.0
+    w_strokes: float = 1.0
+    w_detail: float = 0.5
+    w_words: float = 4.0         # compté seulement si les deux dessins ont des mots
+    severity: float = 3.0        # exigence : chaque ressemblance élevée à cette puissance (1 : indulgent ; 2 avant
+    #                              le 03/12 : le banc montre deux fois moins de mauvais résultats au seuil à 3)
     threshold: float = 70.0      # % : en dessous, pas montré
     limit: int = 50              # résultats au plus
+    parts: bool = True           # vrai : une fiche ressemble aussi par l'une de ses pièces (une plaque d'une planche)
 
     def clean(self) -> 'Match':
         m = dataclasses.replace(self)
-        for f in ('scale', 'rotation', 'mirror', 'position'):
+        for f in ('scale', 'rotation', 'mirror', 'position', 'parts'):
             setattr(m, f, bool(getattr(m, f)))
         for c in CRITERIA:
             setattr(m, 'w_' + c, _clamp(getattr(m, 'w_' + c), 0.0, 100.0, 1.0))
-        m.severity = _clamp(m.severity, 0.25, 10.0, 2.0)
+        m.severity = _clamp(m.severity, 0.25, 10.0, Match.severity)    # (illisible : la valeur d'office)
         m.threshold = _clamp(m.threshold, 0.0, 100.0, 70.0)
         m.limit = int(_clamp(m.limit, 1, 10000, 50))
         return m
@@ -211,6 +258,14 @@ def _paths_and_texts(items, params: Params):
 
 def polylines(items, params: Params):
     """([(points (k, 2), fermé)], textes) : les contours retenus de `items`, courbes aplaties."""
+    lines, texts, smallest = _contours(items, params)
+    return [(p, c) for p, c, s in lines if s >= smallest], texts
+
+
+def _contours(items, params: Params):
+    """([(points (k, 2), fermé, taille)], textes, seuil) : les contours de `items` d'au moins `min_size` (diagonale
+    de leur encombrement), courbes aplaties ; `seuil` : la taille sous laquelle un contour ne compte pas dans la
+    signature du dessin entier (`min_rel` aussi) — les plus petits servent aux pièces (`parts_of`)."""
     paths, texts = _paths_and_texts(items, params)
     contours = [c for p in paths for c in p.contours if c.segments]
     boxes = []
@@ -221,17 +276,18 @@ def polylines(items, params: Params):
             boxes.append(None)
     good = [b for b in boxes if b]
     if not good:
-        return [], texts
+        return [], texts, 0.0
     x0, y0 = min(b[0] for b in good), min(b[1] for b in good)
     x1, y1 = max(b[2] for b in good), max(b[3] for b in good)
     diag = math.hypot(x1 - x0, y1 - y0)
     if diag <= 1e-9:
-        return [], texts
+        return [], texts, 0.0
     tol = max(diag * params.precision / 100.0, 1e-5)
     smallest = max(params.min_size, diag * params.min_rel / 100.0)
     out = []
     for c, b in zip(contours, boxes):
-        if not b or math.hypot(b[2] - b[0], b[3] - b[1]) < smallest:
+        size = math.hypot(b[2] - b[0], b[3] - b[1]) if b else 0.0
+        if not b or size < params.min_size:
             continue
         pts = np.asarray(c.flatten(tol), dtype=float)
         if len(pts) < 2 or not np.isfinite(pts).all():
@@ -239,8 +295,8 @@ def polylines(items, params: Params):
         closed = bool(c.closed) or (len(pts) > 3 and np.hypot(*(pts[0] - pts[-1])) <= tol)
         if closed and np.hypot(*(pts[0] - pts[-1])) > 1e-12:
             pts = np.vstack([pts, pts[:1]])
-        out.append((pts, closed))
-    return out, texts
+        out.append((pts, closed, size))
+    return out, texts, smallest
 
 
 def _area(pts) -> float:
@@ -293,10 +349,89 @@ def _hull_area(pts) -> float:
 def signature(items, params: Params | None = None) -> dict | None:
     """La signature des objets `items` (dictionnaire JSON) ; None s'il n'y reste aucun contour."""
     params = (params or Params()).clean()
-    return signature_of(polylines(items, params)[0], params)
+    lines, texts = polylines(items, params)
+    return signature_of(lines, params, texts)
 
 
-def signature_of(lines, params: Params) -> dict | None:
+def words_of(texts) -> list:
+    """Les mots des textes (sans casse ni accents, deux signes au moins), sans doublon, dans l'ordre des textes :
+    MAX_WORDS au plus."""
+    out = {}
+    for t in texts or ():
+        cur = []
+        for ch in fold(t) + ' ':
+            if ch.isalnum():
+                cur.append(ch)
+            else:
+                if len(cur) >= 2:
+                    out.setdefault(''.join(cur), None)
+                cur = []
+            if len(out) >= MAX_WORDS:
+                return list(out)
+    return list(out)
+
+
+def _soft_hist(values, weights, bins: int, vmax: float, wrap: bool = False, width: float = 1.0) -> np.ndarray:
+    """Histogramme de `values` (de 0 à `vmax`) de somme 1, chaque valeur partagée entre les cases voisines (noyau
+    triangulaire de demi-largeur `width` cases : pas de saut au bord d'une case) ; `wrap` : la dernière case voisine
+    de la première (des angles)."""
+    h = np.zeros(bins)
+    v = np.asarray(values, dtype=float)
+    w = np.asarray(weights, dtype=float)
+    if not len(v) or w.sum() <= 0:
+        return h
+    x = v / vmax * bins - 0.5
+    base = np.floor(x).astype(int)
+    reach = int(math.ceil(width))
+    offs = np.arange(-reach + 1, reach + 1)
+    js = base[:, None] + offs[None, :]
+    k = np.maximum(0.0, 1.0 - np.abs(x[:, None] - js) / width)
+    k = k / np.maximum(k.sum(axis=1, keepdims=True), 1e-12)
+    js = js % bins if wrap else np.clip(js, 0, bins - 1)
+    np.add.at(h, js.ravel(), (w[:, None] * k).ravel())
+    s = h.sum()
+    return h / s if s > 0 else h
+
+
+def _hround(h) -> list:
+    return [round(float(v), 3) for v in h]
+
+
+def overall(lines, length: float, cx: float, cy: float) -> dict:
+    """Les descripteurs d'ensemble (version 2) des contours `lines` : histogrammes des distances entre points
+    (`d2`), des distances au centre (`rad`), des directions des traits (`ori`), des longueurs des contours
+    rapportées à celle du plus long (`det`)."""
+    pts = []
+    for p, c in lines:
+        ln = float(np.hypot(*np.diff(p, axis=0).T).sum())
+        if ln > 1e-12:
+            pts.append(_resample(p, max(1, int(round(HIST_POINTS * ln / length))), c))
+    pts = np.vstack(pts) if pts else np.zeros((0, 2))
+    if len(pts) > 2 * HIST_POINTS:                       # (des milliers de petits contours : un point chacun)
+        pts = pts[np.linspace(0, len(pts) - 1, 2 * HIST_POINTS).astype(int)]
+    out = {}
+    if len(pts) >= 2:
+        d = np.hypot(pts[:, None, 0] - pts[None, :, 0], pts[:, None, 1] - pts[None, :, 1])
+        d = d[np.triu_indices(len(pts), 1)]
+        mean = float(d.mean())
+        out['d2'] = _hround(_soft_hist(d / mean if mean > 1e-12 else d * 0, np.ones(len(d)), D2_BINS, D2_MAX))
+        r = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
+        mr = float(r.mean())
+        out['rad'] = _hround(_soft_hist(r / mr if mr > 1e-12 else r * 0, np.ones(len(r)), RADIAL_BINS, RADIAL_MAX))
+    seg = np.vstack([np.diff(p, axis=0) for p, _c in lines if len(p) >= 2]) if lines else np.zeros((0, 2))
+    ln = np.hypot(seg[:, 0], seg[:, 1]) if len(seg) else np.zeros(0)
+    keep = ln > 1e-12
+    if keep.any():
+        ang = np.mod(np.arctan2(seg[keep, 1], seg[keep, 0]), math.pi)
+        out['ori'] = _hround(_soft_hist(ang, ln[keep], STROKE_BINS, math.pi, wrap=True, width=STROKE_WIDTH))
+    lens = np.array([float(np.hypot(*np.diff(p, axis=0).T).sum()) for p, _c in lines])
+    if lens.max() > 1e-12:                               # (la longueur : ni la rotation ni l'échelle n'y changent rien)
+        lg = np.clip(np.log2(np.maximum(lens, 1e-12) / lens.max()), DETAIL_MIN, 0.0) - DETAIL_MIN
+        out['det'] = _hround(_soft_hist(lg, np.ones(len(lg)), DETAIL_BINS, -DETAIL_MIN))
+    return out
+
+
+def signature_of(lines, params: Params, texts=None) -> dict | None:
     if not lines:
         return None
     allpts = np.vstack([p for p, _c in lines])
@@ -357,15 +492,139 @@ def signature_of(lines, params: Params) -> dict | None:
     m = np.array([[etas[0], etas[1]], [etas[1], etas[2]]])
     ev = np.linalg.eigvalsh(m)
     axes = float(math.sqrt(max(ev[0], 0.0) / ev[1])) if ev[1] > 1e-18 else 1.0
-    return {'n': len(lines), 'open': sum(1 for _p, c in lines if not c), 'holes': holes,
-            'bbox': [_r(x0), _r(y0), _r(x1), _r(y1)], 'w': _r(w), 'h': _r(h), 'size': _r(math.hypot(w, h)),
-            'center': [_r(cx), _r(cy)], 'eta': [float(f'{e:.6g}') for e in etas], 'axes': round(axes, 5),
-            'fill': round(fill, 5), 'closed': main_closed,
-            'main': [round(float(v), 5) for v in np.column_stack([z.real, z.imag]).ravel()]}
+    sig = {'n': len(lines), 'open': sum(1 for _p, c in lines if not c), 'holes': holes,
+           'bbox': [_r(x0), _r(y0), _r(x1), _r(y1)], 'w': _r(w), 'h': _r(h), 'size': _r(math.hypot(w, h)),
+           'center': [_r(cx), _r(cy)], 'eta': [float(f'{e:.6g}') for e in etas], 'axes': round(axes, 5),
+           'fill': round(fill, 5), 'closed': main_closed,
+           'main': [round(float(v), 5) for v in np.column_stack([z.real, z.imag]).ravel()]}
+    sig['v'] = SIG_VERSION                               # (demande du 03/12) descripteurs d'ensemble, mots
+    sig.update(overall(lines, length, float(cx), float(cy)))
+    words = words_of(texts)
+    if words:
+        sig['words'] = words
+    return sig
 
 
 def _r(v) -> float:
     return round(float(v), 4)
+
+
+def _frame(lines):
+    """(coin bas gauche, côté) du carré du croquis de `lines`."""
+    allpts = np.vstack([t[0] for t in lines])
+    lo = allpts.min(axis=0)
+    return lo, float(max((allpts.max(axis=0) - lo).max(), 1e-9))
+
+
+def parts_of(lines, params: Params | None = None, frame=None) -> list:
+    """Les pièces d'un dessin (demande du 03/12), d'après ses contours `lines` [(points, fermé, taille)] — les petits
+    compris (seulement `min_size`) : chaque contour fermé qui en contient d'autres, avec eux (une plaque, un cadre et
+    son logo), et ce qu'il contient sans lui (le contenu d'une plaque) ; les groupes de contours voisins hors de tout
+    contour fermé (un logo fait de traits, un mot). Les plus grandes d'abord, MAX_PARTS au plus, au moins PART_MIN_MM,
+    sans doublon (les plaques identiques d'une planche : une seule) ; jamais le dessin entier. Chacune : sa signature
+    (silhouette en PART_POINTS points) et `box`, son encombrement dans le carré du croquis (`frame`)."""
+    params = (params or Params()).clean()
+    n = len(lines)
+    if n < 2:
+        return []
+    frame = frame or _frame(lines)
+    boxes = np.array([(p[:, 0].min(), p[:, 1].min(), p[:, 0].max(), p[:, 1].max()) for p, _c, _s in lines])
+    sizes = np.hypot(boxes[:, 2] - boxes[:, 0], boxes[:, 3] - boxes[:, 1])
+    areas = np.array([abs(_area(p)) if c and len(p) >= 4 else 0.0 for p, c, _s in lines])
+    rings = [i for i in np.argsort(-areas, kind='stable') if areas[i] > 1e-12][:MAX_RINGS]
+    rb = boxes[rings] if rings else np.zeros((0, 4))
+    ra = areas[rings] if rings else np.zeros(0)
+    rid = np.array(rings, dtype=int)
+    parent = [-1] * n                                    # le plus petit contour fermé qui le contient
+    for i in range(n):
+        b = boxes[i]
+        cand = np.nonzero((rb[:, 0] <= b[0]) & (rb[:, 1] <= b[1]) & (rb[:, 2] >= b[2]) & (rb[:, 3] >= b[3])
+                          & (ra > areas[i]) & (rid != i))[0]
+        for j in cand[::-1]:                             # (du plus petit au plus grand)
+            if _inside(lines[i][0][0], lines[rid[j]][0]):
+                parent[i] = int(rid[j])
+                break
+    kids: dict = {}
+    for i, p in enumerate(parent):
+        if p >= 0:
+            kids.setdefault(p, []).append(i)
+
+    def subtree(r):
+        out, stack = [], [r]
+        while stack:
+            k = stack.pop()
+            out.append(k)
+            stack.extend(kids.get(k, ()))
+        return out
+    cands = []
+    for r in kids:                                       # un contour fermé et ce qu'il contient ; son contenu seul
+        members = subtree(r)
+        cands.append(members)
+        cands.append([k for k in members if k != r])
+    loose = [i for i in range(n) if parent[i] < 0 and i not in kids]
+    if loose:                                            # hors de tout contour : les voisins regroupés
+        lb = boxes[loose]
+        grow = 0.25 * sizes[loose]
+        g = np.column_stack([lb[:, 0] - grow, lb[:, 1] - grow, lb[:, 2] + grow, lb[:, 3] + grow])
+        root = list(range(len(loose)))
+
+        def find(a):
+            while root[a] != a:
+                root[a] = root[root[a]]
+                a = root[a]
+            return a
+        for a in range(len(loose)):
+            near = np.nonzero((g[a + 1:, 0] <= g[a, 2]) & (g[a + 1:, 2] >= g[a, 0]) & (g[a + 1:, 1] <= g[a, 3])
+                              & (g[a + 1:, 3] >= g[a, 1]))[0] + a + 1
+            for b in near:
+                ra_, rb_ = find(a), find(int(b))
+                if ra_ != rb_:
+                    root[rb_] = ra_
+        groups: dict = {}
+        for a in range(len(loose)):
+            groups.setdefault(find(a), []).append(loose[a])
+        cands.extend(groups.values())
+    lo, span = frame
+    least = max(PART_MIN_MM, params.min_size)
+    pp = dataclasses.replace(params, points=PART_POINTS)
+    scored = []
+    for members in cands:
+        if not members or len(members) >= n:
+            continue
+        mb = boxes[members]
+        box = (mb[:, 0].min(), mb[:, 1].min(), mb[:, 2].max(), mb[:, 3].max())
+        size = math.hypot(box[2] - box[0], box[3] - box[1])
+        if size >= least:
+            scored.append((size, box, members))
+    scored.sort(key=lambda t: -t[0])
+    out, seen = [], set()
+    for size, box, members in scored:
+        if len(out) >= MAX_PARTS:
+            break
+        smallest = max(params.min_size, size * params.min_rel / 100.0)
+        sub = [(lines[k][0], lines[k][1]) for k in sorted(members) if lines[k][2] >= smallest]
+        sig = signature_of(sub, pp)
+        if sig is None:
+            continue
+        key = (sig['n'], sig['holes'], round(sig['size'], 1), round(sig['axes'], 2), round(sig['fill'], 2))
+        if key in seen:
+            continue
+        seen.add(key)
+        sig['box'] = [int(v) for v in np.clip(np.round((np.array(box) - np.r_[lo, lo]) / span * 255), 0, 255)]
+        out.append(_compact(sig))
+    return out
+
+
+def _compact(sig: dict) -> dict:
+    """Une signature de pièce allégée pour l'index (une planche en a jusqu'à MAX_PARTS) : sans son encombrement ni
+    son nombre de contours ouverts (inutiles à la ressemblance), silhouette et histogrammes moins précis."""
+    sig.pop('bbox', None)
+    sig.pop('open', None)
+    sig['main'] = [round(v, 3) for v in sig['main']]
+    for k in ('d2', 'rad', 'ori', 'det'):
+        if k in sig:
+            sig[k] = [round(v, 2) for v in sig[k]]
+    return sig
 
 
 def sketch(lines, params: Params | None = None) -> list:
@@ -373,9 +632,7 @@ def sketch(lines, params: Params | None = None) -> list:
     le carré de l'encombrement (Y vers le haut)."""
     if not lines:
         return []
-    allpts = np.vstack([p for p, _c in lines])
-    lo = allpts.min(axis=0)
-    span = float(max((allpts.max(axis=0) - lo).max(), 1e-9))
+    lo, span = _frame(lines)
     big = sorted(lines, key=lambda t: -float(np.ptp(t[0], axis=0).sum()))[:SKETCH_CONTOURS]
     out = []
     for p, _c in big:
@@ -468,9 +725,73 @@ def _ratio(x, y) -> float:
     return 1.0 if max(x, y) <= 1e-12 else min(x, y) / max(x, y)
 
 
-def similarities(a: dict, b: dict, m: Match) -> dict:
-    """La ressemblance (0 à 1) de chaque critère compté."""
+def _hist(sig, key, bins) -> np.ndarray | None:
+    v = sig.get(key)
+    if not isinstance(v, list) or len(v) != bins:
+        return None
+    return np.clip(np.asarray(v, dtype=float), 0.0, None)
+
+
+def _hist_sim(ha, hb) -> float:
+    """1 - distance de Hellinger de deux histogrammes de somme 1 : 1 s'ils sont égaux, 0 s'ils ne se recouvrent
+    pas."""
+    sa, sb = float(ha.sum()), float(hb.sum())
+    if sa <= 0 or sb <= 0:
+        return 0.0
+    bc = float(np.sqrt(ha / sa * hb / sb).sum())
+    return max(0.0, 1.0 - math.sqrt(max(0.0, 1.0 - min(1.0, bc))))
+
+
+def strokes_similarity(ha, hb, m: Match) -> float:
+    """Les directions des traits : la rotation trouvée par décalage des cases, d'un quart de case à la fois (si elle
+    ne compte pas), le miroir par retournement (θ → π - θ)."""
+    cands = [hb, hb[::-1]] if m.mirror else [hb]
+    if not m.rotation:
+        return max(_hist_sim(ha, c) for c in cands)
+    sa = float(ha.sum())
+    if sa <= 0:
+        return 0.0
+    turned = _turns(ha / sa)                             # (le dessin cherché tourné, d'un quart de case à la fois)
+    best = 0.0
+    for c in cands:
+        sc = float(c.sum())
+        if sc > 0:
+            best = max(best, float(np.sqrt(turned * (c / sc)[None, :]).sum(axis=1).max()))
+    return max(0.0, 1.0 - math.sqrt(max(0.0, 1.0 - min(1.0, best))))
+
+
+def _turns(h) -> np.ndarray:
+    """(4 n, n) : l'histogramme circulaire `h` décalé de k/4 de case (k = 0 … 4 n - 1), interpolé."""
+    n = len(h)
+    k = np.arange(4 * n) / 4.0
+    lo = np.floor(k).astype(int)
+    f = (k - lo)[:, None]
+    idx = (np.arange(n)[None, :] - lo[:, None]) % n
+    return np.clip((1 - f) * h[idx] + f * h[(idx - 1) % n], 0.0, None)
+
+
+def words_similarity(wa, wb) -> float:
+    """La part des mots du dessin cherché `wa` qu'on retrouve dans `wb` (une plaque cherchée dans une planche :
+    ses mots y sont, parmi d'autres)."""
+    a, b = set(wa), set(wb)
+    return len(a & b) / len(a) if a else 0.0
+
+
+def similarities(a: dict, b: dict, m: Match, words=None) -> dict:
+    """La ressemblance (0 à 1) de chaque critère compté ; les descripteurs de version 2 seulement si les deux
+    signatures les ont (une fiche pas encore relue : sans eux), les mots seulement si les deux dessins en ont
+    (`words` : ceux de la fiche, pour une pièce). Quand l'orientation compte, les répartitions qui ne la voient pas
+    (distances, centre, longueurs) ne sont pas comptées : seules les directions des traits restent."""
     out = {}
+    for c, key, bins in (('spread', 'd2', D2_BINS), ('radial', 'rad', RADIAL_BINS), ('detail', 'det', DETAIL_BINS),
+                         ('strokes', 'ori', STROKE_BINS)):
+        if m.weight(c) and (m.rotation or c == 'strokes'):
+            ha, hb = _hist(a, key, bins), _hist(b, key, bins)
+            if ha is not None and hb is not None:
+                out[c] = strokes_similarity(ha, hb, m) if c == 'strokes' else _hist_sim(ha, hb)
+    wb = b.get('words') if words is None else words
+    if m.weight('words') and a.get('words') and wb:
+        out['words'] = words_similarity(a['words'], wb)
     if m.weight('contour'):
         out['contour'] = contour_similarity(a, b, m)
     if m.weight('moments'):
@@ -500,15 +821,280 @@ def similarities(a: dict, b: dict, m: Match) -> dict:
     return out
 
 
-def score(a: dict, b: dict, m: Match | None = None) -> tuple[float, dict]:
+def score(a: dict, b: dict, m: Match | None = None, words=None) -> tuple[float, dict]:
     """(score en %, ressemblance de chaque critère) de la signature `b` à la signature cherchée `a`."""
     m = (m or Match()).clean()
-    sims = similarities(a, b, m)
+    sims = similarities(a, b, m, words)
     total = sum(m.weight(c) for c in sims)
     if total <= 0:
         return 0.0, sims
     s = sum(m.weight(c) * (v ** m.severity) for c, v in sims.items()) / total
     return round(100.0 * s, 2), sims
+
+
+def best_score(query: dict, rec: dict, m: Match | None = None) -> tuple:
+    """(score en %, ressemblance de chaque critère, pièce) d'une fiche à la signature cherchée : le dessin entier,
+    ou la meilleure de ses pièces (`Match.parts`, demande du 03/12 ; PART_FACTOR), pièce = son rang (None : le
+    dessin entier)."""
+    m = (m or Match()).clean()
+    sig = rec.get('sig') or {}
+    s, sims = score(query, sig, m)
+    part = None
+    if m.parts:
+        words = sig.get('words') or None                 # (les mots de la fiche valent pour ses pièces)
+        for i, p in enumerate(rec.get('parts') or ()):
+            ps, psims = score(query, p, m, words)
+            ps = round(ps * PART_FACTOR, 2)
+            if ps > s:
+                s, sims, part = ps, psims, i
+    return s, sims, part
+
+
+# --- la ressemblance de tout un index d'un coup (demande du 03/12 : les pièces multiplient les comparaisons) --------
+_HISTS = (('spread', 'd2', D2_BINS), ('radial', 'rad', RADIAL_BINS), ('detail', 'det', DETAIL_BINS),
+          ('strokes', 'ori', STROKE_BINS))
+#: `Batch` compare les signatures par tranches de tant : sa mémoire de travail reste bornée (quelques dizaines de Mo
+#: au plus, même pour 10 000 planches et leurs pièces)
+CHUNK = 4096
+
+
+def _vratio(x, y):
+    x, y = np.abs(x), np.abs(y)
+    mx = np.maximum(x, y)
+    return np.where(mx <= 1e-12, 1.0, np.minimum(x, y) / np.where(mx > 0, mx, 1.0))
+
+
+def _vhu(e, mirror: bool):
+    n20, n11, n02, n30, n21, n12, n03 = (e[:, i] for i in range(7))
+    h7 = ((3 * n21 - n03) * (n30 + n12) * ((n30 + n12) ** 2 - 3 * (n21 + n03) ** 2)
+          - (n30 - 3 * n12) * (n21 + n03) * (3 * (n30 + n12) ** 2 - (n21 + n03) ** 2))
+    h7 = np.sign(h7) * np.abs(h7) ** 0.25
+    return np.column_stack([n20 + n02, np.sqrt((n20 - n02) ** 2 + 4 * n11 ** 2),
+                            np.sqrt((n30 - 3 * n12) ** 2 + (3 * n21 - n03) ** 2),
+                            np.sqrt((n30 + n12) ** 2 + (n21 + n03) ** 2), np.abs(h7) if mirror else h7])
+
+
+def _vrel(fa, fb):
+    """`_rel` du vecteur `fa` à chaque rangée de `fb`."""
+    den = np.linalg.norm(fa) + np.linalg.norm(fb, axis=1)
+    d = np.linalg.norm(fb - fa[None, :], axis=1)
+    return np.where(den <= 1e-15, 1.0, np.maximum(0.0, 1.0 - d / np.where(den > 0, den, 1.0)))
+
+
+def _vhell(ha, H):
+    """`_hist_sim` de l'histogramme `ha` à chaque rangée de `H`."""
+    sa = float(ha.sum())
+    sb = H.sum(axis=1)
+    if sa <= 0:
+        return np.zeros(len(H))
+    bc = np.sqrt(ha[None, :] / sa * H / np.where(sb > 0, sb, 1.0)[:, None]).sum(axis=1)
+    out = np.maximum(0.0, 1.0 - np.sqrt(np.maximum(0.0, 1.0 - np.minimum(1.0, bc))))
+    return np.where(sb > 0, out, 0.0)
+
+
+class Batch:
+    """Les signatures de fiches rangées en tableaux, chacune avec ses pièces : une recherche les compare toutes
+    d'un coup (`scores`), comme `best_score` le ferait une à une."""
+
+    def __init__(self, recs):
+        sigs, owner, part, words = [], [], [], []
+        for i, r in enumerate(recs):
+            sig = r['sig']
+            w = frozenset(sig.get('words') or ())
+            for j, s in enumerate([sig] + list(r.get('parts') or ())):
+                sigs.append(s)
+                owner.append(i)
+                part.append(j - 1)
+                words.append(w)
+        self.recs = recs
+        self.keys = [key_of(r['path']) for r in recs]
+        self.owner, self.part = np.array(owner, dtype=int), np.array(part, dtype=int)
+        self.words = words
+        n = len(sigs)
+        self.size = n
+
+        def col(key, default=0.0):
+            return np.array([float(s.get(key, default) or 0.0) for s in sigs]) if n else np.zeros(0)
+        self.cnt, self.holes, self.fill = col('n'), col('holes'), col('fill')
+        self.axes, self.w, self.h, self.sz = col('axes', 1.0), col('w'), col('h'), col('size')
+        self.center = np.array([(s.get('center') or [0, 0])[:2] for s in sigs], dtype=float).reshape(n, 2)
+        self.closed = np.array([bool(s.get('closed')) for s in sigs], dtype=bool)
+        self.eta = np.array([s.get('eta') if len(s.get('eta') or ()) == 7 else [0.0] * 7 for s in sigs],
+                            dtype=float).reshape(n, 7)
+        self.eta_ok = np.array([len(s.get('eta') or ()) == 7 for s in sigs], dtype=bool)
+        self.mains = {}
+        groups: dict = {}
+        for i, s in enumerate(sigs):
+            groups.setdefault(len(s.get('main') or ()) // 2, []).append(i)
+        for k, rows in groups.items():
+            if k:
+                v = np.array([sigs[i]['main'] for i in rows], dtype=float)
+                self.mains[k] = (np.array(rows, dtype=int), v[:, 0::2] + 1j * v[:, 1::2])
+        self.hists = {}
+        for c, key, bins in _HISTS:
+            ok = np.array([isinstance(s.get(key), list) and len(s[key]) == bins for s in sigs], dtype=bool)
+            H = np.array([s[key] if o else [0.0] * bins for s, o in zip(sigs, ok)], dtype=float).reshape(n, bins)
+            self.hists[c] = (np.clip(H, 0.0, None), ok)
+
+    def _contour(self, query: dict, m: Match) -> np.ndarray:
+        out = np.zeros(self.size)
+        za = _z(query)
+        L = len(za)
+        if not L:
+            return out
+        Fa = np.fft.fft(za)
+        f = np.abs if m.rotation else np.real
+        for K, (rows_all, Z_all) in self.mains.items():
+            for s0 in range(0, len(rows_all), CHUNK):    # (par tranches : la mémoire reste bornée)
+                rows, Z = rows_all[s0:s0 + CHUNK], Z_all[s0:s0 + CHUNK]
+                if K != L:                               # (`_match_len`) ramenée au nombre de points cherché
+                    pos = np.arange(L) / L * K
+                    j = np.minimum(np.floor(pos).astype(int), K - 1)
+                    jn = np.minimum(j + 1, K - 1)
+                    fr = np.where(j >= K - 1, 0.0, pos - j)
+                    Z = Z[:, j] * (1 - fr) + Z[:, jn] * fr
+                    nz = np.sqrt((np.abs(Z) ** 2).sum(axis=1))
+                    Z = np.where(nz[:, None] > 1e-12, Z / np.where(nz > 0, nz, 1.0)[:, None], Z)
+                cands = [Z]
+                if m.mirror:
+                    cands += [np.conj(Z)[:, ::-1], -np.conj(Z)[:, ::-1]]
+                cyc = self.closed[rows] & bool(query.get('closed'))
+                best = np.full(len(rows), -np.inf)
+                for C in cands:
+                    if cyc.any():
+                        c = np.fft.ifft(Fa[None, :] * np.conj(np.fft.fft(C[cyc], axis=1)), axis=1)
+                        best[cyc] = np.maximum(best[cyc], f(c).max(axis=1))
+                    if (~cyc).any():
+                        C2 = C[~cyc]
+                        v1 = f((np.conj(C2) * za[None, :]).sum(axis=1))
+                        v2 = f((np.conj(C2[:, ::-1]) * za[None, :]).sum(axis=1))
+                        best[~cyc] = np.maximum(best[~cyc], np.maximum(v1, v2))
+                best = np.clip(best, 0.0, 1.0)
+                out[rows] = np.maximum(0.0, 1.0 - np.sqrt(np.maximum(0.0, 2.0 - 2.0 * best)))
+        return out
+
+    def _moments(self, query: dict, m: Match) -> np.ndarray:
+        ea = query.get('eta')
+        if not ea or len(ea) != 7 or not self.size:
+            return np.zeros(self.size)
+        if m.rotation:
+            out = _vrel(_hu(ea, m.mirror), _vhu(self.eta, m.mirror))
+        else:
+            va, vb = np.cbrt(np.asarray(ea, dtype=float)), np.cbrt(self.eta)
+            out = _vrel(va, vb)
+            if m.mirror:
+                for flip in (np.r_[1, -1, 1, -1, 1, -1, 1], np.r_[1, -1, 1, 1, -1, 1, -1]):
+                    out = np.maximum(out, _vrel(va, vb * flip[None, :]))
+        return np.where(self.eta_ok, out, 0.0)
+
+    def similarities(self, query: dict, m: Match) -> dict:
+        """Critère → (ressemblances, comptée ?) de chaque signature, comme `similarities`."""
+        n, yes = self.size, np.ones(self.size, dtype=bool)
+        out = {}
+        for c, key, bins in _HISTS:
+            if m.weight(c) and (m.rotation or c == 'strokes'):
+                ha = _hist(query, key, bins)
+                H, ok = self.hists[c]
+                if ha is None or not ok.any():
+                    continue
+                if c == 'strokes':
+                    cands = [H, H[:, ::-1]] if m.mirror else [H]
+                    if m.rotation:
+                        sa = float(ha.sum())
+                        v = np.zeros(n)
+                        if sa > 0:
+                            # coefficient de Bhattacharyya de chaque signature avec chaque rotation r du dessin
+                            # cherché : Σ_k √(t_rk · c_k) = (√c · √t_r), les deux positifs ; un produit de matrices
+                            # par tranches, sans le tableau (signatures × rotations × cases) d'avant
+                            rt = np.sqrt(_turns(ha / sa)).T      # (cases, rotations)
+                            bc = np.zeros(n)
+                            for s0 in range(0, n, CHUNK):
+                                Hs = H[s0:s0 + CHUNK]
+                                sb = Hs.sum(axis=1)
+                                inv = 1.0 / np.where(sb > 0, sb, 1.0)[:, None]
+                                for C in ([Hs, Hs[:, ::-1]] if m.mirror else [Hs]):
+                                    r = (np.sqrt(C * inv) @ rt).max(axis=1)
+                                    bc[s0:s0 + CHUNK] = np.maximum(bc[s0:s0 + CHUNK], np.where(sb > 0, r, 0.0))
+                            v = np.maximum(0.0, 1.0 - np.sqrt(np.maximum(0.0, 1.0 - np.minimum(1.0, bc))))
+                    else:
+                        v = np.max([_vhell(ha, C) for C in cands], axis=0)
+                else:
+                    v = _vhell(ha, H)
+                out[c] = (v, ok)
+        qw = query.get('words')
+        if m.weight('words') and qw:
+            a = set(qw)
+            ok = np.array([bool(w) for w in self.words], dtype=bool)
+            out['words'] = (np.array([len(a & w) / len(a) if w else 0.0 for w in self.words]), ok)
+        if m.weight('contour'):
+            out['contour'] = (self._contour(query, m), yes)
+        if m.weight('moments'):
+            out['moments'] = (self._moments(query, m), yes)
+        if m.weight('aspect'):
+            if m.rotation:
+                out['aspect'] = (_vratio(float(query.get('axes', 1)), self.axes), yes)
+            else:
+                ra = float(query.get('w', 0)) / max(float(query.get('h', 0)), 1e-12)
+                rb = self.w / np.maximum(self.h, 1e-12)
+                out['aspect'] = (_vratio(math.atan(ra), np.arctan(rb)), yes)
+        if m.weight('count'):
+            out['count'] = (_vratio(float(query.get('n', 0)), self.cnt), yes)
+        if m.weight('holes'):
+            qh = float(query.get('holes', 0))
+            out['holes'] = ((np.minimum(qh, self.holes) + 1) / (np.maximum(qh, self.holes) + 1), yes)
+        if m.weight('fill'):
+            out['fill'] = (np.maximum(0.0, 1.0 - np.abs(float(query.get('fill', 0)) - self.fill)), yes)
+        if m.weight('size'):
+            if m.rotation:
+                out['size'] = (_vratio(float(query.get('size', 0)), self.sz), yes)
+            else:
+                out['size'] = ((_vratio(float(query.get('w', 0)), self.w) + _vratio(float(query.get('h', 0)), self.h))
+                               / 2, yes)
+        if m.weight('position'):
+            ca = query.get('center') or [0, 0]
+            d = np.hypot(self.center[:, 0] - ca[0], self.center[:, 1] - ca[1])
+            out['position'] = (np.maximum(0.0, 1.0 - d / np.maximum(np.maximum(float(query.get('size', 0)), self.sz),
+                                                                    1e-9)), yes)
+        return out
+
+    def scores(self, query: dict, m: Match) -> list:
+        """[(score %, ressemblance par critère, pièce)] de chaque fiche, comme `best_score`."""
+        best, pick, sims = self.best(query, m)
+        return [(float(best[o]),) + self.row(o, pick, sims) for o in range(len(self.recs))]
+
+    def row(self, o: int, pick, sims) -> tuple:
+        """(ressemblance par critère, pièce) de la fiche `o` d'après `best`."""
+        i = pick[o]
+        return ({c: float(v[i]) for c, (v, ok) in sims.items() if ok[i]},
+                None if self.part[i] < 0 else int(self.part[i]))
+
+    def best(self, query: dict, m: Match) -> tuple:
+        """(score % de chaque fiche, la signature retenue de chacune — le dessin entier ou une pièce —,
+        ressemblances de toutes les signatures)."""
+        if not self.size:
+            return np.zeros(len(self.recs)), np.zeros(len(self.recs), dtype=int), {}
+        sims = self.similarities(query, m)
+        num, den = np.zeros(self.size), np.zeros(self.size)
+        for c, (v, ok) in sims.items():
+            w = m.weight(c)
+            num += np.where(ok, w * np.clip(v, 0.0, None) ** m.severity, 0.0)
+            den += np.where(ok, w, 0.0)
+        s = np.round(100.0 * np.where(den > 0, num / np.where(den > 0, den, 1.0), 0.0), 2)
+        is_part = self.part >= 0
+        s = np.where(is_part, np.round(s * PART_FACTOR, 2), s)
+        if not m.parts:
+            s = np.where(is_part, -1.0, s)
+        # la meilleure signature de chaque fiche ; à égalité, la première (le dessin entier, puis ses pièces) : tri
+        # par fiche, score décroissant, rang croissant
+        order = np.lexsort((np.arange(self.size), -s, self.owner))
+        first = np.ones(self.size, dtype=bool)
+        first[1:] = self.owner[order][1:] != self.owner[order][:-1]
+        top = order[first]
+        best = np.zeros(len(self.recs))
+        pick = np.zeros(len(self.recs), dtype=int)
+        best[self.owner[top]] = s[top]
+        pick[self.owner[top]] = top
+        return best, pick, sims
 
 
 # --- l'index ------------------------------------------------------------------------------------------------------
@@ -552,16 +1138,21 @@ def describe(doc, params: Params | None = None) -> dict:
     """Ce que l'index retient d'un dessin : signature, dimensions, contours, calques, textes, croquis."""
     params = (params or Params()).clean()
     items = doc_items(doc, params.hidden)
-    lines, texts = polylines(items, params)
-    sig = signature_of(lines, params)
+    every_line, texts, smallest = _contours(items, params)
+    lines = [(p, c) for p, c, s in every_line if s >= smallest]
+    sig = signature_of(lines, params, texts)
     every = 0                                            # tous les contours, même petits ou masqués
     for it in leaves_of(items, True):
         p = getattr(it, 'path', None) or getattr(it, 'outline', None)
         every += len(getattr(p, 'contours', None) or ())
     bb = doc.bbox()
-    return {'sig': sig, 'w': _r(bb[2] - bb[0]) if bb else 0.0, 'h': _r(bb[3] - bb[1]) if bb else 0.0,
-            'contours': every, 'layers': clip_layers(doc.layers), 'texts': clip_texts(texts),
-            'sketch': sketch(lines, params)}
+    out = {'sig': sig, 'w': _r(bb[2] - bb[0]) if bb else 0.0, 'h': _r(bb[3] - bb[1]) if bb else 0.0,
+           'contours': every, 'layers': clip_layers(doc.layers), 'texts': clip_texts(texts),
+           'sketch': sketch(lines, params)}
+    parts = parts_of(every_line, params, _frame(lines)) if sig is not None else []
+    if parts:                                            # (demande du 03/12) les pièces : une plaque d'une planche
+        out['parts'] = parts
+    return out
 
 
 def clip_layers(layers) -> list:
@@ -609,8 +1200,28 @@ def _valid(rec) -> bool:
         return False
     sig = rec.get('sig')
     if sig is None:
-        return True
+        return 'parts' not in rec
+    parts = rec.get('parts', [])
+    if not isinstance(parts, list) or len(parts) > MAX_PARTS or not all(_valid_sig(p) for p in parts):
+        return False
+    return _valid_sig(sig)
+
+
+def _valid_sig(sig) -> bool:
+    """Une signature relue du disque de la bonne forme (les descripteurs de version 2 : facultatifs, de la bonne
+    forme s'ils y sont)."""
     if not isinstance(sig, dict):
+        return False
+    for key, bins in (('d2', D2_BINS), ('rad', RADIAL_BINS), ('ori', STROKE_BINS), ('det', DETAIL_BINS),
+                      ('box', 4)):
+        v = sig.get(key)
+        if v is not None and not (isinstance(v, list) and len(v) == bins and all(
+                isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)):
+            return False
+    w = sig.get('words')
+    if w is not None and not (isinstance(w, list) and len(w) <= MAX_WORDS and all(isinstance(x, str) for x in w)):
+        return False
+    if isinstance(sig.get('v', 1), bool) or not isinstance(sig.get('v', 1), int):
         return False
     try:
         nums = [sig[k] for k in ('n', 'holes', 'w', 'h', 'size', 'axes', 'fill')]
@@ -643,6 +1254,7 @@ class ShapeIndex:
         self._disk = None                                # (taille, date) du fichier tel que lu ou écrit
         self._tombs: dict = {}                           # clé → date de l'oubli (gardées dans le fichier)
         self._saving = threading.Lock()                  # une écriture à la fois (hors du verrou des fiches)
+        self._batch = None                               # (empreinte, `Batch`) des fiches de la dernière recherche
         self.load()
 
     # --- le fichier ------------------------------------------------------------------------------------------
@@ -774,7 +1386,7 @@ class ShapeIndex:
                         seen.add(k)
                         rec = known.get(k)
                         if (rec is not None and rec.get('size') == st.st_size and rec.get('mtime') == st.st_mtime
-                                and rec.get('p') == digest):
+                                and rec.get('p') == digest and not outdated(rec)):   # (03/12 : descripteurs neufs)
                             stats['gardes'] += 1
                         else:
                             todo.append((k, path, st))
@@ -874,22 +1486,59 @@ class ShapeIndex:
         return sum(1 for k, r in self.snapshot().items() if r.get('p') != digest
                    and (keys is None or any(_under(k, f) for f in keys)))
 
+    def outdated(self, params: Params | None = None, folders=None) -> int:
+        """Les fiches à jour de ces réglages mais aux descripteurs d'une version plus ancienne (relues à la prochaine
+        mise à jour, cherchables en attendant)."""
+        digest = (params or Params()).clean().digest()
+        keys = [key_of(f) for f in folders] if folders is not None else None
+        return sum(1 for k, r in self.snapshot().items() if r.get('p') == digest and outdated(r)
+                   and (keys is None or any(_under(k, f) for f in keys)))
+
     def search(self, query: dict, match: Match | None = None, params: Params | None = None, folders=None,
-               exclude=()) -> list:
+               exclude=(), learn=None) -> list:
         """[(score %, fiche, ressemblance par critère)] des dessins indexés (des dossiers `folders` si donnés) qui
         ressemblent à la signature `query`, du plus semblable au moins semblable, au moins au seuil, au plus
-        `limit`. `exclude` : chemins écartés (le dessin lui-même)."""
+        `limit`. `exclude` : chemins écartés (le dessin lui-même). Une fiche trouvée par l'une de ses pièces est
+        rendue copiée, avec `part` (son rang dans `parts`). `learn` (`core.shape_learn.Learner`, demande du 03/12) :
+        les poids appris des retours de l'utilisateur, et ses avis sur des recherches semblables."""
         m = (match or Match()).clean()
+        bonus = {}
+        if learn is not None:
+            m = learn.adjust(m)
+            bonus = learn.bonuses(query, m)
         skip = {key_of(p) for p in exclude if p}
-        out = []
-        for rec in self.records(params, folders):
-            if key_of(rec['path']) in skip:
+        keys = [key_of(f) for f in folders] if folders is not None else None
+        b = self.batch(params)                           # (toutes les fiches comparées d'un coup : `Batch`)
+        best, pick, sims = b.best(query, m)
+        cand = []
+        for o, k in enumerate(b.keys):
+            if k in skip or (keys is not None and not any(_under(k, f) for f in keys)):
                 continue
-            s, sims = score(query, rec['sig'], m)
+            s = float(best[o])
+            if k in bonus:
+                s = learn.apply(s, bonus[k])
             if s >= m.threshold:
-                out.append((s, rec, sims))
-        out.sort(key=lambda t: (-t[0], t[1]['path'].lower()))
-        return out[:m.limit]
+                cand.append((s, o))
+        cand.sort(key=lambda t: (-t[0], b.recs[t[1]]['path'].lower()))
+        out = []
+        for s, o in cand[:m.limit]:
+            row, part = b.row(o, pick, sims)
+            rec = b.recs[o]
+            out.append((s, rec if part is None else dict(rec, part=part), row))
+        return out
+
+    def batch(self, params: Params | None = None) -> 'Batch':
+        """Les fiches à jour (réglages `params`) rangées en tableaux (`Batch`), gardées tant qu'elles ne changent
+        pas (mêmes fiches : une nouvelle recherche ne refait rien)."""
+        digest = (params or Params()).clean().digest()
+        recs = [r for r in self.snapshot().values() if r.get('sig') and r.get('p') == digest]
+        stamp = (digest, tuple(map(id, recs)))
+        cached = self._batch
+        if cached is not None and cached[0] == stamp:
+            return cached[1]
+        b = Batch(recs)                                  # (il garde les fiches : leurs numéros ne resservent pas)
+        self._batch = (stamp, b)
+        return b
 
     def find(self, *, width=None, height=None, contours=None, text: str = '', name: str = '', folders=None,
              limit: int = 200) -> list:
@@ -924,6 +1573,12 @@ class ShapeIndex:
         recs = [r for k, r in self.snapshot().items() if keys is None or any(_under(k, f) for f in keys)]
         return {'files': len(recs), 'drawings': sum(1 for r in recs if r.get('sig')),
                 'unreadable': sum(1 for r in recs if 'error' in r)}
+
+
+def outdated(rec) -> bool:
+    """Une fiche lue avec des descripteurs plus anciens que SIG_VERSION (relue à la mise à jour suivante)."""
+    sig = rec.get('sig') if isinstance(rec, dict) else None
+    return isinstance(sig, dict) and sig.get('v', 1) < SIG_VERSION
 
 
 def _at(rec) -> float:

@@ -7,7 +7,11 @@ qu'il couvre en entier, à une marge de son bord, sont les places de ses vis : o
 trous de la plaque.
 
 Rien ici ne dépend de l'interface : `plate_holes`, `choose`, `layout` rendent des nombres ; `cam_panel` en fait des
-trous TypeEdit (`core.holes`) et des opérations de perçage et de taraudage. Unités : mm."""
+trous TypeEdit (`core.holes`) et des opérations de perçage et de taraudage. Unités : mm.
+
+La fiche d'une plaque (`PlateProfile`, demande du 02/12) dit ce que son dessin ne dit pas : le filet d'après le Ø
+dessiné (des trous tracés Ø 3,2 pour des vis M4), le trou du zéro de la machine, l'espace de
+travail. Elle est à côté du fichier de la plaque (« grille.dxf » → « grille.plaque.json »), ou réglée sur le poste."""
 from __future__ import annotations
 
 import math
@@ -30,15 +34,45 @@ SAME = 0.11
 SCREWS_IN = ('', 'squelette', 'gravures')
 
 
-def thread_for(diameter: float) -> str:
+def thread_for(diameter: float, profile=None) -> str:
     """Le plus gros filetage dont la vis passe dans un trou de `diameter` (mm), même juste (M4 dans un Ø 4 ou 4,05) ;
-    '' : aucun (trou trop petit)."""
+    '' : aucun (trou trop petit). `profile` (la fiche de la plaque, `PlateProfile`) : son réglage « Ø dessiné →
+    filet » d'abord (Ø 3,2 dessiné → M4)."""
+    if profile is not None:
+        got = profile.thread_for(diameter)
+        if got:
+            return got
     from .model import THREADS
     best = ''
     for name, (nominal, _pitch, _pre) in THREADS.items():
         if nominal <= diameter + FIT and (not best or nominal > THREADS[best][0]):
             best = name
     return best
+
+
+def drawn_ranges() -> dict:
+    """{filet : (Ø mini, Ø maxi)} des trous dessinés au Ø du filet qu'ils portent (fiche « Ø dessiné → filet ») :
+    celles qu'un module donne (`api.set_defaults('plaques', {'plages_filets': {...}})` : le plugin d'une machine, celles
+    de ses taraudages) ; sinon, pour chaque filet, du plus grand de (Ø nominal du filet d'avant, Ø d'avant-trou − 0,1)
+    jusqu'à son Ø nominal : M3 2,5–3, M4 3,2–4, M5 4,1–5, M6 5–6."""
+    from ..plugins import default
+    from .model import THREADS
+    given = default('plaques', 'plages_filets', None)
+    out = {}
+    for name, v in (given.items() if isinstance(given, dict) else ()):
+        try:
+            lo, hi = float(v[0]), float(v[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if name in THREADS and 0 < lo <= hi:
+            out[str(name)] = (lo, hi)
+    if out:
+        return out
+    prev = 0.0
+    for name, (nominal, _pitch, pre) in sorted(THREADS.items(), key=lambda kv: kv[1][0]):
+        out[name] = (max(prev, round(pre - 0.1, 3)), nominal)
+        prev = nominal
+    return out
 
 
 def predrilled(thread: str) -> bool:
@@ -539,12 +573,13 @@ def logo_frames(poly, items, exclude=(), gap: float = 0.0) -> list:
     return sorted(found, key=lambda b: (round(b[1], 3), round(b[0], 3)))
 
 
-def layout(blanks, plate_items, spec: Spec, skip=(), logos=None) -> Placement:
+def layout(blanks, plate_items, spec: Spec, skip=(), logos=None, profile=None) -> Placement:
     """Pour chaque brut (contour fermé) : ses trous de vis sur la plaque `plate_items`, d'après le réglage `spec`.
     Une forme faite de plusieurs contours séparés compte pour autant de bruts. `skip` : objets de la plaque à laisser
     (les cercles des bruts choisis, quand ils sont sur le calque de la plaque). `logos` : les objets où chercher les
     gravures découpées dans les bruts (`engraving_items`) — avec `spec.screws_in` (question 45), les vis vont dans le
-    squelette, hors de la découpe de chaque gravure (son cadre élargi de `spec.cut_width`), ou dans chaque gravure."""
+    squelette, hors de la découpe de chaque gravure (son cadre élargi de `spec.cut_width`), ou dans chaque gravure.
+    `profile` : la fiche de la plaque (`PlateProfile`), qui donne le filet d'après le Ø dessiné."""
     cand = plate_holes(plate_items, spec.min_diameter, spec.max_diameter, skip)
     if spec.common_only:                                 # les trous de vis : les plus nombreux
         cand = common(cand)
@@ -576,5 +611,172 @@ def layout(blanks, plate_items, spec: Spec, skip=(), logos=None) -> Placement:
             used += got
             out.blanks.append((b, mirrored(got, part, spec.mirror)))
             out.frames += [(f, 0) for f in frames]
-    out.thread = spec.thread or (thread_for(min(h.diameter for h in used)) if used else '')
+    out.thread = spec.thread or (thread_for(min(h.diameter for h in used), profile) if used else '')
     return out
+
+
+# ------------------------------------------------------------------ la fiche d'une plaque (demande du 02/12)
+#: la fiche à côté du fichier de la plaque : « grille.dxf » → « grille.plaque.json »
+PROFILE_SUFFIX = '.plaque.json'
+#: réglage : les fiches réglées sur le poste, {nom du fichier de la plaque, en minuscules : fiche} (JSON)
+PROFILES_KEY = 'fao/plaques_fiches'
+#: la fiche gardée sur le calque de la plaque (`Layer.extra`)
+PROFILE_KEY = 'plaque_fiche'
+#: le coin du trou de zéro
+ZERO_CORNERS = ('haut-gauche', 'haut-droite', 'bas-gauche', 'bas-droite')
+
+
+@dataclass
+class PlateProfile:
+    """La fiche d'une plaque de reprise :
+    - `threads` : '' — la vis passe dans le trou dessiné (`thread_for` : Ø 3,2 → M3) ; 'plages' — le Ø dessiné donne le
+      filet (`drawn_ranges` : Ø 3,2 → M4, comme les taraudages de la machine) ; `ranges` [(Ø mini, Ø maxi, filet)] :
+      des plages propres à la plaque, lues d'abord ;
+    - le zéro de la machine : le trou de Ø `zero_diameter` du coin `zero_corner` (0 : aucun) ;
+    - `workspace` (x0, y0, largeur, hauteur, épaisseur) : l'espace de travail au repère de ce zéro ; () : aucun."""
+    name: str = ''
+    threads: str = ''
+    ranges: list = field(default_factory=list)
+    zero_diameter: float = 0.0
+    zero_corner: str = 'haut-gauche'
+    workspace: tuple = ()
+
+    def thread_for(self, diameter) -> str:
+        """Le filet d'un trou dessiné d'après la fiche ; '' : elle n'en dit rien (la vis passe dans le trou)."""
+        try:
+            d = float(diameter)
+        except (TypeError, ValueError):
+            return ''
+        eps = 1e-3
+        for lo, hi, name in self.ranges:
+            if lo - eps <= d <= hi + eps:
+                return name
+        if self.threads == 'plages':
+            for name, (lo, hi) in drawn_ranges().items():    # dans l'ordre : un Ø à la limite va au plus petit filet
+                if lo - eps <= d <= hi + eps:
+                    return name
+        return ''
+
+    def zero_of(self, items):
+        """Le zéro (x, y) dans le dessin de la plaque `items` : le centre du trou de zéro ; None : sans trou de zéro."""
+        if self.zero_diameter <= 0:
+            return None
+        found = [h for h in plate_holes(items) if abs(h.diameter - self.zero_diameter) <= SAME]
+        if not found:
+            return None
+        corner = self.zero_corner if self.zero_corner in ZERO_CORNERS else 'haut-gauche'
+        sy = -1 if corner.startswith('haut') else 1
+        sx = 1 if corner.endswith('gauche') else -1
+        h = min(found, key=lambda h: (round(sy * h.y, 2), round(sx * h.x, 2)))
+        return (h.x, h.y)
+
+    def box(self):
+        """L'espace de travail (x0, y0, largeur, hauteur, épaisseur) au repère du zéro ; None : aucun."""
+        try:
+            b = tuple(float(v) for v in self.workspace)
+        except (TypeError, ValueError):
+            return None
+        return b if len(b) == 5 and b[2] > 0 and b[3] > 0 and b[4] >= 0 else None
+
+    def empty(self) -> bool:
+        return not (self.threads or self.ranges or self.zero_diameter > 0 or self.box())
+
+    def to_dict(self) -> dict:
+        """Au format des fichiers de fiche (« grille.plaque.json »)."""
+        d = {'nom': self.name, 'filets': self.threads}
+        if self.ranges:
+            d['plages'] = [[lo, hi, name] for lo, hi, name in self.ranges]
+        if self.zero_diameter > 0:
+            d['zero'] = {'diametre': self.zero_diameter, 'coin': self.zero_corner}
+        b = self.box()
+        if b is not None:
+            d['espace'] = dict(zip(('x0', 'y0', 'largeur', 'hauteur', 'epaisseur'), b))
+        return d
+
+    @classmethod
+    def from_dict(cls, d, name: str = '') -> 'PlateProfile':
+        """Une fiche lue (ce qui est mal formé est laissé)."""
+        from .model import THREADS
+        d = d if isinstance(d, dict) else {}
+        out = cls(name=str(d.get('nom') or name or ''))
+        out.threads = 'plages' if str(d.get('filets') or '').strip().lower() == 'plages' else ''
+        for r in d.get('plages') or () if isinstance(d.get('plages'), list) else ():
+            try:
+                lo, hi, t = float(r[0]), float(r[1]), str(r[2])
+            except (TypeError, ValueError, IndexError, KeyError):
+                continue
+            if t in THREADS and 0 < lo <= hi:
+                out.ranges.append((lo, hi, t))
+        z = d.get('zero')
+        if isinstance(z, dict):
+            try:
+                out.zero_diameter = max(0.0, float(z.get('diametre') or 0.0))
+            except (TypeError, ValueError):
+                out.zero_diameter = 0.0
+            corner = str(z.get('coin') or 'haut-gauche')
+            out.zero_corner = corner if corner in ZERO_CORNERS else 'haut-gauche'
+        e = d.get('espace')
+        if isinstance(e, dict):
+            out.workspace = tuple(e.get(k) for k in ('x0', 'y0', 'largeur', 'hauteur', 'epaisseur'))
+            if out.box() is None:
+                out.workspace = ()
+        return out
+
+
+def profile_file(path):
+    """Le fichier de la fiche d'une plaque : à côté d'elle, « nom.plaque.json »."""
+    import pathlib
+    p = pathlib.Path(path)
+    return p.with_name(p.stem + PROFILE_SUFFIX)
+
+
+def _profiles(settings) -> dict:
+    import json
+    try:
+        d = json.loads(str(settings.value(PROFILES_KEY, '') or '{}')) if settings is not None else {}
+    except (TypeError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def profile_of(path, settings=None):
+    """La fiche de la plaque `path` : celle réglée sur le poste (`PROFILES_KEY`), sinon celle à côté du fichier ;
+    None : aucune."""
+    import json
+    import pathlib
+    stem = pathlib.Path(path).stem
+    own = _profiles(settings).get(stem.lower())
+    if isinstance(own, dict):
+        return PlateProfile.from_dict(own, stem)
+    try:
+        d = json.loads(profile_file(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    return PlateProfile.from_dict(d, stem) if isinstance(d, dict) else None
+
+
+def save_profile(settings, path, profile) -> None:
+    """La fiche de la plaque `path` réglée sur le poste (None : retirée, celle du fichier revient)."""
+    import json
+    import pathlib
+    if settings is None:
+        return
+    d = _profiles(settings)
+    key = pathlib.Path(path).stem.lower()
+    if profile is None:
+        d.pop(key, None)
+    else:
+        d[key] = profile.to_dict()
+    settings.setValue(PROFILES_KEY, json.dumps(d, ensure_ascii=False))
+
+
+def layer_profile(layer):
+    """La fiche gardée sur le calque de la plaque (`PROFILE_KEY`) ; None : aucune."""
+    d = (getattr(layer, 'extra', None) or {}).get(PROFILE_KEY) if layer is not None else None
+    return PlateProfile.from_dict(d) if isinstance(d, dict) else None
+
+
+def plate_file(layer) -> str:
+    """Le fichier d'une plaque posée ('' : un calque de trous dessiné à la main)."""
+    d = (getattr(layer, 'extra', None) or {}).get(PLATE_LAYER) if layer is not None else None
+    return str(d.get('fichier') or '') if isinstance(d, dict) else ''

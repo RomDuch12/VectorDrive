@@ -108,8 +108,8 @@ class Split(unittest.TestCase):
         self.assertIsNotNone(above)
         self.assertIsNotNone(m.findChild(QMenu, 'au_dessous_de'))
         self.assertIn('Calques', [a.text() for a in above.actions()])
-        next(a for a in above.actions() if a.text() == 'Calques').trigger()
-        app.processEvents()
+        w.columns.split_with(dims, dock(w, 'layers'), below=False)        # (round rcol8 : le menu fait un onglet
+        app.processEvents()                                                # groupe ; la pile par `split_with`)
         layers = dock(w, 'layers')
         self.assertNotIn(layers, w.tabifiedDockWidgets(dims))
         self.assertEqual(w.columns.side(dims), w.columns.side(layers))

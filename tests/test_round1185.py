@@ -336,7 +336,8 @@ class Alone(Base):
     def test_above_by_the_menu_kept_at_the_next_start(self):
         self.fao(True)
         ops, layers = self.dock('fao_liste'), self.dock('layers')
-        self.entry(self.menu(ops), 'au_dessus_de', layers).trigger()
+        self.entry(self.menu(ops), 'au_dessus_de', layers)                 # (round rcol8 : le menu fait un onglet
+        self.c.split_with(ops, layers, below=False)                        # groupe ; la pile par `split_with`)
         pump()
         self.assertEqual(self.key('partage/fao_liste'), 'layers|dessus')
         self.assertEqual(self.c.state(ops), ('dessus', layers))

@@ -395,9 +395,34 @@ def trim_contour(contour: Contour, cutters: list, p, g: float | None = None) -> 
     return [c for c in out if c.segments]
 
 
+def ends_on(contour: Contour, cutters: list, tol: float = 1e-6) -> bool:
+    """Les deux bouts du contour ouvert posés sur les segments `cutters` (à
+    `tol` près) : un morceau entre deux coupes — un contour fermé coupé en
+    deux points (Mode Point « Couper », Couper un contour) en donne deux, bout
+    à bout (demande du 03/12). Deux bouts au même point (une polyligne non
+    marquée fermée) : False — elle n'est pas un morceau entre deux coupes."""
+    if contour.closed or not contour.segments:
+        return False
+    a, b = contour.segments[0].start, contour.segments[-1].end
+    if math.dist(a[:2], b[:2]) <= tol:                  # bouts au même point : une boucle, pas un morceau
+        return False
+
+    def on(q) -> bool:
+        q = (float(q[0]), float(q[1]))
+        for s in cutters:
+            b = s.bbox()
+            if (b[0] - tol <= q[0] <= b[2] + tol and b[1] - tol <= q[1] <= b[3] + tol
+                    and nearest_param(Contour([s], False), q)[1] <= tol):
+                return True
+        return False
+    return on(contour.segments[0].start) and on(contour.segments[-1].end)
+
+
 def trim(path: Path, others: list, p) -> Path | None:
     """Tronque le contour de `path` le plus proche de p ; `others` : segments
-    des autres objets. None si rien n'a été coupé."""
+    des autres objets. Un contour ouvert sans croisement intérieur dont les
+    deux bouts sont posés sur d'autres traits (`ends_on`) est retiré en
+    entier. None si rien n'a été coupé."""
     if not path.contours:
         return None
     near = [nearest_param(c, p) if c.segments else (0.0, math.inf) for c in path.contours]
@@ -410,6 +435,8 @@ def trim(path: Path, others: list, p) -> Path | None:
         if j != ci:
             cutters += c.segments
     res = trim_contour(target, cutters, p, near[ci][0])
+    if res is None and ends_on(target, cutters):
+        res = []                                    # le morceau entre deux coupes : retiré en entier
     if res is None:
         return None
     return Path(path.contours[:ci] + res + path.contours[ci + 1:])

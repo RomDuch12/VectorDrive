@@ -1,6 +1,8 @@
 """Fenêtre « Plaque de reprise : trous de fixation des bruts » (`cam.fixture`, demande du 14/11) : le calque de la
 plaque, les bruts (formes choisies ou un calque), les trous de la plaque retenus, les vis par brut, la marge, le
-filetage et sa profondeur, le brut retourné ou non pour son taraudage. Le compte des trous suit chaque réglage."""
+filetage et sa profondeur, le brut retourné ou non pour son taraudage. Le compte des trous suit chaque réglage.
+La fiche de la plaque (`cam.fixture.PlateProfile` : filet d'après le Ø dessiné, trou du zéro, espace de travail) est
+montrée, et se règle (`PlateProfileDialog`)."""
 from __future__ import annotations
 
 from PySide6.QtCore import QLocale
@@ -16,11 +18,92 @@ MIRRORS = {'': 'Non, taraudé tel qu\'il est posé', 'x': 'Oui, retourné de gau
 #: où vont les vis quand des gravures sont découpées dans le brut (question 45 : selon le cahier des charges du client)
 SCREWS = {'': 'Partout sous le brut', 'squelette': 'Dans le squelette, hors de la découpe des gravures',
           'gravures': 'Dans les gravures, taraudées au dos de chacune'}
+#: le filet d'un trou de la plaque (fiche de la plaque)
+THREAD_RULES = {'': 'La vis passe dans le trou dessiné (Ø 3,2 → M3)',
+                'plages': 'Le Ø dessiné donne le filet (Ø 3,2 → M4)'}
+#: le coin du trou de zéro
+CORNERS = {'haut-gauche': 'En haut à gauche', 'haut-droite': 'En haut à droite', 'bas-gauche': 'En bas à gauche',
+           'bas-droite': 'En bas à droite'}
 
 
 def mm(value: float) -> str:
     """Une cote dans la langue de l'interface (3,5 en français)."""
     return QLocale().toString(float(value), 'g', 6)
+
+
+def describe_profile(p) -> str:
+    """La fiche d'une plaque en une phrase ; « aucune fiche » sans fiche."""
+    if p is None or p.empty():
+        return tr('Aucune fiche : la vis passe dans le trou dessiné.')
+    parts = [tr(THREAD_RULES.get(p.threads, THREAD_RULES['']))]
+    if p.ranges:
+        parts.append(', '.join(tr('Ø {0} à {1} → {2}').format(mm(lo), mm(hi), t) for lo, hi, t in p.ranges))
+    if p.zero_diameter > 0:
+        parts.append(tr('zéro au trou Ø {0} {1}').format(mm(p.zero_diameter),
+                                                          tr(CORNERS.get(p.zero_corner, CORNERS['haut-gauche'])).lower()))
+    b = p.box()
+    if b is not None:
+        parts.append(tr('espace de travail {0} × {1} × {2}').format(mm(b[2]), mm(b[3]), mm(b[4])))
+    return (p.name + ' : ' if p.name else '') + ' ; '.join(parts)
+
+
+class PlateProfileDialog(QDialog):
+    """La fiche d'une plaque de reprise (`cam.fixture.PlateProfile`) : le filet d'après le Ø dessiné, le trou du zéro,
+    l'espace de travail au repère du zéro."""
+
+    def __init__(self, parent, profile):
+        super().__init__(parent)
+        from .fit import release
+        release(self)
+        self.setWindowTitle(tr('Fiche de la plaque'))
+        self.name = profile.name
+        self.ranges = list(profile.ranges)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.threads = QComboBox()
+        for k, text in THREAD_RULES.items():
+            self.threads.addItem(tr(text), k)
+        self.threads.setCurrentIndex(max(0, self.threads.findData(profile.threads)))
+        form.addRow(tr('Filet des trous'), self.threads)
+        self.zero = QDoubleSpinBox()
+        self.zero.setRange(0.0, 100.0)
+        self.zero.setDecimals(2)
+        self.zero.setSpecialValueText(tr('aucun'))
+        self.zero.setValue(float(profile.zero_diameter))
+        form.addRow(QLabel(tr('Trou du zéro : Ø (mm)')), self.zero)
+        self.corner = QComboBox()
+        for k, text in CORNERS.items():
+            self.corner.addItem(tr(text), k)
+        self.corner.setCurrentIndex(max(0, self.corner.findData(profile.zero_corner)))
+        form.addRow(tr('Trou du zéro : coin'), self.corner)
+        b = profile.box()
+        self.has_ws = QCheckBox(tr('Espace de travail (au repère du zéro)'))
+        self.has_ws.setChecked(b is not None)
+        form.addRow(self.has_ws)
+        self.ws = []
+        for label, v, lo in ((tr('X mini (mm)'), 0.0, -10000.0), (tr('Y mini (mm)'), 0.0, -10000.0),
+                             (tr('Largeur (mm)'), 0.0, 0.0), (tr('Hauteur (mm)'), 0.0, 0.0),
+                             (tr('Épaisseur (mm)'), 0.0, 0.0)):
+            sp = QDoubleSpinBox()
+            sp.setRange(lo, 10000.0)
+            sp.setDecimals(3)
+            sp.setValue(b[len(self.ws)] if b is not None else v)
+            form.addRow(QLabel(label), sp)
+            self.ws.append(sp)
+        self.has_ws.toggled.connect(lambda on: [sp.setEnabled(on) for sp in self.ws])
+        for sp in self.ws:
+            sp.setEnabled(b is not None)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def profile(self) -> FX.PlateProfile:
+        ws = tuple(float(sp.value()) for sp in self.ws) if self.has_ws.isChecked() else ()
+        return FX.PlateProfile(name=self.name, threads=self.threads.currentData() or '', ranges=list(self.ranges),
+                               zero_diameter=float(self.zero.value()), zero_corner=self.corner.currentData() or '',
+                               workspace=ws)
 
 
 class FixtureDialog(QDialog):
@@ -86,6 +169,18 @@ class FixtureDialog(QDialog):
         h.addWidget(self.place_btn)
         h.addWidget(self.other_btn)
         form.addRow(tr('Poser une plaque'), row)
+        prow = QWidget()                                 # la fiche de la plaque (demande du 02/12)
+        ph = QHBoxLayout(prow)
+        ph.setContentsMargins(0, 0, 0, 0)
+        self.profile_info = QLabel()
+        self.profile_info.setWordWrap(True)
+        self.profile_btn = QPushButton(tr('Régler…'))
+        self.profile_btn.setToolTip(tr('La fiche de la plaque : le filet d’après le Ø dessiné, le trou du zéro, '
+                                       'l’espace de travail'))
+        self.profile_btn.clicked.connect(lambda: self.edit_profile())
+        ph.addWidget(self.profile_info, 1)
+        ph.addWidget(self.profile_btn)
+        form.addRow(tr('Fiche de la plaque'), prow)
         form.addRow(tr('Bruts'), self.blank_src)
         self.dmin, self.dmax = self._spin(spec.min_diameter, 0.0, 100.0), self._spin(spec.max_diameter, 0.0, 100.0)
         form.addRow(QLabel(tr('Trous de la plaque : Ø de (mm)')), self.dmin)
@@ -211,6 +306,54 @@ class FixtureDialog(QDialog):
     def plate_layer(self):
         return self._layer(self.plate.currentData())
 
+    def profile(self):
+        """La fiche de la plaque choisie (`cam.fixture.layer_profile`) ; None : aucune."""
+        return FX.layer_profile(self.plate_layer())
+
+    def edit_profile(self, exec_dialog: bool = True, profile=None):
+        """« Régler… » : la fiche de la plaque choisie, gardée sur son calque (Ctrl+Z la rend) — et, pour une plaque
+        posée d'un fichier, sur le poste à la validation de la fenêtre (OK, `save_profiles` : la fois suivante, elle
+        est posée avec ; Annuler n'y écrit rien). Rend la fiche, None si rien n'est changé."""
+        import pathlib
+        L = self.plate_layer()
+        if L is None:
+            return None
+        if profile is None:
+            src = FX.plate_file(L)
+            cur = self.profile() or FX.PlateProfile(name=pathlib.Path(src).stem if src else L.name)
+            dlg = PlateProfileDialog(self, cur)
+            if exec_dialog:
+                if not dlg.exec():
+                    return None
+            profile = dlg.profile()
+            if not exec_dialog:
+                dlg.deleteLater()
+        win = getattr(self.parent(), 'win', None)
+        if win is not None and hasattr(win, 'push_undo'):
+            win.push_undo(tr('Fiche de la plaque'))
+        L.extra[FX.PROFILE_KEY] = profile.to_dict()
+        if win is not None:
+            win.modified = True
+        if FX.plate_file(L):                             # le poste : à la validation seulement
+            self.pending_profiles = dict(getattr(self, 'pending_profiles', {}) or {})
+            self.pending_profiles[FX.plate_file(L)] = profile
+        self.refresh()
+        return profile
+
+    def save_profiles(self) -> int:
+        """Les fiches réglées par « Régler… » gardées sur le poste (fenêtre validée) ; rend leur nombre."""
+        pending = dict(getattr(self, 'pending_profiles', {}) or {})
+        self.pending_profiles = {}
+        if self.settings is None:
+            return 0
+        for path, prof in pending.items():
+            FX.save_profile(self.settings, path, prof)
+        return len(pending)
+
+    def accept(self) -> None:
+        self.save_profiles()
+        super().accept()
+
     def skip(self) -> set:
         """Les cercles des bruts (dans le groupe d'un brut) : pas des trous de la plaque."""
         src = self.blank_src.currentData()
@@ -266,6 +409,8 @@ class FixtureDialog(QDialog):
     def refresh(self) -> None:
         self._sync_depth()
         plate = self.plate_layer()
+        self.profile_info.setText(describe_profile(self.profile()) if plate is not None else '')
+        self.profile_btn.setEnabled(plate is not None)
         blanks = self.blanks()
         if plate is None or not blanks:
             self.placement = None
@@ -274,7 +419,8 @@ class FixtureDialog(QDialog):
             self.ok.setEnabled(False)
             return
         spec = self.spec()
-        pl = FX.layout(blanks, plate.items, spec, self.skip(), logos=FX.engraving_items(self.doc))
+        pl = FX.layout(blanks, plate.items, spec, self.skip(), logos=FX.engraving_items(self.doc),
+                       profile=self.profile())
         self.placement = pl
         self.cut_width.setEnabled(bool(spec.screws_in))
         if pl.screws_in == 'gravures' and pl.frames:

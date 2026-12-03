@@ -6566,6 +6566,7 @@ class MainWindow(QMainWindow):
                     cols._quiet(lambda: self.restoreState(state))
                     cols.regroup(hidden)                 # sauf un panneau fermé entre-temps qu'elle remontre seul,
                                                          # hors des onglets : son onglet (demande du 25/11)
+                    cols._program_check_soon()           # la fenêtre Programme seule dans sa colonne (relecture 1277)
                 else:
                     self.restoreState(state)
         self.dock_cam.setVisible(on)
@@ -6968,6 +6969,12 @@ class MainWindow(QMainWindow):
         """Panneau des opérations FAO sur toute la hauteur de la fenêtre : le
         panneau Dimensions, s'il est au-dessus de lui, passe en onglet à côté."""
         d = getattr(self, 'dock_paths', None)
+        cols = getattr(self, 'columns', None)
+        g = cols.group_of(d) if cols is not None and d is not None else None
+        if g is not None:                                # dans un onglet groupe (03/12) : le groupe montré et devant
+            if not d.isHidden():
+                cols.group_follow(g, front=True)
+            return
         if d is None or d.isFloating() or not d.isVisible():
             return
         self.dock_full_height(d)
@@ -6985,9 +6992,16 @@ class MainWindow(QMainWindow):
         from PySide6.QtWidgets import QDockWidget
         dims = self.findChild(QDockWidget, 'dims')
         cols = getattr(self, 'columns', None)
+        g = cols.group_of(d) if cols is not None else None
+        if g is not None:                                # dans un onglet groupe (03/12) : le groupe montré et devant,
+            cols.group_follow(g, front=True)             # rien n'en sort (relecture du round 1277)
+            return
         if cols is not None:
             cols._join_group(d)                          # pas un bloc à part avec Dimensions : son onglet
+            if dims is not None and cols.group_of(dims) is not None:
+                dims = None                              # Dimensions dans un onglet groupe : il y reste
         if dims is not None and dims is not d and not dims.isHidden() and not dims.isFloating() \
+                and self.dockWidgetArea(dims) != Qt.DockWidgetArea.NoDockWidgetArea \
                 and self.dockWidgetArea(dims) == self.dockWidgetArea(d) and dims not in self.tabifiedDockWidgets(d) \
                 and not self.tabifiedDockWidgets(dims) \
                 and not (cols is not None and 'dims' in (cols.split_names() | cols.chosen())) \
@@ -8720,11 +8734,58 @@ class MainWindow(QMainWindow):
         # prennent la sélection en la vidant)
         if getattr(self, '_setting_tool', None) == key:
             return
+        if key == 'trim' and self._trim_picked_pieces():   # Maj+T en Mode Point : le morceau ouvert sélectionné
+            return
         before, self._setting_tool = getattr(self, '_setting_tool', None), key
         try:
             self._set_tool(key)
         finally:
             self._setting_tool = before
+
+    def _trim_picked_pieces(self) -> bool:
+        """Tronquer (Maj+T, jeu TypeEdit) en Mode Point, des points d'un morceau ouvert sélectionnés — un contour fermé
+        coupé en deux points (demande du 03/12) : les morceaux ouverts sélectionnés dont les deux bouts sont posés sur
+        le reste du dessin (`trim.ends_on`), sans croisement intérieur (`trim.cut_params`), sont retirés tout de suite,
+        les autres contours restent, le Mode Point aussi.
+        Un pas d'annulation. False (rien de tel : contour fermé, bout libre, tous les contours choisis, onglet tenu par
+        l'assistant) : l'outil Tronquer, comme avant."""
+        from ..core import trim as TR
+        tool = self.canvas.tool_obj
+        if type(tool).__name__ != 'NodeTool' or not (tool.sel or tool.hsel) or self.agent_tab_locked():
+            return False
+        sh = tool.shape()
+        if sh is None or sh.locked or not sh.path:
+            return False
+        cs = list(sh.path.contours)
+        picked = {ci for ci, _k in tool.sel} | {ci for ci, _si, _w in tool.hsel}
+        picked = {ci for ci in picked if 0 <= ci < len(cs)}
+        kept = [c for ci, c in enumerate(cs) if ci not in picked and c.segments]
+        if not picked or not kept:
+            return False
+        rest = self.canvas.other_segments(sh, sh.bbox()) + [x for c in kept for x in c.segments]
+        if not all(TR.ends_on(cs[ci], rest) and not TR.cut_params(cs[ci], rest) for ci in picked):
+            return False                                 # (croisé à l'intérieur : Tronquer n'en ôterait qu'un bout)
+        self.push_undo()
+        sh.path = geom.Path([c for ci, c in enumerate(cs) if ci not in picked])
+        tool.sel.clear()
+        tool.hsel.clear()
+        tool.first_node = None
+        tool.mark = None
+        act = self.A.get(f'tool_{self.canvas.tool}')
+        if act is not None and not act.isChecked():     # la touche a coché Tronquer : la coche revient au Mode Point —
+            before, self._setting_tool = getattr(self, '_setting_tool', None), self.canvas.tool   # sans le recréer
+            last = getattr(self, '_last_cmd', None)      # (le groupe décoche Tronquer ; le pas reste « Tronquer »)
+            try:
+                act.setChecked(True)
+            finally:
+                self._setting_tool = before
+                if last is not None:
+                    self._last_cmd = last
+        self.canvas.invalidate([sh])
+        self._on_doc_changed()
+        self.canvas.selectionChanged.emit()
+        self.statusBar().showMessage(tr('{0} morceau(x) ouvert(s) retiré(s)').format(len(picked)), 5000)
+        return True
 
     def _set_tool(self, key: str) -> None:
         from . import tools as T

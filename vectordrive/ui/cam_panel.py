@@ -3269,7 +3269,7 @@ class CamPanel(QWidget):
         try:
             if box is not None:
                 tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
-            groups = post.program_groups(tps, s.program_group, self._plan_of_path)
+            groups = post.program_groups(tps, s.program_group, self._plan_of_path, lot_of=self.lot_of())
             out_dir = str(self.program_dir())            # une fois (un dossier fixé sur un partage : une attente)
             for gi, (suffix, part) in enumerate(groups):
                 stem = f'{title}_{suffix}' if suffix else title
@@ -4898,7 +4898,8 @@ class CamPanel(QWidget):
         return True
 
     #: le découpage en fichiers (TE, page 816 imprimée)
-    GROUP_LABELS = {'tout': 'Tout : un seul fichier', 'plan': 'Par plan : un fichier par plan', 'parcours': 'Aucun : un fichier par parcours'}
+    GROUP_LABELS = {'tout': 'Tout : un seul fichier', 'plan': 'Par plan : un fichier par plan', 'parcours': 'Aucun : un fichier par parcours',
+                    'lot': 'Par lot : un fichier par lot de la gamme de production'}
 
     def group_dialog(self, how: str | None = None) -> bool:
         """Grouper les programmes : tout dans un fichier, un par plan, un par parcours."""
@@ -4917,6 +4918,27 @@ class CamPanel(QWidget):
         s.program_group = how
         self.save(s)
         return True
+
+    def lot_of(self):
+        """« Par lot » : parcours → nom du lot de la gamme de production de son opération ('' : hors lot)."""
+        from ..cam import production as gamme
+        return gamme.lot_groups(self.setup(), gamme.load(self.doc))
+
+    def production_dialog(self, exec_dialog: bool = True):
+        """La gamme de production : lots nommés, étapes du programme principal, écriture de l'ensemble."""
+        from .production_dialog import ProductionDialog
+        old = getattr(self, 'production_box', None)
+        if old is not None:                              # la fenêtre d'avant libérée (une seule à la fois)
+            try:
+                old.close()
+                old.deleteLater()
+            except RuntimeError:                         # déjà détruite par Qt
+                pass
+        dlg = ProductionDialog(self)
+        self.production_box = dlg
+        if exec_dialog:
+            dlg.exec()
+        return dlg
 
     def _plan_of_path(self, tp) -> str:
         """Le plan des objets usinés par ce parcours (le premier s'il y en a plusieurs)."""
@@ -5728,7 +5750,8 @@ class CamPanel(QWidget):
                 blanks = FX.find_blanks(sel, plate_items, spec.min_diameter, spec.max_diameter)
             skip = FX.skip_for(list(sel) + list(plate_items), blanks)   # les cercles des bruts : pas des trous
         st.setValue(self.FIXTURE_KEY, json.dumps(spec.to_dict()))
-        pl = FX.layout(blanks, plate_items, spec, skip, logos=FX.engraving_items(self.doc))   # question 45
+        pl = FX.layout(blanks, plate_items, spec, skip, logos=FX.engraving_items(self.doc),   # question 45
+                       profile=FX.layer_profile(plate_layer))     # demande du 02/12 : le filet d'après le Ø dessiné
         if not pl.count() or pl.thread not in model.THREADS:
             self.info.setText(tr('Aucun trou de la plaque sous les bruts : rien n\'est ajouté.') if not pl.count()
                               else tr('Aucun filetage ne passe dans les trous de la plaque : choisissez-le.'))
@@ -5784,7 +5807,10 @@ class CamPanel(QWidget):
     def place_fixture_plate(self, path: str, at=None):
         """La plaque de reprise `path` (symbole, DXF…) posée sur un calque neuf, verrouillé, marqué (jamais usiné) :
         centrée sur `at`, sinon sur la plaque du dessin, sinon son coin bas-gauche à l'origine. Rend le calque (None :
-        fichier illisible) ; Annuler la retire."""
+        fichier illisible) ; Annuler la retire.
+        Sa fiche (`cam.fixture.profile_of`, demande du 02/12) est gardée sur le calque ; sans `at`, son trou de zéro
+        va sur l'origine du dessin (le zéro de la machine), et la plaque du dessin prend son espace de travail en X/Y
+        (son épaisseur, celle des bruts, ne change pas : les trous de fixation la lisent)."""
         import pathlib as _pl
         from ..cam import fixture as FX
         from ..core.document import Layer
@@ -5797,11 +5823,15 @@ class CamPanel(QWidget):
             return None
         if g is None:
             return None
+        profile = FX.profile_of(path, self.win.settings)
+        zero = profile.zero_of([g]) if profile is not None and at is None else None
         plate = self.doc.plate
-        if at is None and plate is not None:
+        if zero is None and at is None and plate is not None:
             at = (plate.x + plate.width / 2, plate.y + plate.height / 2)
         bb = g.bbox()
-        if at is not None:
+        if zero is not None:                             # son trou de zéro sur l'origine : le zéro de la machine
+            g = g.transformed(Affine.translation(-zero[0], -zero[1]))
+        elif at is not None:
             g = g.transformed(Affine.translation(float(at[0]), float(at[1])))
         elif bb:                                         # sans plaque : son coin bas-gauche à l'origine
             g = g.transformed(Affine.translation(-bb[0], -bb[1]))
@@ -5809,6 +5839,16 @@ class CamPanel(QWidget):
         self.win.push_undo(tr('Plaque de reprise'), with_cam=True)
         layer = Layer(name=tr('Plaque de reprise : {0}').format(_pl.Path(path).stem), items=[g], locked=True)
         layer.extra[FX.PLATE_LAYER] = {'fichier': str(path)}
+        box = None
+        if profile is not None:
+            layer.extra[FX.PROFILE_KEY] = profile.to_dict()
+            box = profile.box() if zero is not None else None
+        if box is not None:                              # la plaque du dessin : l'espace de travail de la plaque
+            from ..core.document import Plate
+            if self.doc.plate is None:
+                self.doc.plate = Plate()
+            p = self.doc.plate
+            p.x, p.y, p.width, p.height = box[:4]        # l'épaisseur reste celle des bruts (trous de fixation)
         self.doc.active = self.doc.active_layer.id       # le calque actif reste celui du dessin (pas la plaque)
         self.doc.layers.insert(0, layer)                 # sous le dessin
         self.win.modified = True
@@ -5816,8 +5856,25 @@ class CamPanel(QWidget):
         if canvas is not None:
             canvas.invalidate()
         self.win._on_doc_changed()
-        self.info.setText(tr('Plaque de reprise posée : {0} (repère, jamais usinée)').format(_pl.Path(path).stem))
+        text = tr('Plaque de reprise posée : {0} (repère, jamais usinée)').format(_pl.Path(path).stem)
+        if zero is not None:
+            text += ' ' + tr('Son trou de zéro est sur l’origine du dessin.')
+        if box is not None:
+            from .fixture_dialog import mm
+            text += ' ' + tr('Plaque du dessin : {0} × {1} mm (son espace de travail).').format(
+                mm(box[2]), mm(box[3]))
+        self.info.setText(text)
         return layer
+
+    def blank_tapping(self, exec_dialog: bool = True):
+        """Plaque de reprise : taraudage des bruts (demande du 02/12) — les vis sous chaque pièce posée sur les bruts,
+        un programme de taraudage par motif de trous au repère du brut, la fiche de l'opérateur. Rend la fenêtre
+        (montrée, `exec_dialog`) ."""
+        from .blank_tapping_dialog import BlankTappingDialog
+        dlg = BlankTappingDialog(self, self.doc, settings=self.win.settings, thickness=self.blank_thickness())
+        if exec_dialog:
+            dlg.exec()
+        return dlg
 
     def workspace_dialog(self, exec_dialog: bool = True, model=None, setup=None):
         """Espace de travail (table, étaux, mandrins, brides…) de la prise
@@ -6335,6 +6392,9 @@ class CamPanel(QWidget):
         m.addAction(tr('Orientation de sortie…'), lambda: self.orient_dialog())
         m.addAction(tr('Zéro du programme…'), lambda: self.zero_dialog())
         m.addAction(tr('Grouper les programmes…'), lambda: self.group_dialog())
+        a = m.addAction(tr('Gamme de production…'), lambda: self.production_dialog())
+        a.setToolTip(tr('Un programme principal et les programmes des lots qu\'il appelle : surfaçage, lots, pauses, '
+                        'découpe, niveaux du zéro ; seuls les fichiers qui changent sont réécrits'))
         m.addSeparator()
         a = m.addAction(tr('Fusionner avec les opérations du même outil'), lambda: self.merge_tool_ops())
         a.setEnabled(self._row(self.ops) >= 0)
@@ -6355,6 +6415,9 @@ class CamPanel(QWidget):
         a = m.addAction(tr('Plaque de reprise : trous de fixation des bruts…'), lambda: self.fixture_holes())
         a.setToolTip(tr('Bruts posés sur le dessin d\'une plaque de reprise : percés et taraudés aux trous de la '
                         'plaque qu\'ils couvrent, pour y être vissés'))
+        a = m.addAction(tr('Plaque de reprise : taraudage des bruts…'), lambda: self.blank_tapping())
+        a.setToolTip(tr('Les vis sous chaque pièce posée sur les bruts, un programme de taraudage par format de brut, '
+                        'la fiche de l’opérateur'))
         a = m.addAction(tr('Espace de travail (étau, mandrin, brides)…'), lambda: self.workspace_dialog())
         a.setToolTip(tr('Table de la machine et matériel de serrage autour de la pièce : vus en 3D, prise dans les '
                         'mors, collisions de l\'outil et du porte-outil vérifiées'))
@@ -7420,7 +7483,7 @@ class CamPanel(QWidget):
             return
         out = pathlib.Path(path)
         self.win.settings.setValue('dossier/programmes', str(out.parent))
-        groups = post.program_groups(tps, s.program_group, self._plan_of_path)
+        groups = post.program_groups(tps, s.program_group, self._plan_of_path, lot_of=self.lot_of())
         results = [(part, post.run(key, part, s, title=title, stem=f'{out.stem}_{suffix}' if suffix else out.stem, box_mm=box,
                                    out_dir=str(out.parent), origin=origin, **post.attach_kw(),
                                    doc=mine_doc if gi == len(groups) - 1 else None))      # une seule fois : à la fin

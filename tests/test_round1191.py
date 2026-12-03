@@ -164,6 +164,11 @@ class Base(unittest.TestCase):
         else:
             menu = next(a.menu() for a in m.actions() if a.menu() is not None and a.menu().objectName() == sub)
             act = next(a for a in menu.actions() if a.text() == full_title(self.dock(target)))
+            if sub in ('au_dessus_de', 'au_dessous_de'):     # (round rcol8 : le menu fait un onglet groupe ; la
+                if act.isEnabled() and menu.menuAction().isEnabled():   # pile, gardée pour les réglages d'avant)
+                    self.c.split_with(self.dock(name), self.dock(target), sub == 'au_dessous_de')
+                pump()
+                return
         act.trigger()
         pump()
 
