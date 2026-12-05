@@ -18,7 +18,11 @@ Chaque étape qui usine a un **niveau du zéro** (Z, mm, depuis le zéro de dép
 d'origine qui y mènent (`decalage_origine`, incrémentaux). Chaque morceau du programme entre deux questions revient
 au zéro de départ avant la question suivante, et le dernier avant la fin (`levels`) : sauté ou non, un morceau laisse
 le cumul à 0 — le cumul des décalages est nul en fin de programme sur tous les chemins (Oui ou Non à chaque pause,
-questions imbriquées ou non).
+questions imbriquées ou non). Le retour avant chaque question est nécessaire : un décalage de la gamme reste actif
+jusqu'à la fin du programme, programmes appelés compris, et un Non saute le morceau qui suit, ses décalages avec lui.
+Celui de la fin ne l'est pas sur une machine qui rend son origine d'avant l'exécution à la fin du programme (demande
+du 05/12) ; il est gardé : le cœur ne sait rien de la machine. Les lots n'écrivent aucun décalage de la gamme :
+appelés deux fois, ils ne décalent rien.
 
 Tous les fichiers ont le même brut (la plaque du dessin, obligatoire) et vont dans le même dossier ; les noms des
 fichiers sont en ASCII, et deux lots ne peuvent pas donner le même nom une fois accents, espaces et ponctuation
@@ -236,7 +240,8 @@ def levels(g: dict) -> list:
     """[(rang de l'étape, niveau du zéro visé, décalage écrit devant elle)] : devant une étape qui usine, de niveau
     courant au sien ; devant une pause, retour au zéro de départ (le morceau qui précède la question y revient) ;
     (None, 0, retour au zéro de départ) en fin. Entre deux questions, les décalages s'annulent donc : qu'un Non saute
-    un morceau ou toute la suite, le cumul est nul à chaque question et en fin de programme."""
+    un morceau ou toute la suite, le cumul est nul à chaque question et en fin de programme (le retour de la fin, pas
+    nécessaire sur une machine qui rend son origine à la fin du programme, est gardé : voir le module)."""
     out, cum = [], 0.0
     for i, st in enumerate(g.get('steps') or []):
         k = st.get('kind')

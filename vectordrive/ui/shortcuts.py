@@ -8,8 +8,12 @@ VectorDrive répond chaque commande TypeEdit.
 
 Jeux de raccourcis : « vectordrive » (ceux du programme), « typeedit » (le
 TeTurboKey.ini du TypeEdit **installé sur le poste**, lu à l'exécution, ou
-un fichier importé) et ceux qu'apportent les plugins (`plugins.Api.
-add_shortcut_scheme`). Aucune donnée de TypeEdit n'est copiée.
+un fichier importé), les jeux intégrés (`BUILTIN` : « typeedit_classique »,
+un jeu complet à la manière de TypeEdit pour un poste qui ne l'a pas) et
+ceux qu'apportent les plugins (`plugins.Api.add_shortcut_scheme`, qui peut
+aussi reprendre un jeu intégré sous une autre clé). Aucune donnée de
+TypeEdit n'est copiée : les jeux intégrés ne sont que des associations
+commande → touche.
 
 Jeu de type TypeEdit : chaque action qui a un équivalent TypeEdit prend les
 touches de TypeEdit (à la place des siennes) ; les autres gardent les
@@ -218,8 +222,53 @@ TE_ACTIONS = {
 #: choisis, sinon l'outil Cote
 TE_KEY_ACTIONS = {'ID_PALETTE_MESURE_COTATION': 'smart_dims'}
 
+#: jeu intégré « Façon TypeEdit » (demande du 05/12) : commande TypeEdit → touches, à la manière d'un poste TypeEdit
+#: (lettres seules pour les outils de dessin et la mise en page, Ctrl+chiffre pour les vues) ; une commande peut avoir
+#: deux touches. Chaque commande a son action dans `TE_ACTIONS` / `TE_KEY_ACTIONS` ; les actions qui n'y sont pas
+#: gardent leurs touches de VectorDrive, sauf une touche prise ici (`effective`)
+TYPEEDIT_CLASSIQUE = [
+    ('ID_FILE_NEW', 'Ctrl+N'), ('ID_FILE_OPEN', 'Ctrl+O'), ('ID_FILE_VIEWER', 'Ctrl+Shift+O'),
+    ('ID_FILE_SAVE', 'Ctrl+S'), ('ID_FILE_SAVE_AS', 'Alt+S'), ('ID_FICHIER_IMPORTER', 'Ctrl+I'),
+    ('ID_FICHIER_EXPORTER', 'Shift+E'), ('ID_FILE_PRINT', 'Ctrl+P'), ('ID_FILE_OPENMODEL', 'Ctrl+M'),
+    ('ID_EDIT_UNDO', 'Ctrl+Z'), ('ID_EDIT_UNDO', 'Alt+Backspace'), ('ID_EDIT_REDO', 'Ctrl+E'),
+    ('ID_EDIT_CUT', 'Ctrl+X'), ('ID_EDIT_CUT', 'Shift+Del'), ('ID_EDIT_COPY', 'Ctrl+C'), ('ID_EDIT_COPY', 'Ctrl+Ins'),
+    ('ID_EDIT_PASTE', 'Ctrl+V'), ('ID_EDIT_PASTE', 'Shift+Ins'), ('ID_EDITION_SUPPRIMER', 'Del'),
+    ('ID_EDIT_SELECTALL', 'Ctrl+A'), ('ID_EDIT_INVERT_SELECTION', 'Ctrl+K'), ('ID_SEARCH_CMD', 'Ctrl+F'),
+    ('ID_HELP', 'F1'), ('ID_EDIT_OPTIONS', 'F10'), ('ID_DRAW_FILTER', 'F9'), ('ID_AFFICHAGE_REDESSIN', 'F5'),
+    ('ID_AFFICHAGE_VUE2DXY', 'Ctrl+1'), ('ID_AFFICHAGE_VUE2DYZ', 'Ctrl+2'), ('ID_AFFICHAGE_VUE2DZX', 'Ctrl+3'),
+    ('ID_AFFICHAGE_VUE3DGRAVEUR', 'Ctrl+4'), ('ID_AFFICHAGE_VUE3DISOMETRIQUE', 'Ctrl+5'),
+    ('ID_AFFICHAGE_DYNAMIC', 'Ctrl+6'), ('ID_VIEW_WIRESENS', 'Ctrl+7'), ('ID_VIEW_WIRECOLOR', 'Ctrl+8'),
+    ('ID_VIEW_FILLCOLOR', 'Ctrl+9'), ('ID_VIEW_DIRECTIONARROW', 'Ctrl+T'), ('ID_GRID', 'Ctrl+G'),
+    ('ID_SNAP_MOINS', 'Ctrl+H'), ('ID_SNAP_PLUS', 'Ctrl+J'),
+    ('ID_ZONE_GROUP', 'Ctrl+Q'), ('ID_ZONE_UNGROUP', 'Shift+S'), ('ID_MANIPULER_ZONE_COMBINER', 'Q'),
+    ('ID_MANIPULER_ZONE_ECLATER', 'S'), ('ID_COMPO_SHOWPALPOINT', 'P'), ('ID_PALETTE_VECTO', 'N'),
+    ('ID_PALETTE_LOGO', 'B'), ('ID_RETOUCHE_STARTPOINT', 'O'), ('ID_RETOUCHE_ALIGNEVERTICAL', 'Alt+V'),
+    ('ID_RETOUCHE_ALIGNEHORIZONTAL', 'Alt+H'), ('ID_RETOUCHE_CONGE', 'K'), ('ID_RETOUCHE_CHANFRAIN', 'Alt+K'),
+    ('ID_RETOUCHE_JOINPOINT', 'Alt+C'), ('ID_RETOUCHE_UNJOINPOINT', 'Alt+D'), ('ID_PALETTE_RECTANGLE', 'R'),
+    ('ID_PALETTE_RECTARR', 'Alt+R'), ('ID_PALETTE_POLYGONE', 'Alt+P'), ('ID_PALETTE_FLECHE', 'Alt+F'),
+    ('ID_PALETTE_DIGIT', 'Alt+B'), ('ID_PALETTE_DIGITDROITESINGLE', 'Ctrl+L'), ('ID_PALETTE_CERCLE', 'Ctrl+R'),
+    ('ID_RETOUCHE_AUTOCONNECT', 'L'), ('ID_COMPO_TRIM', 'Shift+T'), ('ID_MANIPULER_ZONE_CONVENCOURBE', 'Alt+L'),
+    ('ID_MANIPULER_ZONE_ALIGNERCENTREHORIZ', 'V'), ('ID_MANIPULER_ZONE_ALIGNERCENTREVERTI', 'H'),
+    ('ID_MANIPULER_ZONE_ALIGNER', 'C'), ('ID_MANIPULER_ZONE_ALIGNER_POINT', 'Alt+A'),
+    ('ID_COMPO_ALIGNER_ESPACEVERTI', 'Shift+V'), ('ID_COMPO_ALIGNER_ESPACEHORIZ', 'Shift+H'),
+    ('ID_PALETTE_MESUREDISTANCE2PT', 'D'), ('ID_PALETTE_MESURE_BOXING', 'E'),
+    ('ID_PALETTE_MESURE_COTATION', 'Shift+C'), ('ID_PALETTE_MESURELONGCONTOUR', 'Shift+P'),
+    ('ID_PALETTE_MESUREDISTANCERECT', 'Shift+D'), ('ID_PALETTE_MESUREANGLE', 'Shift+A'),
+    ('ID_MANIPULER_ZONE_ROTATION', 'Shift+R'), ('ID_COMPO_MIROIRVERT', 'M'), ('ID_COMPO_MIROIRHORZ', 'Shift+M'),
+    ('ID_COMPO_BOOLUNION', 'U'), ('ID_COMPO_BOOLOFFSET', 'A'), ('ID_COMPO_CURVE_SELF_INTERSECTION', 'I'),
+    ('ID_REMOVE_DUPLICATE_CONTOUR_POINT', '0'), ('ID_BACKTO', 'Alt+X'), ('ID_COMPO_BOOLSUBSTRACT', 'Alt+M'),
+    ('ID_COMPO_BOOLINTER', 'Alt+I'), ('ID_COMPO_BOOLXOR', 'Alt+O'), ('ID_TYPE3_MACHINING', 'Ctrl+U'),
+    ('ID_COMPO_SPLITTER', 'Shift+X'), ('ID_COMPO_TEXTLIBRE', 'Alt+T'), ('ID_MANIPULER_ZONE_CENTRER', 'Alt+W'),
+    ('ID_OPEN_PAL_TEXT', 'T'), ('ID_COMPO_SHOWPALSHAPE', 'Y'), ('ID_CMD_MODIFYCOMPUTE', 'Shift+Q'),
+    ('ID_MACHINING_MACHINING', '1'),
+]
+
+#: jeux intégrés au cœur : clé → accélérateurs au format TypeEdit (commande, touches) ; libellé dans `SCHEMES`
+BUILTIN = {'typeedit_classique': TYPEEDIT_CLASSIQUE}
+
 #: jeux du cœur ; les plugins en ajoutent (voir `schemes`)
-SCHEMES = {'typeedit': 'TypeEdit (installé sur ce poste)', 'vectordrive': 'VectorDrive'}
+SCHEMES = {'typeedit': 'TypeEdit (installé sur ce poste)', 'typeedit_classique': 'Façon TypeEdit (jeu intégré)',
+           'vectordrive': 'VectorDrive'}
 
 
 def schemes() -> dict[str, str]:
@@ -230,7 +279,11 @@ def schemes() -> dict[str, str]:
 
 def default_scheme() -> str:
     """Jeu par défaut : celui d'un plugin, sinon TypeEdit s'il est
-    installé sur le poste, sinon VectorDrive."""
+    installé sur le poste, sinon VectorDrive. Jamais d'office le jeu intégré
+    « Façon TypeEdit » : il change des touches montrées dans les menus et le
+    guide des commandes (R, Q, S… seules), et un poste qui n'a jamais choisi
+    de jeu prend le jeu par défaut à chaque démarrage — il se choisit dans
+    F10 › Raccourcis, ou un plugin le donne d'office (alias)."""
     from ..plugins import REGISTRY
     if REGISTRY.default_scheme in REGISTRY.shortcut_schemes:
         return REGISTRY.default_scheme
@@ -261,7 +314,7 @@ def scheme_entries(scheme: str, te_entries: list | None = None) -> list | None:
         return REGISTRY.shortcut_schemes[scheme][1]
     if scheme == 'typeedit':
         return te_entries if te_entries is not None else installed_entries()
-    return None
+    return BUILTIN.get(scheme)
 
 _VK = {'DELETE': 'Del', 'INSERT': 'Ins', 'BACK': 'Backspace', 'PRIOR': 'PgUp', 'NEXT': 'PgDown',
        'TAB': 'Tab', 'RETURN': 'Return', 'ESCAPE': 'Esc', 'SPACE': 'Space', 'HOME': 'Home', 'END': 'End',
@@ -755,6 +808,9 @@ def dialog_class():
             if self.scheme in REGISTRY.shortcut_schemes:
                 src = tr('Jeu apporté par un plugin : {0} ({1} touches)').format(
                     tr(REGISTRY.shortcut_schemes[self.scheme][0]), len(REGISTRY.shortcut_schemes[self.scheme][1]))
+            elif self.scheme in BUILTIN:
+                src = tr('Jeu intégré à VectorDrive : {0} ({1} touches)').format(
+                    tr(SCHEMES[self.scheme]), len(BUILTIN[self.scheme]))
             elif self.scheme == 'typeedit':
                 if self.te_entries is not None:
                     src = tr('Raccourcis lus dans un TeTurboKey.ini ({0} touches)').format(len(self.te_entries))

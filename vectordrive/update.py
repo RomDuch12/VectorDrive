@@ -24,6 +24,11 @@ pas d'empreinte : elle s'installe par la mise à jour par dossier
 (`app_update`, archive vérifiée par `check_archive`), jamais par
 l'installateur silencieux. Le manifeste garde la priorité quand il désigne une
 version au moins aussi récente.
+
+Demande du 05/12 : un dossier donné peut être une adresse https (le site de la
+version libre) : son manifeste `maj/latest.json` est lu (`app_update_web.read`),
+et une version plus récente de l'édition qui tourne s'installe par
+`MainWindow.app_update` (téléchargée, taille et empreinte vérifiées).
 """
 from __future__ import annotations
 
@@ -109,7 +114,9 @@ class Lookup:
     `manifest` (sa version ; '' : pas de manifeste ; None : non lu — pas de source, ou erreur) ; `folders`, les
     dossiers où les archives portables ont été cherchées, et `archive`, la dernière de l'édition qui tourne
     (`app_update.Found`, même pas plus récente ; None : aucune) ; `errors` : manifeste illisible, dossier
-    injoignable ; `odd` : les archives `VectorDrive….zip` ignorées pour leur nom (« … (1).zip »)."""
+    injoignable ; `odd` : les archives `VectorDrive….zip` ignorées pour leur nom (« … (1).zip ») ; `sites` : les
+    adresses https lues (demande du 05/12) et `web`, la dernière version qu'y publie le site
+    (`app_update_web.Release` ; None : aucune lue)."""
     update: Update | None = None
     source: str = ''
     manifest: str | None = None
@@ -117,16 +124,22 @@ class Lookup:
     archive: object = None
     errors: list = field(default_factory=list)
     odd: list = field(default_factory=list)
+    sites: list = field(default_factory=list)
+    web: object = None
 
 
-def look(source: str, current: str = __version__, folders=(), edition: str | None = None) -> Lookup:
+def look(source: str, current: str = __version__, folders=(), edition: str | None = None,
+         opener=None) -> Lookup:
     """La vérification complète (demande du 26/11) : le manifeste de `source`, et les archives portables de
     l'édition `edition` (d'office celle qui tourne : `app_update.current_edition`) déposées, reconnues par leur seul
     nom, dans `source` (si c'est un dossier) et dans `folders` — une édition ne prend jamais l'archive d'une autre.
     Le manifeste l'emporte s'il désigne une version au moins aussi récente que la dernière archive ; sinon l'archive
     (`Update.folder`, sans empreinte). Une erreur (manifeste illisible, dossier injoignable) est gardée dans
-    `errors`, sans empêcher le reste. À appeler dans un fil (un partage absent fait attendre)."""
+    `errors`, sans empêcher le reste. À appeler dans un fil (un partage absent fait attendre). Une adresse https de
+    `folders` (demande du 05/12) : le manifeste du site (`app_update_web.read` ; `opener` : l'ouvreur, essais), une
+    version plus récente de l'édition qui tourne y donne `Update(folder=adresse)`."""
     from . import app_update as AU
+    from . import app_update_web as AUW
     out = Lookup(source=source or '')
     best = None
     if source:
@@ -143,7 +156,7 @@ def look(source: str, current: str = __version__, folders=(), edition: str | Non
         key = os.path.normcase(os.path.abspath(d))
         if key not in seen:                              # la source et le dossier où chercher : souvent le même
             seen.add(key)
-            out.folders.append(d)
+            (out.sites if is_url(d) else out.folders).append(d)
     if edition is None:
         from .portable import app_dir
         edition = AU.current_edition(app_dir(), manifest_name())
@@ -158,6 +171,16 @@ def look(source: str, current: str = __version__, folders=(), edition: str | Non
     if top is not None and parse_version(top.version) > parse_version(current) and \
             (best is None or parse_version(top.version) > parse_version(best.version)):
         best = Update(top.version, str(top.path), '', portable=True, folder=next(d for f, d in found if f is top))
+    for site in out.sites:                               # le site (demande du 05/12) : son manifeste
+        try:
+            rel = AUW.read(site, opener)
+        except AU.AppUpdateError as ex:                  # hors ligne, proxy, manifeste refusé : dit
+            out.errors.append(str(ex))
+            continue
+        out.web = rel
+        if rel.edition.lower() == (edition or '').lower() and parse_version(rel.version) > parse_version(current) \
+                and (best is None or parse_version(rel.version) > parse_version(best.version)):
+            best = Update(rel.version, rel.url, rel.sha256, rel.notes, rel.date, portable=True, folder=site)
     out.update = best
     return out
 

@@ -1,5 +1,5 @@
-"""Round 1177 (demande du 24/11) : « Parametres, : dossier VD : Bouton maj App trouve la dernière (par défaut dans
-P:\\Partage\\LOGICIEL\\) copie le zip dans mes documents […] dézippe quitte l'app en cours et charge la nouvelle en
+"""Round 1177 (demande du 24/11) : « Parametres, : dossier VD : Bouton maj App trouve la dernière […]
+copie le zip dans mes documents […] dézippe quitte l'app en cours et charge la nouvelle en
 reprenant ou non ses param et eventuellement met à jour le raccourci barre des taches menu démarrer » ; demande du
 26/11 : une version portable d'une édition disait « à jour » à côté d'une archive plus récente de son édition déposée
 seule dans le dossier réseau ; « Ne pas supprimer de versions antérieure automtiquement. Ajouter bouton mettre à jour
@@ -441,11 +441,11 @@ class Logic(unittest.TestCase):
         st.setValue('maj/dossier_source', 'D:/depot')
         self.assertEqual(AU.versions_dir(st), pathlib.Path('D:/VD'))
         self.assertEqual(AU.source_dir(st), pathlib.Path('D:/depot'))
-        st.setValue('maj/dossier_source', 'P:\\Partage\\LOGICIEL')           # retenu tel quel par F10 : pas en essai
+        st.setValue('maj/dossier_source', AU.DEFAULT_SOURCE)               # retenu tel quel par F10 : pas en essai
         self.assertEqual(AU.source_dir(st), base / 'source')
         with mock.patch.dict(os.environ):                                    # hors essais (rien n'est lu ni écrit)
             del os.environ['VECTORDRIVE_APP_UPDATE']
-            self.assertEqual(AU.source_dir(None), pathlib.Path('P:\\Partage\\LOGICIEL'))
+            self.assertEqual(AU.source_of(None), 'https://vectordrive.fr')   # le site (05/12)
             self.assertEqual(AU.versions_dir(None).name, 'VectorDrive')
             from PySide6.QtCore import QStandardPaths
             docs = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
@@ -644,7 +644,7 @@ class Window(unittest.TestCase):
         from vectordrive.ui.options import BY_KEY, default_of, value
         w = self.w
         self.assertEqual(default_of(BY_KEY['maj/dossier_vd']), '')           # vide : Documents/VectorDrive
-        self.assertEqual(default_of(BY_KEY['maj/dossier_source']), 'P:\\Partage\\LOGICIEL')
+        self.assertEqual(default_of(BY_KEY['maj/dossier_source']), 'https://vectordrive.fr')   # le site (05/12)
         self.assertEqual(BY_KEY['maj/dossier_vd'].kind, 'folder')
         self.assertEqual(BY_KEY['maj/dossier_source'].kind, 'folder')
         self.assertNotIn('maj/versions_gardees', BY_KEY)                     # 26/11 : plus d'élagage, plus de réglage

@@ -11,9 +11,21 @@ from .geom import Path, polyline
 FLAT = 0.005
 
 
-def eraser_region(points, radius: float):
+def eraser_region(points, radius):
+    """La zone couverte par la gomme ronde le long de `points`. `radius` : un rayon, ou un par point (pression du
+    stylet, round rtab) — chaque pas va alors d'un rond à l'autre (leur enveloppe convexe)."""
     from shapely.geometry import LineString, Point
     pts = [tuple(p[:2]) for p in points]
+    if not isinstance(radius, (int, float)):
+        rs = [float(r) for r in radius]
+        rs = (rs + rs[-1:] * len(pts))[:len(pts)] if rs else [1.0] * len(pts)
+        if len(set(rs)) > 1:
+            import shapely
+            discs = [Point(p).buffer(r) for p, r in zip(pts, rs)]
+            if len(discs) == 1:
+                return discs[0]
+            return shapely.union_all([a.union(b).convex_hull for a, b in zip(discs, discs[1:])])
+        radius = rs[0]
     if len(pts) == 1 or all(p == pts[0] for p in pts):
         return Point(pts[0]).buffer(radius)
     return LineString(pts).buffer(radius)

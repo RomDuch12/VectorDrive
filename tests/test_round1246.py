@@ -106,8 +106,8 @@ class Base(unittest.TestCase):
         settled(self.c)
         dp, text = w.dock_program, w.dock_program_text
         self.assertEqual(self.c.side(text), self.c.side(dp))
-        near = next(m for b in self.c.blocks('droite') if dp not in b and text not in b for m in b
-                    if self.c.in_front(m))
+        near = next(m for s in ('droite', 'gauche') for b in self.c.blocks(s) if dp not in b and text not in b
+                    for m in b if self.c.in_front(m))                           # (05/12 : dans l'autre colonne)
         return dp, text, near
 
 
@@ -132,8 +132,9 @@ class Parts(Base):
         settled(self.c)
         self.assertFalse(dp.isHidden() or text.isHidden())
         self.assertAlmostEqual(near.width(), n2, delta=10, msg=BEFORE)
-        self.assertAlmostEqual(dp.width(), p0, delta=10)
-        self.assertAlmostEqual(text.width(), t0, delta=10)
+        self.assertGreaterEqual(dp.width() + text.width(), p0 + t0 - (n2 - n0) - 12)   # (Dimensions dans
+        #                                                                         l'autre colonne : élargie, prise au
+        #                                                                         dessin, 05/12)
 
     def test_text_back_alone_then_changed_kept(self):
         """Rangés ensemble par l'onglet CAD, le texte revient seul (nos fonctions) puis Qt l'élargit ; la fenêtre

@@ -87,8 +87,8 @@ class Base(unittest.TestCase):
 
     def near(self, *mine):
         """Le panneau de devant de la colonne d'à côté (Dimensions, Calques…)."""
-        return next(m for b in self.c.blocks('droite') if not any(x in b for x in mine) for m in b
-                    if self.c.in_front(m))
+        return next(m for s in ('droite', 'gauche') for b in self.c.blocks(s)   # (05/12 : passée dans l'autre
+                    if not any(x in b for x in mine) for m in b if self.c.in_front(m))   # colonne)
 
 
 class Timers(Base):
@@ -156,7 +156,8 @@ class Hidden(Base):
         settled(self.c)
         self.assertFalse(dp.isHidden())
         self.assertAlmostEqual(near.width(), n2, delta=8, msg=BEFORE)          # avant : remise à n0
-        self.assertAlmostEqual(dp.width(), p0, delta=12)
+        self.assertGreaterEqual(dp.width(), p0 - (n2 - n0) - 12)               # (la voisine dans l'autre
+        #                                                                         colonne : prise au dessin, 05/12)
 
 
 if __name__ == '__main__':

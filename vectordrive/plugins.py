@@ -172,8 +172,14 @@ class Api:
         self.info = info
 
     # --- interface ------------------------------------------------------------------
-    def add_shortcut_scheme(self, key: str, label: str, entries: list, default: bool = False) -> None:
-        """Jeu de raccourcis : accélérateurs au format TypeEdit (commande, « Ctrl+R »)."""
+    def add_shortcut_scheme(self, key: str, label: str, entries: list | str, default: bool = False) -> None:
+        """Jeu de raccourcis : accélérateurs au format TypeEdit (commande, « Ctrl+R ») ; ou la clé d'un jeu intégré
+        du cœur (`ui.shortcuts.BUILTIN`, « typeedit_classique ») : un alias, mêmes touches (05/12)."""
+        if isinstance(entries, str):
+            from .ui.shortcuts import BUILTIN
+            if entries not in BUILTIN:
+                raise ValueError(f'jeu de raccourcis intégré inconnu : {entries!r} ({", ".join(BUILTIN)})')
+            entries = BUILTIN[entries]
         self._r.shortcut_schemes[key] = (label, [tuple(e) for e in entries])
         if default:
             self._r.default_scheme = key

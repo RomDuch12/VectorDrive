@@ -35,6 +35,7 @@ from vectordrive.cam import post  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 PREFIX = 'panneaux_colonnes/'
+SIDES = ('gauche', 'droite')
 OTHER_KEYS = ('vue/panneau_fao', 'fao/panneaux_onglet', 'fao/programme_vue', 'fao/programme_parties',
               'fao/programme_texte_colonne', 'fenetre/geometrie', 'fenetre/plein_ecran', 'fenetre/plein_ecran_barre')
 BEFORE_PILE = 'avant : la fenêtre Programme Datron empilée avec les panneaux de sa colonne (même colonne de la fenêtre)'
@@ -236,30 +237,25 @@ class DatronColumn(Base):
         return w.dock_program, w.dock_program_text
 
     def own_column(self, side, why):
-        """La fenêtre Programme et son texte : chacun sa colonne (aucun autre bloc de la colonne `side` à leur place) ;
-        les autres panneaux montrés de ce côté : une seule colonne, au bord de la fenêtre (à droite [dessin][texte]
-        [fenêtre Programme][autres], à gauche le miroir), un seul groupe d'onglets en bas, une seule barre
-        d'onglets."""
+        """La fenêtre Programme et son texte : la colonne `side` pour eux seuls, chacun sa colonne (demande du 05/12 :
+        « panneau datron : pas de voisin : sa colonne à lui ») ; les autres panneaux montrés de ce côté sont passés
+        dans l'autre colonne, ensemble — une seule colonne, un seul groupe d'onglets —, notés pour revenir (avant le
+        05/12 : une colonne à côté d'elle, au bord, de ce côté)."""
         pump()
         w, c = self.w, self.c
         dp, text = w.dock_program, w.dock_program_text
-        rest = [b for b in c.blocks(side) if dp not in b and text not in b]
-        layout = [([m.objectName() for m in b], self.x(b[0]), b[0].width()) for b in c.blocks(side)]
-        self.assertTrue(rest, why)
-        for b in rest:
-            for d in (dp, text):
-                self.assertGreater(abs(self.x(b[0]) - self.x(d)), 2, f'{why} — {layout}')
-            self.assertNotIn(dp, w.tabifiedDockWidgets(b[0]), why)
-            xs = [self.x(text), self.x(dp), self.x(b[0])]
-            self.assertEqual(xs, sorted(xs, reverse=side == 'gauche'), f'{why} — au bord : {layout}')
-        self.assertEqual(len({self.x(b[0]) for b in rest}), 1, f'{why} — une seule colonne : {layout}')
+        other = 'droite' if side == 'gauche' else 'gauche'
+        layout = [(s, [m.objectName() for m in b], self.x(b[0]), b[0].width()) for s in SIDES for b in c.blocks(s)]
+        self.assertEqual([b for b in c.blocks(side) if dp not in b and text not in b], [], f'{why} — {layout}')
+        self.assertGreater(abs(self.x(text) - self.x(dp)), 2, f'{why} — {layout}')
+        xs = [self.x(text), self.x(dp)]                                         # [dessin][texte][fenêtre Programme],
+        self.assertEqual(xs, sorted(xs, reverse=side == 'gauche'), f'{why} — {layout}')   # à gauche le miroir
         self.assertTrue(c.in_front(dp) and c.in_front(text), why)
-        main = c.main_group(side)
-        self.assertEqual({m.objectName() for m in rest[-1]}, {m.objectName() for m in main}, f'{why} — {layout}')
-        shown = {d.objectName() for d in c.column(side) if not d.isHidden()} - {'programme', 'programme_texte'}
-        self.assertEqual({m.objectName() for m in main}, shown, f'{why} — {layout}')
-        if len(shown) > 1:
-            self.assertEqual([set(b) for b in self.bars(side)], [shown], f'{why} — barres d’onglets')
+        moved = [b for b in c.blocks(other) if all(self.key(f'exil/{m.objectName()}') == side for m in b)]
+        self.assertTrue(moved, f'{why} — {layout}')
+        self.assertEqual(len({self.x(b[0]) for b in moved}), 1, f'{why} — une seule colonne : {layout}')
+        self.assertEqual(len(moved), 1, f'{why} — un seul groupe d’onglets : {layout}')
+        self.assertNotIn(dp, w.tabifiedDockWidgets(moved[0][0]), why)
 
     def test_shown_in_a_column_already_used(self):
         """La colonne Datron envoyée à droite, où Dimensions, Calques et Bibliothèque sont en onglets : sa colonne à

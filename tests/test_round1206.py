@@ -65,9 +65,9 @@ class Room(r1204.Base):
         self.fao(True)
         self.datron(side)
         self.wait()
-        right = [d for d in self.c.column('droite') if self.c.in_front(d) and not self.c._datron(d)
-                 and d is not self.w.dock_program_text]
-        self.assertTrue(right, 'des onglets montrés à droite')
+        right = [d for d in self.c.docks() if self.c.side(d) and self.c.in_front(d) and not self.c._datron(d)
+                 and d is not self.w.dock_program_text]  # (05/12 : ceux de son côté passés dans l'autre colonne)
+        self.assertTrue(right, 'des onglets montrés')
 
     def fits(self, why):
         """Rien de rogné : la largeur minimale de la fenêtre tient, chaque colonne finit dans la fenêtre, les colonnes

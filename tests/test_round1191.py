@@ -314,7 +314,8 @@ class Datron(Base):
         self.choose('historique', 'au_dessous_de', 'layers')
         self.choose('polices', 'au_dessus_de', 'layers')
         pump()
-        singles = [b[0].objectName() for b in self.c.blocks('droite') if len(b) == 1]
+        singles = [b[0].objectName() for b in self.c.blocks('gauche') if len(b) == 1]   # (Calques et sa pile
+        #                                                                         passés à gauche, 05/12)
         self.assertIn('polices', singles, BEFORE_DATRON)
         at = singles.index('polices')
         self.assertEqual(singles[at:at + 3], ['polices', 'layers', 'historique'], f'{BEFORE_DATRON} — {singles}')

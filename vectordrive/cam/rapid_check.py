@@ -15,6 +15,14 @@ Deux entrées pour chaque machine :
   cycles de la machine qui enlèvent de la matière (surfaçage RectangleFace, contour RectFromMid, poches et perçages :
   à peu près).
 
+Les décalages `ShiftWcsInc` d'un SimPL suivent la règle de la DATRON (demande du 05/12 : « Datron ShiftWcsInc n'est
+actif que pendant le programme, à la fin prog l'origine machine revient à la même valeur qu'avant l'execution ») : un
+décalage s'ajoute aux précédents et reste actif dans tout le reste du programme, sous-programmes, séquences et
+programmes appelés ensuite compris ; un décalage fait dans un programme appelé reste actif après son retour (appelé
+deux fois, il décale deux fois) ; à la fin du programme, le repère revient à sa valeur d'avant l'exécution : chaque
+programme relu (chaque fichier de `check_program`, `check_output`) repart de zéro, rien n'est hérité d'un programme
+vérifié avant.
+
 Sans Z réel, rien à vérifier : électroérosion à fil (fichiers .uNN, et tout programme ISO sans Z, comme le fil
 écrit en .nc : un avis, sauf pour une sortie fil ou laser connue), laser, et toute suite dont le Z ne varie pas
 et ne descend pas sous le haut du brut (tracé 2D au-dessus de la pièce) ; une suite plate plus basse est vérifiée.
@@ -740,7 +748,7 @@ def _program_runs(files, setup=None, *, path=None, box=None, top: float = 0.0, h
         if re.fullmatch(r'\.u\d\d', pathlib.Path(str(name)).suffix.lower()):
             continue                                     # électroérosion à fil : sans Z réel
         if is_simpl(name, text):
-            rd = _SimplReader(setup, heights, rules)
+            rd = _SimplReader(setup, heights, rules)     # un lecteur par programme : ses décalages partent de 0
             rd.read(text, pathlib.Path(name).name, path if k == 0 else None)
             runs += rd.runs
             issues += rd.issues
@@ -928,7 +936,9 @@ def _tool_of_desc(d: dict, k: float) -> CamTool | None:
 class _SimplReader:
     """Lecture d'un programme SimPL pour la vérification : ses suites de mouvements (`runs`, position réelle =
     position écrite + décalages ShiftWcsInc), ses cas propres (`issues` : décalages, programmes introuvables), son
-    brut (`stock`, en-tête du premier fichier)."""
+    brut (`stock`, en-tête du premier fichier). Les décalages (`shift`) se cumulent dans tout le programme, programmes
+    appelés compris, et restent au retour d'un programme appelé ; un lecteur ne lit qu'un programme (le suivant, un
+    lecteur neuf : la machine rend son origine à la fin du programme)."""
 
     def __init__(self, setup, heights: Heights, rules=None):
         self.setup, self.heights, self.rules = setup, heights, rules
@@ -946,6 +956,7 @@ class _SimplReader:
         self.faced: list = []
         self.stack: tuple = ()                          # fichiers en cours de lecture (appels imbriqués)
         self.read_lines = 0                             # lignes lues (avancement)
+        self.cut_shift = None                           # décalage en Z du premier usinage du programme appelé lu
 
     # la position et les pas
     def _here(self, ctx) -> Run:
@@ -958,6 +969,8 @@ class _SimplReader:
     def _step(self, ctx, kind, x, y, z, cx=0.0, cy=0.0, line=0) -> None:
         self._here(ctx).steps.append((kind, x, y, z, cx, cy, line))
         self.pos = (x, y, z)
+        if kind != 'rapid' and self.cut_shift is None:
+            self.cut_shift = self.shift[2]
 
     def _area(self, ctx, poly, z: float, line: int) -> None:
         self._here(ctx).steps.append(('area', poly, z, line))
@@ -1132,6 +1145,8 @@ class _SimplReader:
         k = ctx['k']
         p = {a: b.strip('"') for a, b in _PARAM.findall(code)}
         flags = set(re.findall(r'\b(Outside|Inside|Over)\b', code))
+        if self.pos is not None and self.cut_shift is None:
+            self.cut_shift = self.shift[2]               # tout cycle usine, tracé ou non (texte gravé…)
         if name not in CYCLES or self.pos is None:
             return                                       # cycle sans matière enlevée connue (texte gravé…)
         x, y = self.pos[0], self.pos[1]
@@ -1175,8 +1190,11 @@ class _SimplReader:
             self.pos = (x, y, self.shift[2] + self.wp_top + _num(srz) * k)
 
     def _call(self, ctx, word: str, line: int) -> None:
-        """Programme appelé (usermodule) : suivi à sa place, avec les décalages du moment ; décalage comparé à la
-        surface laissée par le surfaçage."""
+        """Programme appelé (usermodule) : suivi à sa place, avec les décalages du moment — les siens s'y ajoutent et
+        restent actifs après son retour, jusqu'à la fin du programme ; le décalage où il usine (celui de son premier
+        usinage — mouvement de coupe ou cycle, tracé ou non, texte gravé compris —, ses propres décalages compris)
+        comparé à la surface laissée par le surfaçage ; un programme appelé qui n'usine rien (qui ne fait que décaler
+        le repère, par exemple) n'est pas comparé."""
         from . import ncpaths
         target = ctx['modules'][word]
         raw = target[8:] if target.lower().startswith('network:') else target
@@ -1197,13 +1215,16 @@ class _SimplReader:
             text = pathlib.Path(found).read_text(encoding='utf-8', errors='replace')
         except OSError:
             return
-        shift_z = self.shift[2]
         before = len(self.runs)
+        outer, self.cut_shift = self.cut_shift, None
         self._file(text, pathlib.Path(found).name, found)
+        shift_z = self.cut_shift                         # où il usine ; None : il n'usine rien
+        self.cut_shift = outer if outer is not None else shift_z
         cut = [s for r in self.runs[before:] for s in r.steps if s[0] not in ('area', 'rapid')]
         bb = (min(s[1] for s in cut), min(s[2] for s in cut), max(s[1] for s in cut), max(s[2] for s in cut)) \
             if cut else None
-        self._check_shift(ctx, label, line, shift_z, bb)
+        if shift_z is not None:
+            self._check_shift(ctx, label, line, shift_z, bb)
         self.run = None                                  # la suite reprend dans l'appelant, à la même position
 
     def _check_shift(self, ctx, label: str, line: int, shift_z: float, bb) -> None:
@@ -1221,6 +1242,6 @@ class _SimplReader:
         where = 'au-dessus de la surface (tout y est moins profond d’autant)' if diff > 0 else \
             'sous la surface (tout y est plus profond d’autant, ses rapides plus bas)'
         self.issues.append(Issue('decalage', name=ctx['name'], line=line, z=zero, under=floor, gap=diff,
-                                 detail=f'Décalage ({ctx["name"]} l. {line}) : « {label} » est lancé au décalage '
+                                 detail=f'Décalage ({ctx["name"]} l. {line}) : « {label} » usine au décalage '
                                         f'ShiftWcsInc cumulé Z {_mm(zero)}, alors que le surfaçage laisse la surface à '
                                         f'Z {_mm(floor)} : son zéro est {_mm(abs(diff))} mm {where}.'))

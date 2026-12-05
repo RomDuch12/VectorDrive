@@ -540,6 +540,14 @@ def _gray(image: Image, nx: int, ny: int):
     return arr[:, :g.width()].astype(float) / 255.0
 
 
+#: boucles intérieures vidées au fond par la finition liée (05/12) : au-delà de cette surface (mm²), conseiller un
+#: évidement
+LOOP_SLOW_AREA = 4.0
+#: … paliers quand l'outil n'a pas de passe réglée, et marge sous la profondeur où le cône touche les bords (mm)
+LOOP_STEP = 0.25
+LOOP_VEE_MARGIN = 0.02
+
+
 def _linked_floor(doc, setup, op, tool, tp, em) -> None:
     """Fond repris d'une finition au cône liée au parcours précédent (règle 877) : la Finition (`finish.finish_te`)
     ne vide aucun fond. Comme avant le round 1253 (passes décalées liées) : des passes concentriques à la profondeur
@@ -547,7 +555,10 @@ def _linked_floor(doc, setup, op, tool, tp, em) -> None:
     la plus basse, à `FLOOR_BAND` près) sans descendre jusqu'à elle — zone large vidée moins profond par l'outil
     d'avant. Le cône y reste tout entier, jusqu'à la surface : rien dans la matière jamais touchée (autour d'un
     relief : laissée à la poche), ni sous le mur de la poche d'avant ; « relief limité au passage de l'outil » : rien
-    dans les cadres. Zone par zone, les liaisons au fond restent dans la zone (`mill_rings`), sinon par le dégagement.
+    dans les cadres. Gravure en relief (hors « relief limité ») : aussi les boucles intérieures du logo que les outils
+    d'avant n'ont pas creusées jusqu'au fond ni un évidement de la FAO vidées (`strategies.left_loops`, 05/12) ;
+    trop étroites pour la pointe au fond, creusées en V par le milieu (`_vee_loop`).
+    Zone par zone, les liaisons au fond restent dans la zone (`mill_rings`), sinon par le dégagement.
     `linkprev.remaining_only` garde ensuite ce qui enlève de la matière."""
     from shapely import union_all
     from . import linkprev
@@ -570,7 +581,7 @@ def _linked_floor(doc, setup, op, tool, tp, em) -> None:
     qs = S._quad_segs(max(d_flat, tol), tol)
     allowed = S.erode(reg, d_flat, qs)                   # la pointe au fond, à la place des contours de la Finition
     todo = linkprev.uncleared(reg, prev, setup, -depth, tol)
-    if allowed.is_empty or todo is None or todo.is_empty:
+    if todo is None or todo.is_empty:                   # (`allowed` vide : les boucles étroites, `_vee_loop`)
         return
     kinds = {o.id: o.kind for o in setup.operations}
     r_open = max(tol, rt / 2)                            # sans les liserés plus fins que la pointe
@@ -591,27 +602,89 @@ def _linked_floor(doc, setup, op, tool, tp, em) -> None:
         # coup, jusqu'à 0,4 mm sous le mur de la poche d'avant)
         zones.append(S.erode(f, r_top, qs).intersection(left.buffer(near, quad_segs=qs)))
         tops.append(-z_low)
-    if not zones:
+    jobs = []                                            # (zone, cote du fond d'avant, boucles pleines)
+    if zones:
+        base = allowed.intersection(union_all(zones)).buffer(0)
+        framed = S.keep_exteriors(op, reg) if S.relief_band(op) else True
+        if framed is not True and not base.is_empty:
+            base = S.outside_frames(base, S.frame_shells(framed))
+        if base is not None and not base.is_empty:
+            jobs.append((base, min(tops), False))
+    # gravure en relief (demande du 05/12, « la boucle intérieure restée pleine ») : les boucles intérieures du logo
+    # que ni les outils d'avant ni un évidement ne vident, vidées au fond par la finition, le dernier outil — la
+    # pointe à d_flat des bords (`allowed`), rien dans le logo ; pas en « relief limité au passage » (laissé tel quel)
+    lefts = [] if S.relief_band(op) else S.left_loops(doc, setup, op, reg, prev, depth, tol, tp, max(0.02, rt))
+    if lefts:
+        loops = allowed.intersection(union_all([q.buffer(near, quad_segs=qs) for q in lefts]).intersection(reg))
+        loops = (loops.difference(jobs[0][0]) if jobs else loops).buffer(0)   # (déjà dans les fonds repris)
+        if not loops.is_empty:
+            jobs.append((loops, 0.0, True))
+            tp.warnings.append(f'finition : fond des boucles intérieures vidé à la pointe ({loops.area:.1f} mm²)'
+                               + (' — un évidement qui y entre irait plus vite' if loops.area > LOOP_SLOW_AREA
+                                  else ''))
+    # boucles où la pointe au fond n'a pas sa place (rayon inscrit entre la demi-pointe et d_flat : la boucle d'un
+    # petit ®) : creusées en V par le milieu, jusqu'où le cône y descend sans toucher les bords
+    rest = union_all(lefts) if lefts else None
+    thin = [p for p in S.inner_loops(op, reg) if p.intersects(rest) and allowed.intersection(p).is_empty] \
+        if rest is not None else []
+    if not jobs and not thin:
         return
-    base = allowed.intersection(union_all(zones)).buffer(0)
-    framed = S.keep_exteriors(op, reg) if S.relief_band(op) else True
-    if framed is not True and not base.is_empty:
-        base = S.outside_frames(base, S.frame_shells(framed))
-    if base is None or base.is_empty:
-        return
+    em.retract()                                         # fin de la Finition : remontée, pas de liaison au fond
+    for base, top, full in jobs:
+        _floor_rings(op, tool, tp, em, base, top, full, depth, rt, tan_h, qs, tol)
+    n_thin = sum(1 for p in thin if _vee_loop(op, tool, em, p, depth, rt, tan_h, qs, tol))
+    if n_thin:
+        tp.warnings.append(f'finition : {n_thin} boucle(s) intérieure(s) étroite(s) creusée(s) en V par le milieu')
+
+
+def _vee_loop(op, tool, em, p, depth: float, rt: float, tan_h: float, qs: int, tol: float) -> bool:
+    """Boucle intérieure `p` trop étroite pour la pointe au fond (05/12) : à chaque palier (pas de l'outil, sinon
+    `LOOP_STEP`), la pointe sur le retrait où le cône touche juste les bords en surface, puis au centre du cercle
+    inscrit — jusqu'à `loop_reach` (moins `LOOP_VEE_MARGIN`). False : plus étroite que la pointe, rien."""
+    import shapely
+    from shapely.geometry import LineString
+    from . import linkprev
+    c = shapely.maximum_inscribed_circle(p, max(tol, 0.005))
+    (cx, cy), r = c.coords[0], c.length
+    h_end = min(depth, (r - rt) / tan_h) - LOOP_VEE_MARGIN
+    if h_end <= linkprev.TOL_Z:
+        return False
+    ramp = S.ramp_angle_of(op)
+    for z in S.levels(h_end, float(tool.step_down or 0.0) or LOOP_STEP):
+        progress.check()
+        core = S.erode(p, rt - z * tan_h, qs)
+        room = core.buffer(tol) if not core.is_empty else None
+        rings = [pts for part in S._solid_parts(core) for pts in S.rings_of(part, not op.climb)] if room else []
+        if rings:
+            S.mill_rings(em, rings, [z], room, ramp)
+        if em.pos is not None and em.pos[2] <= z + 1e-9 and room is not None \
+                and room.covers(LineString([em.pos[:2], (cx, cy)])):
+            em.feed(cx, cy, z)
+        else:
+            em.travel(cx, cy)
+            em.plunge(z)
+    em.retract()
+    return True
+
+
+def _floor_rings(op, tool, tp, em, base, top: float, full: bool, depth: float, rt: float, tan_h: float, qs: int,
+                 tol: float) -> None:
+    """Passes concentriques du fond repris de `_linked_floor` dans `base`, sous le fond d'avant `top` (mm sous la
+    surface). `full` : boucles intérieures jamais vidées, dans la matière pleine — paliers d'une passe de l'outil
+    (pas trois), en rampe."""
+    from . import linkprev
     # en paliers sous le fond d'avant le plus haut : ceux de la gravure (« Gravure en paliers »), sinon d'au plus
     # 3 passes de l'outil (le seuil de `_check_depth`) — avant : toute la profondeur en une passe (3 mm sous un
     # fond à 0,5 pour la pointe de 0,2, plongée droite)
-    top = min(tops)
     vstep = max(0.0, float(getattr(op, 'vcarve_step', 0.0) or 0.0))
     if vstep > 0:
         zs = [z for z in S.levels(depth, vstep) if z < -top - linkprev.TOL_Z] or [-depth]
     else:
-        zs = [z - top for z in S.levels(depth - top, 3 * float(tool.step_down or 0.0))]
+        sd = float(tool.step_down or 0.0) or (LOOP_STEP if full else 0.0)   # (boucles pleines : jamais d'un coup)
+        zs = [z - top for z in S.levels(depth - top, (1 if full else 3) * sd)]
     if vstep > 0:                                        # les paliers réglés ; ceux du calcul tiennent le seuil
         _check_depth(tp, tool, [z + top for z in zs], 'fond repris')
-    ramp = S.ramp_angle_of(op) if op.ramp else None
-    em.retract()                                         # fin de la Finition : remontée, pas de liaison au fond
+    ramp = S.ramp_angle_of(op) if op.ramp or full else None
     for part in S._nearest_first(S._solid_parts(base), em.pos[:2] if em.pos is not None else (0.0, 0.0)):
         fs = _floor_step(op, rt, tan_h)
         gs = [(float(k), g) for k, g in enumerate(S.concentric(part, fs, tol))]

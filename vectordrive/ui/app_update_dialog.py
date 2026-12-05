@@ -18,10 +18,12 @@ class AppUpdateDialog(QDialog):
     """`found` : l'archive (`app_update.Found`) ; `dest` : le dossier de la nouvelle version ; `zips` : celui où
     l'archive est copiée ; `portable` : l'application en cours est portable (ses réglages se copient) ; `shortcuts` :
     la case des raccourcis ; `there` : (la version est déjà dans le dossier VD, avec des réglages à elle) — la reprise
-    est alors décochée d'office, rien n'y est remplacé sans copie de secours."""
+    est alors décochée d'office, rien n'y est remplacé sans copie de secours. `web` : la version du site
+    (`app_update_web.Release`, demande du 05/12) — l'archive est téléchargée puis vérifiée ; l'adresse et les notes du
+    site sont montrées en texte simple."""
 
     def __init__(self, parent, found, dest, *, zips=None, portable: bool = True, shortcuts: bool = True,
-                 there=(False, False)):
+                 there=(False, False), web=None):
         super().__init__(parent)
         self.setWindowTitle(tr('Mise à jour de l’application'))
         lay = QVBoxLayout(self)
@@ -34,7 +36,15 @@ class AppUpdateDialog(QDialog):
             return lab
 
         self.headline = line(tr('La version {0} est disponible (en cours : {1}).').format(found.version, __version__))
-        self.origin = line(tr('Archive : {0}').format(found.path))
+        self.origin = line(tr('Archive : {0}').format(found.path) if web is None else tr(
+            'Archive téléchargée depuis {0} ({1} Mo), puis vérifiée (taille, empreinte SHA-256) avant d’être '
+            'décompressée.').format(web.url, max(1, round(web.size / 1e6))))
+        self.notes = None
+        if web is not None:                              # textes venus du site : jamais lus comme du HTML
+            self.origin.setTextFormat(Qt.TextFormat.PlainText)
+            if web.notes:
+                self.notes = line(web.notes)
+                self.notes.setTextFormat(Qt.TextFormat.PlainText)
         self.target = line(tr('Elle est copiée dans {0}, puis décompressée dans {1}.').format(
             zips if zips is not None else dest.parent, dest))
         self.carry = QCheckBox(tr('Reprendre mes réglages, mes données et ma bibliothèque'))

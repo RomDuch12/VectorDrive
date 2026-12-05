@@ -793,6 +793,459 @@ def relief_inside(centers, parts, room, rho: float, qs: int):
     return centers.difference(parts[0]).union(centers.intersection(erode(room, rho, qs)))
 
 
+#: contrôle des boucles intérieures (gravure en relief, demande du 05/12) : l'avertissement, l'écart de profondeur
+#: toléré (mm) et la matière laissée au milieu d'une boucle en dessous de laquelle rien n'est dit (mm²)
+LOOPS_NOTE = ('{0} boucle(s) intérieure(s) à usiner (pair-impair) pas entièrement usinée(s) : {1} — un outil plus '
+              'fin, ou un évidement qui y entre')
+#: boucles laissées à un évidement désactivé (programme à part) : à ne pas oublier
+LOOPS_LEFT_NOTE = '{0} boucle(s) intérieure(s) laissée(s) à « {1} », désactivée : à usiner aussi'
+LOOP_DEPTH_TOL = 0.05
+LOOP_AREA_MIN = 0.01
+#: évidement sans parcours calculé : son modèle (`cleared_by`), rogné d'autant (mm) — il déborde de quelques µm
+LOOP_TRIM = 0.02
+#: grille du contrôle (« milieu resté plein ») : pas le plus fin (mm), nombre de cases au plus, cases du disque d'une
+#: ouverture au plus de rayon (en pas), points marqués à la fois (× cases de leur disque)
+LOOP_GRID_STEP = 0.02
+LOOP_GRID_MAX = 2_000_000
+LOOP_GRID_OPEN = 8
+LOOP_GRID_CHUNK = 2_000_000
+#: opérations dont les boucles intérieures sont contrôlées
+LOOP_KINDS = ('vcarve', 'poche', 'reste')
+
+
+def inner_loops(op, reg) -> list:
+    """Gravure en relief (cadre englobant ignoré, `keep_exteriors`) : les boucles intérieures de la région lue en
+    pair-impair — chaque partie à usiner entourée par le logo dans un cadre : la boucle d'un R, le fond entre l'anneau
+    d'un ® et son R, l'intérieur d'un O, le trou d'un îlot posé dans un O ; pas les cadres eux-mêmes (autour des
+    logos). Le sens des contours n'y compte pas (dessin miroité compris). [] hors relief, ou sans cadre."""
+    if reg is None or reg.is_empty:
+        return []
+    frames = keep_exteriors(op, reg)
+    if frames is True:
+        return []
+    import shapely
+    shells = frame_shells(frames)
+    shapely.prepare(shells)
+    shapely.prepare(frames)
+    return [p for p in _solid_parts(reg) if shells.covers(p.representative_point())
+            and not frames.covers(p.representative_point())]
+
+
+def _shares_items(doc, a, b) -> bool:
+    return bool({it.id for it in source_items(doc, a)} & {it.id for it in source_items(doc, b)})
+
+
+def loop_pockets(doc, setup, op, depth: float, tol: float, paths=None) -> list:
+    """Les évidements de la même FAO qui vident les boucles de `op` : (ce qu'ils vident au fond ; l'opération) des
+    poches et reprises qui partagent un objet avec elle, au moins aussi profondes (à `LOOP_DEPTH_TOL` près), sans
+    « pas d'usinage jusqu'au cadre ». Ce qu'ils vident : leur vrai parcours s'il est là (`paths`, {opération :
+    parcours ramené au dessus de la matière en Z 0}), sinon le modèle (`cleared_by`) rogné de `LOOP_TRIM` (il
+    déborde de quelques µm). Une désactivée compte (l'évidement est souvent un programme à part) : `loop_emptied`
+    le dit."""
+    from . import linkprev
+    out = []
+    for o in setup.operations:
+        if o.id == op.id or o.kind not in ('poche', 'reste') or relief_band(o):
+            continue
+        if abs(float(o.depth or 0.0)) < depth - LOOP_DEPTH_TOL:
+            continue                                     # moins profonde : la boucle n'est pas vidée jusqu'au fond
+        t = setup.tool(o.tool_id)
+        if t is None or t.kind == 'laser' or not _shares_items(doc, op, o):
+            continue
+        real = (paths or {}).get(o.id) if o.enabled else None
+        if real is not None:
+            g = linkprev.cleared([real], setup, -depth + LOOP_DEPTH_TOL, tol)
+        else:
+            g = cleared_by(doc, o, t, tol, setup)
+            g = g.buffer(-max(tol, LOOP_TRIM)) if g is not None else None
+        if g is not None and not g.is_empty:
+            out.append((g, o))
+    return out
+
+
+def loop_emptied(loops: list, pockets: list, tp=None):
+    """Ce que les évidements `pockets` (`loop_pockets`) vident des boucles `loops` (None : rien) ; dit dans `tp`
+    les boucles qu'un évidement désactivé vide en partie (plus de `LOOP_AREA_MIN`) : `LOOPS_LEFT_NOTE`, une fois."""
+    from shapely import union_all
+    if not pockets or not loops:
+        return None
+    if tp is not None:
+        for g, o in pockets:
+            if o.enabled:
+                continue
+            n = sum(1 for p in loops if g.intersection(p).area > LOOP_AREA_MIN)
+            note = LOOPS_LEFT_NOTE.format(n, o.name)
+            if n and note not in tp.warnings:
+                tp.warnings.append(note)
+    return union_all([g for g, _o in pockets])
+
+
+def picked_up_later(doc, setup, op) -> bool:
+    """Une opération active placée après `op`, sur un même objet, reprend ce qu'elle laisse (liée au parcours
+    précédent, reste de la poche d'avant, reste matière), ou `op` n'est pas la dernière de sa gamme
+    (`gamme.chain_of` : poche puis cône de gamme…) : le contrôle des boucles attend la dernière."""
+    from . import gamme as G
+    ops = list(setup.operations)
+    k = next((i for i, o in enumerate(ops) if o.id == op.id), None)
+    if k is None:
+        return False
+    chain = G.chain_of(setup, op)
+    if any(o.enabled for o in chain[next((i for i, c in enumerate(chain) if c.id == op.id), len(chain)) + 1:]):
+        return True
+    return any(o.enabled and (getattr(o, 'link_previous', False) or getattr(o, 'rest_previous', False)
+                              or o.kind == 'reste') and _shares_items(doc, op, o) for o in ops[k + 1:])
+
+
+def _z_start(setup, tp) -> float:
+    """Le Z de départ de l'opération du parcours `tp` (0 si elle n'est plus là) : son repère."""
+    op = next((o for o in setup.operations if o.id == tp.op_id), None)
+    return float(getattr(op, 'z_start', 0.0) or 0.0) if op is not None else 0.0
+
+
+def _paths_before(setup, op) -> list | None:
+    """Les parcours d'avant que lit le contrôle des boucles, dans leur repère final : ceux auxquels `op` est liée
+    (`previous_toolpaths`) et, dans une gamme (`gamme.earlier_ops`), ceux des opérations actives passées avant elle,
+    tels que `compute_all` ou le panneau les donnent (`_CHAIN`) — un cône de gamme n'est pas lié, mais ne refait pas
+    ce que l'outil d'avant a vidé. Jamais recalculés ici : None s'il en manque (calcul seul : pas de contrôle)."""
+    from . import gamme as G
+    out = list(previous_toolpaths() or [])
+    earlier = [o for o in G.earlier_ops(setup, op) if o.enabled]
+    if earlier:
+        have = {t.op_id: t for t in out}
+        for t in _CHAIN.get() or []:
+            have.setdefault(t.op_id, t)
+        if not all(o.id in have for o in earlier):
+            return None
+        seen = {t.op_id for t in out}
+        out += [have[o.id] for o in earlier if o.id not in seen]
+    return out
+
+
+def _moves_near(tps, box, tops=None) -> list:
+    """Copies des parcours `tps` réduites aux mouvements dans la boîte `box` (x0, y0, x1, y1), ramenées au dessus
+    de la matière en Z 0 (`tops` : sa cote pour chacun, Z de départ de son opération) : les morceaux séparés par un
+    rapide (rien de tracé entre eux)."""
+    import copy
+    x0, y0, x1, y1 = box
+    out = []
+    for t, top in zip(tps, tops or [0.0] * len(tps)):
+        mv, cut = [], False
+        for m in t.moves:
+            if x0 <= m.x <= x1 and y0 <= m.y <= y1:
+                if cut:                                  # (le rapide jusqu'ici : pas de trait depuis le dehors)
+                    mv.append(Move('rapid', m.x, m.y, max(m.z - top, 0.0) + 1.0))
+                    cut = False
+                if top:
+                    m = copy.copy(m)
+                    m.z -= top
+                mv.append(m)
+            elif mv and not cut:
+                mv.append(Move('rapid', mv[-1].x, mv[-1].y, max(mv[-1].z, 0.0) + 1.0))
+                cut = True
+        if mv:
+            c = copy.copy(t)
+            c.moves = mv
+            out.append(c)
+    return out
+
+
+def _radii(tool, h):
+    """`CamTool.radius_at` pour un tableau de hauteurs `h` (≥ 0) au-dessus de la pointe."""
+    import numpy as np
+    h = np.maximum(h, 0.0)
+    if tool.kind == 'conique' and 0 < tool.angle < 180:
+        r = tool.tip / 2 + h * math.tan(math.radians(tool.angle) / 2)
+        body = tool.body_diameter()
+        return np.minimum(r, body / 2) if body > 0 else r
+    if tool.kind == 'boule':
+        big = tool.diameter / 2
+        return np.sqrt(np.maximum(0.0, big * big - (big - np.minimum(h, big)) ** 2))
+    if tool.kind == 'profil' and tool.profile:
+        return np.array([tool.radius_at(float(v)) for v in h])
+    return np.full(h.shape, tool.diameter / 2)
+
+
+def _grid_morph(m, square: bool, grow: bool):
+    """Un pas d'érosion (`grow` faux : hors de la grille, rien) ou de dilatation de la grille booléenne `m`, par la
+    croix ou par le carré 3 × 3 (alternés : un octogone)."""
+    import numpy as np
+    p = np.pad(m, 1, constant_values=False)
+    ny, nx = m.shape
+    out = m.copy()
+    for a, b in [(0, 1), (2, 1), (1, 0), (1, 2)] + ([(0, 0), (0, 2), (2, 0), (2, 2)] if square else []):
+        if grow:
+            out |= p[a:a + ny, b:b + nx]
+        else:
+            out &= p[a:a + ny, b:b + nx]
+    return out
+
+
+class _Prints:
+    """Empreintes des parcours autour des boucles : des points de coupe tous les `step` mm le long des passes
+    (x, y, z, outil) — une passe qui traverse une boucle, ou le flanc d'un cône qui y entre, la touche ; ce qui est
+    creusé jusqu'à une cote : chaque point, du rayon de son outil à cette hauteur au-dessus de sa pointe (plus fidèle
+    aux passes en pente que `linkprev.cleared`, et bien plus rapide boucle par boucle)."""
+
+    def __init__(self, setup, tps, step: float, reach: float):
+        import numpy as np
+        self.reach = reach                               # le plus grand rayon d'une empreinte (mm)
+        self.tools, rows = [], []
+        for t in tps:
+            tool = setup.tool(t.tool_id)
+            if tool is None or tool.kind == 'laser':
+                continue
+            self.tools.append(tool)
+            ti = len(self.tools) - 1
+            prev = None
+            for m in t.moves:
+                if prev is not None and m.kind != 'rapid' and min(prev.z, m.z) < 0:
+                    n = max(1, int(math.hypot(m.x - prev.x, m.y - prev.y) / step))
+                    k = np.arange(1, n + 1) / n
+                    rows.append(np.column_stack((prev.x + (m.x - prev.x) * k, prev.y + (m.y - prev.y) * k,
+                                                 prev.z + (m.z - prev.z) * k, np.full(n, ti))))
+                prev = m
+        self.P = np.vstack(rows) if rows else np.zeros((0, 4))
+
+    def at(self, z: float, box=None):
+        """(x, y, rayon) des points creusés jusqu'à `z` (dans la boîte `box`, élargie du rayon)."""
+        import numpy as np
+        P = self.P[self.P[:, 2] <= z + 1e-6]
+        if box is not None and len(P):
+            x0, y0, x1, y1 = box
+            P = P[(P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 1] >= y0) & (P[:, 1] <= y1)]
+        r = np.zeros(len(P))
+        for ti, tool in enumerate(self.tools):
+            m = P[:, 3] == ti
+            if m.any():
+                r[m] = _radii(tool, z - P[m, 2])
+        return P[:, 0], P[:, 1], r
+
+    def touches(self, p, z: float, reach_xy: float, depth: float = 0.02) -> bool:
+        """Un point creusé jusqu'à `z` entre d'au moins `depth` dans `p`."""
+        import shapely
+        x0, y0, x1, y1 = p.bounds
+        xs, ys, r = self.at(z, (x0 - reach_xy, y0 - reach_xy, x1 + reach_xy, y1 + reach_xy))
+        if not len(xs):
+            return False
+        inside = shapely.contains_xy(p, xs, ys)
+        if (inside & (r > 0)).any():
+            return True
+        d = shapely.distance(p.boundary, shapely.points(xs, ys))
+        return bool(((r - d) > depth).any())
+
+    def covers(self, x: float, y: float, z: float) -> bool:
+        import numpy as np
+        xs, ys, r = self.at(z, (x - self.reach, y - self.reach, x + self.reach, y + self.reach))
+        return bool(len(xs) and (np.hypot(xs - x, ys - y) <= r).any())
+
+    def left_full(self, z: float, area, r_open: float, step: float = LOOP_GRID_STEP) -> float:
+        """La matière de `area` que rien n'a creusée jusqu'à `z`, plus large que 2 `r_open` (mm²) : sur une grille
+        (au pas `step`, plus large s'il le faut : au plus `LOOP_GRID_MAX` cases, une ouverture d'au plus
+        `LOOP_GRID_OPEN` pas), chaque point de coupe marque son disque (par paquets bornés) ; ce qui reste, ouvert de
+        `r_open` (érosions puis dilatations d'un pas : un octogone). Annulable (`progress.check`)."""
+        import numpy as np
+        import shapely
+        x0, y0, x1, y1 = area.bounds
+        step = max(step, r_open / LOOP_GRID_OPEN, math.sqrt(max(x1 - x0, step) * max(y1 - y0, step) / LOOP_GRID_MAX))
+        nx, ny = int((x1 - x0) / step) + 2, int((y1 - y0) / step) + 2
+        X, Y = np.meshgrid(x0 + np.arange(nx) * step, y0 + np.arange(ny) * step)
+        free = shapely.contains_xy(area, X, Y)
+        del X, Y
+        if not free.any():
+            return 0.0
+        big = self.reach
+        xs, ys, r = self.at(z, (x0 - big, y0 - big, x1 + big, y1 + big))
+        k = np.floor(r / step).astype(int)               # (rayons arrondis en dessous, en pas de grille ; 0 : sa case)
+        for v in np.unique(k):
+            progress.check()
+            dy, dx = np.nonzero(np.hypot(*np.meshgrid(np.arange(-v, v + 1), np.arange(-v, v + 1))) <= v)
+            idx = np.nonzero(k == v)[0]
+            per = max(1, LOOP_GRID_CHUNK // len(dy))     # (points × cases du disque bornés)
+            for a in range(0, len(idx), per):
+                sel = idx[a:a + per]
+                i0 = np.rint((ys[sel] - y0) / step).astype(int)
+                j0 = np.rint((xs[sel] - x0) / step).astype(int)
+                ii, jj = (i0[:, None] + dy[None, :] - v).ravel(), (j0[:, None] + dx[None, :] - v).ravel()
+                ok = (ii >= 0) & (ii < ny) & (jj >= 0) & (jj < nx)
+                free[ii[ok], jj[ok]] = False
+                if a:
+                    progress.check()
+        n = int(round(r_open / step))
+        if n > 0 and free.any():                         # ouverture : n érosions, puis n dilatations
+            m = free
+            for i in range(n):
+                progress.check()
+                m = _grid_morph(m, i % 2 == 1, False)
+            if not m.any():
+                return 0.0
+            for i in range(n):
+                progress.check()
+                m = _grid_morph(m, i % 2 == 1, True)
+            free = m & free
+        return float(free.sum()) * step * step
+
+    def deepest_in(self, p) -> float:
+        """La cote la plus basse d'un point de coupe dans `p` (0 : aucun)."""
+        import shapely
+        x0, y0, x1, y1 = p.bounds
+        P = self.P[(self.P[:, 0] >= x0) & (self.P[:, 0] <= x1) & (self.P[:, 1] >= y0) & (self.P[:, 1] <= y1)]
+        P = P[shapely.contains_xy(p, P[:, 0], P[:, 1])] if len(P) else P
+        return float(P[:, 2].min()) if len(P) else 0.0
+
+
+def loop_controlled(op) -> bool:
+    """Opération dont les boucles intérieures sont contrôlées (gravure en relief, cadre ignoré) : dans une gamme,
+    elle lit les parcours des opérations d'avant (`_paths_before`) — `compute_all` et le panneau les lui donnent
+    (`_CHAIN`)."""
+    return op.kind in LOOP_KINDS and bool(getattr(op, 'finish_skip_frame', False))
+
+
+def loop_depth(op, tool, rise: float = 0.0) -> float:
+    """La profondeur sous le dessus que contrôle `loop_check` : celle de l'opération (moins le relevé du brut 2D
+    `rise`) ; gravure à profondeur auto (0), un cône jusqu'à son corps, comme `advanced._linked_floor`."""
+    depth = abs(float(op.depth or 0.0)) - rise
+    if depth <= LOOP_DEPTH_TOL and op.kind == 'vcarve' and tool is not None and tool.kind == 'conique' \
+            and 0 < tool.angle < 180:
+        depth = max(0.0, (tool.body_diameter() / 2 - tool.tip / 2) / math.tan(math.radians(tool.angle) / 2))
+    return depth
+
+
+def loop_reach(p, tool, depth: float, tol: float, stock: float = 0.0) -> float:
+    """La profondeur où l'outil descend dans la boucle `p` (mm, au plus `depth`), par son cercle inscrit (moins la
+    surépaisseur `stock` : la gravure travaille sur la région rognée d'autant) : un cône jusqu'à ce que son rayon
+    l'atteigne, une boule jusqu'à ce que sa calotte la touche, un outil droit s'il y passe tout entier ; 0 : il n'y
+    entre pas."""
+    from shapely import maximum_inscribed_circle
+    r = maximum_inscribed_circle(p, max(tol, 0.005)).length - max(0.0, stock)
+    if r <= 0:
+        return 0.0
+    if tool.kind == 'conique' and 0 < tool.angle < 180:
+        rt = max(0.0, float(tool.tip or 0.0)) / 2
+        return min(depth, max(0.0, (r - rt) / math.tan(math.radians(tool.angle) / 2)))
+    big = float(tool.diameter or 0.0) / 2
+    if tool.kind == 'boule' and r < big:
+        return min(depth, big - math.sqrt(max(0.0, big * big - r * r)))
+    return depth if r >= big - tol else 0.0
+
+
+def loop_check(doc, setup, op, tool, tp, tol: float, top: float = 0.0, depth: float | None = None) -> None:
+    """Contrôle des boucles intérieures (demande du 05/12, « la boucle intérieure restée pleine ») : en gravure en
+    relief, chaque boucle (`inner_loops`) doit être touchée, creusée aussi bas que l'outil y descend (`loop_reach` :
+    la profondeur, moins pour un cône dans une boucle étroite — un fond en V n'est pas un oubli) et vidée en son
+    milieu — par l'opération, avec les parcours d'avant auxquels elle est liée ou les évidements de la FAO
+    (`loop_pockets`, ôtés de la boucle : le reste est contrôlé). Sinon un avertissement (`LOOPS_NOTE`). Parcours dans
+    leur repère final (`top` : la cote du dessus, Z de départ ; `depth` : la profondeur sous lui). Léger : seulement
+    les boucles, seulement la dernière opération d'une gamme (`picked_up_later`) ; jamais d'échec du calcul."""
+    try:
+        _loop_check(doc, setup, op, tool, tp, tol, top, depth)
+    except progress.Cancelled:
+        raise
+    except Exception as e:                               # un contrôle : le parcours reste bon
+        tp.warnings.append(f'contrôle des boucles intérieures non fait ({type(e).__name__})')
+
+
+def _loop_check(doc, setup, op, tool, tp, tol, top, depth) -> None:
+    if tool is None or tool.kind == 'laser' or not loop_controlled(op) or picked_up_later(doc, setup, op):
+        return
+    depth = loop_depth(op, tool) if depth is None else depth
+    if depth <= LOOP_DEPTH_TOL:
+        return
+    before = _paths_before(setup, op)
+    if before is None:                                   # gamme sans les parcours d'avant : rien à juger
+        return
+    geoms = [g for it in source_items(doc, op) if (g := item_geometry(it))]
+    if not geoms:
+        return
+    loops = [p for p in inner_loops(op, region(geoms, tol)) if p.area > LOOP_AREA_MIN]
+    if not loops:
+        return
+    import numpy as np
+    import shapely
+    from . import linkprev
+    before = [t for t in before if t.moves]
+    tps = before + [tp]                                  # chacun dans son repère (Z de départ de son opération)
+    tops = [_z_start(setup, t) for t in before] + [top]
+    tools = [t for tp_ in tps if (t := setup.tool(tp_.tool_id)) is not None and t.kind != 'laser']
+    reach_xy = min(5.0, max([t.radius_at(depth) for t in tools] or [0.0]))   # portée d'une empreinte autour d'elle
+    b = np.array([p.bounds for p in loops])
+    box = (b[:, 0].min() - reach_xy, b[:, 1].min() - reach_xy, b[:, 2].max() + reach_xy, b[:, 3].max() + reach_xy)
+    near = linkprev.cutting(_moves_near(tps, box, tops))
+    emptied = loop_emptied(loops, loop_pockets(doc, setup, op, depth, tol, {t.op_id: t for t in near}), tp)
+    if emptied is not None:                              # ce que l'évidement laisse : contrôlé, sans les angles et
+        r_cut = max(0.02, tool.radius_at(0.0))           # liserés plus étroits que l'outil (sa surépaisseur, ses
+        loops = [q for p in loops for q in _solid_parts(p.difference(emptied).buffer(-r_cut).buffer(r_cut))
+                 if q.area > LOOP_AREA_MIN]              # festons)
+        if not loops:
+            return
+    step = max(0.01, min([0.05] + [t.radius_at(0.0) for t in tools if t.radius_at(0.0) > 0]))
+    prints = _Prints(setup, near, step, reach_xy)
+    stock = max(0.0, float(op.stock or 0.0))
+    narrow, never, shallow, full, left_area = 0, 0, [], 0, 0.0
+    for p in loops:
+        progress.check()
+        reach = loop_reach(p, tool, depth, tol, stock)
+        if not prints.touches(p, -linkprev.TOL_Z, reach_xy):   # (le flanc d'un cône qui y entre compte)
+            if reach <= LOOP_DEPTH_TOL:
+                narrow += 1                              # limite de l'outil, mais la boucle reste pleine : dit
+            else:
+                never += 1
+            continue
+        if reach > LOOP_DEPTH_TOL:                       # au centre du cercle inscrit, aussi bas que l'outil y va
+            cx, cy = shapely.maximum_inscribed_circle(p, max(tol, 0.005)).coords[0]
+            if not prints.covers(cx, cy, -(reach - LOOP_DEPTH_TOL)):
+                got = -prints.deepest_in(p)
+                if got < reach - LOOP_DEPTH_TOL:         # nulle part aussi bas que l'outil le peut
+                    shallow.append((reach - got, max(0.0, got), reach))
+                    continue
+        half = min(depth, reach) / 2                     # (au fond ailleurs : son milieu, ci-dessous)
+        if half <= LOOP_DEPTH_TOL:
+            continue
+        # le flanc à mi-profondeur, plus la surépaisseur : ni les liserés, ni les angles qu'un outil arrondit (fraise
+        # droite : son rayon)
+        flank = tool.radius_at(half) + stock + 2 * tol
+        core = erode(p, flank, 8)
+        if core.is_empty:
+            continue
+        area = prints.left_full(-half, core, flank)
+        if area > LOOP_AREA_MIN:
+            full += 1
+            left_area += area
+    parts = []
+    if narrow:
+        parts.append(f'{narrow} plus étroite(s) que l’outil, restée(s) pleine(s)')
+    if never:
+        parts.append(f'{never} jamais touchée(s)')
+    if shallow:
+        _gap, got, reach = max(shallow)                  # la plus en retard
+        parts.append(f'{len(shallow)} creusée(s) moins bas que l’outil ne le peut (au plus à {got:.2f} mm sur '
+                     f'{reach:.2f})')
+    if full:
+        parts.append(f'{full} au milieu resté plein ({left_area:.2f} mm²)')
+    if parts:
+        tp.warnings.append(LOOPS_NOTE.format(narrow + never + len(shallow) + full, ' ; '.join(parts)))
+
+
+def left_loops(doc, setup, op, reg, previous, depth: float, tol: float, tp=None, r_open: float = 0.02) -> list:
+    """Les boucles intérieures (`inner_loops`) que les parcours d'avant `previous` n'ont pas creusées jusqu'à
+    `depth` (à `LOOP_DEPTH_TOL` près : le bord d'un cône en touche le milieu sans le vider) et qu'aucun évidement de
+    la FAO ne vide (`loop_pockets` ; un désactivé, dit dans `tp`) : ce qu'il en reste, sans les liserés plus étroits
+    que 2 `r_open`. [] : aucune."""
+    loops = inner_loops(op, reg)
+    if not loops:
+        return []
+    from shapely import union_all
+    from . import linkprev
+    done = linkprev.cleared(previous, setup, -depth + LOOP_DEPTH_TOL, tol)
+    emptied = loop_emptied(loops, loop_pockets(doc, setup, op, depth, tol, {t.op_id: t for t in previous}), tp)
+    gone = union_all([g for g in (done, emptied) if g is not None and not g.is_empty])
+    out = []
+    for p in loops:
+        left = p.difference(gone) if not gone.is_empty else p
+        left = left.buffer(-r_open).buffer(r_open)
+        out += [q for q in _solid_parts(left) if q.area > LOOP_AREA_MIN]
+    return out
+
+
 def limit_band(op, reg, r: float, step: float, qs: int, tp=None, what: str = 'poche', record: bool = False,
                out: dict | None = None):
     """« Nombre de passes limité » (`vcarve_max_steps`, TypeEdit : Nombre limité de passes) d'un évidement : la région
@@ -5231,6 +5684,9 @@ def compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> T
             tp.cycles = []
             tp.warnings.append(f'brut du dessin {rise:g} mm au-dessus de la plaque : cycles machine remplacés par '
                                'les mouvements')
+    if op.kind in LOOP_KINDS and tp.moves and (getattr(op, 'wrap', 'none') or 'none') == 'none':
+        # boucles intérieures pas entièrement usinées (05/12), dans le repère final, celui des parcours d'avant
+        loop_check(doc, setup, op, tool, tp, setup.tolerance, z0, loop_depth(op, tool, rise))
     return tp
 
 
@@ -5427,7 +5883,10 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
             rest_prism = op.kind == 'prismatique' and bool(getattr(op, 'prism_rest', False))
             # gravure en relief, dans une gamme (reprise, cône ; liée ou non) : ce que les opérations d'avant de la
             # gamme ont vraiment coupé, leurs parcours (relief7, relief8)
-            chain = G.earlier_ops(setup, op) if relief_band(op) else []
+            # … et gravure en relief contrôlée (boucles intérieures, 05/12 : un cône de gamme non lié lit aussi les
+            # parcours des outils d'avant, `_paths_before`) : leurs clés dans la sienne
+            loop_ctl = loop_controlled(op)
+            chain = G.earlier_ops(setup, op) if relief_band(op) or loop_ctl else []
             # poche, seulement le reste ; prismatique, reste jusqu'à l'outil d'avant : aussi
             after = linked or bool(getattr(op, 'rest_previous', False)) or rest_prism
             if after and key is not None:                # le résultat dépend aussi des parcours d'avant
@@ -5435,6 +5894,9 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
             if chain and key is not None:                # … de ceux de sa gamme seulement ; une désactivée n'a rien
                 own = tuple((o.id, keys_of.get(o.id) if o.enabled else 'inactive') for o in chain)   # coupé, mais
                 key = key + (('gamme',) + own,) if all(k is not None for _o, k in own) else None     # compte ici
+            if key is not None and loop_ctl:
+                others = _loop_deps(doc, setup, op)      # boucles intérieures : les autres opérations comptent
+                key = key + (('boucles', others),) if others is not None else None
             hit = _TP_CACHE.get(key) if key else None
             if hit is not None:                          # rien n'a changé pour elle : le parcours d'avant
                 _TP_CACHE.move_to_end(key)
@@ -5544,6 +6006,21 @@ def _op_key(doc_key, setup_key, op: Operation, here, only):
         return None
     return (doc_key, setup_key, d, (round(here[0], 9), round(here[1], 9)),
             frozenset(only) if only is not None else None, bool(_DRAWING_ORDER.get()))
+
+
+def _loop_deps(doc: Document, setup: CamSetup, op: Operation) -> str | None:
+    """Ce que lisent des autres opérations la finition liée et le contrôle des boucles intérieures d'une gravure en
+    relief : reprise ou non par une d'après (`picked_up_later`), et les poches et reprises sur ses objets, actives
+    ou non (`loop_pockets`). Reprise ensuite et pas de fond lié : rien (le contrôle attend la dernière)."""
+    import dataclasses
+    later = picked_up_later(doc, setup, op)
+    if later and not getattr(op, 'link_previous', False):
+        return 'reprise'
+    pockets = [dataclasses.replace(o, restart_from=0, restart_to=0, restart_sig='') for o in setup.operations
+               if o.id != op.id and o.kind in ('poche', 'reste') and _shares_items(doc, op, o)]
+    tools = [setup.tool(o.tool_id) for o in pockets]
+    sig = _digest((pockets, tools))
+    return f'{later}:{sig}' if sig is not None else None
 
 
 def _copy_tp(tp: Toolpath) -> Toolpath:

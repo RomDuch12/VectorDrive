@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from ..app_update import DEFAULT_SOURCE
+from ..agent import framing as FR
 from ..i18n import tr
 from . import workdirs as WD
 
@@ -396,11 +397,17 @@ SPEC: list[tuple[str, list[Opt]]] = [
     ]),
     ('Mises à jour', [
         Opt('maj/source', 'Source des mises à jour', 'folder', '', tip='Dossier partagé ou adresse https'),
-        B('maj/auto', 'Rechercher les mises à jour au démarrage', False),
-        Opt('maj/dossier_source', 'Dossier où chercher la dernière version', 'folder', DEFAULT_SOURCE,
-            tip='« Mettre à jour l’application » et la recherche des mises à jour y prennent la dernière archive '
-                'VectorDrive-1.34.0-portable.zip de cette édition (le dossier et ses sous-dossiers directs), même '
-                'déposée seule, sans manifeste'),
+        B('maj/auto', 'Rechercher les mises à jour au démarrage', False,
+          tip='Décochée (d’office) : aucun accès au réseau sans votre demande. Cochée : une lecture discrète, '
+              'quelques secondes après le démarrage (manifeste du site ou dossier réglé) ; rien n’est téléchargé sans '
+              'votre accord'),
+        Opt('maj/dossier_source', 'Où chercher la dernière version (dossier ou adresse https)', 'folder',
+            DEFAULT_SOURCE,
+            tip='Un dossier (local ou réseau) : « Mettre à jour l’application » et la recherche des mises à jour y '
+                'prennent la dernière archive VectorDrive-1.34.0-portable.zip de cette édition (le dossier et ses '
+                'sous-dossiers directs), même déposée seule, sans manifeste. Une adresse https (d’office, le site de '
+                'VectorDrive) : son manifeste maj/latest.json dit la dernière version ; l’archive est téléchargée, '
+                'sa taille et son empreinte SHA-256 vérifiées avant d’être installée'),
         Opt('maj/dossier_vd', 'Dossier VD (versions de VectorDrive)', 'folder', '',
             tip='Chaque version y a son sous-dossier, les archives copiées dans « zips » ; vide : « VectorDrive » '
                 'dans vos Documents. Aucune ancienne version n’y est jamais supprimée'),
@@ -468,6 +475,27 @@ SPEC: list[tuple[str, list[Opt]]] = [
               'notification'),
         I('assistant/tours_max', 'Tours au plus pour une demande', 40, 1, 200,
           tip='Un tour : le modèle répond ou appelle ses outils'),
+        I('assistant/budget_demande', 'Budget d’une demande (jetons)', 200000, 0, 10000000,
+          tip='Atteint, la demande s’arrête proprement et dit ce qui a été fait (« continue » reprend) ; 0 : sans '
+              'budget. Les jetons lus en cache comptent pour un dixième'),
+        I('assistant/delai_demande', 'Délai d’une demande', 600, 30, 7200, ' s',
+          tip='Dépassé, la demande s’arrête avant le tour suivant et dit ce qui a été fait'),
+        I('assistant/resultat_max', 'Résultat d’un outil : au plus (caractères)', FR.DEFAULT_RESULT_CHARS, 1000,
+          200000,
+          tip='Un résultat plus long (liste des objets, documentation, programme) est raccourci, et le modèle le '
+              'sait : il redemande une partie'),
+        I('assistant/historique_max', 'Résumer la discussion au-delà de (jetons)', FR.DEFAULT_HISTORY, 0, 1000000,
+          tip='Avant une demande, une discussion plus longue est remplacée par son résumé (chaque tour la renvoie '
+              'entière) ; 0 : jamais'),
+        I('assistant/avertir_jetons', 'Prévenir avant une demande de plus de (jetons)', 60000, 0, 10000000,
+          tip='Le coût estimé du premier tour est dit : envoyer, résumer d’abord la discussion, ou annuler ; '
+              '0 : jamais'),
+        B('assistant/cadrer', 'Cadrer la demande : intention, objet, résumé du dessin, limites', True,
+          tip='La demande part mise en forme, avec un résumé court du dessin et de la sélection : le modèle lit '
+              'moins et tâtonne moins'),
+        B('assistant/outils_selon_demande', 'Seulement les outils utiles à la demande', True,
+          tip='FAO, STEP, dossiers, scripts, copies : envoyés seulement quand la demande en parle (moins de jetons à '
+              'chaque tour) ; une demande sans intention reconnue les garde tous'),
         Opt('assistant/devise', 'Crédits : devise des prix', 'text', '$',
             tip='Celle du tableau des prix des modèles (plus bas)'),
         F('assistant/plafond_session', 'Crédits : plafond des dépenses par session', 0.0, 0.0, 100000.0, '', 2,
@@ -507,6 +535,8 @@ ASSISTANT_ADVANCED = frozenset({
     'assistant/modele_anthropic', 'assistant/modele_openai', 'assistant/modele_mistral', 'assistant/adresse_mistral',
     'assistant/modele_local', 'assistant/adresse_local', 'assistant/contexte_local', 'assistant/demarrage_local',
     'assistant/tours_max', 'assistant/devise', 'assistant/outils_memoire', 'assistant/outils_scripts',
+    'assistant/budget_demande', 'assistant/delai_demande', 'assistant/resultat_max', 'assistant/historique_max',
+    'assistant/avertir_jetons', 'assistant/cadrer', 'assistant/outils_selon_demande',
     'assistant/outils_fao', 'assistant/outils_copies', 'assistant/outils_step', 'assistant/outils_commandes', 'assistant/dossier_copies',
     'assistant/outils_dossiers',
     'assistant/dossier_modeles', 'assistant/taille_texte', 'assistant/couleur_vous', 'assistant/couleur_assistant',
@@ -740,11 +770,14 @@ class OptionsDialog(QDialog):
         from PySide6.QtWidgets import QPushButton
         from .. import app_update
         self.widgets['maj/dossier_vd'].edit.setPlaceholderText(str(app_update.default_versions_dir()))
+        from ..plugins import default                    # vide : la source d'office (le site, ou celle d'un plugin)
+        self.widgets['maj/dossier_source'].edit.setPlaceholderText(
+            str(default('options', app_update.SOURCE_KEY, app_update.DEFAULT_SOURCE)))
         b = self.app_update_button = QPushButton(tr('Mettre à jour l’application…'))
         b.setObjectName('appUpdateButton')
         b.setToolTip(tr('Chercher une version plus récente — manifeste de la source des mises à jour, archive '
-                        'portable déposée dans les dossiers réglés ci-dessous —, dire ce qui est trouvé, puis '
-                        'l’installer après une confirmation qui dit tout'))
+                        'portable déposée dans le dossier réglé ci-dessous ou publiée sur le site réglé —, dire ce '
+                        'qui est trouvé, puis l’installer après une confirmation qui dit tout'))
         b.clicked.connect(lambda _=False: self.run_app_update(parent))
         form.insertRow(0, b)
 

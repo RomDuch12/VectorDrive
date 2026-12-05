@@ -825,8 +825,12 @@ class AssistantPanel(QWidget):
             self._style_view(self.stack.widget(i))
         self._show_credits()                             # la devise, le plafond
 
-    def conversation(self):
-        """La discussion en cours ; refaite (vide) si le fournisseur, le modèle, l'adresse ou la clé a changé."""
+    def conversation(self, analysis=None):
+        """La discussion en cours ; refaite (vide) si le fournisseur, le modèle, l'adresse ou la clé a changé.
+        `analysis` (`agent.framing.analyse` d'une demande tapée) : seulement les outils utiles à la demande (réglage)
+        ; un groupe d'outils qui manque à une demande suivante : la discussion le reprend (Claude : résumée
+        d'abord)."""
+        from ..agent import framing as FR
         ov = getattr(self, '_override', None)            # un bouton IA : ses outils et ses tours
         key = self._settings_key() + (ov,)
         old, old_key = self.conv, self._conv_key
@@ -837,13 +841,15 @@ class AssistantPanel(QWidget):
             context = key[7]
             from . import assistant_options as AO
             st = self.win.settings
-            tools = ToolSet(self.win, self._runner(self._tab), extended=True,
-                            without=ov[0] if ov else AO.without(st))
+            base = ov[0] if ov else AO.without(st)
+            cut = FR.tools_without(analysis, base) if self._smart_tools(analysis) else base
+            tools = ToolSet(self.win, self._runner(self._tab), extended=True, without=cut)
             self.conv = Conversation(p, model, api_key, tools, url=url, client=self.client_for(p),
                                      system=AO.system_text(st, removed=ov[0] if ov else None),
                                      max_steps=ov[1] if ov else self._option('assistant/tours_max'),
                                      on_text=self.relay.text.emit, on_tool=self._tool_seen, context=context,
                                      on_status=self.relay.status.emit)
+            self.conv.cut = tuple(sorted(cut))           # les outils de cette discussion (son onglet) : retenus
             # les jetons de chaque tour : comptés pour la session et pour le dessin de cette discussion (son onglet,
             # suivi s'il est remplacé sur place), même si un autre onglet est affiché entre-temps
             self.conv.on_usage = (lambda used, holder=self._tab, c=self.conv:
@@ -851,15 +857,134 @@ class AssistantPanel(QWidget):
             # seuls les outils ou les tours changent (un bouton IA, la demande d'après) : la même discussion
             carry = old is not None and old_key is not None and old_key[:-1] == key[:-1]
             if carry:                                    # même fournisseur : même backend ; OpenAI la tient chez lui
-                for attr in ('messages', 'last_id', '_pending'):
-                    if hasattr(old._backend, attr) and hasattr(self.conv._backend, attr):
-                        setattr(self.conv._backend, attr, getattr(old._backend, attr))
+                self.conv.log = list(getattr(old, 'log', []))
+                self.conv._summary = getattr(old, '_summary', '')     # un résumé encore dû : il suit
+                names = [t['name'] for t in tools.specs()]
+                if p == 'anthropic' and self.conv.log and [t['name'] for t in old.tools.specs()] != names:
+                    self.conv.compact()                  # Claude : d'autres outils jamais au milieu d'une discussion
+                else:
+                    self.conv.doc_sig = getattr(old, 'doc_sig', None)
+                    for attr in ('messages', 'last_id', '_pending'):
+                        if hasattr(old._backend, attr) and hasattr(self.conv._backend, attr):
+                            setattr(self.conv._backend, attr, getattr(old._backend, attr))
             if not carry and self._conv_key is not None and self.view.toPlainText().strip():
                 self._line(tr('— Nouvelle discussion ({0}, {1}) —').format(self.providers[p][0], model or '…'))
             self._conv_key = key
+        else:
+            self._align_tools(analysis, ov)
+        self._configure(self.conv)
         # Ollama démarré tout seul (réglage repris à chaque demande, sans refaire la discussion)
         self.conv.autostart = key[0] == 'local' and bool(self._option('assistant/demarrage_local'))
         return self.conv
+
+    def _smart_tools(self, analysis) -> bool:
+        return (analysis is not None and getattr(self, '_override', None) is None
+                and bool(self._option('assistant/outils_selon_demande')))
+
+    def _align_tools(self, analysis, ov) -> None:
+        """Les outils de la discussion en cours (retenus sur elle : chaque onglet a les siens) accordés à la demande :
+        un bouton IA ou une demande non tapée, ou le réglage coupé : les outils de base ; une intention reconnue qui
+        veut un groupe laissé de côté : il revient ; sans intention reconnue (« continue », « oui ») : le jeu courant
+        gardé (Claude ne résume pas la discussion pour rien)."""
+        from . import assistant_options as AO
+        from ..agent import framing as FR
+        from ..agent.tools import ToolSet
+        base = tuple(sorted(ov[0] if ov else AO.without(self.win.settings)))
+        cut = getattr(self.conv, 'cut', None)
+        have = tuple(sorted(cut)) if cut is not None else base
+        if self._smart_tools(analysis):
+            if not analysis.get('intents'):
+                return
+            want = tuple(sorted((set(have) & set(FR.tools_without(analysis, base))) | set(base)))
+        else:
+            want = base
+        if want != have:
+            self.conv.retool(ToolSet(self.win, self._runner(self._tab), extended=True, without=want))
+            self.conv.cut = want
+
+    def _configure(self, conv) -> None:
+        """Les garde-fous des options (F10 › Assistant), repris à chaque demande sans refaire la discussion ; le
+        modèle local ne dépense rien : sans budget (son contexte et le délai le bornent)."""
+        from ..agent.chat import NO_KEY
+        conv.budget = 0 if conv.provider in NO_KEY else int(self._option('assistant/budget_demande') or 0)
+        conv.deadline = int(self._option('assistant/delai_demande') or 0)
+        conv.result_chars = int(self._option('assistant/resultat_max') or 0)
+        conv.history_tokens = int(self._option('assistant/historique_max') or 0)
+
+    def _framed(self, conv, text: str, analysis) -> str:
+        """La demande mise en forme (réglage « Cadrer la demande ») : intention, objet, cotes, résultat attendu,
+        résumé du dessin (redonné seulement s'il a changé depuis la demande d'avant), limites, puis les mots tapés."""
+        if not self._option('assistant/cadrer'):
+            return text
+        from ..agent import framing as FR
+        sig = FR.doc_signature(self.win)
+        fresh = sig != conv.doc_sig or conv.too_long()
+        summary = FR.doc_summary(self.win) if fresh else 'unchanged since your previous request'
+        self._sig = sig                                  # retenu sur la discussion une fois la demande partie
+        return FR.compose(text, analysis, summary, FR.limits_text(conv))
+
+    def _check_size(self, conv, text: str, sent: str, analysis):
+        """Une grosse demande (plus de jetons dès le premier tour que le réglage « Prévenir avant… ») : son coût
+        estimé dit ; l'envoyer, résumer d'abord la discussion, ou ne pas l'envoyer. Rend le texte à envoyer (None :
+        pas envoyée)."""
+        warn = int(self._option('assistant/avertir_jetons') or 0)
+        n = conv.estimate_next(sent)
+        if warn <= 0 or n <= warn:
+            return sent
+        from ..agent import credits as CR
+        from ..i18n import decimal_sep
+        st = self.win.settings
+        price = CR.prices(st).get(CR.model_key(conv.provider, conv.model))
+        cost = (('≈ ' + CR.money_text(n * price[0] / 1e6, CR.currency(st), decimal_sep())) if price
+                else tr('prix inconnu'))
+        choice = self.ask_big(n, cost)
+        if choice == 'compact':
+            conv.compact()
+            return self._framed(conv, text, analysis) if analysis is not None else sent
+        if choice == 'send':
+            return sent
+        self.status.setText(tr('Demande non envoyée'))
+        return None
+
+    def ask_big(self, tokens: int, cost: str, exec_dialog: bool = True):
+        """La question d'une grosse demande ; rend 'send', 'compact' ou 'cancel'. `big_hook(jetons, coût)` (essais)
+        répond à la place ; sans `exec_dialog` : la fenêtre, pas montrée."""
+        hook = getattr(self, 'big_hook', None)
+        if hook is not None:
+            return hook(tokens, cost)
+        from PySide6.QtWidgets import QMessageBox
+        from ..agent import credits as CR
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setWindowTitle(tr('Grosse demande'))
+        box.setText(tr('Cette demande enverra environ {0} jetons dès le premier tour ({1}) ; chaque tour suivant de '
+                       'l’assistant les renvoie.').format(CR.tokens_text(tokens), cost))
+        box.setInformativeText(tr('Résumer d’abord la discussion la rend bien plus légère (le dessin ne change pas).'))
+        send = box.addButton(tr('Envoyer'), QMessageBox.ButtonRole.AcceptRole)
+        short = box.addButton(tr('Résumer puis envoyer'), QMessageBox.ButtonRole.ActionRole)
+        box.addButton(tr('Annuler'), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(short)
+        if not exec_dialog:
+            return box
+        box.exec()
+        got = box.clickedButton()
+        box.deleteLater()
+        return 'send' if got is send else 'compact' if got is short else 'cancel'
+
+    def done_text(self, conv) -> str:
+        """Ce qu'une demande arrêtée a fait : ses outils aboutis (et refusés), et comment reprendre."""
+        counts: dict = {}
+        refused = 0
+        for name, err in getattr(conv, 'done', ()):
+            if err:
+                refused += 1
+            else:
+                counts[name] = counts.get(name, 0) + 1
+        parts = [n + (f' ×{c}' if c > 1 else '') for n, c in counts.items()]
+        text = tr('fait : {0}').format(', '.join(parts)) if parts else tr('aucun outil abouti')
+        if refused:
+            text += ' ' + tr('({0} refusés)').format(refused)
+        return text + ' ; ' + tr('« continue » pour reprendre')
 
     def send_input(self) -> None:
         text = self.input.toPlainText().strip()
@@ -885,8 +1010,11 @@ class AssistantPanel(QWidget):
                                    'prochain lancement (Options › Assistant)')
                                 .format(CR.money_text(limit, CR.currency(self.win.settings), decimal_sep())))
             return False
+        from ..agent import framing as FR
+        typed = getattr(self, '_button_run', None) is None and getattr(self, '_override', None) is None
+        analysis = FR.analyse(text, len(getattr(self.win.canvas, 'selection', None) or [])) if typed else None
         try:
-            conv = self.conversation()
+            conv = self.conversation(analysis)
         except ImportError as ex:
             self.status.setText(tr('Le module « {0} » manque dans cette installation').format(ex.name or ex))
             return False
@@ -903,9 +1031,19 @@ class AssistantPanel(QWidget):
         done = getattr(self.win, 'finish_typing', None)  # un texte en saisie : fini avant la demande et son verrou
         if done is not None:                             # (pas compté dans les pas de la demande)
             done()
+        sent = self._framed(conv, text, analysis) if analysis is not None else text
+        sent = sent if free else self._check_size(conv, text, sent, analysis)
+        if sent is None:
+            return False
         self._out = self.view                            # la discussion de cet onglet, même s'il change
         self._line('<b style="color:{2}">{0}</b> <span style="color:{2}">{1}</span>'.format(
             html.escape(tr('Vous :')), html.escape(text).replace('\n', '<br>'), self._colors()['user']), raw=True)
+        if sent is not text and analysis is not None:    # la demande comprise, dite (comme les outils)
+            from . import assistant_options as AO        # les outils laissés pour cette demande (pas ceux des options)
+            left = sorted(set(conv.cut or ()) - set(AO.without(self.win.settings)))
+            self._line('<span style="color:{1}">{0}</span>'.format(
+                html.escape(tr('Demande cadrée : {0}').format(FR.describe(analysis, left))),
+                self._colors()['tool']), raw=True)
         self._replying = False
         self._running = conv                             # « Arrêter » la trouve même si la discussion est refaite
         self._busy(True)
@@ -913,7 +1051,9 @@ class AssistantPanel(QWidget):
             self._button_run = self._request_run()       # Garder ou Défaire à la fin (un bouton IA : le sien)
         self.status.setText(tr('L’assistant réfléchit…'))
         self._released = False                           # une demande neuve : ses outils permis
-        self._thread = threading.Thread(target=self._work, args=(conv, text), daemon=True,
+        if sent is not text:                             # le dessin résumé part : la suivante dira « inchangé »
+            conv.doc_sig = getattr(self, '_sig', None)   # (une erreur ou un arrêt l'oublie : `_work`)
+        self._thread = threading.Thread(target=self._work, args=(conv, sent), daemon=True,
                                         name='vectordrive-assistant')
         self._thread.start()
         self._hold_tab(True)                             # son onglet tenu jusqu'à la fin (demande du 24/11)
@@ -925,11 +1065,21 @@ class AssistantPanel(QWidget):
         try:
             conv.send(text)
             said = {'cut': tr('Réponse coupée : trop longue'),
-                    'steps': tr('Arrêt : trop de tours pour une seule demande')}
+                    'steps': tr('Arrêt : trop de tours pour une seule demande'),
+                    'budget': tr('Arrêt : budget de jetons de la demande atteint (Options › Assistant)'),
+                    'time': tr('Arrêt : délai de la demande dépassé (Options › Assistant)'),
+                    'context': tr('Arrêt : la discussion ne tient plus dans le contexte du modèle local : « Nouvelle '
+                                  'discussion », ou un contexte plus grand (Options › Assistant)'),
+                    'compact': tr('Discussion résumée pour rester légère')}
             message = ' ; '.join(said.get(k, k) for k in conv.notes)
+            from ..agent.chat import STOPS
+            if any(k in STOPS for k in conv.notes):     # arrêtée : ce qui a été fait, et comment reprendre
+                message += ' — ' + self.done_text(conv)
         except Stopped:
+            conv.doc_sig = None                          # le résumé du dessin peut-être pas lu : redonné
             message = tr('Arrêté')
         except Exception as ex:                          # noqa: BLE001 — dite dans le panneau
+            conv.doc_sig = None
             message = self.explain(ex)
         try:
             self.relay.done.emit(message)

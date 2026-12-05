@@ -212,7 +212,8 @@ class ClosedRoom(Base):
         w = self.w
         dp = self.open('robocut')
         central = w.centralWidget()
-        near = next(m for b in self.c.blocks('droite') if dp not in b for m in b if self.c.in_front(m))
+        near = next(m for s in ('droite', 'gauche') for b in self.c.blocks(s) if dp not in b for m in b
+                    if self.c.in_front(m))                                      # (05/12 : dans l'autre colonne)
         settled(self.c)                                                         # (plus rien en attente)
         c0, p0, n0 = central.width(), dp.width(), near.width()
         self.c.close(dp)
@@ -266,7 +267,7 @@ class Dropped(Base):
         w.tabifyDockWidget(layers, text)
         text.setFloating(False)
         pump(10)
-        self.alone(text)
+        self.alone(text, 'gauche')                                              # (Calques passé à gauche, 05/12)
         self.alone(dp)
 
     def test_a_panel_dropped_on_the_text(self):
@@ -280,7 +281,7 @@ class Dropped(Base):
         pump(10)
         self.alone(text)
         self.assertNotIn(layers, w.tabifiedDockWidgets(text))
-        self.assertEqual(self.c.side(layers), 'droite')
+        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
 
 
 if __name__ == '__main__':

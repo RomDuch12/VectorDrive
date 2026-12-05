@@ -157,7 +157,7 @@ class Opened(Base):
         before = self.xs()
         dp = self.open('robocut')
         self.alone(dp)
-        self.assertEqual(len(self.xs()), len(before) + 1, BEFORE)               # une colonne de plus
+        self.assertEqual(self.xs(), [x_of(self.w, dp)], BEFORE)                # sa colonne, seule de ce côté
         self.assertFalse(self.w.settings.value(FLOAT_KEY))
 
     def test_plugin_machine_without_parts(self):
@@ -183,17 +183,17 @@ class Opened(Base):
         w = self.w
         before = self.xs()
         dp = self.open('essai_laser')
-        self.assertEqual(len(self.xs()), len(before) + 1, BEFORE)
+        self.assertEqual(self.xs(), [x_of(w, dp)], BEFORE)                     # seule de ce côté (05/12)
         c0 = w.centralWidget().width()
         self.c.close(dp)
         pump()
         self.assertTrue(dp.isHidden())
-        self.assertEqual(len(self.xs()), len(before))                           # sa colonne disparue
+        self.assertEqual(len(self.xs()), len(before))                           # les autres revenus (05/12)
         self.assertGreater(w.centralWidget().width() + sum(b[0].width() for b in self.c.blocks('droite')), c0)
         w.show_program(refresh=False)                                           # rouverte : dans sa colonne
         pump()
         self.alone(dp)
-        self.assertEqual(len(self.xs()), len(before) + 1)
+        self.assertEqual(self.xs(), [x_of(w, dp)])
 
     def test_on_the_left_by_its_menu(self):
         """« Seul à gauche » : sa colonne à elle à gauche, pas en onglet avec la palette FAO."""
@@ -267,7 +267,7 @@ class NeverStacked(Base):
         pump(10)
         self.alone(dp)
         self.assertFalse(layers.isFloating())
-        self.assertEqual(self.c.side(layers), 'droite')
+        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
 
 
 class Detached(Base):
@@ -318,11 +318,12 @@ class OldLayout(Base):
         self.c._quiet(lambda: (w.tabifyDockWidget(layers, dp), dp.setVisible(True), dp.raise_()))
         pump()
         self.assertIn(layers, w.tabifiedDockWidgets(dp))
+        side = self.c.side(dp)                                                  # (avec Calques, passé à gauche)
         state = w.saveState()
         self.restart(state)
         pump(10)
         self.choose('robocut')
-        self.alone(self.w.dock_program)
+        self.alone(self.w.dock_program, side)
 
     def test_a_session_where_it_was_detached_by_default(self):
         """Détachée d'office par une version d'avant et montrée au lancement : ancrée dans sa colonne."""

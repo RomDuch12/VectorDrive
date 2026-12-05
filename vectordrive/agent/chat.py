@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import json
 import threading
+from time import monotonic
 import urllib.error
 import urllib.request
 
+from . import framing as FR
 from .protocol import ToolError
 
 #: fournisseur → (libellé, modèle d'office, modèles proposés, variable d'environnement de la clé)
@@ -50,7 +52,12 @@ LOCAL_TIMEOUT_S = 600
 MISTRAL_URL = 'https://api.mistral.ai/v1/chat/completions'
 #: au plus tant de tours modèle → outils pour une demande ; de jetons écrits par tour ; secondes d'attente HTTP
 #: les fins de demande dites dans la discussion
-NOTES = {'cut': 'Réponse coupée : trop longue', 'steps': 'Arrêt : trop de tours pour une seule demande'}
+NOTES = {'cut': 'Réponse coupée : trop longue', 'steps': 'Arrêt : trop de tours pour une seule demande',
+         'budget': 'Arrêt : budget de jetons de la demande atteint', 'time': 'Arrêt : délai de la demande dépassé',
+         'context': 'Arrêt : la discussion ne tient plus dans le contexte du modèle',
+         'compact': 'Discussion résumée pour rester légère'}
+#: les fins qui arrêtent le travail en cours (le panneau dit ce qui a été fait)
+STOPS = ('steps', 'budget', 'time', 'context')
 MAX_STEPS = 40
 MAX_TOKENS = 16000
 #: en flux (Claude) : de quoi réfléchir ET écrire un long tracé en entrée d'outil
@@ -95,6 +102,23 @@ FOLDERS_NOTE = (
 
 class Stopped(Exception):
     """L'utilisateur a arrêté la demande en cours."""
+
+
+class Limit(Exception):
+    """Une limite de la demande atteinte (budget de jetons, délai, contexte du modèle local) : arrêt propre, dit."""
+
+    def __init__(self, key: str):
+        super().__init__(key)
+        self.key = key
+
+
+def overflow(ex) -> bool:
+    """Le fournisseur refuse la discussion parce qu'elle dépasse son contexte (pas un `max_tokens` refusé)."""
+    low = str(ex).lower()
+    if getattr(ex, 'status_code', None) not in (400, 413) or 'max_tokens' in low:
+        return False
+    return any(w in low for w in ('prompt is too long', 'input is too long', 'context length', 'context window',
+                                  'context_length', 'maximum context', 'too many tokens'))
 
 
 _TYPES = {'number': (int, float), 'integer': (int,), 'string': (str,), 'boolean': (bool,), 'array': (list,),
@@ -178,7 +202,9 @@ class Conversation:
 
     def __init__(self, provider: str, model: str, key: str, tools, *, url: str = '', client=None,
                  on_text=None, on_tool=None, max_steps: int = MAX_STEPS, system: str = '', on_usage=None,
-                 context: int = 0, autostart: bool = False, on_status=None):
+                 context: int = 0, autostart: bool = False, on_status=None, budget: int = 0,
+                 result_chars: int = FR.DEFAULT_RESULT_CHARS, history_tokens: int = FR.DEFAULT_HISTORY,
+                 deadline: float = 0):
         if provider not in PROVIDERS:
             raise ValueError(f'unknown provider: {provider}')
         self.provider = provider
@@ -198,18 +224,105 @@ class Conversation:
         self.on_status = on_status or (lambda _k: None)
         self.notes: list = []
         self._stop = threading.Event()
+        #: les garde-fous d'une demande (05/12) : budget de jetons (0 : sans), caractères au plus d'un résultat
+        #: d'outil, discussion résumée au-delà de tant de jetons (0 : jamais), délai en secondes (0 : sans)
+        self.budget = budget
+        self.result_chars = result_chars
+        self.history_tokens = history_tokens
+        self.deadline = deadline
+        #: le journal de la discussion (pour la résumer) ; les outils de la demande en cours (nom, erreur) ; ses
+        #: jetons ; ceux vus par le fournisseur au dernier tour (la taille réelle de la discussion)
+        self.log: list = []
+        self.done: list = []
+        self.spent = 0
+        self.last_input = 0
+        self.doc_sig = None                              # le dessin résumé à la dernière demande (le panneau)
+        self.cut = None                                  # les groupes d'outils retirés de cette discussion (le panneau)
+        self._said: list = []                            # le texte du modèle pendant la demande en cours
+        self._pending_estimate = 0
+        self._summary = ''
+        self._compacted = False
+        self._fixed = None
+        self._t0 = monotonic()
         specs = list(tools.specs())                      # figés pour toute la discussion (cache, raisonnement)
         self._schemas = {s['name']: s.get('inputSchema') for s in specs}
         backend = {'anthropic': _Anthropic, 'openai': _OpenAI, 'mistral': _Chat, 'local': _Ollama}[provider]
         self._backend = backend(self, key, specs, url=url, client=client)
 
+    # --- le texte du modèle : retenu pendant la demande (une demande arrêtée garde au journal ce qu'il a dit) -----
+    @property
+    def on_text(self):
+        return self._relay_text
+
+    @on_text.setter
+    def on_text(self, fn) -> None:
+        self._user_text = fn or (lambda _t: None)
+
+    def _relay_text(self, chunk) -> None:
+        self._said.append(str(chunk))
+        self._user_text(chunk)
+
     # --- la demande -----------------------------------------------------------------------------------
     def send(self, text: str) -> str:
         """Envoie le message de l'utilisateur ; fait les tours modèle → outils jusqu'à la réponse ; rend le texte
-        de la réponse. Lève `Stopped` si l'utilisateur a arrêté ; les erreurs du fournisseur remontent."""
+        de la réponse. Lève `Stopped` si l'utilisateur a arrêté ; les erreurs du fournisseur remontent.
+
+        Garde-fous (05/12) : une discussion trop longue est d'abord résumée (`compact`) ; une limite de la demande
+        (budget, délai, contexte) l'arrête proprement (`notes` ; `done` : les outils appelés ; le texte déjà dit
+        gardé) ; refusée car trop longue pour le modèle, elle est résumée puis reprise une fois, sans refaire les
+        outils déjà exécutés."""
         self._stop.clear()
         self.notes = []
-        return self._backend.send(text)
+        self.done = []
+        self._said = []
+        self.spent = 0
+        self._pending_estimate = 0
+        self._t0 = monotonic()
+        if self.too_long():
+            self.compact()
+        if self._compacted:
+            self.notes.append('compact')
+            self._compacted = False
+        start = len(self.log)
+        self.log.append(('user', text))
+        retried = False
+        ask = text
+        while True:
+            summary = self._summary
+            sent, self._summary = (summary + '\n\n' + ask if summary else ask), ''
+            try:
+                out = self._backend.send(sent)
+            except Limit as ex:
+                said = ''.join(self._said).strip()
+                if said:
+                    self.log.append(('assistant', said))
+                self._flush()
+                if ex.key == 'context':
+                    self.compact()                       # modèle local plein : la demande suivante part du résumé
+                    self._compacted = False
+                return '\n'.join(x for x in (said, self.note(ex.key)) if x)
+            except Stopped:
+                if summary and not self._backend.held():
+                    self._summary = summary              # arrêté avant d'être lu : le résumé reste dû
+                raise
+            except Exception as ex:
+                if retried or not overflow(ex):
+                    raise
+                retried = True
+                done = [e[1] for e in self.log[start:] if e[0] == 'tool' and not e[2]]
+                self.compact(keep_from=start)            # trop longue pour le modèle : résumée, la demande reprise
+                self.notes.append('compact')
+                self._compacted = False
+                if done:                                 # jamais deux fois les mêmes outils
+                    counts = ', '.join(n + (f' ×{done.count(n)}' if done.count(n) > 1 else '')
+                                       for n in dict.fromkeys(done))
+                    ask = (text + '\n\n(Already done for this request before the conversation was shortened: '
+                           + counts + '. Do not do it again: continue from there.)')
+                continue
+            self._flush()
+            if out:
+                self.log.append(('assistant', out))
+            return out
 
     def note(self, key: str) -> str:
         """Une fin de demande à dire (`NOTES`) : retenue dans `notes` (le panneau la traduit) ; rend son texte."""
@@ -220,10 +333,118 @@ class Conversation:
         """Les jetons d'un tour, dits à `on_usage` (une panne de l'affichage n'arrête pas la discussion)."""
         if not any(used.values()):
             return
+        u = {k: _n(used.get(k)) for k in ('in', 'out', 'cache', 'write')}
+        self._pending_estimate = 0                       # le vrai compte remplace l'estimation du tour
+        self.spent += u['in'] + u['out'] + u['write'] + u['cache'] // 10
+        self.last_input = u['in'] + u['cache'] + u['write']
         try:
             self.on_usage(dict(used))
         except Exception:                                # noqa: BLE001 — la fenêtre fermée entre-temps…
             pass
+
+    # --- les garde-fous (demande du 05/12) ----------------------------------------------------------------------
+    def fixed_tokens(self) -> int:
+        """Les jetons envoyés à chaque tour quoi qu'il arrive : les consignes et les définitions des outils."""
+        if self._fixed is None:
+            self._fixed = FR.estimate(self.system) + FR.estimate(list(self.tools.specs()))
+        return self._fixed
+
+    def history_estimate(self) -> int:
+        """Les jetons de la discussion (hors consignes et outils) : vus par le fournisseur au dernier tour, sinon
+        estimés."""
+        if self.last_input:
+            return max(0, self.last_input - self.fixed_tokens())
+        msgs = list(getattr(self._backend, 'messages', None) or [])
+        return FR.estimate([m for m in msgs if not (isinstance(m, dict) and m.get('role') == 'system')])
+
+    def local_context(self) -> int:
+        from . import local_models as LM
+        return int(self.context or LM.DEFAULT_CONTEXT)
+
+    def history_limit(self) -> int:
+        """Au-delà (jetons), la discussion est résumée avant la demande suivante ; modèle local : au plus ce qui
+        reste de son contexte une fois les consignes, les outils et la réponse comptés."""
+        limit = max(0, int(self.history_tokens or 0))
+        if self.provider == 'local':
+            room = max(1000, self.local_context() - self.fixed_tokens() - 4096)
+            limit = min(limit, room) if limit else room
+        return limit
+
+    def too_long(self) -> bool:
+        limit = self.history_limit()
+        return limit > 0 and self.history_estimate() > limit
+
+    def result_limit(self) -> int:
+        """Caractères au plus d'un résultat d'outil rendu au modèle (modèle local : un quart de son contexte)."""
+        limit = max(0, int(self.result_chars or 0))
+        if self.provider == 'local':
+            room = int(self.local_context() * FR.CHARS_PER_TOKEN / 4)
+            limit = min(limit, room) if limit else room
+        return limit
+
+    def estimate_next(self, text: str) -> int:
+        """Les jetons du premier tour de la demande `text`, à peu près : consignes, outils, discussion (ou son
+        résumé, si elle va l'être avant l'envoi), demande."""
+        if self.too_long():
+            return self.fixed_tokens() + FR.estimate(FR.digest(self.log)) + FR.estimate(text)
+        return self.fixed_tokens() + self.history_estimate() + FR.estimate(self._summary) + FR.estimate(text)
+
+    def before_turn(self, messages) -> None:
+        """Avant chaque tour du modèle (les fournisseurs l'appellent) : le tour d'avant compté (estimé s'il n'a pas
+        rendu ses jetons) ; le délai, le budget et, modèle local, le contexte vérifiés — `Limit` arrête la demande
+        proprement, sans un tour de plus."""
+        self._flush()
+        if self.deadline and monotonic() - self._t0 > self.deadline:
+            raise Limit('time')
+        if self.budget and self.spent >= self.budget:
+            raise Limit('budget')
+        est = self.fixed_tokens() + FR.estimate(messages)
+        if self.provider == 'local' and est > self.local_context() - 1024:
+            raise Limit('context')                       # Ollama couperait le début sans rien dire : tournerait en rond
+        self._pending_estimate = est
+
+    def _flush(self) -> None:
+        self.spent += self._pending_estimate
+        self._pending_estimate = 0
+
+    def compact(self, tools=None, keep_from=None) -> None:
+        """La discussion remplacée par son résumé (`framing.digest` du journal), donné avec la demande suivante :
+        bien moins de jetons à chaque tour. `tools` : un autre jeu d'outils, pris en même temps ; `keep_from` : le
+        journal à partir de cette entrée (la demande refaite et ses outils) gardé hors du résumé."""
+        keep = self.log[keep_from:] if keep_from is not None else []
+        past = self.log[:keep_from] if keep_from is not None else self.log
+        self._summary = FR.digest(past) if past else ''
+        self.log = ([('summary', self._summary)] if self._summary else []) + keep
+        self._backend.reset()
+        self.last_input = 0
+        self.doc_sig = None
+        self._compacted = True
+        if tools is not None:
+            self._set_tools(tools)
+
+    def retool(self, tools) -> None:
+        """Un autre jeu d'outils pour la suite (une demande qui en veut d'autres) : Claude résume d'abord la
+        discussion (ses raisonnements ne valent qu'avec les outils d'avant : jamais d'outils changés au milieu d'une
+        discussion) ; les autres fournisseurs la gardent telle quelle."""
+        if self.provider == 'anthropic' and getattr(self._backend, 'messages', None):
+            self.compact(tools=tools)
+        else:
+            self._set_tools(tools)
+
+    def _set_tools(self, tools) -> None:
+        self.tools = tools
+        specs = list(tools.specs())
+        self._schemas = {s['name']: s.get('inputSchema') for s in specs}
+        self._fixed = None
+        self._backend.set_tools(specs)
+
+    def _shrink(self, out: list) -> list:
+        """Les textes trop longs d'un résultat d'outil raccourcis (`framing.shrink_result` : le modèle le sait)."""
+        limit = self.result_limit()
+        if limit <= 0:
+            return out
+        return [dict(c, text=FR.shrink_result(c['text'], limit)) if c.get('type') == 'text'
+                and len(c.get('text') or '') > limit else c for c in out]
 
     def stop(self) -> None:
         """Arrête la demande en cours au prochain pas (le tour déjà parti chez le fournisseur se termine ; celui
@@ -257,6 +478,9 @@ class Conversation:
                 out, err = [{'type': 'text', 'text': f'Error: unknown tool "{name}"'}], True
             except Exception as ex:                      # noqa: BLE001 — une panne de l'outil, dite au modèle
                 out, err = [{'type': 'text', 'text': f'Error: {type(ex).__name__}: {ex}'}], True
+        out = self._shrink(out)                          # un long résultat raccourci (dit au modèle)
+        self.done.append((name, err))
+        self.log.append(('tool', name, err))
         try:
             self.on_tool(name, args, out, err)
         except Exception:                                # noqa: BLE001 — l'affichage ne casse pas la discussion
@@ -272,10 +496,21 @@ class _Anthropic:
             import anthropic
             client = anthropic.Anthropic(api_key=key, timeout=TIMEOUT_S, max_retries=1)
         self.client = client
+        self.set_tools(specs)
+        self.messages: list = []
+
+    def set_tools(self, specs: list) -> None:
         # les entrées des outils en flux (un long tracé paraît au fil de l'eau) : vérifiées ici avant l'outil
         self.tools = [{'name': s['name'], 'description': s['description'], 'input_schema': s['inputSchema'],
                        'eager_input_streaming': True} for s in specs]
-        self.messages: list = []
+
+    def reset(self) -> None:
+        """La discussion vidée (remplacée par son résumé, donné avec la demande suivante)."""
+        self.messages = []
+
+    def held(self) -> bool:
+        """La demande déjà reçue (le résumé qu'elle portait n'est plus dû)."""
+        return bool(self.messages)
 
     def _turn(self):
         """Un tour du modèle, en flux ; rend le message entier. Une entrée d'outil illisible : le tour refait
@@ -283,6 +518,7 @@ class _Anthropic:
         tries = 0
         while True:
             self.conv.check()
+            self.conv.before_turn(self.messages)
             shown = False
             seen: dict = {}                              # les jetons vus en flux : comptés si le tour n'aboutit pas
             done = False
@@ -383,10 +619,21 @@ class _OpenAI:
             import openai
             client = openai.OpenAI(api_key=key, timeout=TIMEOUT_S, max_retries=1)
         self.client = client
-        self.tools = [{'type': 'function', 'name': s['name'], 'description': s['description'],
-                       'parameters': s['inputSchema'], 'strict': False} for s in specs]
+        self.set_tools(specs)
         self.last_id = None                              # la discussion est tenue chez OpenAI
         self._pending: list = []
+
+    def set_tools(self, specs: list) -> None:
+        self.tools = [{'type': 'function', 'name': s['name'], 'description': s['description'],
+                       'parameters': s['inputSchema'], 'strict': False} for s in specs]
+
+    def reset(self) -> None:
+        """La discussion repartie de zéro chez OpenAI (le résumé part avec la demande suivante)."""
+        self.last_id = None
+        self._pending = []
+
+    def held(self) -> bool:
+        return self.last_id is not None
 
     def send(self, text: str) -> str:
         items = self._pending + [{'role': 'user', 'content': text}]     # après un arrêt : les réponses dues d'abord
@@ -401,6 +648,7 @@ class _OpenAI:
                 raise Stopped()
             kw = {'previous_response_id': self.last_id} if self.last_id else {}
             try:
+                self.conv.before_turn(items)
                 resp = self.client.responses.create(model=self.conv.model, instructions=self.conv.system, input=items,
                                                     tools=self.tools, max_output_tokens=MAX_TOKENS, **kw)
             except Exception:
@@ -499,9 +747,19 @@ class _Chat:
         if not address_ok(self.url):
             raise BadAddress(self.url)
         self.post = client or (lambda body: _post(self.url, key, body))
+        self.set_tools(specs)
+        self.messages: list = [{'role': 'system', 'content': conv.system}]
+
+    def set_tools(self, specs: list) -> None:
         self.tools = [{'type': 'function', 'function': {'name': s['name'], 'description': s['description'],
                                                         'parameters': s['inputSchema']}} for s in specs]
-        self.messages: list = [{'role': 'system', 'content': conv.system}]
+
+    def reset(self) -> None:
+        """La discussion vidée, ses consignes gardées (le résumé part avec la demande suivante)."""
+        self.messages = [{'role': 'system', 'content': self.conv.system}]
+
+    def held(self) -> bool:
+        return len(self.messages) > 1
 
     def send(self, text: str) -> str:
         last = self.messages[-1]
@@ -514,6 +772,7 @@ class _Chat:
         said = []
         for _step in range(self.conv.max_steps):
             self.conv.check()
+            self.conv.before_turn(self.messages[1:])
             data = self.post({'model': self.conv.model, 'messages': self.messages, 'tools': self.tools,
                               'tool_choice': 'auto', 'max_tokens': MAX_TOKENS})
             self.conv.usage(_usage_chat(data))
@@ -667,8 +926,7 @@ class _Ollama(_Chat):
         self.context = int(getattr(conv, 'context', 0) or LM.DEFAULT_CONTEXT)
         raw = client or self._post_started
         self.post = lambda body: self._from_native(raw(self._native(body)))
-        self.tools = [{'type': 'function', 'function': {'name': s['name'], 'description': s['description'],
-                                                        'parameters': s['inputSchema']}} for s in specs]
+        self.set_tools(specs)
         self.messages: list = [{'role': 'system', 'content': conv.system}]
         self._conn = None                                # la connexion en cours (« Arrêter » la coupe)
         self._cancel = None                              # l'annulation de l'échange en cours (le sien seul)

@@ -316,19 +316,26 @@ class DatronColumn(Base):
         w.show_program(refresh=False)
         pump()
         layers = self.dock('layers')                                            # en onglet : une disposition d'avant
-        self.c._quiet(lambda: (w.tabifyDockWidget(layers, dp), dp.setVisible(True), dp.raise_()))   # (jamais d'elle-
-        pump()                                                                  # même depuis le 01/12)
-        self.assertTrue(w.tabifiedDockWidgets(dp))
+        from unittest import mock
+        with mock.patch.object(self.c, '_program_check_soon'):                 # (jamais d'elle-même depuis le
+            self.c._quiet(lambda: (w.tabifyDockWidget(dp, layers), dp.setVisible(True), dp.raise_()))   # 01/12 ;
+            pump()                                                              # Calques mis avec elle : 05/12)
+            self.assertTrue(w.tabifiedDockWidgets(dp))
+        self.c._st().setValue('panneaux_colonnes/place/fao_liste', 'droite')   # (les opérations retenues à droite :
+        #                                                                         gardé quand elles passent à gauche)
         self.choose('essai_col')                                                # puis la machine à parties
         pump()
         self.assertFalse(w.tabifiedDockWidgets(dp), BEFORE_E)
         text = w.dock_program_text
         self.assertFalse(text.isHidden())
-        self.assertGreater(x_of(w, dp), x_of(w, text) + 40)
+        sign = 1 if self.c.side(dp) == 'droite' else -1                         # [dessin][texte][fenêtre Programme]
+        self.assertGreater(sign * (x_of(w, dp) - x_of(w, text)), 40)          # (à gauche le miroir, 05/12)
         w.A['cam_panel'].setChecked(True)                                       # la FAO : ses opérations en onglet
         pump()
         ops = w.dock_paths
-        self.assertIn(ops, self.c.main_group('droite'))
+        self.assertEqual(self.c.side(ops), 'gauche')                            # (05/12 : passées dans l'autre
+        self.assertEqual(self.c.state(ops), ('droite', None))                   # colonne, la leur retenue)
+        self.assertEqual(self.c._st().value('panneaux_colonnes/place/fao_liste'), 'droite')
         self.assertTrue(self.c.in_front(ops) and self.c.in_front(dp))
         self.assertNotIn(dp, w.tabifiedDockWidgets(ops))
 
@@ -337,14 +344,17 @@ class DatronColumn(Base):
         from vectordrive.ui.columns import REGROUPED_KEY
         w, dp, text = self.datron('droite')
         layers = self.dock('layers')
-        self.c._quiet(lambda: (w.tabifyDockWidget(layers, dp), dp.raise_()))    # une disposition d'avant
-        pump()
-        self.assertTrue(w.tabifiedDockWidgets(dp))
+        from unittest import mock
+        with mock.patch.object(self.c, '_program_check_soon'):                 # une disposition d'avant (05/12 :
+            self.c._quiet(lambda: (w.tabifyDockWidget(dp, layers), dp.raise_()))   # Calques mis avec elle, sans
+            pump()                                                              # le regard du 05/12)
+            self.assertTrue(w.tabifiedDockWidgets(dp))
         settings().remove(REGROUPED_KEY)
         self.c.settle_all()
         pump()
         self.assertFalse(w.tabifiedDockWidgets(dp), BEFORE_E)
-        self.assertGreater(x_of(w, dp), x_of(w, text) + 40)
+        sign = 1 if self.c.side(dp) == 'droite' else -1                         # [dessin][texte][fenêtre Programme]
+        self.assertGreater(sign * (x_of(w, dp) - x_of(w, text)), 40)          # (à gauche le miroir, 05/12)
 
     def test_shown_again_never_on_the_datron_column(self):
         self.empty_right()
@@ -353,7 +363,7 @@ class DatronColumn(Base):
         layers.toggleViewAction().trigger()                                     # Calques remontré
         pump()
         self.assertFalse(layers.isHidden())
-        self.assertEqual(self.c.side(layers), 'droite')
+        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
         self.assertNotIn(dp, w.tabifiedDockWidgets(layers), BEFORE_E)
         self.assertTrue(self.c.in_front(dp))                                    # la colonne Datron reste devant
         self.assertTrue(self.c.in_front(text))
@@ -421,10 +431,10 @@ class DatronColumn(Base):
         self.c.move(layers, 'droite')
         pump()
         self.assertFalse(layers.isHidden())
-        self.assertEqual(self.c.side(layers), 'droite')
+        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
         self.assertNotIn(layers, w.tabifiedDockWidgets(dp), BEFORE_E)          # avant : en onglet sous elle
         self.assertTrue(self.c.in_front(dp) and self.c.in_front(layers))
-        self.assertGreaterEqual(x_of(w, layers), x_of(w, dp) + dp.width(), BEFORE_E + ' (sa colonne à côté)')
+        self.assertLessEqual(x_of(w, layers) + layers.width(), x_of(w, text), BEFORE_E + ' (sa colonne à part)')
         for d in (dp, text):                                                    # ni au-dessus ni au-dessous d'elles
             self.assertNotEqual(x_of(w, layers), x_of(w, d), BEFORE_E)
 
@@ -571,7 +581,8 @@ class TextWidth(Base):
         pump()
 
     def test_resized_by_qt_meanwhile_kept(self):
-        w, dp, d = self.datron('droite')
+        self.empty_right()                                                      # (05/12 : passés à gauche, ils
+        w, dp, d = self.datron('droite')                                        # prendraient la place du dessin)
         before = self.widths()
         self.closed_gives_room(before, lambda: self.c.close(d))
         w.resizeDocks([dp], [dp.width() + 150], Qt.Orientation.Horizontal)     # pas la souris : Qt
@@ -609,7 +620,8 @@ class TextWidth(Base):
     def test_closed_with_the_program_window(self):
         w, dp, d = self.datron('droite')
         t0, p0, c0 = self.widths()
-        near = next(k for k in self.c.column('droite') if k not in (dp, d) and not k.isHidden() and self.c.in_front(k))
+        near = next(k for s in ('droite', 'gauche') for k in self.c.column(s) if k not in (dp, d)   # (05/12 : dans
+                    and not k.isHidden() and self.c.in_front(k))                # l'autre colonne)
         n0 = near.width()                                # 29/11 : la colonne Datron a sa colonne, les onglets la leur
         dp.close()                                                              # le texte la suit (text_follow)
         settled(self.c)

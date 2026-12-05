@@ -1,8 +1,11 @@
 """Mise à jour de l'application par un dossier de versions (demande du 24/11 : « Bouton maj App trouve la dernière
-(par défaut dans P:\\Partage\\LOGICIEL\\) copie le zip dans mes documents, dézippe, quitte l'app en cours et charge la
+[…] copie le zip dans mes documents, dézippe, quitte l'app en cours et charge la
 nouvelle en reprenant ou non ses param et éventuellement met à jour le raccourci barre des tâches / menu Démarrer »).
 Demande du 26/11 : « Ne pas supprimer de versions antérieures automatiquement » — aucune ancienne version n'est
 jamais supprimée : chacune reste, avec son dossier.
+Demande du 05/12 (« queue bouton màj peut pointer sur vectordrive.fr », « (pour la version libre) ») : la source
+(`source_of`) est un dossier ou une adresse https ; d'office, le site de la version libre (`DEFAULT_SOURCE`), qu'un
+plugin d'édition remplace par son dossier ; une adresse se lit et se télécharge par `app_update_web`.
 
 Le « dossier VD » (réglage `maj/dossier_vd`, d'office `Documents/VectorDrive`) tient une version par sous-dossier :
 
@@ -51,8 +54,10 @@ from .i18n import tr
 from .portable import ADOPTED_KEY, DATA, INI, NOT_ADOPTED
 from .update import parse_version
 
-#: où chercher la dernière version, d'office (la demande) ; réglage F10 › Mises à jour
-DEFAULT_SOURCE = 'P:\\Partage\\LOGICIEL'
+#: où chercher la dernière version, d'office : le site de la version libre (demande du 05/12) ; un plugin d'édition
+#: la change (`api.set_defaults('options', {'maj/dossier_source': …})`) ; réglage F10 › Mises à jour : un dossier ou
+#: une adresse https
+DEFAULT_SOURCE = 'https://vectordrive.fr'
 SOURCE_KEY, FOLDER_KEY = 'maj/dossier_source', 'maj/dossier_vd'
 #: essais : dossier qui tient lieu de Documents (`versions`), de dossier où chercher (`source`) et de dossiers des
 #: raccourcis (`raccourcis`) ; rien n'est alors lancé pour de vrai
@@ -169,17 +174,26 @@ def versions_dir(settings=None) -> pathlib.Path:
     return pathlib.Path(v) if v else default_versions_dir()
 
 
-def source_dir(settings=None) -> pathlib.Path:
-    """Le dossier où chercher la dernière version (réglage `maj/dossier_source` ; vide : celui d'office, qu'un plugin
-    peut changer)."""
-    v = _setting(settings, SOURCE_KEY)
-    forced = os.environ.get(ENV)
-    if forced and (not v or v.rstrip('\\/').lower() == DEFAULT_SOURCE.lower()):
-        return pathlib.Path(forced) / 'source'           # essais : jamais le vrai lecteur
-    if v:
-        return pathlib.Path(v)
+def _same_source(a: str, b: str) -> bool:
+    return a.strip().rstrip('\\/').lower() == b.strip().rstrip('\\/').lower()
+
+
+def source_of(settings=None) -> str:
+    """Où chercher la dernière version : un dossier (local, réseau) ou une adresse https (demande du 05/12) —
+    réglage `maj/dossier_source` ; vide : celle d'office (le site de la version libre, `DEFAULT_SOURCE`), qu'un plugin
+    peut changer (`api.set_defaults('options', …)`) ; un réglage enregistré l'emporte toujours."""
     from .plugins import default
-    return pathlib.Path(str(default('options', SOURCE_KEY, DEFAULT_SOURCE) or DEFAULT_SOURCE))
+    v = _setting(settings, SOURCE_KEY)
+    office = str(default('options', SOURCE_KEY, DEFAULT_SOURCE) or DEFAULT_SOURCE).strip()
+    forced = os.environ.get(ENV)
+    if forced and (not v or _same_source(v, office) or _same_source(v, DEFAULT_SOURCE)):
+        return str(pathlib.Path(forced) / 'source')      # essais : jamais le vrai lecteur, jamais le site
+    return v or office
+
+
+def source_dir(settings=None) -> pathlib.Path:
+    """La source quand c'est un dossier (`source_of`) ; une adresse https se lit par `app_update_web`."""
+    return pathlib.Path(source_of(settings))
 
 
 def folder_name(version: str, edition: str = '') -> str:
@@ -415,6 +429,17 @@ def _same_archive(a: pathlib.Path, b: pathlib.Path) -> bool:
     return mine is not None and mine == _entries(a)
 
 
+def set_aside(dst: pathlib.Path) -> pathlib.Path:
+    """Met de côté une archive de `zips/` qu'une autre, de même nom, va remplacer : renommée `….ancienne` (puis
+    `….ancienne2`…), jamais effacée (relecture du 26/11) ; rend son nouveau nom."""
+    aside, i = dst.with_name(dst.name + ASIDE), 1
+    while os.path.lexists(aside):
+        i += 1
+        aside = dst.with_name(f'{dst.name}{ASIDE}{i}')
+    os.replace(dst, aside)
+    return aside
+
+
 def _copy_archive(src: pathlib.Path, dst: pathlib.Path) -> None:
     """L'archive copiée par morceaux (avancement, annulation), sous un nom provisoire ; sa taille est vérifiée. Un
     fichier de ce nom déjà dans `zips/` n'est repris que s'il est la même archive (`_same_archive`) ; sinon il est mis
@@ -436,11 +461,7 @@ def _copy_archive(src: pathlib.Path, dst: pathlib.Path) -> None:
         if part.stat().st_size != size:
             raise AppUpdateError(tr('Copie incomplète de {0} : mise à jour arrêtée.').format(src.name))
         if os.path.lexists(dst):                         # une autre archive de ce nom : gardée, à côté
-            aside, i = dst.with_name(dst.name + ASIDE), 1
-            while os.path.lexists(aside):
-                i += 1
-                aside = dst.with_name(f'{dst.name}{ASIDE}{i}')
-            os.replace(dst, aside)
+            set_aside(dst)
         os.replace(part, dst)
     except BaseException:
         part.unlink(missing_ok=True)
@@ -479,14 +500,15 @@ def _rename(src: pathlib.Path, dst: pathlib.Path) -> None:
 
 
 def install(zip_path, versions_dir, *, version: str | None = None, edition: str | None = None,
-            special=None) -> Installed:
+            special=None, origin: str | None = None) -> Installed:
     """Met la version de l'archive en place dans le dossier VD : l'archive copiée dans `zips/` (taille vérifiée),
     vérifiée (`check_archive`), décompressée dans un dossier provisoire marqué dès sa création (sans la marque
     qu'elle contiendrait), marquée (`.vd_version.json`), puis le dossier renommé
     `VectorDrive{-édition}-{version}`. La version y est déjà, complète et marquée : elle est reprise telle quelle ; un
     dossier de ce nom sans la marque n'est pas à nous : refus, jamais écrasé. Annulable (`core.progress`) : rien
     d'à moitié fait ne reste. `special` : les dossiers de l'utilisateur de `unsafe_root`, calculés dans le fil de
-    l'interface (d'office : `special_dirs()`)."""
+    l'interface (d'office : `special_dirs()`). `origin` : d'où vient l'archive, gardé dans la marque (d'office son
+    chemin ; l'adresse du site pour une archive téléchargée, `app_update_web`)."""
     src = pathlib.Path(zip_path)
     root = pathlib.Path(versions_dir)
     problem = unsafe_root(root, special=special)
@@ -521,7 +543,7 @@ def install(zip_path, versions_dir, *, version: str | None = None, edition: str 
                                     'supprimer à la main, puis recommencer.').format(stage))
         _remove_tree(stage, root)
     mark = {'version': version, 'edition': edition, 'date': datetime.datetime.now().isoformat(timespec='seconds'),
-            'source': str(src), 'zip': kept.name}
+            'source': origin or str(src), 'zip': kept.name}
     try:
         with zipfile.ZipFile(kept) as z:
             check_archive(z)

@@ -4,7 +4,9 @@
 Apache-2.0** (au choix de qui le reprend). Il ne contient **aucune donnée
 ni aucun outil propre à un atelier** : pas de bibliothèque d'outils maison,
 de coefficients de devis, de fiches machine, de raccourcis personnels, de
-chemins de dossiers, de fichiers clients.
+chemins de dossiers, de fichiers clients. (Le jeu de raccourcis intégré
+« Façon TypeEdit » n'est qu'une liste générique commande → touche, sans
+rien de propre à un poste.)
 
 Ce qui est propre à un atelier vit dans un **plugin** : un paquet Python,
 souvent privé, que l'atelier développe à côté. Il peut apporter :
@@ -38,6 +40,9 @@ plugin** ; le cœur a un comportement neutre quand aucun plugin n'est là
 (vérifié par `tests/test_round100.py`).
 
 ## Mécanisme des plugins (`vectordrive/plugins.py`)
+
+Référence complète pour écrire un plugin indépendant (chaque point d'extension, cycle de vie, droits et
+ressources) : [`plugins_api.md`](plugins_api.md).
 
 Un plugin est un paquet Python qui expose :
 

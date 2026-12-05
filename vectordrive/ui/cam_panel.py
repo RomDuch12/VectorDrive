@@ -3021,7 +3021,14 @@ class CamPanel(QWidget):
             if o.id not in whole or not o.enabled:
                 continue
             try:
-                tp = run(self.win, tr('Calcul du parcours'), strategies.compute, self.doc, s, o)
+                if o.link_previous:                      # (la liste en cours : les parcours d'avant déjà refaits)
+                    tp = run(self.win, tr('Calcul du parcours'), self._linked, s, o, out)
+                elif self._needs_previous(o):
+                    tp = run(self.win, tr('Calcul du parcours'), self._with_previous, s, o, out)
+                elif self._relief_chain(s, o):
+                    tp = run(self.win, tr('Calcul du parcours'), self._with_chain, s, o, out)
+                else:
+                    tp = run(self.win, tr('Calcul du parcours'), strategies.compute, self.doc, s, o)
             except Cancelled:
                 return None
             at = [i for i, t in enumerate(out) if t.op_id == o.id]
@@ -6087,9 +6094,10 @@ class CamPanel(QWidget):
     @staticmethod
     def _relief_chain(s: model.CamSetup, op: model.Operation) -> bool:
         """Gravure en relief, dans une gamme (reprise, cône) : lit ce que les opérations d'avant de sa gamme ont
-        coupé (`gamme.chain_toolpaths`, relief8)."""
+        coupé (`gamme.chain_toolpaths`, relief8) ; de même une gravure en relief contrôlée, cadre ignoré (ses
+        boucles intérieures, `strategies.loop_controlled`, 05/12)."""
         from ..cam import gamme
-        return strategies.relief_band(op) and bool(gamme.earlier_ops(s, op))
+        return (strategies.relief_band(op) or strategies.loop_controlled(op)) and bool(gamme.earlier_ops(s, op))
 
     def _with_chain(self, s: model.CamSetup, op: model.Operation, paths=None):
         """`op` calculée avec les parcours d'avant, pour sa gamme en relief (`strategies._CHAIN`) : sans eux, elle
@@ -6103,8 +6111,10 @@ class CamPanel(QWidget):
     def _redone(self, s: model.CamSetup, done=()) -> set:
         """Lot de recalculs (formes déplacées, outils retouchés, ordre changé) : `done`, plus la reprise et le cône
         de gamme en relief que le dernier `compute_op` a refaits (`_relink_after`), moins ceux dont le recalcul a été
-        annulé (`_relink_stale`) — le lot les saute ; hors relief, rien de sauté (relief9, relief10)."""
-        new = {o.id for o in s.operations if o.id in getattr(self, '_relinked', ()) and self._relief_chain(s, o)}
+        annulé (`_relink_stale`) — le lot les saute ; hors relief, rien de sauté (relief9, relief10), sauf une
+        gravure en relief contrôlée non liée d'une gamme (cône de gamme, 05/12 : une fois par lot)."""
+        new = {o.id for o in s.operations if o.id in getattr(self, '_relinked', ()) and self._relief_chain(s, o)
+               and (strategies.relief_band(o) or (strategies.loop_controlled(o) and not o.link_previous))}
         return (set(done) | new) - set(getattr(self, '_relink_stale', ()))
 
     def _rest_after(self, s: model.CamSetup, op: model.Operation) -> set:

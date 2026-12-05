@@ -12032,11 +12032,11 @@ class MainWindow(QMainWindow):
     def _update_sources(self) -> tuple[str, list]:
         """Où chercher une mise à jour : la source réglée (`maj/source` : son manifeste, et les archives portables
         qui y sont déposées si c'est un dossier) et le dossier de la mise à jour par dossier (`maj/dossier_source`,
-        demande du 26/11)."""
+        demande du 26/11) — ou le site qui y est réglé (demande du 05/12)."""
         from .. import app_update as AU
         source = str(self.settings.value('maj/source', '') or '')
         try:
-            folders = [str(AU.source_dir(self.settings))]
+            folders = [AU.source_of(self.settings)]
         except Exception:                                # noqa: BLE001 — réglage illisible : la source seule
             folders = []
         return source, folders
@@ -12097,6 +12097,8 @@ class MainWindow(QMainWindow):
             lines.append(tr('Dernière archive portable de cette édition dans {0} : version {1}.').format(
                 where, got.archive.version) if got.archive is not None
                 else tr('Aucune archive portable de cette édition dans {0}.').format(where))
+        if getattr(got, 'web', None) is not None:        # le site (demande du 05/12)
+            lines.append(tr('Dernière version publiée sur {0} : {1}.').format(got.web.manifest, got.web.version))
         if got.odd:                                      # « … (1).zip » : ignorée, et dit pourquoi
             lines.append(tr('Ignorées, leur nom n’ayant pas la forme VectorDrive-1.34.0-portable.zip : {0}').format(
                 ' ; '.join(sorted(set(got.odd))[:5])))
@@ -12138,13 +12140,15 @@ class MainWindow(QMainWindow):
         if self._upd_silent:
             self.statusBar().showMessage(tr('Mises à jour : {0}').format(msg), 6000)
         else:
-            QMessageBox.warning(self, tr('Mises à jour'), msg)
+            from .. import app_update_web as AUW
+            QMessageBox.warning(self, tr('Mises à jour'), AUW.plain(msg))     # jamais du HTML venu du réseau
 
     def _update_found(self, up):
         """Ce que la vérification a trouvé (`update.Lookup` ; ou la mise à jour seule, `update.Update`, None : rien) :
         rien de plus récent — dit où l'on a cherché (`_update_seen`) ; une archive portable déposée seule, sans
         manifeste ni empreinte (`Update.folder`) — la mise à jour par dossier, sa confirmation et la vérification de
         l'archive (`app_update`), jamais l'installateur silencieux ; sinon la mise à jour par manifeste."""
+        from .. import app_update_web as AUW
         from .. import update
         got = up if isinstance(up, update.Lookup) else update.Lookup(update=up)
         up = got.update
@@ -12154,7 +12158,7 @@ class MainWindow(QMainWindow):
                     self.statusBar().showMessage(tr('Mises à jour : {0}').format(' ; '.join(got.errors)), 6000)
                 return None
             (QMessageBox.warning if got.errors else QMessageBox.information)(self, tr('Mises à jour'),
-                                                                              self._update_seen(got))
+                                                                              AUW.plain(self._update_seen(got)))
             return None
         if up.folder:
             return self.app_update({'source': up.folder})
@@ -12166,10 +12170,11 @@ class MainWindow(QMainWindow):
             text += '\n\n' + up.notes
         if not update.can_install():
             QMessageBox.information(self, tr('Mises à jour'),
-                                    text + '\n\n' + tr('Exécution depuis les sources : mettre à jour le dépôt.'))
+                                    AUW.plain(text + '\n\n' + tr('Exécution depuis les sources : mettre à jour le '
+                                                                 'dépôt.')))
             return
-        r = QMessageBox.question(self, tr('Mises à jour'), text + '\n\n' + tr('Installer maintenant ? '
-                                 'VectorDrive se fermera puis redémarrera.'))
+        r = QMessageBox.question(self, tr('Mises à jour'), AUW.plain(text + '\n\n' + tr(
+            'Installer maintenant ? VectorDrive se fermera puis redémarrera.')))
         if r != QMessageBox.StandardButton.Yes or not self._confirm_discard():
             return
         from PySide6.QtWidgets import QApplication
@@ -12204,11 +12209,14 @@ class MainWindow(QMainWindow):
         supprimée (demande du 26/11). `params` (essais) : 'source', 'dossier', 'reprendre', 'raccourcis' remplacent
         les réglages ; sans fenêtre (`exec_dialog=False`), 'ok' vaut accord ; 'runner', 'dossiers_raccourcis',
         'lanceur', 'sonde' (le canal d'instance), 'delai' (attente de la nouvelle version, en s), 'quitter' : les
-        effets. Rend {'etat': 'rien' | 'a_jour' | 'annule' | 'occupe' (l'assistant IA travaille) | 'erreur' (dont :
+        effets ; 'urlopen' : l'ouvreur des adresses https (source web, demande du 05/12). Rend {'etat': 'rien' |
+        'a_jour' | 'trop_ancienne' (le site demande une version plus récente pour s'y mettre d'elle-même) |
+        'annule' | 'occupe' (l'assistant IA travaille) | 'erreur' (dont :
         une autre fenêtre tient le canal, rien d'installé) | 'installe' (pas lancée, ou sans réponse : la fenêtre
         reste) | 'lance', …}."""
         from PySide6.QtWidgets import QApplication
         from .. import app_update as AU
+        from .. import app_update_web as AUW
         from .. import portable, update
         from .app_update_dialog import AppUpdateDialog
         from .options import value
@@ -12218,16 +12226,19 @@ class MainWindow(QMainWindow):
 
         def say(text: str, bad: bool = False) -> None:
             self.statusBar().showMessage(text, 10000)
-            if exec_dialog:
-                (QMessageBox.warning if bad else QMessageBox.information)(self, title, text)
+            if exec_dialog:                              # adresse, raison HTTP venues du réseau : jamais du HTML
+                (QMessageBox.warning if bad else QMessageBox.information)(self, title, AUW.plain(text))
 
         archive = pathlib.Path(p['archive']) if p.get('archive') else None     # désignée par le manifeste, vérifiée
-        source = archive.parent if archive is not None else pathlib.Path(p['source']) if p.get('source') \
-            else AU.source_dir(self.settings)
+        source = archive.parent if archive is not None else p['source'] if p.get('source') \
+            else AU.source_of(self.settings)
+        web = archive is None and AUW.is_web(source)     # le site (demande du 05/12) : manifeste, archive à télécharger
+        if not web:
+            source = pathlib.Path(source)
         folder =pathlib.Path(p['dossier']) if p.get('dossier') else AU.versions_dir(self.settings)
         special = AU.special_dirs()                      # une fois, dans le fil de l'interface (`QStandardPaths`)
-        refused = AU.unsafe_root(folder, source, special)    # racine d'un lecteur, dossiers de l'utilisateur, dossier
-        if refused:                                          # où chercher
+        refused = AU.unsafe_root(folder, None if web else source, special)   # racine d'un lecteur, dossiers de
+        if refused:                                          # l'utilisateur, dossier où chercher
             say(refused, True)
             return {'etat': 'erreur', 'message': refused}
 
@@ -12272,17 +12283,29 @@ class MainWindow(QMainWindow):
 
         app = portable.app_dir()                         # le dossier de l'exécutable ; None : depuis les sources
         edition = AU.current_edition(app, update.manifest_name())
+        release = None                                   # la version du site (`app_update_web.Release`)
         if archive is not None:                          # celle du manifeste (`_manifest_portable`), de cette édition
             every = [AU.Found(archive, str(p.get('version') or '').strip().lstrip('vV'), edition)]
+        elif web:
+            try:
+                release = run(self, tr('Recherche de la dernière version'), AUW.read, source, p.get('urlopen'))
+            except Cancelled:
+                return {'etat': 'annule'}
+            except Exception as ex:                      # noqa: BLE001 — hors ligne, proxy, manifeste refusé : dit
+                say(str(ex), True)
+                return {'etat': 'erreur', 'message': str(ex)}
+            every = [AU.Found(release.url, release.version, release.edition)]
         else:
             try:
                 every = run(self, tr('Recherche de la dernière version'), AU.scan, source)
             except Cancelled:
                 return {'etat': 'annule'}
             except Exception as ex:                      # dossier injoignable, partage absent
-                say(str(ex), True)
-                return {'etat': 'erreur', 'message': str(ex)}
-        found = AU.latest_of(every, edition)
+                text = str(ex) + AUW.site_hint(source)   # version libre : le site, conseillé
+                say(text, True)
+                return {'etat': 'erreur', 'message': text}
+        found = AU.latest_of(every, edition) if release is None else next(
+            (f for f in every if f.edition.lower() == edition.lower()), None)
         if found is None:
             text = tr('Aucune version portable de VectorDrive dans {0}.').format(source)
             others = sorted({f.edition or tr('sans édition') for f in every}, key=str.lower)
@@ -12296,6 +12319,13 @@ class MainWindow(QMainWindow):
                 __version__, source, found.version)
             say(text)
             return {'etat': 'a_jour', 'version': found.version, 'message': text}
+        if release is not None and release.min_version and \
+                update.parse_version(__version__) < update.parse_version(release.min_version):
+            text = tr('La version {0} ne s’installe pas d’elle-même depuis la version {1} (il faut au moins la {2}) : '
+                      'la télécharger depuis {3}, puis la décompresser à la main.').format(
+                          found.version, __version__, release.min_version, source)
+            say(text, True)
+            return {'etat': 'trop_ancienne', 'version': found.version, 'message': text}
         try:
             elsewhere = held_elsewhere()                 # avant toute installation, toute copie
         except Exception as ex:                          # noqa: BLE001 — canal impossible à interroger : dit
@@ -12310,7 +12340,8 @@ class MainWindow(QMainWindow):
         is_portable = portable.is_portable()
         dlg = AppUpdateDialog(
             self, found, dest, zips=folder / AU.ZIPS, portable=is_portable, there=AU.already_there(dest),
-            shortcuts=bool(p['raccourcis']) if 'raccourcis' in p else value(self.settings, 'maj/raccourcis'))
+            shortcuts=bool(p['raccourcis']) if 'raccourcis' in p else value(self.settings, 'maj/raccourcis'),
+            web=release)
         if 'reprendre' in p:
             dlg.carry.setChecked(bool(p['reprendre']) and is_portable)
         ok = bool(dlg.exec()) if exec_dialog else bool(p.get('ok'))
@@ -12328,8 +12359,12 @@ class MainWindow(QMainWindow):
         carried = None
         handed, passed = 0, None
         try:
-            inst = run(self, tr('Installation de la version {0}').format(found.version), AU.install, found.path,
-                       folder, version=found.version, edition=found.edition, special=special)
+            if release is not None:                      # téléchargée ; taille et empreinte vérifiées avant tout
+                inst = run(self, tr('Téléchargement et installation de la version {0}').format(found.version),
+                           AUW.install, release, folder, opener=p.get('urlopen'), special=special)
+            else:
+                inst = run(self, tr('Installation de la version {0}').format(found.version), AU.install, found.path,
+                           folder, version=found.version, edition=found.edition, special=special)
             if carry:
                 errors: list[str] = []
                 if not self._app_update_keep_state(errors):     # jamais une session périmée reprise : on s'arrête

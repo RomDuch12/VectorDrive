@@ -296,6 +296,7 @@ class Canvas(QWidget):
         self.solo_layer = None             # onglet de calque : id du seul calque affiché
         self.toolpaths: list = []          # FAO : (parcours, couleur) affichés
         self.toolpaths_visible = True       # calque « Trajectoires » (panneau des calques)
+        self.overlays: dict = {}           # aperçus posés par un autre module, hors du document (`set_overlay`)
         #: points d'intersection repérés (fenêtre « Intersections ») : [(x, y, nature)]
         self.cross_marks: list = []
         #: comparaison de dessins montrée (core.compare.Comparison, voir MainWindow.compare_with) ; None : aucune
@@ -312,6 +313,11 @@ class Canvas(QWidget):
         self._drag = None                 # état du geste en cours
         self._last_mouse = QPointF()
         self.undo_push = None             # rappel fourni par la fenêtre
+        #: stylet d'une tablette graphique (round rtab) : écouteurs fn(canvas, QTabletEvent) → vrai si l'événement est
+        #: pris (sinon Qt le rejoue en souris, comme avant) ; `pressure` : facteur de pression posé par un écouteur, lu
+        #: par les outils à pinceau (`pressure_scale`) ; None : souris, les tailles réglées
+        self.tablet_listeners: list = []
+        self.pressure = None
         self.tool_obj = None              # outil interactif (vectordrive.ui.tools)
         self.poly_sides = 6
         #: réglages par défaut des formes paramétrées : type → forme (core.forms)
@@ -791,6 +797,7 @@ class Canvas(QWidget):
         self._paint_origin(p)
         self._paint_symmetry(p)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self._paint_overlays(p)
         self._paint_gesture(p)
         if self.tool_obj is not None:
             self.tool_obj.paint(p)
@@ -1073,6 +1080,47 @@ class Canvas(QWidget):
             for z in zones[:2000]:
                 p.drawPolygon(QPolygonF([QPointF(x, y) for x, y in z['pts']]))
         p.restore()
+
+    # --- aperçus posés par-dessus le dessin par un autre module (plugin…), hors du document ----------------------
+    #: rayon de prise d'un clic dit aux aperçus (px)
+    OVERLAY_PICK_PX = 6.0
+
+    def set_overlay(self, key: str, obj) -> None:
+        """L'aperçu `obj` sous la clé `key` (None : retiré), peint par-dessus le dessin et hors du document : ni
+        enregistré, ni annulable, ni choisi par un clic. `obj.paint(painter, canvas)` peint en pixels de l'écran
+        (`canvas.to_screen(x, y)` place un point du dessin) ; s'il a `clicked(canvas, x, y, tol)`, il apprend chaque
+        clic gauche dans la vue (le point du dessin, `tol` : `OVERLAY_PICK_PX` en mm), avant que le clic fasse ce
+        qu'il fait sans lui (choisir, tracer…). Un aperçu en faute est ignoré : le dessin n'en souffre pas.
+        Le canvas est partagé par tous les onglets de dessin (`set_document`) : un aperçu propre à un dessin le
+        retient (weakref de `canvas.doc`) et ne peint ni ne répond que si `canvas.doc` est ce dessin."""
+        if obj is None:
+            self.overlays.pop(key, None)
+        else:
+            self.overlays[key] = obj
+        self.overlay_update()                            # la scène reste en cache
+
+    def _paint_overlays(self, p: QPainter) -> None:
+        for obj in list(self.overlays.values()):
+            p.save()
+            try:
+                obj.paint(p, self)
+            except Exception:                            # noqa: BLE001 — un aperçu en faute : ignoré
+                pass
+            p.restore()
+
+    def _tell_overlays(self, pos: QPointF) -> None:
+        if not self.overlays:
+            return
+        x, y = self.to_doc(pos)
+        tol = self.OVERLAY_PICK_PX / max(self.scale, 1e-9)
+        for obj in list(self.overlays.values()):
+            told = getattr(obj, 'clicked', None)
+            if told is None:
+                continue
+            try:
+                told(self, x, y, tol)
+            except Exception:                            # noqa: BLE001 — un aperçu en faute : le clic continue
+                pass
 
     # --- contours qui clignotent (formes à la base d'un parcours, `ui.fao_guard`) --------------------------------
     def flash(self, paths, ms: int = 2000) -> None:
@@ -1963,10 +2011,11 @@ class Canvas(QWidget):
     #: rayon de la gomme (mm)
     eraser_radius = 1.0
 
-    def blob_paint(self, points, radius: float) -> int:
+    def blob_paint(self, points, radius) -> int:
         """Pinceau à aplat (core.eraser.paint) : la zone peinte, réunie aux
         formes fermées visibles de l'outil courant qu'elle touche, devient une
-        forme pleine (annulable). Rend le nombre de formes fondues."""
+        forme pleine (annulable). Rend le nombre de formes fondues. `radius` :
+        un rayon, ou un par point (pression du stylet)."""
         from ..core import eraser as ER
         from ..core.pathops import _to_shapely
         region = ER.eraser_region(points, radius)
@@ -1997,10 +2046,10 @@ class Canvas(QWidget):
         self.update()
         return len(touched)
 
-    def erase(self, points, radius: float) -> int:
+    def erase(self, points, radius) -> int:
         """Gomme (core.eraser) sur les formes de la sélection, sinon toutes
         les formes visibles et libres ; annulable. Rend le nombre d'objets
-        touchés."""
+        touchés. `radius` : un rayon, ou un par point (pression du stylet)."""
         from ..core import eraser as ER
         region = ER.eraser_region(points, radius)
         changes = []
@@ -2599,6 +2648,7 @@ class Canvas(QWidget):
     def mousePressEvent(self, ev: QMouseEvent) -> None:
         pos = ev.position()
         self._last_mouse = pos
+        self._mouse_pressure(ev)
         if ev.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
             if self.tool_obj is None:
                 self._snap_hit = None                    # la vue défile : le repère ne la suit pas
@@ -2607,6 +2657,7 @@ class Canvas(QWidget):
             return
         if ev.button() != Qt.MouseButton.LeftButton:
             return
+        self._tell_overlays(pos)                         # aperçus d'un autre module : le clic leur est dit
         if self.tool_obj is not None:
             dp = self.snap_doc(pos, self._tool_exclude())
             dp = self._point_modifier(dp)
@@ -2694,6 +2745,7 @@ class Canvas(QWidget):
 
     def mouseMoveEvent(self, ev: QMouseEvent) -> None:
         pos = ev.position()
+        self._mouse_pressure(ev)
         x, y = self.to_doc(pos)
         self.cursorMoved.emit(x, y)
         d = self._drag
@@ -3166,6 +3218,50 @@ class Canvas(QWidget):
                 and not ev.isAutoRepeat()) or ev.type() == QEvent.Type.FocusOut:
             self._tab_held = False
         return super().event(ev)
+
+    # --- stylet d'une tablette graphique (round rtab) ----------------------------------------------------------------
+    def tabletEvent(self, ev) -> None:                   # noqa: N802 (API Qt)
+        """Le stylet (QTabletEvent : appui, déplacement, relâchement) : proposé aux écouteurs `tablet_listeners`, dans
+        l'ordre, jusqu'au premier qui le prend (vrai) — accepté, Qt n'en fait pas d'événement de souris. Personne ne le
+        prend (d'office, sans plugin) : ignoré, Qt le rejoue en souris, comme avant. Un écouteur en erreur est noté au
+        journal des erreurs et passé."""
+        taken = False
+        for fn in list(self.tablet_listeners):
+            try:
+                taken = bool(fn(self, ev))
+            except Exception:                            # noqa: BLE001 — un écouteur ne casse pas le plan de travail
+                import sys
+                from .. import journal
+                journal.record(*sys.exc_info(), where='tablette')
+                taken = False
+            if taken:
+                break
+        ev.setAccepted(taken)
+
+    def pressure_scale(self) -> float:
+        """Le facteur des outils à pinceau (rayon de la gomme et du pinceau à aplat, force de SculptArt et de
+        Liquéfier) : `pressure` borné entre 0,02 et 4 ; 1 sans stylet."""
+        p = self.pressure
+        if p is None:
+            return 1.0
+        try:
+            return min(4.0, max(0.02, float(p)))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def _mouse_pressure(self, ev) -> None:
+        """Un événement de souris qui ne vient pas d'un stylet (ni rejoué d'après lui par Qt ou le système) : plus de
+        pression, les outils reprennent leurs tailles réglées."""
+        if self.pressure is None:
+            return
+        from PySide6.QtGui import QPointingDevice
+        try:
+            stylus = ev.pointerType() in (QPointingDevice.PointerType.Pen, QPointingDevice.PointerType.Eraser) \
+                or ev.source() != Qt.MouseEventSource.MouseEventNotSynthesized
+        except AttributeError:                           # faux événement (click_at) : la souris
+            stylus = False
+        if not stylus:
+            self.pressure = None
 
     def keyPressEvent(self, ev: QKeyEvent) -> None:
         if self.tool_obj is not None and self.tool_obj.key(ev):

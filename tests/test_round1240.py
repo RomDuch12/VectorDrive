@@ -96,8 +96,8 @@ class Base(unittest.TestCase):
 
     def near(self, *mine):
         """Le panneau de devant de la colonne d'à côté (Dimensions, Calques…)."""
-        return next(m for b in self.c.blocks('droite') if not any(x in b for x in mine) for m in b
-                    if self.c.in_front(m))
+        return next(m for s in ('droite', 'gauche') for b in self.c.blocks(s)   # (05/12 : passée dans l'autre
+                    if not any(x in b for x in mine) for m in b if self.c.in_front(m))   # colonne)
 
     def by_hand(self, change):
         """`change` pendant qu'un séparateur de colonnes est tiré : le bouton appuyé sur la fenêtre elle-même."""

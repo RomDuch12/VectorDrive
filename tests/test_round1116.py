@@ -201,17 +201,19 @@ class TextColumn(Base):
         spin()
         w.columns.set_shown('droite', True)
         spin()
-        shown = [k for k in w.columns.column('droite') if k not in (d, dp) and not k.isHidden()]
+        st = w.settings                                                     # (05/12 : ceux de droite passés à gauche)
+        shown = [k for k in w.columns.column('gauche') if not k.isHidden()
+                 and st.value(f'panneaux_colonnes/exil/{k.objectName()}') == 'droite']
         self.assertTrue(shown)
         self.assertFalse(dp.isHidden())                                     # la fenêtre Programme revient avec elle
         self.assertFalse(d.isHidden())                                      # et son texte
         self.assertEqual(w.columns.side(d), 'droite')
         self.assertEqual(w.columns.side(dp), 'droite')
-        others = [b for b in w.columns.blocks('droite') if d not in b and dp not in b]
+        others = [b for b in w.columns.blocks('gauche') if any(k in b for k in shown)]
         self.assertEqual(len({x(w, b[0]) for b in others if w.columns.in_front(b[0])}), 1,
                          'avant : chaque panneau caché remis en colonne à part')
-        self.assertLess(x(w, d), x(w, dp))                                  # [texte][fenêtre Programme][les autres]
-        self.assertLess(x(w, dp), min(x(w, k) for k in shown if w.columns.in_front(k)))
+        self.assertLess(x(w, d), x(w, dp))                                  # [texte][fenêtre Programme]
+        self.assertEqual([b for b in w.columns.blocks('droite') if d not in b and dp not in b], [])
 
     def test_hidden_right_panels_program_detached(self):
         """La fenêtre Programme détachée par l'utilisateur, la colonne de droite cachée puis remontrée : le texte

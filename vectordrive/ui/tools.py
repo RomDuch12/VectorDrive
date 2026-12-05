@@ -2431,6 +2431,10 @@ class SculptTool(Tool):
         p.update(getattr(self.c, 'sculpt_params', None) or {})
         return p
 
+    def strength(self, p: dict) -> float:
+        """La force du pinceau : celle réglée, fois la pression du stylet (`Canvas.pressure_scale`, round rtab)."""
+        return float(p['strength']) * self.c.pressure_scale()
+
     def copies(self, pt) -> list:
         """Le point et ses reflets (Miroir de SculptArt, autour du centre du relief)."""
         from ..core import sculpt as SC
@@ -2472,7 +2476,7 @@ class SculptTool(Tool):
         self.mask = self._mask(p.get('mask', 'dedans'), H, x0, y1, res)
         self.H0 = H.copy() if self.mask is not None else None
         for q in self.copies(dp):
-            SC.dab(H, x0, y1, res, q[0], q[1], float(p['radius']), float(p['strength']), p['brush'], self.rng)
+            SC.dab(H, x0, y1, res, q[0], q[1], float(p['radius']), self.strength(p), p['brush'], self.rng)
         self._protect()
         self._refresh()
 
@@ -2505,7 +2509,7 @@ class SculptTool(Tool):
             p = self.params()
             H, x0, y1, res = self.state
             for a, b in zip(self.copies(self.last), self.copies(dp)):
-                SC.stroke(H, x0, y1, res, a, b, float(p['radius']), float(p['strength']), p['brush'],
+                SC.stroke(H, x0, y1, res, a, b, float(p['radius']), self.strength(p), p['brush'],
                           rng=self.rng)
             self._protect()
             self.last = dp
@@ -4225,22 +4229,38 @@ class EraserTool(Tool):
     def __init__(self, canvas):
         super().__init__(canvas)
         self.pts = []
+        self.radii = []                                  # le rayon à chaque point (pression du stylet, round rtab)
         self.hover = None
+
+    def radius(self) -> float:
+        """Le rayon du moment : celui réglé (crochets [ ]), fois la pression du stylet (`Canvas.pressure_scale`)."""
+        return getattr(self.c, 'eraser_radius', 1.0) * self.c.pressure_scale()
+
+    def stroke(self, dp) -> tuple:
+        """(points, rayon) du passage fini en dp — un seul rayon s'il n'a pas changé (souris), sinon un par point ;
+        le passage est oublié."""
+        pts, radii = self.pts + [dp], self.radii + [self.radius()]
+        self.pts, self.radii = [], []
+        if len(radii) != len(pts) or len(set(radii)) == 1:
+            return pts, radii[-1]
+        return pts, radii
 
     def press(self, sp, dp, ev):
         self.pts = [dp]
+        self.radii = [self.radius()]
 
     def move(self, sp, dp, ev):
         self.hover = dp
         if self.pts and ev is not None and ev.buttons() & Qt.MouseButton.LeftButton:
             if geom.dist(self.pts[-1], dp) * self.c.scale > 1.5:
                 self.pts.append(dp)
+                self.radii.append(self.radius())
         self.c.overlay_update()
 
     def release(self, sp, dp, ev):
         from ..i18n import tr
-        pts, self.pts = self.pts + [dp], []
-        n = self.c.erase(pts, getattr(self.c, 'eraser_radius', 1.0))
+        pts, r = self.stroke(dp)
+        n = self.c.erase(pts, r)
         self.c.measured.emit(tr('{0} objet(s) gommé(s)').format(n) if n else tr('Rien sous la gomme'))
         self.c.overlay_update()
 
@@ -4253,7 +4273,7 @@ class EraserTool(Tool):
         return False
 
     def paint(self, p):
-        r = getattr(self.c, 'eraser_radius', 1.0) * self.c.scale
+        r = self.radius() * self.c.scale
         p.setPen(_pen(_cc('measure'), 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
         for q in self.pts[-1:] or ([self.hover] if self.hover is not None else []):
@@ -4264,12 +4284,16 @@ class EraserTool(Tool):
             pen = QPen(col, 2 * r)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            for a, b in zip(self.pts, self.pts[1:]):
+            radii = self.radii if len(self.radii) == len(self.pts) else []
+            for k, (a, b) in enumerate(zip(self.pts, self.pts[1:])):
+                if radii:                                # au stylet : la largeur suit la pression
+                    pen.setWidthF(2 * max(radii[k], radii[k + 1]) * self.c.scale)
+                p.setPen(pen)
                 p.drawLine(self.c.to_screen(*a), self.c.to_screen(*b))
 
     def cancel(self):
         self.pts = []
+        self.radii = []
 
 
 class PunchTool(Tool):
@@ -4724,8 +4748,8 @@ class BlobBrushTool(EraserTool):
 
     def release(self, sp, dp, ev):
         from ..i18n import tr
-        pts, self.pts = self.pts + [dp], []
-        n = self.c.blob_paint(pts, getattr(self.c, 'eraser_radius', 1.0))
+        pts, r = self.stroke(dp)
+        n = self.c.blob_paint(pts, r)
         self.c.measured.emit(tr('Peint (fondu avec {0} forme(s))').format(n))
         self.c.overlay_update()
 
@@ -4744,6 +4768,7 @@ class LiquifyTool(Tool):
         self.dabber = None
         self.hover = None
         self.timer = None
+        self._base = None           # (réglages, force réglée) pendant un geste : la pression la change (round rtab)
 
     def _targets(self) -> list:
         from ..core import solids as SO
@@ -4755,6 +4780,8 @@ class LiquifyTool(Tool):
 
     def _dab(self, c) -> None:
         from ..core import liquify as LQ
+        if self._base is not None and self._base[0] is self.params:     # la force suit la pression du stylet
+            self.params.intensity = min(1.0, max(0.0, self._base[1] * self.c.pressure_scale()))
         reach = self.params.reach()
         for rank, entry in enumerate(self.pool):
             shape, stroke = entry
@@ -4770,6 +4797,8 @@ class LiquifyTool(Tool):
         from ..core import liquify as LQ
         self.pool = [[s, None] for s in self._targets()]
         self.dabber = LQ.Dabber(self.params)
+        self._restore()                              # un geste d'avant interrompu : sa force d'abord rendue
+        self._base = (self.params, self.params.intensity)
         for c in self.dabber.push(dp):
             self._dab(c)
         if self.params.kind in LQ.HOLDS:
@@ -4800,13 +4829,24 @@ class LiquifyTool(Tool):
             self.timer.deleteLater()
             self.timer = None
 
+    def _restore(self) -> None:
+        """La force réglée revient après le geste (la pression ne la change que le temps du geste), dans les
+        réglages du geste."""
+        if self._base is not None:
+            params, value = self._base
+            params.intensity = value
+            self._base = None
+
     def release(self, sp, dp, ev):
         from ..i18n import tr
         self._stop()
         if self.dabber is None:
             return
-        for c in self.dabber.push(dp) + self.dabber.tail():
-            self._dab(c)
+        try:
+            for c in self.dabber.push(dp) + self.dabber.tail():
+                self._dab(c)
+        finally:
+            self._restore()                          # même si une touche échoue
         pool, self.pool, self.dabber = self.pool, None, None
         done = [(s, st.path(final=True)) for s, st in pool if st is not None and st.changed]
         if done:
@@ -4841,6 +4881,7 @@ class LiquifyTool(Tool):
 
     def cancel(self):
         self._stop()
+        self._restore()
         self.pool = self.dabber = None
 
     def paint(self, p):

@@ -11,6 +11,7 @@ s'affichent en rouge.
 |---|---|
 | **TypeEdit** | le `TeTurboKey.ini` du TypeEdit **installé sur le poste** (`C:\ProgramData\Gravotech\TypeEdit_*\CONFIG\`, le plus récent), lu au démarrage, ou un fichier importé |
 | **VectorDrive** | les raccourcis d'origine du programme |
+| **Façon TypeEdit (jeu intégré)** | un jeu complet à la manière de TypeEdit, livré avec VectorDrive (`BUILTIN` dans `vectordrive/ui/shortcuts.py`, clé `typeedit_classique`) : lettres seules pour les outils de dessin et la mise en page (R rectangle, Q combiner, S éclater, M miroir…), Ctrl+chiffre pour les vues ; pour un poste sans TypeEdit. Jamais d'office : il se choisit ici. Un plugin peut le reprendre sous sa clé (alias) |
 | jeu d'un plugin | un atelier peut fournir le sien (`api.add_shortcut_scheme`), qui devient alors le jeu par défaut |
 
 Par défaut : le jeu d'un plugin s'il y en a un, sinon TypeEdit s'il est
