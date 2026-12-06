@@ -94,8 +94,9 @@ class Issue:
 
 def _tops(doc: Document):
     """(calque, objet de premier niveau, feuille visible) pour tout le dessin visible."""
+    from ..cam.fixture import is_program_layer          # programme U01 posé : un repère, pas vérifié
     for L in doc.layers:
-        if not L.visible:
+        if not L.visible or is_program_layer(L):
             continue
         for top in L.items:
             if not top.visible:

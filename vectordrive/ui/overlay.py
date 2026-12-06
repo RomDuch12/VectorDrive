@@ -95,6 +95,7 @@ class Overlay(QObject):
                     d.setGeometry(self._was_geometry)    # il était détaché : il le reste, à sa place
                 else:
                     d.setFloating(False)
+                    d.raise_()                           # rendu à son onglet : devant, comme avant (06/12)
         self.active = on
         self.win.settings.setValue(f'fenetres/{self.key}/plein', on)
         return on

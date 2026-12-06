@@ -113,7 +113,19 @@ class _Tiles:
             res *= max(1.05, math.sqrt(n / MAX_TILE_CELLS))
             self.coarse = True
         self.x0, self.y0, self.res = x0, y0, res
-        self.tiles = {k: np.zeros((TILE, TILE), dtype=np.float32) for k in keys}
+        keys = sorted(keys)                              # un seul bloc, les tuiles en sont des vues (moteur natif)
+        self.block = np.zeros((len(keys), TILE, TILE), dtype=np.float32)
+        self.tiles = {k: self.block[n] for n, k in enumerate(keys)}
+        self._native = None
+
+    def native(self):
+        """La carte pour le moteur natif (`stamp_native` : impression, tri des morceaux) ; None : numpy."""
+        from . import stamp_native as NS
+        if NS.NATIVE is None:
+            return None
+        if self._native is None:
+            self._native = NS.NATIVE.TileMap(self.block, list(self.tiles), self.x0, self.y0, self.res, TILE * self.res)
+        return self._native
 
     @staticmethod
     def _keys(box, r: float, x0: float, y0: float, res: float) -> set:
@@ -159,6 +171,10 @@ def _gain_on(H, a, b, tool, r: float, x0: float, y0: float, res: float) -> float
     """Plus grande épaisseur enlevée sur le segment a → b, sur la carte `H` (tableau ou `_Tiles` : une tuile absente
     compte comme de la matière)."""
     if isinstance(H, _Tiles):
+        nat = H.native()
+        if nat is not None:                              # moteur natif : le même calcul
+            from . import stamp_native as NS
+            return nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], r, NS.tool_of(tool), True)[0]
         parts, missing = H.parts(a, b, r)
         if missing:
             return math.inf
@@ -215,11 +231,15 @@ def remaining_only(tp, previous, setup, op):
                            f'{H.res:.3f} mm) — parcours gardé en entier')
         return tp
     x0, y0, res, coarse = H.x0, H.y0, H.res, H.coarse
+    nat = H.native()
     # matière laissée par les parcours d'avant (même impression que la simulation)
     for tp_prev in prev:
         tool = SIM.sim_tool(setup, tp_prev, res)
         r = max(tool.body_diameter() / 2, res / 2)
         reach = SIM.cut_radius_of(tool, r, res)
+        if nat is not None:
+            _stamp_native(nat, tp_prev, tool, reach, res)
+            continue
         p0 = None
         for m in tp_prev.moves:
             here = (m.x, m.y, m.z)
@@ -234,19 +254,30 @@ def remaining_only(tp, previous, setup, op):
     reach = SIM.cut_radius_of(tool, r, res)
     # morceaux rejoués dans l'ordre : chacun jugé (et sa liaison contrôlée) sur la matière de ce moment
     import numpy as np
+    if nat is not None:
+        from . import stamp_native as NS
+        nt = NS.tool_of(tool)
     moves: list = []
     pos = None
     n = 0
     for k, (a, b, kind) in enumerate(pieces):
         if k % 500 == 0:
             progress.step(k, len(pieces), 'Lier au parcours précédent : morceau {0} sur {1}')
-        surfs = H.surfaces(a, b, tool, reach(-min(a[2], b[2])))
-        if max((_gain(s) for s in surfs), default=0.0) <= TOL_Z:
-            continue
+        rc = reach(-min(a[2], b[2]))
+        if nat is not None:                                  # moteur natif : le même tri, au bit près
+            if nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)[0] <= TOL_Z:
+                continue
+        else:
+            surfs = H.surfaces(a, b, tool, rc)
+            if max((_gain(s) for s in surfs), default=0.0) <= TOL_Z:
+                continue
         if pos is None or math.dist(pos, a) > 1e-6:
             _join(moves, pos, a, op, tool, H, x0, y0, res, reach)
-        for surf in surfs:                                   # la carte suit l'outil
-            np.minimum(surf[0], surf[1], out=surf[0])
+        if nat is not None:
+            nat.apply(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)
+        else:
+            for surf in surfs:                               # la carte suit l'outil
+                np.minimum(surf[0], surf[1], out=surf[0])
         moves.append(Move('plunge' if kind.startswith('plunge') else 'feed', *b, fin=kind.endswith('+')))
         pos = b
         n += 1
@@ -264,6 +295,42 @@ def remaining_only(tp, previous, setup, op):
         out.warnings.append(f'lier au parcours précédent : grande surface, matière suivie au pas de {res:.3f} mm '
                             '(tri approché)')
     return out
+
+
+#: segments des parcours d'avant passés d'un coup au moteur natif
+NATIVE_CHUNK = 65536
+
+
+def _stamp_native(nat, tp, tool, reach, res: float) -> None:
+    """Le parcours d'avant `tp` imprimé dans les tuiles par le moteur natif : mêmes segments, mêmes rayons de
+    fenêtre et même ordre que la boucle numpy de `remaining_only`, par paquets de `NATIVE_CHUNK`."""
+    import numpy as np
+    from . import stamp_native as NS
+    nt = NS.tool_of(tool)
+    segs: list = []
+    depths: list = []
+
+    def flush():
+        S = np.empty((len(segs), 7))
+        S[:, :6] = segs
+        S[:, 6] = reach.many(depths)
+        nat.stamp(S, nt)
+        segs.clear()
+        depths.clear()
+    p0 = None
+    for m in tp.moves:
+        here = (m.x, m.y, m.z)
+        if p0 is not None and m.kind != 'rapid' and min(p0[2], m.z) < 0:
+            pts = [p0] + (list(arc_points(p0, m, res / 2)) if m.is_arc else [here])
+            for a, b in zip(pts, pts[1:]):
+                if a[2] < 0 or b[2] < 0:
+                    segs.append((a[0], a[1], a[2], b[0], b[1], b[2]))
+                    depths.append(-min(a[2], b[2]))
+                    if len(segs) >= NATIVE_CHUNK:
+                        flush()
+        p0 = here
+    if segs:
+        flush()
 
 
 def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach) -> None:

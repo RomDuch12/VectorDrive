@@ -307,8 +307,10 @@ def export_items(win, items: list, path: str, options: dict | None = None, selec
     doc = selection_document(win.canvas.doc, items)
     if selection:                                        # une plaque de reprise choisie exprès : écrite, comme un dessin
         from ..cam.fixture import PLATE_LAYER
+        from ..cam.strategies import NOT_COMPUTED        # (un programme U01 posé choisi exprès : écrit aussi)
         for L in doc.layers:
             L.extra.pop(PLATE_LAYER, None)
+            L.extra.pop(NOT_COMPUTED, None)
     if selection and pathlib.Path(path).suffix.lower() in PAGE_EXT:
         options['plaque'] = False
     if not options.get('plaque', True):

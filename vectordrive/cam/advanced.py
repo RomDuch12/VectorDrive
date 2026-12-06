@@ -725,11 +725,7 @@ def tool_profile(tool, d):
         out[inside] = np.maximum(0.0, d[inside] - tool.tip / 2) / t
     elif tool.kind == 'profil' and getattr(tool, 'profile', None):
         # outil spécial : la plus basse hauteur où le profil atteint la distance d
-        P = sorted((float(b), float(a)) for a, b in tool.profile)
-        hs = np.array([h for h, _r in P])
-        rs = np.maximum.accumulate(np.array([r for _h, r in P]))
-        H = np.linspace(hs[0], hs[-1], 400)
-        R = np.maximum.accumulate(np.interp(H, hs, rs))
+        H, R = profile_table(tool)
         k = np.searchsorted(R, d[inside], side='left')
         ok = k < len(H)
         vals = np.full(k.shape, np.inf)
@@ -738,6 +734,17 @@ def tool_profile(tool, d):
     else:
         out[inside] = 0.0
     return out
+
+
+def profile_table(tool):
+    """Outil spécial : (hauteurs, rayon atteint à chacune) de son profil, sur 400 hauteurs — la table de
+    `tool_profile`, aussi passée au moteur natif (`stamp_native`)."""
+    import numpy as np
+    P = sorted((float(b), float(a)) for a, b in tool.profile)
+    hs = np.array([h for h, _r in P])
+    rs = np.maximum.accumulate(np.array([r for _h, r in P]))
+    H = np.linspace(hs[0], hs[-1], 400)
+    return H, np.maximum.accumulate(np.interp(H, hs, rs))
 
 
 def _flat_compensate(P, k: int, ny: int, nx: int, res: float, r: float):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from . import stamp_native as NS
 from .advanced import tool_profile
 from .model import CamTool, arc_points
 from ..core import progress
@@ -144,9 +145,11 @@ def _stamp_segment(H, a, b, tool: CamTool, r: float, x0: float, y0: float, res: 
     """Creuse dans H la trace de l'outil sur le segment a → b (pointe à la
     cote du point le plus proche de chaque nœud de la grille ; segment
     vertical, plongée : à sa cote la plus basse)."""
-    import numpy as np
     if a[2] >= top and b[2] >= top:
         return
+    if NS.NATIVE is not None and NS.stamp_segment(H, a, b, tool, r, x0, y0, res, top):
+        return                                           # moteur natif : le même calcul, au bit près
+    import numpy as np
     ny, nx = H.shape
     i0 = max(0, int(math.floor((min(a[0], b[0]) - r - x0) / res)))
     i1 = min(nx - 1, int(math.ceil((max(a[0], b[0]) + r - x0) / res)))
@@ -179,6 +182,8 @@ def _stamp_batch(H, segs, tool: CamTool, r: float, x0: float, y0: float, res: fl
     les fenêtres (toutes de la taille de la plus grande) sont empilées en
     un tableau (K, w, w) traité d'un coup — mille fois moins d'appels numpy,
     résultat identique au bit près (mêmes opérations, cellule par cellule)."""
+    if NS.NATIVE is not None and NS.stamp_many(H, segs, tool, r, x0, y0, res):
+        return                                                  # moteur natif : le même calcul, au bit près
     import numpy as np
     S = np.asarray(segs, dtype=float)                           # (K, 6) : ax ay az bx by bz [r]
     if S.shape[1] == 7:                                         # rayon de coupe propre à chaque segment
@@ -234,13 +239,55 @@ def cut_radius_of(tool: CamTool, r: float, res: float):
     def at(depth: float) -> float:
         k = int(np.searchsorted(prof, depth, side='left'))
         return r if k >= len(ds) else min(r, ds[k] + step + res)
+
+    def many(depths):
+        """Le même rayon pour un tableau de profondeurs (mêmes opérations, d'un coup)."""
+        k = np.searchsorted(prof, np.asarray(depths, dtype=float), side='left')
+        out = np.full(k.shape, r, dtype=float)
+        ok = k < len(ds)
+        out[ok] = np.minimum(r, ds[k[ok]] + step + res)
+        return out
+    at.many = many
     return at
 
 
+#: clé des longs segments en attente du moteur natif dans les lots (`_stamp_long`, `_flush`)
+LONG = 0
+#: longs segments imprimés d'un coup par le moteur natif (partagés entre les cœurs)
+LONG_BATCH = 16384
+
+
+def _stamp_long(H, batches: dict, a, b, tool: CamTool, r: float, x0: float, y0: float, res: float,
+                top: float = 0.0) -> None:
+    """Segment trop long pour un lot : imprimé tout de suite (`_stamp_segment`) ou, avec le moteur natif, mis en
+    attente dans `batches` et imprimé à `_flush` avec les autres (le minimum ne dépend pas de l'ordre : même carte)."""
+    if NS.NATIVE is None:
+        _stamp_segment(H, a, b, tool, r, x0, y0, res, top)
+        return
+    if a[2] >= top and b[2] >= top:
+        return
+    batch = batches.setdefault(LONG, [])
+    batch.append((a[0], a[1], a[2], b[0], b[1], b[2], r))
+    if len(batch) >= LONG_BATCH:
+        _stamp_longs(H, batch, tool, x0, y0, res)
+        batch.clear()
+
+
+def _stamp_longs(H, segs, tool: CamTool, x0: float, y0: float, res: float) -> None:
+    """Les longs segments en attente (`_stamp_long`), chacun comme `_stamp_segment` (en numpy si le moteur natif
+    manque ou ne sait pas lire la carte)."""
+    if NS.NATIVE is None or not NS.stamp_many(H, segs, tool, 0.0, x0, y0, res, NS.SEGMENT):
+        for s in segs:
+            _stamp_segment(H, s[:3], s[3:6], tool, s[6], x0, y0, res, math.inf)
+
+
 def _flush(H, batches: dict, tool: CamTool, r: float, x0: float, y0: float, res: float) -> None:
-    for batch in batches.values():
+    for w, batch in batches.items():
         if batch:
-            _stamp_batch(H, batch, tool, r, x0, y0, res)
+            if w == LONG:
+                _stamp_longs(H, batch, tool, x0, y0, res)
+            else:
+                _stamp_batch(H, batch, tool, r, x0, y0, res)
             batch.clear()
 
 
@@ -355,7 +402,7 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
                     rc = reach(top - min(a[2], b[2]))
                     span = max(abs(b[0] - a[0]), abs(b[1] - a[1])) + 2 * rc
                     if span > MAX_WINDOW * res:
-                        _stamp_segment(H, a, b, tool, rc, x0, y0, res, top)
+                        _stamp_long(H, batches, a, b, tool, rc, x0, y0, res, top)
                     else:
                         batch = batches[next(w for w in WINDOWS if span <= w * res)]
                         batch.append((a[0], a[1], a[2], b[0], b[1], b[2], rc))
@@ -394,7 +441,7 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
                             f'Y {e["y"]:.2f} Z {e["z"]:.2f} ({e["depth"]:.2f} mm)')
     if len(out.rapid_hits) > 5:
         out.warnings.append(f'… et {len(out.rapid_hits) - 5} autre(s) déplacement(s) rapide(s) dans la matière')
-    out.removed = float(((H0 if H0 is not None else 0.0) - H).sum() * res * res)
+    out.removed = float(((H0 - H).sum() if H0 is not None else 0.0 - H.sum()) * res * res)   # sans carte temporaire
     out.deepest = float(H.min())
     return out
 
@@ -458,7 +505,7 @@ def simulate_range(toolpaths, setup, sim: SimResult, start: int, end: int) -> Si
                     rc = reach(top - min(a[2], b[2]))
                     span = max(abs(b[0] - a[0]), abs(b[1] - a[1])) + 2 * rc
                     if span > MAX_WINDOW * res:
-                        _stamp_segment(H, a, b, tool, rc, x0, y0, res, top)
+                        _stamp_long(H, batches, a, b, tool, rc, x0, y0, res, top)
                     else:
                         batch = batches[next(w for w in WINDOWS if span <= w * res)]
                         batch.append((a[0], a[1], a[2], b[0], b[1], b[2], rc))
@@ -470,7 +517,7 @@ def simulate_range(toolpaths, setup, sim: SimResult, start: int, end: int) -> Si
         k += n
     out = SimResult(H, x0, y0, res, stock=sim.stock)
     H0 = initial_heights(sim.stock, x0, y0, res, H.shape) if top > 0 else 0.0
-    out.removed = float((H0 - H).sum() * res * res)
+    out.removed = float(((H0 - H).sum() if top > 0 else 0.0 - H.sum()) * res * res)          # sans carte temporaire
     out.deepest = float(H.min())
     return out
 

@@ -2539,8 +2539,6 @@ class MainWindow(QMainWindow):
         pg = self.ribbon.page(i) if 0 <= i < self.ribbon.count() else None
         if cols is None or pg is None:
             return
-        if pg.property('vd_cad') in ('2d', '3d') and self.program_centered():
-            self.program_center(False)                   # l'onglet CAD : on dessine, le dessin revient
         cols.tab_clicked('cad' if pg.property('vd_cad') in ('2d', '3d') else 'fao' if pg.property('vd_fao') else '')
 
     def column_panel(self, side: str, button=None):
@@ -4996,8 +4994,6 @@ class MainWindow(QMainWindow):
     def set_view_mode(self, mode: str) -> None:
         """Plan de travail en 2D (dessin, modification) ou en 3D (la pièce
         usinée, vue seule ; recalculée quand le dessin change)."""
-        if self.program_centered():                      # le programme était à la place du dessin : dans sa fenêtre
-            self.program_center(False)
         if mode == '3d':
             self._ensure_panel3d()
             self.stage.setCurrentWidget(self.panel3d)
@@ -5084,8 +5080,6 @@ class MainWindow(QMainWindow):
 
     def view_mode(self) -> str:
         shown = self.stage.currentWidget()
-        if self.program_centered():                      # le programme à la place du dessin : la vue qu'il recouvre
-            shown = self.stage.widget(getattr(self, '_stage_before', 0))
         return '3d' if self.panel3d is not None and shown is self.panel3d else '2d'
 
     def _refresh_3d_if_visible(self) -> None:
@@ -6809,13 +6803,6 @@ class MainWindow(QMainWindow):
         colonne à elle, pour toute machine (demande du 01/12 : `Columns.place_program`). Détachée par l'utilisateur, la
         première fois sans place à elle (pas remise par la session, ou hors de l'écran) : posée sur la moitié droite du
         dessin. `refresh` faux : pas réécrit d'office (la fenêtre montrée suit « en direct », avec ses garde-fous)."""
-        if self.program_centered():                      # déjà au centre, à la place du dessin : mis à jour
-            if getattr(self, '_program_part', None) is not self.program_panel:
-                self.dock_program.setVisible(True)       # le texte seul au centre : sa fenêtre (machine, parties)
-                self.dock_program.raise_()               # rouverte
-            if refresh:
-                self.program_panel.refresh()
-            return
         d = self.dock_program
         first, self._program_shown = not getattr(self, '_program_shown', False), True
         cols = getattr(self, 'columns', None)
@@ -6838,86 +6825,19 @@ class MainWindow(QMainWindow):
             self.program_panel.refresh()
 
     def program_centered(self) -> bool:
-        """Le programme machine est-il au centre, à la place du dessin ?"""
-        page = getattr(self, '_program_page', None)
-        return page is not None and self.stage.currentWidget() is page
+        """Le programme machine est-il au centre, à la place du dessin ? Jamais depuis le 06/12 (▣ retiré) : gardé
+        pour les plugins qui le demandent encore."""
+        return False
 
     def program_center(self, on: bool | None = None) -> bool:
-        """Le programme machine au centre, à la place du dessin, entre les colonnes de gauche et de droite (demande
-        du 15/11, 20 h 55) — ou de retour dans sa fenêtre, le dessin revenu. `on` None : l'inverse. Rend l'état."""
-        centered = self.program_centered()
-        on = (not centered) if on is None else bool(on)
-        if on == centered:
-            return on
-        d, p = self.dock_program, self.program_panel
-        self._program_moving = True                      # (sa fenêtre cachée ou montrée par nous : pas un retour demandé)
-        try:
-            if on:
-                ov = self.columns.overlay(d, create=False) if getattr(self, 'columns', None) is not None else None
-                if ov is not None and ov.active:         # en plein écran translucide : d'abord rendu à sa fenêtre
-                    ov.set_active(False)
-                self._program_dock_was = not d.isHidden()
-                self._stage_before = self.stage.currentIndex()
-                page = getattr(self, '_program_page', None)
-                if page is None:
-                    page = self._program_page = QWidget()
-                    lay = QVBoxLayout(page)
-                    lay.setContentsMargins(0, 0, 0, 0)
-                    self.stage.addWidget(page)
-                    d.visibilityChanged.connect(self._program_dock_shown)
-                part = p.viewer if p.sections_shown() else p    # des parties de plugin (NeoDrive, opérations) :
-                self._program_part = part                # elles restent dans la colonne, le texte seul au centre
-                td = getattr(self, 'dock_program_text', None)
-                if part is p.viewer and td is not None and td.widget() is p.viewer:
-                    td.setWidget(QWidget())              # sa colonne à part : vide et cachée pendant ce temps
-                    td.hide()
-                if part is p:
-                    d.setWidget(QWidget())               # sa place dans sa fenêtre : vide pendant ce temps
-                page.layout().addWidget(part)
-                part.show()
-                if part is p:
-                    d.hide()
-                    d._vd_was_hidden = False             # caché le temps du programme au centre : pas fermé, il
-                self.stage.setCurrentWidget(page)        # revient à sa place (pas d'onglet refait, round 1143)
-            else:
-                back = getattr(self, '_stage_before', 0)     # le dessin, ou la pièce en 3D : ce qui était montré
-                page = self._program_page
-                if not (0 <= back < self.stage.count()) or self.stage.widget(back) is page:
-                    back = 0
-                self.stage.setCurrentIndex(back)
-                if getattr(self, '_program_part', p) is not p:
-                    p.dock_viewer()                      # le texte seul : rendu à son panneau, sous les parties
-                else:
-                    hold = d.widget()
-                    d.setWidget(p)
-                    if hold is not None and hold is not p:
-                        hold.deleteLater()
-                    p.show()
-                    shown = bool(getattr(self, '_program_dock_was', True))
-                    d.setVisible(shown)
-                    if shown:
-                        d.raise_()                       # devant ses voisins d'onglet, comme avant
-                self._program_part = None
-                if self.panel3d is not None and self.stage.currentWidget() is self.panel3d:
-                    if self.panel3d.stale:               # la pièce a changé pendant ce temps : refaite
-                        self.panel3d.refresh()
-                else:
-                    self.canvas.setFocus()
-        finally:
-            self._program_moving = False
-        p.set_centered(on)
-        if on:
-            p.refresh()
-        return on
-
-    def _program_reshare(self) -> None:
-        """Au centre, des parties de plugin apparues ou disparues : le texte seul au centre (les parties dans la
-        colonne) ou tout le panneau, comme si le programme venait d'y être mis."""
-        prog = getattr(self, 'program_panel', None)
-        if prog is not None and self.program_centered() and \
-                bool(prog.sections_shown()) == (getattr(self, '_program_part', None) is prog):
-            self.program_center(False)
-            self.program_center(True)
+        """Le programme machine au centre, à la place du dessin (▣, demande du 15/11, 20 h 55) : retiré — demande du
+        06/12 (« une ancienne instruction à oublier que j'avais donné qui était de l'afficher à la place du canva ») :
+        le dessin reste au centre, les panneaux dans leurs colonnes. Demandé encore (le bouton SimPL d'un plugin ; `on`
+        vrai ou None) : la fenêtre Programme montrée dans sa colonne à elle, comme par « Programme machine »
+        (`show_program`) ; `on` faux : rien. Rend toujours faux (jamais au centre)."""
+        if on is None or on:
+            self.show_program()
+        return False
 
     def show_program_part(self, key: str) -> bool:
         """La partie `key` de l'onglet Programme (apportée par un plugin, `add_panel(host='programme')`) : montrée et
@@ -6928,7 +6848,6 @@ class MainWindow(QMainWindow):
             return False
         prog.show_section(key, True)
         prog.fold_section(key, False)
-        self._program_reshare()
         self.show_program(refresh=False)              # (pas tout le programme réécrit à chaque clic)
         return True
 
@@ -6950,14 +6869,6 @@ class MainWindow(QMainWindow):
         self._program_was_hidden = dp.isHidden()
         if not getattr(self, '_program_moving', False):
             p.text_follow()
-
-    def _program_dock_shown(self, on: bool) -> None:
-        """La fenêtre du programme montrée d'ailleurs (fenêtre d'une colonne, onglet FAO, disposition remise) alors
-        qu'il est au centre : il y retourne — jamais une fenêtre vide."""
-        whole = getattr(self, '_program_part', None) is self.program_panel    # le texte seul au centre : sa fenêtre
-        if on and whole and not getattr(self, '_program_moving', False) and self.program_centered():   # n'est pas vide
-            self._program_dock_was = True
-            self.program_center(False)
 
     def program_changed(self) -> None:
         """Le panneau FAO ou le dessin a changé : la fenêtre du programme suit, si elle est montrée et « en direct »."""
@@ -7636,7 +7547,6 @@ class MainWindow(QMainWindow):
                 dock.setVisible(on)
                 if on and not was:
                     self.dock_full_height(dock)           # le panneau de la machine choisie : devant, sur la colonne
-        self._program_reshare()                          # des parties apparues ou disparues : le partage refait
         kind = m.kind if m is not None else ''
         if kind != getattr(self, '_machine_kind', ''):   # fraiseuse ↔ laser : la palette ne montre que ses parcours
             self._machine_kind = kind
@@ -11066,9 +10976,11 @@ class MainWindow(QMainWindow):
         if comp is not None:
             msg += tr(' (+ {0} : {1})').format(comp.name, ', '.join(why))
         elif not path.lower().endswith('.vdz'):
-            from ..cam.fixture import is_plate_layer
+            from ..cam.fixture import is_plate_layer, is_program_layer
             if any(is_plate_layer(L) for L in doc.layers):   # compagnon désactivé (Options) : gardée nulle part
                 msg += ' — ' + tr('plaque de reprise non enregistrée : seul un VDZ, ou le compagnon, la garde')
+            if any(is_program_layer(L) for L in doc.layers):     # (de même le programme U01 posé)
+                msg += ' — ' + tr('calque du programme U01 non enregistré : seul un VDZ, ou le compagnon, le garde')
         for r in doc.report[n_report:][-2:]:
             msg += ' — ' + r
         self.statusBar().showMessage(msg, 10000)
@@ -11736,11 +11648,6 @@ class MainWindow(QMainWindow):
             ev.ignore()
             return
         self.finish_typing()                             # le texte qui s'écrit est fini avant d'être gardé
-        if self.program_centered():                      # le programme rentre dans sa fenêtre : la session la retient
-            self._program_dock_was = True                # ouverte, comme on l'a laissée
-            if getattr(self, '_program_part', None) is not self.program_panel:
-                self.dock_program.setVisible(True)       # (le texte seul au centre : sa fenêtre aussi)
-            self.program_center(False)
         saved = False
         if self.session_dir is not None:                 # session silencieuse : tout est gardé, sans question
             try:

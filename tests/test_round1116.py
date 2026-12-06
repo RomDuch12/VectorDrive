@@ -292,17 +292,14 @@ class TextColumn(Base):
         self.assertFalse(d.isHidden())
         self.assertIs(d.widget(), p.viewer)
 
-    def test_centred_and_back(self):
+    def test_never_centred(self):
+        """06/12 (rfaocol) : plus de programme au centre — le texte reste dans sa colonne."""
         w, p, d = self.opened()
-        self.assertTrue(w.program_center(True))
+        self.assertFalse(w.program_center(True))
         spin()
-        self.assertIs(p.viewer.parentWidget(), w.stage.currentWidget())     # le texte au centre
-        self.assertTrue(d.isHidden())                                       # sa colonne cachée pendant ce temps
-        self.assertFalse(w.dock_program.isHidden())
-        self.assertFalse(w.program_center(False))
-        spin()
-        self.assertIs(d.widget(), p.viewer)                                 # de retour dans sa colonne
+        self.assertIs(d.widget(), p.viewer)
         self.assertFalse(d.isHidden())
+        self.assertFalse(w.dock_program.isHidden())
         self.assertTrue(w.canvas.isVisible())
 
     def test_an_empty_text_column_never_stays_shown(self):

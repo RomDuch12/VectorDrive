@@ -193,6 +193,8 @@ class Base(unittest.TestCase):
         w.resizeDocks([n], [width], Qt.Orientation.Horizontal)
         settled(self.c)
         self.assertLessEqual(abs(n.width() - width), 2, self.lay())
+        self.there = next((d.width() for d in self.c.column(self.other) if not d.isHidden() and self.c.in_front(d)),
+                          None)                          # la colonne d'en face montrée : sa largeur (06/12)
         w.show_program(refresh=False)
         settled(self.c)
         dp, text = w.dock_program, w.dock_program_text
@@ -202,6 +204,15 @@ class Base(unittest.TestCase):
         self.assertFalse(n.isHidden())
         self.assertEqual(w.settings.value(f'{PREFIX}place/{self.neighbour}'), self.side)   # sa colonne retenue
         return n, dp, text
+
+    def kept_width(self, n, width, msg=BEFORE):
+        """06/12 (rfaocol : « prendre un nouvel onglet_colonne ») : passé dans une colonne déjà montrée, `n` y a son
+        onglet, à la largeur de cette colonne (inchangée) ; dans une colonne vide, sa colonne, à sa largeur."""
+        want = width if self.there is None else self.there
+        self.assertLessEqual(abs(n.width() - want), 3, f'{msg} — {self.lay()}')
+        if self.there is not None:
+            mates = [m.objectName() for m in self.w.tabifiedDockWidgets(n)]
+            self.assertTrue([m for m in mates if self.c._notes().get(m) != self.side], self.lay())
 
     def drag(self, dx, at=None):
         """Un séparateur tiré de `dx` px à la souris ; d'office celui entre la colonne de ce côté et le dessin."""
@@ -224,7 +235,7 @@ class Beside(Base):
         """Ouverte de son côté : le voisin (400 px) passe dans l'autre colonne à sa largeur ; la fenêtre Programme a
         sa largeur naturelle (ses sous-colonnes) quand le dessin la permet."""
         n, dp, _text = self.open_beside(400)
-        self.assertLessEqual(abs(n.width() - 400), 3, f'{BEFORE} — {self.lay()}')
+        self.kept_width(n, 400)
         self.assertGreaterEqual(dp.width(), min(dp.sizeHint().width(), 700) - 4, self.lay())
 
     def test_drawing_separator_only_widens_the_program_column(self):
@@ -253,7 +264,7 @@ class Beside(Base):
         settled(self.c)
         self.alone()
         self.assertEqual(self.c.side(n), self.other, self.lay())
-        self.assertLessEqual(abs(n.width() - 400), 3, self.lay())
+        self.kept_width(n, 400)
 
     def test_back_home_when_detached(self):
         """Détachée : le voisin revient dans sa colonne ; ancrée de nouveau : il en ressort."""
@@ -370,16 +381,19 @@ class BesideGroup(Beside):
 
 
 class Moved(Base):
-    """Le voisin (Parcours) passé dans l'autre colonne n'y prend jamais d'onglet avec les panneaux de cette colonne ;
-    il revient chez lui à la fermeture de la fenêtre Programme, sa colonne retenue (`place/`) inchangée."""
+    """Le voisin (Parcours) passé dans l'autre colonne y prend son onglet dans le groupe de ses panneaux (06/12 ;
+    avant : jamais) ; il revient chez lui à la fermeture de la fenêtre Programme, sa colonne retenue (`place/`)
+    inchangée."""
 
     def apart(self, n):
-        """`n` dans l'autre colonne, hors du groupe d'onglets et des onglets groupes de ses panneaux."""
+        """`n` dans l'autre colonne, hors des onglets groupes de ses panneaux ; dans son groupe d'onglets si elle en a
+        un (06/12)."""
         self.assertFalse(n.isHidden())
         self.assertEqual(self.c.side(n), self.other, self.lay())
         self.assertIsNone(self.c.group_of(n), self.lay())
         mates = [m.objectName() for m in self.w.tabifiedDockWidgets(n)]
-        self.assertEqual([m for m in mates if self.c._notes().get(m) != self.side], [], self.lay())
+        natives = [m for m in mates if self.c._notes().get(m) != self.side]
+        self.assertEqual(bool(natives), self.there is not None, self.lay())
 
     def home(self, n, dp):
         dp.close()

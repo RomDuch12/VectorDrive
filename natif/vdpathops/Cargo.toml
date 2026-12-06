@@ -10,7 +10,8 @@ name = "vdpathops"
 crate-type = ["cdylib"]
 
 [dependencies]
-pyo3 = { version = "0.23", features = ["extension-module", "abi3-py310"] }
+# abi3-py311 : protocole tampon (cartes numpy modifiées sur place, module `stamp`)
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py311"] }
 # copie modifiée (décalage : point profond hors des trous), voir ../vendor/vectorcraft-pathops/NOTICE
 vectorcraft-pathops = { path = "../vendor/vectorcraft-pathops" }
 vectorcraft-geom = { path = "../vendor/vectorcraft-geom" }

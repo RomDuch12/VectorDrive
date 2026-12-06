@@ -235,7 +235,9 @@ def leaves_of(items, hidden: bool = False) -> list:
 
 def doc_items(doc, hidden: bool = False) -> list:
     """Les objets de premier niveau du dessin (calques masqués omis sauf `hidden`)."""
-    return [it for L in doc.layers if hidden or getattr(L, 'visible', True) for it in L.items]
+    from ..cam.fixture import is_program_layer          # programme U01 posé : pas une forme du dessin
+    return [it for L in doc.layers if (hidden or getattr(L, 'visible', True)) and not is_program_layer(L)
+            for it in L.items]
 
 
 def _paths_and_texts(items, params: Params):

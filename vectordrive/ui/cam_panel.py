@@ -2546,7 +2546,7 @@ class CamPanel(QWidget):
         lay.setContentsMargins(2, 2, 2, 2)
         row = QHBoxLayout()
         # le post-processeur se choisit dans les Options (FAO) : ici, son nom et le chemin pour le changer
-        from .flow import ElideLabel
+        from .flow import PANEL_NATURAL, ElideGroupBox, ElideLabel, FlowBox, RowFlow
         self.post_label = ElideLabel('')
         self.post_label.setToolTip(tr('Post-processeur (machine) du dessin : il se choisit dans les Options, '
                                       'onglet FAO'))
@@ -2571,7 +2571,8 @@ class CamPanel(QWidget):
         lay.addLayout(row)
         # laser à scanner (post Cielle) : champ de marquage, gravure en morceaux
         self.laser_row = QWidget()
-        lr = QHBoxLayout(self.laser_row)
+        lr = RowFlow(self.laser_row)                     # à la ligne quand la colonne est étroite (06/12)
+        lr.natural = PANEL_NATURAL
         lr.setContentsMargins(0, 0, 0, 0)
         lr.addWidget(QLabel(tr('Champ')))
         self.laser_field = QDoubleSpinBox()
@@ -2587,7 +2588,6 @@ class CamPanel(QWidget):
         self.laser_marks = QCheckBox(tr('Raccords'))
         self.laser_marks.setToolTip(tr('Traits de raccord au milieu des frontières, pour contrôler le recalage'))
         lr.addWidget(self.laser_marks)
-        lr.addStretch(1)
         for w in (self.laser_tiles, self.laser_marks):
             w.toggled.connect(lambda _on: self._laser_changed())
         self.laser_field.valueChanged.connect(lambda _v: self._laser_changed())
@@ -2658,7 +2658,7 @@ class CamPanel(QWidget):
         tb.addWidget(self.tools_toggle)
         tb.addWidget(g, 1)
         # opérations
-        g = QGroupBox(tr('Opérations (dans l\'ordre d\'usinage)'))
+        g = ElideGroupBox(tr('Opérations (dans l\'ordre d\'usinage)'))   # (son titre n'élargit pas la colonne)
         gl = QVBoxLayout(g)
         self.ops = QTableWidget(0, 6)
         self.ops.setHorizontalHeaderLabels([tr('Opération'), tr('Stratégie'), tr('Outil'), tr('Prof.'), '', '⟳'])
@@ -2716,7 +2716,8 @@ class CamPanel(QWidget):
                                              'machine, opérations d\'un autre logiciel, programmes, fichier '
                                              'texte (catalogues des plugins)'),
                                      lambda: self.add_from_catalog()))))
-        mid = QWidget()
+        mid = FlowBox()                                  # (sa hauteur : la rangée du programme à la ligne comprise)
+        mid.natural = PANEL_NATURAL
         ml = QVBoxLayout(mid)
         ml.setContentsMargins(0, 0, 0, 0)
         ml.addWidget(g, 1)
@@ -2729,7 +2730,10 @@ class CamPanel(QWidget):
         self.calc_mode.addItem(tr('seulement les objets sélectionnés'), 'selection')
         self.calc_mode.currentIndexChanged.connect(
             lambda _i: self.win.settings.setValue('fao/mode_calcul', self.calc_mode.currentData()))
-        row = QHBoxLayout()
+        # à la ligne quand la colonne est étroite : « FAO : opérations » n'impose plus sa largeur à la colonne où il
+        # prend son onglet (06/12 : « l'affichage panneau fao est toujours désorganisateur »)
+        row = RowFlow()
+        row.natural = PANEL_NATURAL                      # (une colonne vide : pas plus large qu'une colonne d'office)
         b = self.view3d_button = QPushButton(tr('Parcours 3D'))
         b.setToolTip(tr('Calculer les parcours et montrer en 3D, dans le calque « Trajectoires », à part du dessin, '
                         'ceux des opérations choisies dans la liste (aucune choisie : toutes les opérations actives) ; '
@@ -2746,8 +2750,8 @@ class CamPanel(QWidget):
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         b.setStyleSheet('QToolButton#programButton { font-weight: bold; padding: 2px 10px; border: 2px solid #f76707; '
                         'border-radius: 6px; } QToolButton#programButton:hover { background: rgba(247, 103, 7, 60); }')
-        b.setToolTip(tr('Le programme machine dans sa fenêtre : coloré, en direct ou à la demande, à côté du dessin ou '
-                        'à sa place ; « Enregistrer… » l\'écrit dans un fichier'))
+        b.setToolTip(tr('Le programme machine dans sa fenêtre, dans sa colonne à côté du dessin : coloré, en direct ou '
+                        'à la demande ; « Enregistrer… » l’écrit dans un fichier'))
         b.clicked.connect(lambda _=False: self.win.show_program())
         row.addWidget(b)
         b = self.process_button = QPushButton(tr('Ajouter aux process'))   # à côté du programme (demande du 16/11)
@@ -7522,8 +7526,11 @@ class CamPanel(QWidget):
                 pass
         res = results[0][1]
         res.warnings = ([mine_note] if mine_note else []) + [w for _p, r in results for w in r.warnings]
+        made = self.program_layers(key, results, out.parent, origin)     # programme U01 : son calque (06/12)
         msg = tr('Programme écrit : {0}').format(', '.join(written))
         msg += '\n' + tr('Dossier : {0}').format(out.parent)
+        if made:
+            msg += '\n' + tr('Calque du programme : {0}').format(', '.join(L.name for L in made))
         stopped = self.stopped_active_ops()
         if stopped:
             msg += '\n\n⚠ ' + tr('Programme partiel : {0} opération(s) active(s) à l’arrêt n’y sont pas ({1}).').format(
@@ -7544,6 +7551,39 @@ class CamPanel(QWidget):
         self._remember_program(first)
         from .reveal import done_message
         self.done_box = done_message(self, tr('Post-traitement'), msg, first)
+
+    def program_layers(self, key: str, results, folder, origin=None) -> list:
+        """Programmes U01 d'électroérosion à fil (post dont la fonction a l'attribut `u01_layer`, demande du 06/12) :
+        chacun dans un calque à lui (`cam.fanuc_u01.put_layer`), créé, ou rempli à neuf s'il existe (même calque),
+        annulable ; `results` : [(parcours, PostResult)] écrits dans `folder`. Rend les calques."""
+        from ..cam import fanuc_u01, post
+        try:
+            fn, _machine = post._resolve(key)
+        except Exception:                                # plugin en défaut : pas de calque
+            return []
+        settings_of = getattr(fn, 'u01_layer', None)
+        if not callable(settings_of):
+            return []
+        s = self.setup()
+        made = []
+        for part, r in results:
+            for name, text in r.files:
+                if not str(name).lower().endswith('.u01'):
+                    continue
+                if not made:
+                    self.win.push_undo(tr('Calque du programme U01'))
+                L, _created = fanuc_u01.put_layer(
+                    self.doc, name, text, path=str(pathlib.Path(folder) / name), origin=origin or (0.0, 0.0),
+                    reglages=settings_of(s, part), post=key, label=tr('Programme U01 : {0}').format(name),
+                    main=name == r.files[0][0])         # le 1er fichier : le programme principal (pas les attaches)
+                made.append(L)
+        if made:
+            self.win.modified = True
+            canvas = getattr(self.win, 'canvas', None)
+            if canvas is not None:
+                canvas.invalidate()
+            self.win._on_doc_changed()
+        return made
 
     def post_panels(self) -> None:
         """Parcellisation : les panneaux, puis un programme par panneau et leur rapport."""

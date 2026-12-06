@@ -383,7 +383,7 @@ class Post(unittest.TestCase):
         R = robocut()
         api = mock.Mock()
         R.register(api)
-        api.add_post.assert_called_once_with('robocut', R.LABEL, R.write)
+        api.add_post.assert_any_call('robocut', R.LABEL, R.write)               # (et le post U01, 06/12)
         self.assertTrue(R.write.wire_edm)
 
 

@@ -5,7 +5,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRect, QSize, Qt
 from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QLabel, QLayout, QSizePolicy, QWidgetItem
+from PySide6.QtWidgets import QGroupBox, QLabel, QLayout, QSizePolicy, QWidget, QWidgetItem
+
+
+#: la largeur souhaitée d'un panneau de colonne fait de rangées à la ligne (`RowFlow.natural`, `FlowBox.natural`) :
+#: celle que la fenêtre donne d'office à la palette FAO (06/12)
+PANEL_NATURAL = 300
 
 
 class FlowLayout(QLayout):
@@ -77,7 +82,10 @@ class FlowLayout(QLayout):
 class RowFlow(FlowLayout):
     """Une rangée qui passe à la ligne comme `FlowLayout` (29/11 : la rangée du haut de la fenêtre Programme), mais
     dont la largeur naturelle (`sizeHint`) est celle d'une seule ligne ; dans chaque ligne, les éléments sont centrés
-    en hauteur et ceux ajoutés avec un `stretch` prennent ce qui reste de la largeur (le choix de machine)."""
+    en hauteur et ceux ajoutés avec un `stretch` prennent ce qui reste de la largeur (le choix de machine). `natural`
+    (un attribut, 06/12) : cette largeur naturelle bornée à elle (ou à la largeur minimale) — la rangée d'un panneau de
+    colonne (`PANEL_NATURAL`) ne fait pas une colonne vide plus large qu'une colonne par défaut."""
+    natural: int | None = None
 
     def __init__(self, parent=None, spacing: int = 4):
         super().__init__(parent, spacing)
@@ -99,7 +107,11 @@ class RowFlow(FlowLayout):
         m = self.contentsMargins()
         w = sum(it.sizeHint().width() for it in shown) + self.spacing() * max(0, len(shown) - 1)
         h = max((it.sizeHint().height() for it in shown), default=0)
-        return QSize(w + m.left() + m.right(), h + m.top() + m.bottom())
+        width = w + m.left() + m.right()
+        if self.natural and width > self.natural:
+            width = max(self.natural, self.minimumSize().width())
+            return QSize(width, self.heightForWidth(width))
+        return QSize(width, h + m.top() + m.bottom())
 
     def _place(self, rect, apply: bool) -> int:
         m = self.contentsMargins()
@@ -155,3 +167,65 @@ class ElideLabel(QLabel):
         r = self.contentsRect()
         txt = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, r.width())
         p.drawText(r, int(self.alignment()) | int(Qt.AlignmentFlag.AlignVCenter), txt)
+
+
+class FlowBox(QWidget):
+    """Un bloc dont la hauteur minimale suit sa largeur : ses rangées `RowFlow` / `FlowLayout` passées à la ligne y
+    tiennent même quand son parent ne demande pas la hauteur selon la largeur (un `QSplitter`, une `QDockWidget`). Pour
+    les panneaux FAO (06/12) : leurs rangées de boutons passent à la ligne au lieu d'élargir la colonne. `natural` (un
+    attribut, `PANEL_NATURAL` pour un panneau de colonne) : sa largeur souhaitée bornée à elle (ou à sa largeur
+    minimale) — un panneau qui paraît dans une colonne vide ne la fait pas plus large."""
+    natural: int | None = None
+
+    def sizeHint(self) -> QSize:                         # noqa: N802 (API Qt)
+        s = super().sizeHint()
+        if self.natural and s.width() > self.natural:
+            s.setWidth(max(self.natural, self.minimumSizeHint().width()))
+            lay = self.layout()
+            if lay is not None and lay.hasHeightForWidth():
+                s.setHeight(max(s.height(), lay.totalHeightForWidth(s.width())))
+        return s
+
+    def minimumSizeHint(self) -> QSize:                  # noqa: N802 (API Qt)
+        s = super().minimumSizeHint()
+        lay = self.layout()
+        if lay is not None and lay.hasHeightForWidth() and self.width() > 0:
+            s.setHeight(max(s.height(), lay.totalMinimumHeightForWidth(self.width())))
+        return s
+
+    def resizeEvent(self, e) -> None:                    # noqa: N802 (API Qt)
+        super().resizeEvent(e)
+        if e.oldSize().width() != e.size().width():
+            self.updateGeometry()                        # sa hauteur minimale à cette largeur
+
+
+class ElideGroupBox(QGroupBox):
+    """Un cadre dont le titre se tronque (…) à sa largeur au lieu de l'imposer à la colonne (06/12 : « FAO :
+    opérations ») ; tronqué, le titre entier en bulle d'aide."""
+
+    def __init__(self, title: str = '', parent=None):
+        super().__init__(title, parent)
+        self._full = title
+
+    def title(self) -> str:
+        return self._full
+
+    def setTitle(self, title: str) -> None:              # noqa: N802 (API Qt)
+        self._full = title
+        self._elide()
+
+    def minimumSizeHint(self) -> QSize:                  # noqa: N802 (API Qt) — la largeur de son contenu seul
+        return QSize(QWidget.minimumSizeHint(self).width(), super().minimumSizeHint().height())
+
+    def sizeHint(self) -> QSize:                         # noqa: N802 (API Qt) — de même, pas celle du titre entier
+        return QSize(QWidget.sizeHint(self).width(), super().sizeHint().height())
+
+    def resizeEvent(self, e) -> None:                    # noqa: N802 (API Qt)
+        super().resizeEvent(e)
+        self._elide()
+
+    def _elide(self) -> None:
+        shown = self.fontMetrics().elidedText(self._full, Qt.TextElideMode.ElideRight, max(0, self.width() - 24))
+        if shown != QGroupBox.title(self):
+            QGroupBox.setTitle(self, shown)
+        self.setToolTip(self._full if shown != self._full else '')

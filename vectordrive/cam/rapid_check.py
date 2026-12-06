@@ -496,7 +496,7 @@ def check_runs(runs, box=None, top: float = 0.0, max_cells: int = MAX_CELLS) -> 
     mouvements de coupe) ; `box` : brut (x0, y0, z0, x1, y1, z1), ou objet `inside` / `top` (`core.stock2d`,
     `core.stock3d`), None : matière partout à `top`."""
     from ..core import progress
-    from .simulate import BATCH, MAX_WINDOW, WINDOWS, _flush, _stamp_batch, _stamp_segment, cut_radius_of
+    from .simulate import BATCH, MAX_WINDOW, WINDOWS, _flush, _stamp_batch, _stamp_long, cut_radius_of
     runs = [r for r in runs if r.steps]
     if not runs or _extent(runs) is None or all(is_flat(r, None, _top_of(box, top)) for r in runs):
         return []
@@ -538,7 +538,7 @@ def check_runs(runs, box=None, top: float = 0.0, max_cells: int = MAX_CELLS) -> 
                     rc = reach(top_cut - min(a[2], b[2]))
                     span = max(abs(b[0] - a[0]), abs(b[1] - a[1])) + 2 * rc
                     if span > MAX_WINDOW * res:
-                        _stamp_segment(H, a, b, tool, rc, x0, y0, res, top_cut)
+                        _stamp_long(H, batches, a, b, tool, rc, x0, y0, res, top_cut)
                     else:
                         batch = batches[next(w for w in WINDOWS if span <= w * res)]
                         batch.append((a[0], a[1], a[2], b[0], b[1], b[2], rc))

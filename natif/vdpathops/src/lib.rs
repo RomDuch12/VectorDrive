@@ -4,12 +4,16 @@
 //! Échange avec Python : un tracé est une liste d'opérations `(code, valeurs)`
 //! — 0 moveTo (x, y), 1 lineTo (x, y), 2 quadTo (x1, y1, x, y),
 //! 3 curveTo (x1, y1, x2, y2, x, y), 4 closePath.
+//!
+//! Aussi : l'empreinte de l'outil dans la carte des hauteurs de la simulation (module `stamp`).
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use vectorcraft_geom::kurbo::{BezPath, Cap, Join, PathEl, Point};
 use vectorcraft_geom::{FillRule, PathData};
 use vectorcraft_pathops as po;
+
+mod stamp;
 
 type Op = (u8, Vec<f64>);
 
@@ -138,5 +142,6 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(outline_stroke, m)?)?;
     m.add_function(wrap_pyfunction!(normalize, m)?)?;
     m.add_function(wrap_pyfunction!(area, m)?)?;
+    stamp::register(m)?;
     Ok(())
 }

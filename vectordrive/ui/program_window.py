@@ -311,8 +311,8 @@ class ProgramPanel(QWidget):
         self.sections_scroll = VScroll(self.sections_box, min_height=48, min_width=PARTS_MIN)   # (plus large : défile)
         self.sections_box.hide()
         self.sections_scroll.hide()
-        self.viewer = QWidget()                          # le texte du programme : ce qui va au centre (▣) quand des
-        vlay = QVBoxLayout(self.viewer)                  # parties de plugin restent dans la colonne
+        self.viewer = QWidget()                          # le texte du programme : sa colonne à part quand des
+        vlay = QVBoxLayout(self.viewer)                  # parties de plugin sont montrées
         vlay.setContentsMargins(0, 0, 0, 0)
         self.vsplit = _Split(Qt.Orientation.Vertical)
         self.vsplit.setChildrenCollapsible(False)
@@ -321,7 +321,7 @@ class ProgramPanel(QWidget):
         self.vsplit.setStretchFactor(0, 0)
         self.vsplit.setStretchFactor(1, 1)
         lay.addWidget(self.vsplit, 1)
-        self.viewer.installEventFilter(self)             # le texte seul montré au centre : à jour comme le panneau
+        self.viewer.installEventFilter(self)             # le texte montré dans sa colonne : à jour comme le panneau
         self.file = QComboBox()
         self.file.setToolTip(tr('Le programme tient en plusieurs fichiers : celui qui est montré'))
         self.file.currentIndexChanged.connect(self._show_file)
@@ -376,7 +376,6 @@ class ProgramPanel(QWidget):
         foot.addWidget(self.status, 1)                   # fenêtre n'en est pas élargie)
         fold_tip = tr('Replier chaque parcours sous sa première ligne (▸ dans la marge le déplie)')
         unfold_tip = tr('Déplier tous les blocs du programme')
-        center_tip = tr('Le programme au centre, à la place du dessin, entre les colonnes — ou de retour dans sa fenêtre')
         outline_tip = tr('Le plan du programme : la liste de ses séquences et de ses parcours, à gauche du texte')
         from PySide6.QtWidgets import QMenu
         b = self.buttons['view'] = QToolButton()         # Vue : taille, numéros, retour à la ligne, couleurs (retenu)
@@ -396,7 +395,7 @@ class ProgramPanel(QWidget):
                         'ligne'))
         b.clicked.connect(lambda _=False: self.check_rapids(force=True, show=True))
         foot.addWidget(b)
-        b = self.buttons['update_here'] = QToolButton()  # ⟳ : le texte seul au centre se met à jour lui aussi
+        b = self.buttons['update_here'] = QToolButton()  # ⟳ : le texte dans sa colonne se met à jour lui aussi
         b.setText('⟳')
         b.setAutoRaise(True)
         b.setToolTip(tr('Refaire les parcours si le dessin a changé, et réécrire le programme'))
@@ -410,13 +409,6 @@ class ProgramPanel(QWidget):
         b.setAutoRaise(True)
         b.setToolTip(outline_tip)
         b.clicked.connect(lambda on=False: self.set_outline_shown(on))
-        foot.addWidget(b)
-        b = self.buttons['center'] = QToolButton()       # ▣ : au centre, à la place du dessin (demande du 15/11)
-        b.setText('▣')
-        b.setCheckable(True)
-        b.setAutoRaise(True)
-        b.setToolTip(center_tip)
-        b.clicked.connect(lambda _=False: self.win.program_center())
         foot.addWidget(b)
         for key, sign, tip, on in (('fold', '⊟', fold_tip, True), ('unfold', '⊞', unfold_tip, False)):
             b = self.buttons[key] = QToolButton()
@@ -440,21 +432,6 @@ class ProgramPanel(QWidget):
         self.fold_outline(not _flag(win.settings.value(OUTLINE_KEY, 'true'), True), remember=False)
         self.apply_view()
 
-    def set_centered(self, on: bool) -> None:
-        """Le bouton ▣ dit si le programme est au centre, à la place du dessin ; le texte seul au centre montre son
-        propre « Mettre à jour » (la rangée du haut est restée dans la colonne)."""
-        self.buttons['center'].setChecked(bool(on))
-        self.buttons['update_here'].setVisible(self.viewer.parentWidget() is not self.vsplit)
-        if on:
-            self._sections_changed()
-        else:
-            self.place_viewer()                          # de retour : sa colonne à part, si des parties
-
-    def dock_viewer(self) -> None:
-        """Le texte du programme rendu à sa place (il était au centre) : sa colonne à part, ou son panneau sous les
-        parties des plugins."""
-        self.place_viewer()
-
     # --- le texte dans une colonne à part (demande du 20/11 : la colonne Datron, le SimPL à côté) -----------------
     def text_dock(self):
         """Le panneau « Programme : texte » de la fenêtre (None : pas de fenêtre principale)."""
@@ -472,12 +449,8 @@ class ProgramPanel(QWidget):
 
     def place_viewer(self) -> str:
         """Le texte du programme à sa place : 'colonne' (sa colonne à part, à côté de celle des parties), 'panneau'
-        (sous les parties, comme avant) ou 'centre' (à la place du dessin : rien ne change). Rend la place."""
-        w, d = self.win, self.text_dock()
-        centered = getattr(w, 'program_centered', None)
-        if callable(centered) and centered():
-            self._sections_changed()
-            return 'centre'
+        (sous les parties, comme avant). Rend la place (« centre », à la place du dessin : retiré le 06/12)."""
+        d = self.text_dock()
         if d is not None and self.split_wanted():
             if d.widget() is not self.viewer:
                 hold = d.widget()
@@ -812,13 +785,13 @@ class ProgramPanel(QWidget):
             self.timer.start()
 
     def _seen(self) -> bool:
-        """Le programme est-il à l'écran : le panneau, ou son texte seul au centre (la fenêtre fermée) ?"""
+        """Le programme est-il à l'écran : le panneau, ou son texte dans sa colonne à part ?"""
         return self.isVisible() or self.viewer.isVisible()
 
     def eventFilter(self, obj, ev):                      # noqa: N802 (API Qt)
         from PySide6.QtCore import QEvent
         if obj is getattr(self, 'viewer', None) and ev.type() == QEvent.Type.Show:
-            QTimer.singleShot(0, self._shown)            # le texte seul montré (au centre) : mis à jour
+            QTimer.singleShot(0, self._shown)            # le texte montré (sa colonne rouverte) : mis à jour
         return super().eventFilter(obj, ev)
 
     def showEvent(self, ev):                             # noqa: N802 (API Qt)
@@ -1072,8 +1045,8 @@ class ProgramPanel(QWidget):
         self._fill_rapids()
 
     def _rapid_due(self) -> None:
-        """Le texte n'a plus changé : la vérification d'office, le programme à l'écran (le panneau, ou son texte seul
-        au centre : `_seen`). Un autre calcul suivi en cours (parcours, vérification d'avant l'écriture : sa boucle
+        """Le texte n'a plus changé : la vérification d'office, le programme à l'écran (le panneau, ou son texte dans
+        sa colonne : `_seen`). Un autre calcul suivi en cours (parcours, vérification d'avant l'écriture : sa boucle
         d'attente laisse passer ce minuteur) : pas de calcul imbriqué, le minuteur est réarmé."""
         from . import progress
         if getattr(self, '_loading', False) or getattr(self, '_rapid_busy', False) or not self._seen():
@@ -1213,7 +1186,7 @@ class ProgramPanel(QWidget):
         return False
 
     def outline_released(self) -> bool:
-        """Le texte n'est plus dans sa colonne à côté de la colonne Datron — détaché, fermé, au centre (29/11) : le
+        """Le texte n'est plus dans sa colonne à côté de la colonne Datron — détaché, fermé (29/11) : le
         plan replié d'office pour la place du dessin (`outline_for_room`) est rendu déplié ; replié par l'utilisateur,
         il le reste. Rend vrai si le plan a changé."""
         if self.outline_folded() and getattr(self, '_auto_folded', False):

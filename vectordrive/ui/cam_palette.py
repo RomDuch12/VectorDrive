@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QHBoxLayout, QLa
                                QRadioButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ..i18n import tr
+from .flow import PANEL_NATURAL, FlowBox, RowFlow
 
 #: familles de parcours (clés de cam_panel.PRESETS), dans l'ordre de TypeEdit
 FAMILIES = [
@@ -194,13 +195,16 @@ def machining_mode(settings) -> str:
     return v if v in ('selection', 'couleur') else 'selection'
 
 
-class CamPalette(QWidget):
+class CamPalette(FlowBox):
+    natural = PANEL_NATURAL                              # (une colonne vide : pas plus large qu'une colonne d'office)
+
     def __init__(self, win):
         super().__init__()
         self.win = win
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
-        row = QHBoxLayout()
+        row = RowFlow()                                  # à la ligne quand la colonne est étroite : la palette
+        row.natural = PANEL_NATURAL                      # n'impose plus sa largeur à la colonne (06/12)
         self.tools_btn = QPushButton(tr('🧰 Outils'))
         self.tools_btn.setToolTip(tr('Mes outils : le fichier tools.json, en dossiers (importer, ranger, catalogues)'))
         self.tools_btn.clicked.connect(lambda: self.win.cam_panel.tool_library())
@@ -217,7 +221,8 @@ class CamPalette(QWidget):
                                     'de TypeEdit) ; décoché, un nouveau parcours usine la sélection'))
         self.color_on.setChecked(color_enabled(self.win.settings))
         self.mode_row = QWidget()
-        mode = QHBoxLayout(self.mode_row)
+        mode = RowFlow(self.mode_row)
+        mode.natural = PANEL_NATURAL
         mode.setContentsMargins(0, 0, 0, 0)
         mode.addWidget(QLabel(tr('Usiner')))
         self.by_selection = QRadioButton(tr('la sélection'))
@@ -230,7 +235,6 @@ class CamPalette(QWidget):
         group.addButton(self.by_color)
         mode.addWidget(self.by_selection)
         mode.addWidget(self.by_color)
-        mode.addStretch(1)
         (self.by_selection if self.mode() == 'selection' else self.by_color).setChecked(True)
         self.by_selection.toggled.connect(lambda on: self.set_mode('selection' if on else 'couleur'))
         self.mode_row.setVisible(self.color_on.isChecked())

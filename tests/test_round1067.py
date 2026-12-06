@@ -77,17 +77,16 @@ class Opened(unittest.TestCase):
         spin()
         self.assertEqual(p.sections_shown(), [])
 
-    def test_in_the_centre_the_text_alone_once_the_part_is_opened(self):
+    def test_never_in_the_centre_once_the_part_is_opened(self):
+        """06/12 (rfaocol) : le programme ne va plus au centre ; la partie ouverte, dans la fenêtre Programme."""
         w, p = self.w, self.p
         w.show()
-        w.program_center(True)                                               # tout le panneau au centre
+        self.assertFalse(w.program_center(True))
         spin()
-        self.assertIs(w._program_part, p)
         w.show_program_part('essai_ops')
         spin()
-        self.assertTrue(w.program_centered())
-        self.assertIs(p.viewer.parentWidget(), w.stage.currentWidget())     # le texte seul au centre
-        self.assertIs(w.dock_program.widget(), p)                           # la partie dans la fenêtre, ouverte
+        self.assertFalse(w.program_centered())
+        self.assertIs(w.dock_program.widget(), p)
         self.assertFalse(w.dock_program.isHidden())
 
     def test_opening_the_part_does_not_rewrite_the_whole_program(self):

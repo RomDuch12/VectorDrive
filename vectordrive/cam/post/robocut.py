@@ -24,7 +24,8 @@ courants ; tout ce qui peut changer d'une machine à l'autre est un réglage (`O
 qu'il est à vérifier, et la liste de ce qu'il faut vérifier est dans les notes du round.
 
 Le cœur ne déclare aucun post-processeur (ils viennent des plugins) : celui-ci est déclaré par un plugin qui
-appelle `register(api)` (le post et la machine « Fanuc Robocut »), ou par un essai le temps de l'essai.
+appelle `register(api)` (le post, le post U01 au format de TAPE CUT `cam.post.robocut_u01` — le premier de la machine
+depuis le 06/12 — et la machine « Fanuc Robocut »), ou par un essai le temps de l'essai.
 """
 from __future__ import annotations
 
@@ -460,6 +461,11 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
     from ..wire_edm import BLOCKING, KIND, split_wire
     o = options_of(setup)
     warnings = ['Fanuc Robocut : codes G et M à vérifier sur la machine avant le premier usinage (réglages du post)']
+    from ...plugins import REGISTRY
+    if 'robocut_u01' in REGISTRY.posts:                  # déclaré (plugin à jour) : les dessins réglés sur ce post
+        warnings.append('Fanuc Robocut : programme ISO (.nc) — le programme U01 au format FANUC TAPE CUT (W0), '
+                        'montré dans un calque, est disponible : choisir le post « Fanuc Robocut — programme U01 '
+                        '(format TAPE CUT W0) » (Options › FAO), ou recliquer la machine Fanuc Robocut du ruban FAO')
     others, wire = split_wire(toolpaths)
     if others:
         warnings.append(f'{len(others)} parcours qui ne sont pas de l\'électroérosion à fil : pas écrits')
@@ -535,7 +541,10 @@ write.wire_edm = True                                    # électroérosion à f
 
 
 def register(api) -> None:
-    """Déclaration par un plugin : le post-processeur et la machine « Fanuc Robocut » (ruban FAO 2D)."""
+    """Déclaration par un plugin : le post-processeur ISO, le post U01 (format TAPE CUT, `robocut_u01`, choisi
+    d'abord) et la machine « Fanuc Robocut » (ruban FAO 2D)."""
+    from . import robocut_u01
     api.add_post(KEY, LABEL, write)
-    api.add_machine(KEY, 'Fanuc Robocut', kind='fraiseuse', posts=(KEY,),
+    robocut_u01.register(api)
+    api.add_machine(KEY, 'Fanuc Robocut', kind='fraiseuse', posts=(robocut_u01.KEY, KEY),
                     tip='Électroérosion à fil : contours, fil incliné (U/V), chutes')

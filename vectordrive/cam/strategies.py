@@ -64,6 +64,9 @@ def previous_toolpaths() -> list:
 
 
 DRAWN_PATH = 'parcours_dessin'             # trait de « Parcours en dessin » : usiné seulement choisi
+#: clé de `Layer.extra` : calque que le calcul ne lit pas (le programme U01 écrit, montré : `cam.fanuc_u01`),
+#: hors des objets usinés et de l'empreinte du dessin (le poser, le retoucher ne fait rien recalculer)
+NOT_COMPUTED = 'hors_calcul'
 
 
 def is_drawn_path(it) -> bool:
@@ -104,6 +107,8 @@ def source_items(doc: Document, op: Operation, only=None) -> list:
     for L in doc.layers:
         if not L.visible or (keep is not None and not keep(L)) or (L.extra or {}).get('plaque_reprise'):
             continue                                     # plaque de reprise posée (`cam.fixture`) : un repère
+        if (L.extra or {}).get(NOT_COMPUTED):            # programme écrit, montré (`cam.fanuc_u01`) : jamais usiné
+            continue
         for it in L.items:
             walk(it, False, False)
     return out
@@ -5984,7 +5989,8 @@ def _doc_signature(doc: Document) -> str | None:
     objets), plaque, table des outils, données du dessin (hors FAO)."""
     extra = {k: v for k, v in (doc.extra or {}).items() if k not in _EXTRA_SKIP} if isinstance(doc.extra, dict) else None
     from ..core import surface2d                         # surface posée : rattachements, contenu à suivre
-    return _digest(([(L.id, L.name, L.visible, surface2d.of_layer(L), L.items) for L in doc.layers],
+    return _digest(([(L.id, L.name, L.visible, surface2d.of_layer(L), L.items) for L in doc.layers
+                     if not (L.extra or {}).get(NOT_COMPUTED)],  # programme montré (`cam.fanuc_u01`) : pas lu
                     doc.plate, doc.tools, extra))
 
 

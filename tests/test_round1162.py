@@ -336,7 +336,8 @@ class DatronColumn(Base):
         self.assertEqual(self.c.side(ops), 'gauche')                            # (05/12 : passées dans l'autre
         self.assertEqual(self.c.state(ops), ('droite', None))                   # colonne, la leur retenue)
         self.assertEqual(self.c._st().value('panneaux_colonnes/place/fao_liste'), 'droite')
-        self.assertTrue(self.c.in_front(ops) and self.c.in_front(dp))
+        self.assertTrue(self.c.in_front(dp))                                    # (06/12 : les opérations en
+        self.assertIn(w.dock_cam, w.tabifiedDockWidgets(ops))                   # onglet avec la palette, là-bas)
         self.assertNotIn(dp, w.tabifiedDockWidgets(ops))
 
     def test_once_per_post_it_comes_out_of_its_tabs(self):
@@ -593,20 +594,16 @@ class TextWidth(Base):
         pump()
         self.same(self.widths(), (before[0], p1, c1 - before[0]))               # sa largeur prise au dessin
 
-    def test_centred_then_set_by_hand_not_overwritten(self):
-        from unittest import mock
+    def test_program_center_changes_no_width(self):
+        """06/12 (rfaocol) : ▣ retiré — `program_center` demandé (le bouton SimPL d'un plugin) ne cache plus le texte :
+        aucune largeur ne change."""
         w, dp, d = self.datron('droite')
-        self.assertTrue(w.program_center(True))                                 # ▣ : le texte part, sans rétrécir
+        before = self.widths()
+        self.assertFalse(w.program_center(True))
         pump()
-        self.assertIsNotNone(d._vd_room)
-        near = next(k for k in self.c.column('droite') if not k.isHidden() and self.c.in_front(k))
-        self.by_hand(lambda: w.resizeDocks([near], [near.width() + 120], Qt.Orientation.Horizontal))
-        self.assertIsNone(d._vd_room)                                           # avant : remise à l'ancienne largeur
-        with mock.patch.object(self.c, '_widen') as widen:
-            self.assertFalse(w.program_center(False))
-            pump()
         self.assertFalse(d.isHidden())
-        widen.assert_not_called()
+        self.assertIsNone(getattr(d, '_vd_room', None))
+        self.same(self.widths(), before)
 
     def test_closed_on_the_left_by_the_eye(self):
         w, dp, d = self.datron('gauche')
@@ -636,19 +633,6 @@ class TextWidth(Base):
         self.choose('essai_col')
         self.assertFalse(d.isHidden())
         self.same(self.widths(), before)
-
-    def test_program_centred_and_back_shrinks_once(self):
-        self.w.resize(2600, 1000)                        # 29/11 : en 2200 px, la colonne Datron et les onglets côte à
-        pump()                                           # côte dépassent la fenêtre (Qt rogne : mesures faussées)
-        w, dp, d = self.datron('droite')
-        before = self.widths()
-        self.assertTrue(w.program_center(True))
-        pump()
-        self.assertFalse(w.program_center(False))                               # ▣ aller-retour : la même largeur
-        pump()
-        self.assertFalse(d.isHidden())
-        self.same(self.widths(), before)
-        self.closed_gives_room(before, lambda: self.c.close(d))                # puis fermé : rétrécie une fois
 
     def test_column_hidden_and_shown_again(self):
         w = self.w

@@ -204,23 +204,26 @@ def reasons(doc: Document) -> list[str]:
     beyond = sorted({int(getattr(lf, 'tool', 0) or 0) for lf in doc.iter_leaves()} - set(range(TE_TOOLS)))
     if beyond:                                           # la table de TypeEdit n'a que 10 outils : couleurs ici
         out.append(f'{len(beyond)} outil(s) au-delà du {TE_TOOLS}e (couleurs)')
-    if _plates(doc):                                     # jamais écrite ailleurs que dans un VDZ (`save_document`)
+    from ..cam.fixture import is_plate_layer
+    if any(is_plate_layer(doc.layers[i]) for i in _plates(doc)):   # jamais écrite ailleurs que dans un VDZ
         out.append('plaque de reprise posée')
+    if any(not is_plate_layer(doc.layers[i]) for i in _plates(doc)):   # (`save_document`), comme
+        out.append('programme U01 posé (calque)')        # le programme U01 posé (`cam.fanuc_u01`)
     return out
 
 
 def _plates(doc: Document) -> list[int]:
-    """Rangs des calques de plaques de reprise posées : les calques que seul le VDZ reçoit."""
-    from ..cam.fixture import is_plate_layer
-    return [i for i, L in enumerate(doc.layers) if is_plate_layer(L)]
+    """Rangs des calques de plaques de reprise et de programmes U01 posés : les calques que seul le VDZ reçoit."""
+    from ..cam.fixture import is_view_layer
+    return [i for i, L in enumerate(doc.layers) if is_view_layer(L)]
 
 
 def _held_plates(comp: Document, link: dict) -> list:
     """[(rang, calque)] des plaques de reprise que le compagnon garde et que le fichier n'a pas reçues (lien
     `plaques` ; absent d'un compagnon d'avant 0.908.0 : le fichier les avait, rien à remettre)."""
-    from ..cam.fixture import is_plate_layer
+    from ..cam.fixture import is_view_layer             # (et les programmes U01 posés)
     ranks = [i for i in (link.get('plaques') or []) if isinstance(i, int)]
-    return [(i, comp.layers[i]) for i in ranks if 0 <= i < len(comp.layers) and is_plate_layer(comp.layers[i])]
+    return [(i, comp.layers[i]) for i in ranks if 0 <= i < len(comp.layers) and is_view_layer(comp.layers[i])]
 
 
 def _put_plates(doc: Document, held: list) -> None:
@@ -526,6 +529,9 @@ def open_document(path, plates: bool = True, notes: list | None = None) -> Docum
         if notes is not None:
             said = f'compagnon {companion_path(path).name} relu'
             notes += [m for m in msgs if not m.startswith(said)]
+    if not plates:                                       # symbole, logo du BAT, index des formes : sans le programme
+        from ..cam.fixture import is_program_layer       # U01 posé non plus (`cam.fanuc_u01`)
+        doc.layers = [L for L in doc.layers if not is_program_layer(L)]
     return doc
 
 

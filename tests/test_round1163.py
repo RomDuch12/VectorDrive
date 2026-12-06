@@ -313,16 +313,12 @@ class Outline(Base):
             self.prog.place_viewer()
             app.processEvents()
         self.prog.fold_outline(True)
-        self.w.program_center(True)
+        self.assertFalse(self.w.program_center(True))                      # (06/12, rfaocol : plus au centre)
         app.processEvents()
-        try:
-            self.assertTrue(self.w.program_centered())
-            self.assertTrue(self.prog.outline_folded())
-            self.assertFalse(self.prog.plan_col.isHidden())
-            self.assertLessEqual(self.prog.plan_col.width(), 24)
-        finally:
-            self.w.program_center(False)
-            app.processEvents()
+        self.assertFalse(self.w.program_centered())
+        self.assertTrue(self.prog.outline_folded())
+        self.assertFalse(self.prog.plan_col.isHidden())
+        self.assertLessEqual(self.prog.plan_col.width(), 24)
 
 
 # --- (a.7) l'œil (affichage) et le bouton marche/arrêt (le programme) ------------------------------------------------

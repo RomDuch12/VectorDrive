@@ -137,10 +137,12 @@ class TestRemaining(unittest.TestCase):
         task.cancel()
         token = P.attach(task)
         try:
-            with mock.patch.object(simulate, '_stamp_batch') as b, mock.patch.object(simulate, '_stamp_segment') as g:
+            with mock.patch.object(simulate, '_stamp_batch') as b, \
+                    mock.patch.object(simulate, '_stamp_segment') as g, \
+                    mock.patch.object(simulate, '_stamp_longs') as n:       # longs segments en attente (moteur natif)
                 with self.assertRaises(P.Cancelled):
                     simulate.remaining(tps, st, full, 0, 16)
-            self.assertEqual(b.call_count + g.call_count, 0)        # rien de creusé après Annuler
+            self.assertEqual(b.call_count + g.call_count + n.call_count, 0)        # rien de creusé après Annuler
         finally:
             P.detach(token)
 

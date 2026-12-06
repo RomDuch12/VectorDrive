@@ -1,5 +1,6 @@
 """Round 1054 : demande du 15/11, 20 h 55 (deuxième partie) — le programme machine « fenetre centrale à la place du
-dessin, rempli l'espace entre les 2 colonnes gauche et droite »."""
+dessin, rempli l'espace entre les 2 colonnes gauche et droite ». Retiré le 06/12 (round rfaocol : « une ancienne
+instruction à oublier ») : le programme reste dans sa fenêtre, dans sa colonne."""
 import os
 import tempfile
 import unittest
@@ -72,77 +73,25 @@ class InTheCentre(unittest.TestCase):
         self.w.close()
         self.w.deleteLater()
 
-    def test_takes_the_place_of_the_drawing(self):
+    def test_never_in_place_of_the_drawing(self):
+        """06/12 (rfaocol : « une ancienne instruction à oublier […] l'afficher à la place du canva ») : le programme ne
+        va plus au centre — demandé, sa fenêtre montrée dans sa colonne, le dessin reste ; plus de ▣."""
         w = self.w
-        w.show_program()
+        self.assertFalse(self.center(True))
         spin()
-        dock = w.dock_program
-        self.assertFalse(dock.isHidden())
-        self.assertTrue(self.center(True))
-        spin()
-        self.assertTrue(w.program_centered())
-        self.assertIs(w.stage.currentWidget(), self.prog.parentWidget())    # dans le plan de travail
-        self.assertTrue(dock.isHidden())                                     # sa fenêtre : fermée pendant ce temps
-        self.assertFalse(w.canvas.isVisible())                               # à la place du dessin
-        self.assertTrue(self.prog.isVisible())
-        self.assertGreater(self.prog.width(), w.stage.width() - 20)         # tout l'espace entre les colonnes
+        self.assertFalse(w.program_centered())
+        self.assertEqual(w.stage.currentIndex(), 0)                         # le dessin
+        self.assertTrue(w.canvas.isVisible())
+        self.assertIs(w.dock_program.widget(), self.prog)
+        self.assertFalse(w.dock_program.isHidden())                         # sa fenêtre, dans sa colonne
         self.assertIn('(Plaque avant)', self.prog.text.toPlainText())
-        self.assertTrue(self.prog.buttons['center'].isChecked())
+        self.assertNotIn('center', self.prog.buttons)
+        self.assertFalse(self.center(False))                                 # « faux » : rien
+        self.assertFalse(w.dock_program.isHidden())
 
-    def test_back_in_its_window(self):
+    def test_follows_the_chosen_operation(self):
         w = self.w
         w.show_program()
-        spin()
-        self.center(True)
-        spin()
-        self.assertFalse(self.center(False))
-        spin()
-        self.assertFalse(w.program_centered())
-        self.assertEqual(w.stage.currentIndex(), 0)                         # le dessin revenu
-        self.assertTrue(w.canvas.isVisible())
-        self.assertIs(w.dock_program.widget(), self.prog)
-        self.assertFalse(w.dock_program.isHidden())                         # comme avant
-        self.assertFalse(self.prog.buttons['center'].isChecked())
-
-    def test_the_button_and_the_view_switch(self):
-        w = self.w
-        self.prog.buttons['center'].click()                                  # ▣, sans l'avoir ouvert avant
-        spin()
-        self.assertTrue(w.program_centered())
-        self.assertTrue(w.dock_program.isHidden())
-        w.show_program()                                                     # « Programme » : il y est déjà
-        spin()
-        self.assertTrue(w.program_centered())
-        w.set_view_mode('2d')                                                # revenir au dessin : il rentre chez lui
-        spin()
-        self.assertFalse(w.program_centered())
-        self.assertTrue(w.canvas.isVisible())
-        self.assertTrue(w.dock_program.isHidden())                          # il n'était pas ouvert avant : refermé
-
-    def test_never_an_empty_window(self):
-        w = self.w
-        self.center(True)
-        spin()
-        w.dock_program.setVisible(True)                                      # montrée d'ailleurs (fenêtre de colonne…)
-        spin()
-        self.assertFalse(w.program_centered())                               # le programme y est retourné
-        self.assertIs(w.dock_program.widget(), self.prog)
-        self.assertTrue(w.canvas.isVisible())
-
-    def test_the_cad_tab_gives_the_drawing_back(self):
-        w = self.w
-        self.center(True)
-        spin()
-        self.assertEqual(w.view_mode(), '2d')
-        r = w.ribbon
-        cad = next(k for k in range(r.count()) if r.page(k) is not None and r.page(k).property('vd_cad') == '2d')
-        w._ribbon_tab_clicked(cad)
-        spin()
-        self.assertFalse(w.program_centered())
-        self.assertTrue(w.canvas.isVisible())
-
-    def test_follows_the_chosen_operation_there_too(self):
-        self.center(True)
         spin()
         m = self.p.ops.selectionModel()
         m.select(self.p.ops.model().index(1, 0),

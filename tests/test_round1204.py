@@ -240,7 +240,8 @@ class DatronColumn(Base):
         """La fenêtre Programme et son texte : la colonne `side` pour eux seuls, chacun sa colonne (demande du 05/12 :
         « panneau datron : pas de voisin : sa colonne à lui ») ; les autres panneaux montrés de ce côté sont passés
         dans l'autre colonne, ensemble — une seule colonne, un seul groupe d'onglets —, notés pour revenir (avant le
-        05/12 : une colonne à côté d'elle, au bord, de ce côté)."""
+        05/12 : une colonne à côté d'elle, au bord, de ce côté). Depuis le 06/12 (rfaocol) : en onglets avec les
+        panneaux de l'autre colonne s'il y en a, jamais une colonne de plus à côté d'eux."""
         pump()
         w, c = self.w, self.c
         dp, text = w.dock_program, w.dock_program_text
@@ -251,7 +252,7 @@ class DatronColumn(Base):
         xs = [self.x(text), self.x(dp)]                                         # [dessin][texte][fenêtre Programme],
         self.assertEqual(xs, sorted(xs, reverse=side == 'gauche'), f'{why} — {layout}')   # à gauche le miroir
         self.assertTrue(c.in_front(dp) and c.in_front(text), why)
-        moved = [b for b in c.blocks(other) if all(self.key(f'exil/{m.objectName()}') == side for m in b)]
+        moved = [b for b in c.blocks(other) if any(self.key(f'exil/{m.objectName()}') == side for m in b)]
         self.assertTrue(moved, f'{why} — {layout}')
         self.assertEqual(len({self.x(b[0]) for b in moved}), 1, f'{why} — une seule colonne : {layout}')
         self.assertEqual(len(moved), 1, f'{why} — un seul groupe d’onglets : {layout}')

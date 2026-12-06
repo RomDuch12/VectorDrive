@@ -421,20 +421,36 @@ def is_plate_layer(layer) -> bool:
     return bool((getattr(layer, 'extra', None) or {}).get(PLATE_LAYER))
 
 
+def is_view_layer(layer) -> bool:
+    """Calque montré seulement, que seul le VDZ reçoit : une plaque de reprise posée, ou le programme U01 écrit
+    (`strategies.NOT_COMPUTED`, `cam.fanuc_u01`) — jamais tracé, gravé, imprimé, exporté avec le dessin, au BAT, ni
+    écrit dans le VND (son compagnon le garde)."""
+    from .strategies import NOT_COMPUTED
+    ex = getattr(layer, 'extra', None) or {}
+    return bool(ex.get(PLATE_LAYER) or ex.get(NOT_COMPUTED))
+
+
+def is_program_layer(layer) -> bool:
+    """Le calque d'un programme U01 posé (`is_view_layer`, pas une plaque) : jamais cherché dans l'index des formes,
+    vérifié, ni repris quand le dessin est posé en symbole ou en logo."""
+    return is_view_layer(layer) and not is_plate_layer(layer)
+
+
 def without_plates(doc):
-    """Le dessin sans ses plaques de reprise posées (copie superficielle), ou lui-même s'il n'en a pas : ce qui est
-    tracé ou gravé (HPGL, relief tiré du dessin) ne reprend pas ce repère."""
-    if not any(is_plate_layer(L) for L in doc.layers):
+    """Le dessin sans ses plaques de reprise posées ni ses programmes U01 posés (`is_view_layer` ; copie
+    superficielle), ou lui-même s'il n'en a pas : ce qui est tracé ou gravé (HPGL, relief tiré du dessin), écrit dans
+    un autre format que le VDZ, ne reprend pas ces repères."""
+    if not any(is_view_layer(L) for L in doc.layers):
         return doc
     import dataclasses
-    return dataclasses.replace(doc, layers=[L for L in doc.layers if not is_plate_layer(L)])
+    return dataclasses.replace(doc, layers=[L for L in doc.layers if not is_view_layer(L)])
 
 
 def shown(doc, items=None):
     """(dessin, objets) montrés sur une page - BAT, impression, image : sans les plaques de reprise posées, un repère
     de l'usinage (réponse du 17/11 à la question 43). `items` (une sélection, des calques choisis) perd les objets de
     leurs calques - sauf s'il n'a que ceux-là : une plaque choisie exprès est montrée, comme elle est exportée."""
-    plates = [L for L in doc.layers if is_plate_layer(L)]
+    plates = [L for L in doc.layers if is_view_layer(L)]   # (et les programmes U01 posés)
     if not plates:
         return doc, items
     if items:
@@ -506,7 +522,7 @@ def frame_of(holes_: list[Hole]):
 def engraving_items(doc) -> list:
     """Les objets où chercher les gravures découpées dans les bruts (question 45) : ceux des calques montrés, sans
     les plaques de reprise posées ni les trous de fixation déjà ajoutés."""
-    return [it for L in doc.layers if getattr(L, 'visible', True) and not is_plate_layer(L)
+    return [it for L in doc.layers if getattr(L, 'visible', True) and not is_view_layer(L)   # (programme U01 posé)
             and not (getattr(L, 'extra', None) or {}).get(MADE_KEY) for it in L.items]
 
 

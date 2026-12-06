@@ -114,103 +114,26 @@ class Hosted(Base):
         head.click()
         self.assertFalse(widget.isHidden())
 
-    def test_in_the_centre_the_text_alone_takes_the_drawing_place(self):
+    def test_never_in_the_centre(self):
+        """06/12 (rfaocol : « une ancienne instruction à oublier ») : ni le texte seul ni tout le panneau ne vont
+        plus au centre ; la fenêtre Programme reste dans sa colonne, ses parties et son texte avec elle."""
         w, p = self.w, self.p
         w.show()
         self.choose('essai_simpl')
         w.show_program()
         spin()
-        self.assertTrue(w.program_center(True))
+        self.assertFalse(w.program_center(True))
         spin()
-        self.assertTrue(w.program_centered())
-        self.assertIs(w.stage.currentWidget(), p.viewer.parentWidget())     # le texte au centre…
-        self.assertIs(w.dock_program.widget(), p)                           # … la machine et les parties restent
-        self.assertFalse(w.dock_program.isHidden())                         # dans la colonne
-        self.assertFalse(p.hosted['essai_neo'][0].isHidden())
-        self.assertFalse(w.canvas.isVisible())
-        w.dock_program.setVisible(True)                                      # sa fenêtre montrée : pas vide, il reste
-        spin()
-        self.assertTrue(w.program_centered())
-        self.assertFalse(w.program_center(False))
-        spin()
-        self.assertIs(p.viewer.parentWidget(), p.vsplit)                    # de retour sous les parties
-        self.assertTrue(w.canvas.isVisible())
-        self.assertFalse(w.dock_program.isHidden())
-
-    def test_without_parts_the_whole_panel_goes_to_the_centre_as_before(self):
-        w, p = self.w, self.p
-        w.show()
-        self.assertTrue(w.program_center(True))
-        spin()
-        self.assertTrue(w.program_centered())
-        spin()
-        self.assertIs(w.stage.currentWidget(), p.parentWidget())
-        self.assertTrue(w.dock_program.isHidden())
-        w.program_center(False)
-        spin()
+        self.assertFalse(w.program_centered())
         self.assertIs(w.dock_program.widget(), p)
-        self.assertIs(p.viewer.parentWidget(), p.vsplit)
+        self.assertFalse(w.dock_program.isHidden())
+        self.assertFalse(p.hosted['essai_neo'][0].isHidden())
+        self.assertTrue(w.canvas.isVisible())
+        self.assertIsNot(p.viewer.parentWidget(), w.stage.currentWidget())
 
 
 class Centred(Base):
-    """Le texte seul au centre : il reste à jour, sa fenêtre se rouvre, la machine qui change refait le partage."""
-
-    def centre_text(self):
-        w = self.w
-        w.show()
-        self.choose('essai_simpl')
-        w.show_program()
-        spin()
-        w.program_center(True)
-        spin()
-        self.assertIsNot(w._program_part, self.p)
-
-    def test_live_while_its_window_is_closed(self):
-        w, p = self.w, self.p
-        self.centre_text()
-        p.live.setChecked(True)
-        w.dock_program.hide()                                                # sa fenêtre fermée, le texte au centre
-        spin()
-        self.assertTrue(w.dock_program.isHidden())
-        self.assertFalse(p.isVisible())
-        p.timer.stop()
-        p.notify()
-        self.assertTrue(p.timer.isActive())                                 # avant : plus de mise à jour en direct
-        self.assertFalse(p.buttons['update_here'].isHidden())               # son propre ⟳ au centre
-        w.show_program()                                                     # « Programme machine » : sa fenêtre
-        spin()
-        self.assertFalse(w.dock_program.isHidden())                         # rouverte (machine, parties)
-        self.assertTrue(w.program_centered())
-
-    def test_a_machine_change_while_centred_shares_again(self):
-        w, p = self.w, self.p
-        w.show()
-        w.program_center(True)                                               # tout le panneau au centre…
-        spin()
-        self.assertIs(w._program_part, p)
-        self.choose('essai_simpl')                                           # … sa machine a des parties : le texte
-        self.assertTrue(w.program_centered())                               # seul au centre, les parties dans la
-        self.assertIs(p.viewer.parentWidget(), w.stage.currentWidget())     # colonne
-        self.assertIs(w.dock_program.widget(), p)
-        self.choose('iso')                                                   # plus de parties : tout le panneau
-        self.assertTrue(w.program_centered())
-        self.assertIs(p.parentWidget(), w.stage.currentWidget())
-        self.assertTrue(w.dock_program.isHidden())                          # jamais une fenêtre vide
-
-    def test_its_window_is_ranged_like_the_others_and_no_full_screen_over_it(self):
-        from vectordrive.ui import columns as C
-        w = self.w
-        self.centre_text()
-        rows = C.PanelRows.__new__(C.PanelRows)
-        rows.columns = w.columns
-        self.assertFalse(rows._central(w.dock_program))                     # sa fenêtre n'est pas « au centre »
-        w.columns.toggle_overlay(w.dock_program)                             # plein écran de sa fenêtre : le texte
-        spin()                                                               # rentre d'abord
-        self.assertFalse(w.program_centered())
-        ov = w.columns.overlay(w.dock_program, create=False)
-        if ov is not None and ov.active:
-            w.columns.toggle_overlay(w.dock_program)
-            spin()
+    """Le texte seul au centre : retiré le 06/12 (round rfaocol) ; la taille du texte d'origine, gardée."""
 
     def test_the_original_text_size_is_the_application_one(self):
         size = QApplication.font().pointSizeF()
