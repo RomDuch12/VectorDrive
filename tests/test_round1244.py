@@ -96,8 +96,9 @@ class Base(unittest.TestCase):
         self.w.settings.setValue('fao/panneaux_onglet', True)
 
     def open(self, key):
-        self.w.cam_panel.set_post(key)
-        pump()
+        self.w.settings.setValue(PREFIX + 'programme_derniere', 'gauche')   # (07/12 : seule dans la colonne de
+        self.w.cam_panel.set_post(key)                                      # gauche, vide — en onglet avec d'autres,
+        pump()                                                              # rien de retenu à sa fermeture)
         self.w.show_program(refresh=False)
         settled(self.c)
         return self.w.dock_program
@@ -141,10 +142,11 @@ class HiddenTogether(Base):
         near = self.near(dp)
         docks = (dp, near, w.centralWidget())
         before = [d.width() for d in docks]
-        self.c.set_shown('droite', False)
+        side = self.c.side(dp)                                                  # (07/12 : la colonne de gauche)
+        self.c.set_shown(side, False)
         settled(self.c)
         self.assertTrue(dp.isHidden())
-        self.c.set_shown('droite', True)
+        self.c.set_shown(side, True)
         settled(self.c)
         self.same(docks, before)
 

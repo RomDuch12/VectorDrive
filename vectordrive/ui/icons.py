@@ -1063,6 +1063,184 @@ ICONS.update({'zoom_fit': _zoom('fit'), 'zoom_in': _zoom('in'), 'zoom_out': _zoo
               'direction_numbers': _direction_numbers})
 
 
+# === vue 3D : barre du plan de travail en 3D (demande du 07/12) =====================================================
+def _cube3(p, top='paper', left='paper', right='paper', c='ink', w=_W):
+    """Le cube en perspective des vues 3D : faces du dessus, de face (à gauche), de côté (à droite) ; `c` None : sans
+    cerne."""
+    for fill, xy in ((top, (32, 6, 56, 18, 32, 30, 8, 18)), (left, (8, 18, 32, 30, 32, 58, 8, 46)),
+                     (right, (56, 18, 32, 30, 32, 58, 56, 46))):
+        _st(p, fill, c, w)
+        _pg(p, *xy)
+
+
+def _v3d_face(which):
+    """Vue prédéfinie : le cube, la face vue en couleur."""
+    faces = {'top': ('accent', 'paper', 'paper'), 'front': ('paper', 'accent', 'paper'),
+             'side': ('paper', 'paper', 'accent')}[which]
+
+    def d(p):
+        _cube3(p, *faces)
+    return d
+
+
+def _v3d_ortho(p):
+    """Projection orthogonale : le cube sans fuyante, ses arêtes parallèles."""
+    _st(p, 'paper')
+    _r(p, 22, 6, 34, 34)
+    _plume(p, 'blue', 3.2)
+    for x, y in ((8, 22), (42, 22), (8, 56), (42, 56)):
+        _l(p, x, y, x + 14, y - 16)
+    _st(p, 'blue_f')
+    _r(p, 8, 22, 34, 34)
+
+
+def _v3d_wire(p):
+    """Filaire : le cube en arêtes seules, les cachées en pointillé."""
+    _plume(p, 'grey', 2.6, [2, 2.2])
+    _l(p, 8, 46, 32, 34, 56, 46)
+    _l(p, 32, 34, 32, 6)
+    _plume(p, 'blue', 3.6)
+    _l(p, 32, 6, 56, 18, 56, 46, 32, 58, 8, 46, 8, 18, 32, 6)
+    _l(p, 8, 18, 32, 30, 56, 18)
+    _l(p, 32, 30, 32, 58)
+
+
+def _v3d_shaded(p):
+    """Ombré : les faces du cube en trois tons, sans arête."""
+    _cube3(p, 'blue_f', 'blue', 'grey', None)
+
+
+def _v3d_edges(p):
+    """Ombré et arêtes : faces grises, arêtes de couleur."""
+    _cube3(p, 'grey_f', 'paper', 'grey_f', 'accent', 4.2)
+
+
+def _v3d_xray(p):
+    """Transparence : le cube clair, la trajectoire vue au travers."""
+    _cube3(p, 'paper', 'paper', 'paper', 'grey', 2.6)
+    _plume(p, 'accent', 4.6)
+    _l(p, 14, 40, 24, 28, 34, 42, 46, 26)
+
+
+def _v3d_matter(p):
+    """La pièce usinée : la plaque de matière et sa poche."""
+    _st(p, 'gold_f')
+    _pg(p, 4, 30, 34, 16, 60, 28, 30, 42)
+    _st(p, 'gold')
+    _pg(p, 4, 30, 30, 42, 30, 54, 4, 42)
+    _st(p, 'gold_f')
+    _pg(p, 30, 42, 60, 28, 60, 40, 30, 54)
+    _st(p, 'shade', 'ink', _FIN)
+    _o(p, 32, 29, 11, 5)
+
+
+def _v3d_stock(p):
+    """La plaque, le brut : le bloc en pointillé autour de la pièce."""
+    _pointille(p, 5, 9, 54, 46, 'grey', 3.0, 3)
+    _st(p, 'blue_f')
+    _r(p, 17, 22, 30, 20, 2)
+
+
+def _v3d_paths(p):
+    """Les trajectoires : l'aller-retour de la fraise, son départ."""
+    _plume(p, 'blue', 4.6)
+    _l(p, 8, 12, 56, 12, 56, 26, 8, 26, 8, 40, 56, 40, 56, 54, 20, 54)
+    _dot(p, 8, 12, 5.5, 'accent')
+
+
+def _v3d_rapids(p):
+    """Les rapides : le trajet en pointillé orange et sa pointe."""
+    _plume(p, 'blue', 4.2)
+    _l(p, 6, 56, 34, 56)
+    _plume(p, 'accent', 4.2, [2, 1.6])
+    _l(p, 8, 50, 8, 14, 46, 14)
+    _pointe(p, 58, 14, 1, 0, 13, 'accent')
+
+
+def _v3d_tool(p):
+    """L'outil pendant la lecture : l'outil conique à sa place, le cercle qu'il marque."""
+    _st(p, 'accent_f', 'accent', 3.4)
+    _o(p, 32, 51, 26, 9)
+    _st(p, 'grey_f')
+    _r(p, 23, 3, 18, 22, 2)
+    _st(p, 'gold')
+    _pg(p, 17, 25, 47, 25, 32, 52)
+
+
+def _v3d_triad(p):
+    """Le trièdre des axes : X rouge, Y vert, Z bleu."""
+    _fleche(p, 30, 38, 30, 5, 'blue', 4.2, 11)
+    _fleche(p, 30, 38, 59, 52, 'red', 4.2, 11)
+    _fleche(p, 30, 38, 5, 55, 'green', 4.2, 11)
+    _noeud(p, 30, 38, 'ink', 4.5, rond=True, fill='gold')
+
+
+def _v3d_dims(p):
+    """Les cotes de la pièce : le bloc et ses deux cotes."""
+    _st(p, 'paper')
+    _r(p, 8, 8, 36, 30, 2)
+    _cote(p, 8, 51, 44, 51, 'accent')
+    _cote(p, 55, 8, 55, 38, 'blue')
+
+
+def _v3d_elements(p):
+    """La liste des éléments : trois cases, deux cochées."""
+    for k, y in enumerate((8, 26, 44)):
+        _st(p, 'green' if k < 2 else 'paper', 'ink', 2.6)
+        _r(p, 5, y, 13, 13, 2)
+        _plume(p, 'grey' if k < 2 else 'red', 3.6)
+        _l(p, 25, y + 6.5, 58, y + 6.5)
+
+
+def _v3d_image(p):
+    """La vue 3D en image : le cadre, le paysage, le cube."""
+    _st(p, 'paper')
+    _r(p, 4, 8, 56, 48, 3)
+    _st(p, 'green_f')
+    _pg(p, 8, 52, 24, 30, 34, 42, 42, 34, 56, 52)
+    p.save()
+    p.translate(36, 6)
+    p.scale(0.42, 0.42)
+    _cube3(p, 'gold_f', 'green_f', 'blue_f')
+    p.restore()
+
+
+def _v3d_media(kind):
+    """Lecture des parcours : lecture, pause, début, pas en arrière, pas en avant, fin."""
+    def d(p):
+        if kind == 'play':
+            _st(p, 'green', 'ink', 3)
+            _pg(p, 16, 8, 56, 32, 16, 56)
+            return
+        if kind == 'pause':
+            _st(p, 'blue', 'ink', 3)
+            _r(p, 13, 9, 14, 46, 2)
+            _r(p, 37, 9, 14, 46, 2)
+            return
+        if kind in ('next', 'last'):                     # le pendant, en miroir
+            p.translate(64, 0)
+            p.scale(-1, 1)
+        if kind in ('first', 'last'):
+            _st(p, 'blue', 'ink', 2.6)
+            _r(p, 5, 10, 8, 44, 1.5)
+            _pg(p, 36, 10, 14, 32, 36, 54)
+            _pg(p, 59, 10, 37, 32, 59, 54)
+        else:
+            _st(p, 'accent', 'ink', 2.6)
+            _pg(p, 42, 10, 12, 32, 42, 54)
+            _r(p, 47, 10, 9, 44, 1.5)
+    return d
+
+
+ICONS.update({'v3d_top': _v3d_face('top'), 'v3d_front': _v3d_face('front'), 'v3d_side': _v3d_face('side'),
+              'v3d_ortho': _v3d_ortho, 'v3d_wire': _v3d_wire, 'v3d_shaded': _v3d_shaded, 'v3d_edges': _v3d_edges,
+              'v3d_xray': _v3d_xray, 'v3d_matter': _v3d_matter, 'v3d_stock': _v3d_stock, 'v3d_paths': _v3d_paths,
+              'v3d_rapids': _v3d_rapids, 'v3d_tool': _v3d_tool, 'v3d_triad': _v3d_triad, 'v3d_dims': _v3d_dims,
+              'v3d_elements': _v3d_elements, 'v3d_image': _v3d_image, 'v3d_play': _v3d_media('play'),
+              'v3d_pause': _v3d_media('pause'), 'v3d_first': _v3d_media('first'), 'v3d_prev': _v3d_media('prev'),
+              'v3d_next': _v3d_media('next'), 'v3d_last': _v3d_media('last')})
+
+
 # === outils de dessin ================================================================================================
 def _rect(p):
     _st(p, 'blue_f')
@@ -3696,6 +3874,7 @@ VARIANTES = {
     'zoom_prev': ('zoom_out', '←', 'accent', 'tr'),
     # onglets de colonnes (`columns.TAB_ICONS`)
     'tab_program_text': ('tab_program', 'T', 'accent', 'br'),
+    'tab_templates': ('tab_paths', 'M', 'blue', 'br'),       # l'onglet « Modèles FAO » (07/12)
 }
 ICONS.update({k: _variante(*v) for k, v in VARIANTES.items() if k not in ICONS})
 

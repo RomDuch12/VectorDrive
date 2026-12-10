@@ -1,6 +1,13 @@
 """Fenêtre « Page PDF du devis » (demande du 28/11) : toute la mise en page de la page du devis, avec son aperçu ;
 modèles de mise en page enregistrés et repris ; le PDF d'une page. La mise en page réglée ici est aussi celle de la
-page 2 du BAT (« Joindre le devis en page 2 »)."""
+page 2 du BAT (« Joindre le devis en page 2 »).
+
+08/12 : onglet « Délais » (les trois délais à cocher, cases remplissables dans le PDF) ; avec une boîte noire du devis
+(`io.blackbox`), la mise en page et les délais sont figés hors mode direction (bouton « Direction… ») et se scellent
+dans la boîte noire en mode direction.
+
+09/12 : sous boîte noire, chaque ligne de réglage suit l'état que la direction donne à son champ
+(`quote_page.PAGE_FIELDS`) : masquée, affichée grisée (figée) ou réglable par le technicien (gardée sur son poste)."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
@@ -10,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QF
                                QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from ..i18n import tr
+from ..io import blackbox as BB
 from ..io import quote_page as QP
 
 PREVIEW_W, PREVIEW_H = 340, 470
@@ -43,7 +51,11 @@ class QuotePageDialog(QDialog):
         self._doc_first = {k: self.base[k] for k in QP.DOC_FIELDS}   # les valeurs d'ouverture
         self._addr_from_book = False                     # l'adresse montrée vient-elle du carnet ?
         self.last_path = ''
-        L = QP.saved_layout(self.settings)
+        self.box_error = ''                              # boîte noire du devis inutilisable : sa raison (08/12)
+        try:
+            L = self._layout_now()
+        except BB.BlackBoxError as ex:
+            self.box_error, L = str(ex), QP.QuoteLayout()
         lay = QHBoxLayout(self)
         left = QVBoxLayout()
         lay.addLayout(left, 1)
@@ -114,8 +126,10 @@ class QuotePageDialog(QDialog):
         self.cols.itemChanged.connect(lambda it: self._column_checked(it))
         f.addRow(self.cols)
         row = QHBoxLayout()
+        self.col_moves = []                              # ↑ / ↓ (09/12 : leur ligne suit le champ « tableau »)
         for label, step in (('↑', -1), ('↓', 1)):
             b = QPushButton(label)
+            self.col_moves.append(b)
             b.clicked.connect(lambda _=False, s=step: self.move_column(s))
             row.addWidget(b)
         row.addStretch(1)
@@ -147,6 +161,43 @@ class QuotePageDialog(QDialog):
         self.footer.setFixedHeight(64)
         self.footer.textChanged.connect(self._later)
         f.addRow(tr('Pied de page'), self.footer)
+        # --- les délais à cocher (08/12 : devis à choix multiple, PDF remplissable) ---
+        f = self._tab(tr('Délais'))
+        self.checks['show_delays'] = self._check(tr('Délais à cocher (devis à choix multiple)'), L.show_delays, f)
+        self.checks['fillable'] = self._check(tr('Cases remplissables dans le PDF (le client les coche à l’écran)'),
+                                              L.fillable, f)
+        self.delays_title = QLineEdit(L.delays_title)
+        self.delays_title.setPlaceholderText(tr('Délai : cochez votre choix'))
+        self.delays_title.textChanged.connect(self._later)
+        f.addRow(tr('Titre'), self.delays_title)
+        self.delay_edits = {}
+        for x in QP.clean_delays(L.delays):
+            k = x['cle']
+            row = QHBoxLayout()
+            lab, dur = QLineEdit(x['libelle']), QLineEdit(x['duree'])
+            lab.setPlaceholderText(tr(QP.DELAY_LABELS[k]))
+            lab.setToolTip(tr('Libellé du délai (vide : celui d’office)'))
+            dur.setPlaceholderText(tr(QP.DELAY_DURATIONS[k]))
+            dur.setToolTip(tr('Durée annoncée (vide : celle d’office)'))
+            maj = QDoubleSpinBox()
+            maj.setRange(*QP.MAJORATION)
+            maj.setDecimals(1)
+            maj.setSuffix(' %')
+            maj.setValue(float(x['majoration']))
+            maj.setToolTip(tr('Majoration (positif) ou remise (négatif) de ce délai'))
+            for e in (lab, dur):
+                e.textChanged.connect(self._later)
+            maj.valueChanged.connect(self._later)
+            row.addWidget(lab, 2)
+            row.addWidget(dur, 2)
+            row.addWidget(maj, 1)
+            f.addRow(tr(QP.DELAY_LABELS[k]), row)
+            self.delay_edits[k] = (lab, dur, maj)
+        hint = QLabel(tr('La majoration s’applique au total de la page quand le calcul du devis ne donne pas lui-même '
+                         'le prix de ce délai.'))
+        hint.setWordWrap(True)
+        f.addRow(hint)
+        self.delays_hint = hint                          # sa ligne suit le champ « délais » (09/12)
         # --- police, tailles, couleurs, marges, format ---
         f = self._tab(tr('Style'))
         self.font_box = QComboBox()
@@ -190,11 +241,12 @@ class QuotePageDialog(QDialog):
         self.template = QComboBox()
         self.template.setToolTip(tr('Mises en page gardées sous un nom (sans le numéro, la date ni le client)'))
         self.template.activated.connect(lambda i: self.load_template(self.template.itemData(i)))
-        b = QPushButton(tr('Enregistrer…'))
+        self.template_save = b = QPushButton(tr('Enregistrer…'))
         b.clicked.connect(lambda _=False: self.save_template())
         self.template_del = QPushButton(tr('Supprimer'))
         self.template_del.clicked.connect(lambda _=False: self.delete_template())
-        row.addWidget(QLabel(tr('Modèle')))
+        self.template_label = QLabel(tr('Modèle'))
+        row.addWidget(self.template_label)
         row.addWidget(self.template, 1)
         row.addWidget(b)
         row.addWidget(self.template_del)
@@ -207,6 +259,21 @@ class QuotePageDialog(QDialog):
         self.note.setWordWrap(True)
         self.note.setVisible(self.example)
         right.addWidget(self.note)
+        self.lock_note = QLabel()                        # boîte noire du devis (08/12)
+        self.lock_note.setWordWrap(True)
+        right.addWidget(self.lock_note)
+        row = QHBoxLayout()
+        self.direction_btn = QPushButton(tr('Direction…'))
+        self.direction_btn.setToolTip(tr('Boîte noire du devis : paramètres figés pour les postes, programmés par la '
+                                         'direction (mot de passe)'))
+        self.direction_btn.clicked.connect(lambda _=False: self.open_direction())
+        self.seal_btn = QPushButton(tr('Sceller dans la boîte noire'))
+        self.seal_btn.setToolTip(tr('La mise en page et les délais réglés ici deviennent ceux de tous les postes'))
+        self.seal_btn.clicked.connect(lambda _=False: self.seal())
+        row.addWidget(self.direction_btn)
+        row.addWidget(self.seal_btn)
+        row.addStretch(1)
+        right.addLayout(row)
         row = QHBoxLayout()
         self.pdf_btn = QPushButton(tr('Enregistrer le PDF…'))
         self.pdf_btn.clicked.connect(lambda _=False: self.write_pdf())
@@ -227,14 +294,160 @@ class QuotePageDialog(QDialog):
         self._fill_columns(L)
         self._fill_templates()
         self.refresh()
+        self._apply_box()
 
     def accept(self) -> None:
         """Validée (Entrée ou Fermer) : la mise en page tapée à l'instant est gardée sans attendre l'aperçu
-        différé."""
+        différé ; en mode direction, scellée dans la boîte noire si elle a changé (08/12)."""
         if self._timer.isActive():
             self._timer.stop()
             self.refresh()
+        if BB.active(self.settings) and BB.is_direction(self.settings) and not self.box_error:
+            try:
+                sealed = QP.sealed_layout(self.settings).to_dict()
+            except (BB.BlackBoxError, AttributeError):
+                sealed = None
+            if sealed != self.layout_values().to_dict():
+                self.seal()
         super().accept()
+
+    # --- boîte noire du devis (08/12) --------------------------------------------------------------------------------
+    def _apply_box(self) -> None:
+        """Hors mode direction, une boîte noire fige la mise en page et les délais (numéro, date, référence et client
+        se tapent toujours) ; une boîte noire inutilisable refuse aussi le PDF. En mode direction, tout se règle et se
+        scelle."""
+        boxed, direction = BB.active(self.settings), BB.is_direction(self.settings)
+        locked = bool(self.box_error) or (boxed and not direction)
+        states = {}                                      # 09/12 : l'état de chaque champ donné par la direction
+        if locked and not self.box_error:
+            try:
+                states = BB.policy(BB.PAGE_SECTION, self.settings) or {}
+            except BB.BlackBoxError as ex:
+                self.box_error = str(ex)
+        for key, widgets in self.policy_widgets().items():
+            st = states.get(key, BB.HIDDEN) if locked else BB.FREE
+            for w in widgets:                            # masqué : ligne cachée ; affiché : grisée ; libre : réglable
+                self._set_row(w, st != BB.HIDDEN, st == BB.FREE)
+        for i in range(1, self.tabs.count()):            # un onglet sans ligne montrée est masqué
+            f = self.tabs.widget(i).layout()
+            shown = any(f.isRowVisible(r) for r in range(f.rowCount()))
+            self.tabs.widget(i).setEnabled(shown)
+            self.tabs.setTabVisible(i, shown)
+        if locked and not self.tabs.isTabVisible(self.tabs.currentIndex()):
+            self.tabs.setCurrentIndex(0)
+        free = locked and BB.FREE in states.values()
+        for w in (self.template, self.template_save):
+            w.setEnabled(not locked)
+        for w in (self.template_label, self.template, self.template_save, self.template_del):
+            w.setVisible(not locked)
+        self.template_del.setEnabled(not locked and bool(self.template.currentData()))
+        self.seal_btn.setVisible(boxed and direction and not self.box_error)
+        self.pdf_btn.setEnabled(not self.box_error)
+        if self.box_error:
+            text = self.box_error
+        elif locked:
+            text = tr('Mise en page et délais figés par la direction (boîte noire du devis).')
+            if free:
+                text += '\n' + tr('Les réglages laissés au technicien se règlent ici et restent sur ce poste.')
+        elif boxed:
+            text = tr('Mode direction : la mise en page et les délais se scellent dans la boîte noire (« Sceller », ou '
+                      'en fermant par Fermer).')
+        else:
+            text = ''
+        self.lock_note.setText(text)
+        self.lock_note.setStyleSheet('color: #c92a2a;' if self.box_error else '')
+        self.lock_note.setVisible(bool(text))
+
+    def policy_widgets(self) -> dict:
+        """{champ de `quote_page.PAGE_FIELDS` : les réglages de la fenêtre qui le montrent} (09/12)."""
+        c = self.checks
+        return {'title': [self.title],
+                'show_fields': [c[k] for k in ('show_number', 'show_date', 'show_reference', 'show_client',
+                                               'client_logo')],
+                'entete': [self.logo, self.logo_h, self.company, self.company_side],
+                'tableau': [self.cols, *self.col_moves, c['grid'], c['zebra']],
+                'totaux': [c['show_ht'], c['show_ttc'], self.currency, self.decimals],
+                'remise': [self.discount], 'tva': [c['show_tva'], self.tva],
+                'conditions': [self.conditions], 'footer': [self.footer],
+                'delais': [c['show_delays'], c['fillable'], self.delays_title, self.delays_hint,
+                           *[w for edits in self.delay_edits.values() for w in edits]],
+                'style': [self.font_box, *self.sizes.values(), *self.colors.values(), *self.margins.values(),
+                          self.page, self.orient]}
+
+    def _set_row(self, w, visible: bool, enabled: bool) -> None:
+        """La ligne du formulaire qui porte `w` (seul, ou dans une rangée) : montrée ou non ; ses réglages et son
+        libellé réglables ou grisés."""
+        for i in range(self.tabs.count()):
+            f = self.tabs.widget(i).layout()
+            row = f.getWidgetPosition(w)[0]
+            for r in range(f.rowCount()) if row < 0 else ():
+                it = f.itemAt(r, QFormLayout.ItemRole.FieldRole)
+                if it is not None and it.layout() is not None and it.layout().indexOf(w) >= 0:
+                    row = r
+                    break
+            if row < 0:
+                continue
+            f.setRowVisible(row, visible)
+            for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole,
+                         QFormLayout.ItemRole.SpanningRole):
+                it = f.itemAt(row, role)
+                if it is None:
+                    continue
+                if it.widget() is not None:
+                    it.widget().setEnabled(enabled)
+                elif it.layout() is not None:
+                    for k in range(it.layout().count()):
+                        sub = it.layout().itemAt(k).widget()
+                        if sub is not None:
+                            sub.setEnabled(enabled)
+            return
+
+    def _layout_now(self) -> QP.QuoteLayout:
+        """La mise en page montrée : en mode direction, celle scellée (sans les champs du technicien) ; sinon celle
+        en vigueur (09/12). Lève `BlackBoxError`."""
+        if BB.active(self.settings) and BB.is_direction(self.settings):
+            sealed = QP.sealed_layout(self.settings)
+            if sealed is not None:
+                return sealed
+        return QP.saved_layout(self.settings)
+
+    def box_changed(self) -> None:
+        """La boîte noire a peut-être changé (programmée, mode direction ouvert ou fermé) : la mise en page en vigueur
+        reprise, la fenêtre figée ou non."""
+        self.box_error = ''
+        try:
+            L = self._layout_now()
+        except BB.BlackBoxError as ex:
+            self.box_error, L = str(ex), QP.QuoteLayout()
+        self.load_layout(L)
+        self._apply_box()
+
+    def open_direction(self, exec_dialog: bool = True, ask=None, pick=None):
+        """La fenêtre « Boîte noire du devis » (la mise en page tapée gardée d'abord : la première programmation la
+        reprend) ; au retour, `box_changed`. Rend la fenêtre."""
+        from .blackbox_dialog import open_blackbox
+        if self._timer.isActive():
+            self._timer.stop()
+            self.refresh()
+        dlg = open_blackbox(self, self.settings, exec_dialog=exec_dialog, ask=ask, pick=pick)
+        if exec_dialog:
+            self.box_changed()
+        return dlg
+
+    def seal(self) -> bool:
+        """En mode direction : la mise en page et les délais réglés ici scellés dans la boîte noire."""
+        try:
+            note = BB.program({BB.PAGE_SECTION: self.layout_values().to_dict()}, self.settings)
+        except BB.BlackBoxError as ex:
+            self.lock_note.setText(str(ex))
+            self.lock_note.setStyleSheet('color: #c92a2a;')
+            self.lock_note.setVisible(True)
+            return False
+        done = tr('Mise en page et délais scellés dans la boîte noire.')
+        self.lock_note.setText(done + ('\n' + note if note else ''))
+        self.lock_note.setStyleSheet('color: #c92a2a;' if note else '')   # fichier altéré : autres réglages oubliés
+        self.lock_note.setVisible(True)
+        return True
 
     # --- petits outils ---------------------------------------------------------------------------------------------
     def _tab(self, title: str):
@@ -336,6 +549,9 @@ class QuotePageDialog(QDialog):
             v = e.text().strip()
             setattr(L, key, v if (not v and key == 'color_header') or QP.is_color(v) else getattr(L, key))
         L.page, L.orientation = self.page.currentData(), self.orient.currentData()
+        L.delays_title = self.delays_title.text().strip()
+        L.delays = [{'cle': k, 'libelle': lab.text().strip(), 'duree': dur.text().strip(), 'majoration': maj.value()}
+                    for k, (lab, dur, maj) in self.delay_edits.items()]
         return L.bounded()
 
     def load_layout(self, L: QP.QuoteLayout) -> None:
@@ -361,6 +577,12 @@ class QuotePageDialog(QDialog):
             e.setText(getattr(L, key))
         self.page.setCurrentIndex(max(0, self.page.findData(L.page)))
         self.orient.setCurrentIndex(max(0, self.orient.findData(L.orientation)))
+        self.delays_title.setText(L.delays_title)
+        for x in QP.clean_delays(L.delays):
+            lab, dur, maj = self.delay_edits[x['cle']]
+            lab.setText(x['libelle'])
+            dur.setText(x['duree'])
+            maj.setValue(float(x['majoration']))
         self.refresh()
 
     def fields(self) -> dict:
@@ -387,7 +609,13 @@ class QuotePageDialog(QDialog):
         """L'aperçu refait ; la mise en page gardée (celle des prochains devis et du BAT)."""
         from .batdialog import paint_page
         L = self.layout_values()
-        QP.save_layout(L, self.settings)
+        if not BB.active(self.settings):                 # boîte noire : rien dans les réglages du poste (08/12)
+            QP.save_layout(L, self.settings)
+        elif not self.box_error and not BB.is_direction(self.settings):
+            try:                                         # 09/12 : seuls les champs laissés au technicien, sur le poste
+                QP.save_choices(L, self.settings)
+            except BB.BlackBoxError:
+                pass
         try:
             pg = QP.build(self.data(), L)
             self.preview.setPixmap(paint_page(pg.prims, pg.width, pg.height, PREVIEW_W, PREVIEW_H))
@@ -532,7 +760,12 @@ class QuotePageDialog(QDialog):
 
     # --- le PDF ----------------------------------------------------------------------------------------------------
     def write_pdf(self, path: str | None = None) -> str:
-        """Le PDF d'une page écrit (chemin demandé s'il n'est pas donné). Rend le chemin, '' si abandonné."""
+        """Le PDF d'une page écrit (chemin demandé s'il n'est pas donné). Rend le chemin, '' si abandonné ou refusé
+        (boîte noire du devis inutilisable)."""
+        if self.box_error:
+            self.note.setText(self.box_error)
+            self.note.setVisible(True)
+            return ''
         if not path:
             number = self.number.text().strip()
             start = tr('Devis {0}.pdf').format(number) if number else tr('Devis.pdf')

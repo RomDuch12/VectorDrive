@@ -402,6 +402,8 @@ class CamPalette(FlowBox):
         add_groups(later)
         base.setExpanded(was.get('type', True))
         self._folder_tree(mine, ps, te_favs, te_roots, procs)
+        from .templates_panel import palette_changed     # le panneau « Modèles FAO », s'il est affiché, suit (07/12)
+        palette_changed(self.win)
 
     def unified(self) -> bool:
         """La palette montre les parcours unifiés (9 familles) plutôt que les 22 parcours par dossiers."""
@@ -829,6 +831,7 @@ class CamPalette(FlowBox):
             parts = TPL.folder_parts(tpl.get('dossier'))
             if self._is_proc(tpl) and old_p and parts[:len(old_p)] == old_p:
                 n += TPL.set_folder(name, '/'.join(new_p + parts[len(old_p):])) is not None
+        TPL.order_folder_renamed(old, new, 'q:')         # sa place dans le panneau « Modèles FAO », gardée (07/12)
         return n
 
     def rename_process_folder(self, old: str, new: str | None = None) -> int:

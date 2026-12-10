@@ -135,8 +135,12 @@ class Released(Base):
     def folded_for_room(self):
         p = self.w.program_panel
         self.fao(True)
+        self.c.show_in(self.dock('fao'), 'droite', True)   # la colonne de gauche libérée (la palette FAO en
+        pump()                                           # face, comme avant le 07/12) : la colonne Datron seule
         _dp, text = self.datron('gauche')
         self.wait()
+        self.w.resize(1500, 1000)                        # la place serrée (07/12 : plus de largeur naturelle
+        self.wait()                                      # prise au dessin jusqu'à son minimum à 1919 px)
         self.assertTrue(p.outline_folded(), 'replié d’office faute de place')
         return p, text
 
@@ -151,7 +155,7 @@ class Released(Base):
         self.c.toggle_floating(text)
         pump()
         self.wait()
-        self.w.resize(1910, 1000)
+        self.w.resize(1400, 1000)                        # (la place serrée : 07/12, plus étroite qu'avant)
         self.wait()
         self.assertTrue(p.outline_folded())
         self.c.close(text)

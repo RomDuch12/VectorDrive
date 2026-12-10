@@ -800,6 +800,48 @@ def build(dlg, form, parent=None) -> None:
     _searchable(dlg, form, box, 'Crédits : prix des modèles', tr('Crédits : prix des modèles'),
                 'credits crédits prix jetons tokens cout coût mistral')
 
+    # --- les conversations gardées dans le dessin (demande du 07/12) ----------------------------------------
+    def clear_saved(_=False):
+        from ..agent import transcript as TL
+        ask = getattr(dlg, 'confirm_clear', None)        # (essais : la réponse à la place de la question)
+        if ask is not None:
+            sure = ask()
+        else:
+            from PySide6.QtWidgets import QMessageBox
+            sure = QMessageBox.question(dlg, tr('Effacer la conversation du document'), tr(
+                'Retirer du dessin affiché toutes ses conversations gardées ? Ses crédits restent ; il faudra '
+                'l’enregistrer.')) == QMessageBox.StandardButton.Yes
+        if not sure:
+            return
+        p = _panel(parent)
+        doc = getattr(getattr(parent, 'canvas', None), 'doc', None)
+        if p is not None:
+            p.clear_saved()
+            text = p.status.text()
+        elif getattr(parent, '_writing_doc', False):
+            text = tr('Une demande ou un enregistrement est en cours : attendre sa fin')
+        else:
+            ok = TL.clear(doc)
+            # marqué modifié comme le fait le panneau : pas un dessin vide jamais enregistré
+            if ok and (getattr(parent, 'path', None) or getattr(doc, 'source_path', None)
+                       or any(L.items for L in getattr(doc, 'layers', []))):
+                parent.modified = True
+                if callable(getattr(parent, '_title', None)):
+                    parent._title()
+            text = (tr('Conversations retirées du document (à enregistrer) ; ses crédits restent') if ok
+                    else tr('Aucune conversation gardée dans ce document'))
+        if say is not None:
+            say(text)
+    b = QPushButton(tr('Effacer la conversation du document'))
+    b.setAutoDefault(False)
+    b.setToolTip(tr('Les conversations de l’assistant gardées dans le dessin affiché, retirées aussitôt (le dessin '
+                    'est à enregistrer) ; ses crédits restent'))
+    b.clicked.connect(clear_saved)
+    form.addRow(b)
+    dlg.assistant_clear_conversations = b
+    _searchable(dlg, form, b, 'Effacer la conversation du document', tr('Effacer la conversation du document'),
+                'conversation discussion vdz effacer resume résumé')
+
     # --- les consignes personnelles -------------------------------------------------------------------------
     box = QGroupBox(tr('Consignes personnelles'))
     lay = QVBoxLayout(box)

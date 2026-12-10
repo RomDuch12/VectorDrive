@@ -427,6 +427,18 @@ def _mapped_instruction(cy: dict, fn) -> dict:
     return dict(cy, params=p)
 
 
+def _turned_cycle(cy: dict, how: str) -> dict:
+    """Cycle machine déjà déplacé (copie), ses cotes tournées avec la plaque : un quart de tour échange la largeur
+    et la hauteur d'un rectangle (poche, découpe, surfaçage : `width` selon X, `height` selon Y) — avant, seul le
+    centre suivait, et la machine aurait usiné le rectangle dans l'autre sens ; une plaque retournée inverse l'angle
+    des passes d'un surfaçage (`angle`)."""
+    if how in QUARTERS and 'width' in cy and 'height' in cy:
+        cy['width'], cy['height'] = cy['height'], cy['width']
+    if how in MIRRORS and cy.get('angle'):
+        cy['angle'] = -cy['angle']
+    return cy
+
+
 def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
     """Les parcours quand la plaque `rect` (x0, y0, x1, y1) est orientée par `how` : elle garde son coin inférieur gauche, le
     zéro du programme garde sa place relative sur elle (centre, coin…). Rend (parcours, origine, boîte) ; les mêmes si
@@ -462,7 +474,7 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
         for cy in tp.cycles or []:
             if isinstance(cy, dict) and 'x' in cy and 'y' in cy:
                 nx, ny = at(float(cy['x']), float(cy['y']))
-                cycles.append(dict(cy, x=nx, y=ny))
+                cycles.append(_turned_cycle(dict(cy, x=nx, y=ny), how))
             elif isinstance(cy, dict) and cy.get('kind') == 'instruction':
                 cycles.append(_mapped_instruction(cy, at))
             else:

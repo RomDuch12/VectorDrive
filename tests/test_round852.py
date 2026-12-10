@@ -217,7 +217,7 @@ class TestAnimation(Base):
 
     def test_the_button_on_the_view(self):
         self.win.set_view_mode('3d')
-        texts = [b.text() for b in self.win.panel3d.findChildren(QPushButton)]
+        texts = [b.text() for b in self.win.panel3d.findChildren(QToolButton)]   # bouton à icône (07/12)
         self.assertIn('Animation', texts)
 
     def test_the_command_goes_to_3d_and_says_why(self):

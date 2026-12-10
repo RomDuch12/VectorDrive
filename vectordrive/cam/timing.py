@@ -110,10 +110,13 @@ def cumulative(toolpaths, setup, spec: TimingSpec | None = None) -> list[float]:
     return out
 
 
-def estimate(toolpaths, setup, spec: TimingSpec | None = None) -> dict:
-    """{'paths': [(parcours, s)], 'changes': n, 'change_s': s, 'total': s}."""
+def estimate(toolpaths, setup, spec: TimingSpec | None = None, seconds=None) -> dict:
+    """{'paths': [(parcours, s)], 'changes': n, 'change_s': s, 'total': s}. `seconds` : la fonction qui rend le temps
+    d'un parcours (d'office `path_seconds` ; le panneau FAO y met la sienne, qui garde le temps d'un parcours resté le
+    même)."""
     spec = spec or TimingSpec()
-    paths = [(tp, path_seconds(tp, setup, spec)) for tp in toolpaths if tp.moves]
+    seconds = seconds or path_seconds
+    paths = [(tp, seconds(tp, setup, spec)) for tp in toolpaths if tp.moves]
     changes, last = 0, None
     for tp, _s in paths:
         if tp.tool_id != last:

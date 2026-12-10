@@ -2,7 +2,9 @@
 réponse : « Toujours seul dans sa colonne ». La fenêtre Programme s'ouvre dans une colonne à elle pour toute machine
 (Robocut du cœur, un laser de plugin sans parties, une machine à parties comme Datron), jamais en onglet ni dans une
 pile (menu, « En onglet avec », reposée à la souris, un panneau reposé sur elle) ; fermée, sa colonne disparaît ;
-rouverte, elle y revient ; une disposition d'avant est relue et remise en ordre."""
+rouverte, elle y revient ; une disposition d'avant est relue et remise en ordre.
+Depuis le 07/12 (« ne pas réagencer les panels dans les colonnes ») : elle prend son onglet dans sa colonne comme les
+autres panneaux, jamais dans une pile ; ces essais décrivent cette règle."""
 import os
 import tempfile
 import unittest
@@ -129,25 +131,27 @@ class Base(unittest.TestCase):
         return sorted(out)
 
     def alone(self, dp, side='droite', msg=BEFORE):
-        """`dp` montré, ancré du côté `side`, seul dans sa colonne : aucun onglet, aucun panneau à la même place ;
-        les autres panneaux de ce côté dans une colonne à côté, au bord."""
+        """`dp` montré, ancré du côté `side`, jamais dans une pile : aucun panneau au-dessus ni au-dessous d'elle
+        (07/12 : en onglet avec les autres panneaux de sa colonne, comme eux ; du 01/12 au 06/12 : seule dans sa
+        colonne). Son texte : sa colonne à part, jamais en onglet."""
         w = self.w
         pump()
         self.assertFalse(dp.isHidden())
         self.assertFalse(dp.isFloating(), msg)
         self.assertEqual(self.c.side(dp), side, msg)
-        self.assertFalse(w.tabifiedDockWidgets(dp), msg)
-        self.assertFalse(self.c._in_tabs(dp), msg)
-        at, text = x_of(w, dp), w.dock_program_text
+        text = w.dock_program_text
+        mine = next(b for b in self.c.blocks(side) if dp in b)
+        at = x_of(w, next((m for m in mine if self.c.in_front(m)), dp))   # (l'onglet de devant de son bloc)
+        tabbed = len([m for m in mine if not m.isHidden()]) > 1
         for b in self.c.blocks(side):
-            if dp in b or text in b:
+            if dp in b:
+                continue
+            if text in b:
                 self.assertEqual(len(b), 1, msg)
                 continue
-            for m in b:
+            for m in ([] if tabbed else b):   # (en onglet dans un groupe : la pile de la colonne est aux autres)
                 if self.c.in_front(m):
                     self.assertGreater(abs(x_of(w, m) - at), 2, (m.objectName(), msg))
-                    # au bord : à droite après elle, à gauche avant elle
-                    self.assertTrue(x_of(w, m) > at if side == 'droite' else x_of(w, m) < at, (m.objectName(), msg))
 
 
 class Opened(Base):
@@ -196,7 +200,8 @@ class Opened(Base):
         self.assertEqual(self.xs(), [x_of(w, dp)])
 
     def test_on_the_left_by_its_menu(self):
-        """« Seul à gauche » : sa colonne à elle à gauche, pas en onglet avec la palette FAO."""
+        """« Seul à gauche » : son onglet dans la colonne de gauche, avec la palette FAO (07/12 ; avant : sa
+        colonne à elle)."""
         w = self.w
         w.A['cam_panel'].setChecked(True)
         pump()
@@ -204,11 +209,11 @@ class Opened(Base):
         m = self.c.menu(dp, table=False)                                        # (jamais exécuté)
         self.addCleanup(m.deleteLater)
         a = next(a for a in m.actions() if a.objectName() == 'seul_gauche')
-        self.assertIn('Sa colonne', a.toolTip(), BEFORE)
+        self.assertIn('Son onglet', a.toolTip(), BEFORE)
         a.trigger()
         pump()
         self.alone(dp, 'gauche')
-        self.assertNotIn(self.dock('fao'), w.tabifiedDockWidgets(dp))
+        self.assertIn(self.dock('fao'), w.tabifiedDockWidgets(dp))
 
 
 class NeverStacked(Base):
@@ -256,7 +261,8 @@ class NeverStacked(Base):
         self.alone(dp)
 
     def test_a_panel_dropped_on_it(self):
-        """Un panneau reposé à la souris en onglet avec elle : il prend son onglet à côté, elle reste seule."""
+        """Un panneau reposé à la souris en onglet avec elle : il y reste (07/12 ; avant : passé dans l'autre
+        colonne, elle seule)."""
         w = self.w
         dp = self.open('robocut')
         layers = self.dock('layers')
@@ -267,7 +273,8 @@ class NeverStacked(Base):
         pump(10)
         self.alone(dp)
         self.assertFalse(layers.isFloating())
-        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
+        self.assertEqual(self.c.side(layers), 'droite')  # (07/12 : rien ne passe en face)
+        self.assertIn(layers, w.tabifiedDockWidgets(dp))
 
 
 class Detached(Base):
@@ -317,7 +324,7 @@ class OldLayout(Base):
         dp, layers = self.open('robocut'), self.dock('layers')
         self.c._quiet(lambda: (w.tabifyDockWidget(layers, dp), dp.setVisible(True), dp.raise_()))
         pump()
-        self.assertIn(layers, w.tabifiedDockWidgets(dp))
+        self.assertTrue(w.tabifiedDockWidgets(dp))                              # (07/12 : déjà en onglet à droite)
         side = self.c.side(dp)                                                  # (avec Calques, passé à gauche)
         state = w.saveState()
         self.restart(state)

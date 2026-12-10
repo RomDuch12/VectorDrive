@@ -238,6 +238,7 @@ class Canvas(QWidget):
     documentChanged = Signal()
     toolFinished = Signal()
     fileDropped = Signal(str, float, float)
+    mailDropped = Signal(object)                         # un message glissé sans fichier (`mail_drop.Dropped`, 09/12)
     textRequested = Signal(float, float)
     itemDoubleClicked = Signal(object)
     noteDoubleClicked = Signal(int)         # indice de la note (post-it)
@@ -250,6 +251,10 @@ class Canvas(QWidget):
     rightClicked = Signal(str)        # clic droit (sans glisser) en sélection : action réglée (F5)
     stepRequested = Signal(int, int)  # Ctrl+flèche : demander le pas, puis déplacer dans ce sens (dx, dy)
     originChanged = Signal()          # origine du dessin déplacée
+    #: filtre de sélection (F9) : les natures choisies, None sans filtre. Posé ici, d'office : un attribut absent d'un
+    #: objet Qt coûte 14 µs à lire, et `_passes_filter` le lit pour chaque objet du dessin à chaque clic, rectangle de
+    #: sélection ou Ctrl+A (09/12 : 0,07 s sur 5 000 objets)
+    pick_filter = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -3157,11 +3162,13 @@ class Canvas(QWidget):
         return True
 
     def dragEnterEvent(self, ev) -> None:
-        if not self._accept_selection(ev) and ev.mimeData().hasUrls():
+        from .mail_drop import wanted                    # aussi un message glissé sans fichier (09/12)
+        if not self._accept_selection(ev) and (ev.mimeData().hasUrls() or wanted(ev.mimeData())):
             ev.acceptProposedAction()
 
     def dragMoveEvent(self, ev) -> None:
-        if not self._accept_selection(ev) and ev.mimeData().hasUrls():
+        from .mail_drop import wanted                    # aussi un message glissé sans fichier (09/12)
+        if not self._accept_selection(ev) and (ev.mimeData().hasUrls() or wanted(ev.mimeData())):
             ev.acceptProposedAction()
 
     def dropEvent(self, ev) -> None:
@@ -3189,6 +3196,14 @@ class Canvas(QWidget):
                                  else Qt.DropAction.MoveAction)
                 ev.accept()
                 self.update()
+            return
+        from .mail_drop import read_drop
+        got = read_drop(ev.mimeData())                   # un message glissé d'Outlook ou de Thunderbird sans fichier
+        if got is not None:                              # (octets déjà copiés) : lu après le dépôt, pour que la
+            ev.setDropAction(Qt.DropAction.CopyAction)   # messagerie qui glisse ne reste pas figée pendant la
+            ev.accept()                                  # relecture ; toujours une copie (Maj : jamais déplacé)
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self, lambda g=got: self.mailDropped.emit(g))
             return
         x, y = self.to_doc(ev.position())
         for url in ev.mimeData().urls():

@@ -72,7 +72,8 @@ def save(doc, name: str) -> pathlib.Path:
     try:
         doc.source_path = ''
         doc.extra = {k: v for k, v in extra.items()             # (pas les dépenses de l'assistant du dessin)
-                     if k not in (model3d.SOURCE_KEY, 'vnd_source', 'vnd_signature', 'ia_credits')}
+                     if k not in (model3d.SOURCE_KEY, 'vnd_source', 'vnd_signature', 'ia_credits',
+                                   'ia_conversations')}
         for L, e in marks:
             L.extra = {k: v for k, v in e.items() if k != surface2d.KEY}
         native.write(doc, f)

@@ -30,6 +30,7 @@ OTHER_KEYS = ('vue/panneau_fao', 'fao/panneaux_onglet', 'fao/programme_vue', 'fa
               'fao/programme_texte_colonne', 'fenetre/geometrie', 'fenetre/plein_ecran', 'fenetre/plein_ecran_barre')
 BEFORE_E = 'avant : le panneau remontré restait empilé, ou en onglet sur la colonne Datron'
 BEFORE_B = 'avant : la colonne voisine prenait la largeur du texte fermé, le dessin rien'
+REARRANGED = 'avant (25/11 au 06/12) : la fenêtre Programme sortie des onglets, le panneau passé ailleurs'
 RIGHT = Qt.DockWidgetArea.RightDockWidgetArea
 
 
@@ -178,6 +179,10 @@ class Base(unittest.TestCase):
     def datron(self, side='droite'):
         w = self.w
         self.choose('essai_col')
+        for k in self.c.column(side):                   # la colonne vidée : la fenêtre Programme seule, son texte à
+            if not k.isHidden() and k not in (w.dock_program, w.dock_program_text):   # côté (07/12 : en onglet avec
+                self.c.close(k)                         # d'autres, le texte reste sous les parties)
+        pump()
         self.c.move(w.dock_program, side)
         w.show_program(refresh=False)
         pump()
@@ -289,10 +294,15 @@ class Shown(Base):
 
 
 class DatronColumn(Base):
+    """La fenêtre Programme d'une machine à parties (la colonne Datron) : du 25/11 au 06/12, jamais en onglet — sortie
+    des onglets, les panneaux montrés de son côté passés ailleurs. Depuis le 07/12 (« ne pas réagencer les panels dans
+    les colonnes ») : son onglet comme les autres, un panneau montré de son côté le prend avec elle ; seule dans sa
+    colonne, son texte à côté d'elle."""
     plugin = True
 
     def test_anchored_beside_its_text(self):
         w = self.w
+        self.empty_right()                                                      # seule à droite (07/12)
         self.choose('essai_col')
         w.settings.setValue(PROGRAM_FLOAT_KEY, True)                           # détachée par l'utilisateur (01/12)
         w.show_program(refresh=False)                                           # fenêtre détachée, texte ancré
@@ -309,76 +319,57 @@ class DatronColumn(Base):
         self.assertLess(dp.mapTo(w, QPoint(0, 0)).y(), text.mapTo(w, QPoint(0, 0)).y() + text.height())
         self.assertTrue(self.c.in_front(dp) and self.c.in_front(text))
 
-    def test_already_in_tabs_it_comes_out(self):
+    def test_already_in_tabs_it_stays(self):
         w = self.w
-        dp = w.dock_program
-        self.c.move(dp, 'droite')                                               # ancrée sous une autre machine
-        w.show_program(refresh=False)
+        dp, layers = w.dock_program, self.dock('layers')
+        self.c.move(dp, 'droite')                                               # ancrée sous une autre machine : son
+        w.show_program(refresh=False)                                           # onglet avec Calques…
         pump()
-        layers = self.dock('layers')                                            # en onglet : une disposition d'avant
-        from unittest import mock
-        with mock.patch.object(self.c, '_program_check_soon'):                 # (jamais d'elle-même depuis le
-            self.c._quiet(lambda: (w.tabifyDockWidget(dp, layers), dp.setVisible(True), dp.raise_()))   # 01/12 ;
-            pump()                                                              # Calques mis avec elle : 05/12)
-            self.assertTrue(w.tabifiedDockWidgets(dp))
-        self.c._st().setValue('panneaux_colonnes/place/fao_liste', 'droite')   # (les opérations retenues à droite :
-        #                                                                         gardé quand elles passent à gauche)
-        self.choose('essai_col')                                                # puis la machine à parties
-        pump()
-        self.assertFalse(w.tabifiedDockWidgets(dp), BEFORE_E)
-        text = w.dock_program_text
-        self.assertFalse(text.isHidden())
-        sign = 1 if self.c.side(dp) == 'droite' else -1                         # [dessin][texte][fenêtre Programme]
-        self.assertGreater(sign * (x_of(w, dp) - x_of(w, text)), 40)          # (à gauche le miroir, 05/12)
-        w.A['cam_panel'].setChecked(True)                                       # la FAO : ses opérations en onglet
-        pump()
+        self.assertIn(layers, w.tabifiedDockWidgets(dp), REARRANGED)
+        self.c._st().setValue('panneaux_colonnes/place/fao_liste', 'droite')
+        self.choose('essai_col')                                                # puis la machine à parties : elle
+        pump()                                                                  # y reste, son texte sous les parties
+        self.assertIn(layers, w.tabifiedDockWidgets(dp), REARRANGED)
+        self.assertTrue(w.dock_program_text.isHidden())
+        self.assertIs(w.program_panel.viewer.parentWidget(), w.program_panel.vsplit)
+        w.A['cam_panel'].setChecked(True)                                       # la FAO : ses opérations dans leur
+        pump()                                                                  # colonne, en onglet avec elle
         ops = w.dock_paths
-        self.assertEqual(self.c.side(ops), 'gauche')                            # (05/12 : passées dans l'autre
-        self.assertEqual(self.c.state(ops), ('droite', None))                   # colonne, la leur retenue)
-        self.assertEqual(self.c._st().value('panneaux_colonnes/place/fao_liste'), 'droite')
-        self.assertTrue(self.c.in_front(dp))                                    # (06/12 : les opérations en
-        self.assertIn(w.dock_cam, w.tabifiedDockWidgets(ops))                   # onglet avec la palette, là-bas)
-        self.assertNotIn(dp, w.tabifiedDockWidgets(ops))
+        self.assertEqual(self.c.side(ops), 'droite', REARRANGED)
+        self.assertEqual(self.c.state(ops), ('droite', None))
+        self.assertEqual(self.c.side(dp), 'droite')
+        self.assertIn(dp, w.tabifiedDockWidgets(ops))
 
-    def test_once_per_post_it_comes_out_of_its_tabs(self):
+    def test_once_per_post_it_stays_in_its_tabs(self):
         from vectordrive.portable import settings
         from vectordrive.ui.columns import REGROUPED_KEY
         w, dp, text = self.datron('droite')
         layers = self.dock('layers')
-        from unittest import mock
-        with mock.patch.object(self.c, '_program_check_soon'):                 # une disposition d'avant (05/12 :
-            self.c._quiet(lambda: (w.tabifyDockWidget(dp, layers), dp.raise_()))   # Calques mis avec elle, sans
-            pump()                                                              # le regard du 05/12)
-            self.assertTrue(w.tabifiedDockWidgets(dp))
+        self.c._quiet(lambda: (w.tabifyDockWidget(dp, layers), layers.setVisible(True), dp.raise_()))
+        pump()
+        self.assertTrue(w.tabifiedDockWidgets(dp))
         settings().remove(REGROUPED_KEY)
         self.c.settle_all()
         pump()
-        self.assertFalse(w.tabifiedDockWidgets(dp), BEFORE_E)
-        sign = 1 if self.c.side(dp) == 'droite' else -1                         # [dessin][texte][fenêtre Programme]
-        self.assertGreater(sign * (x_of(w, dp) - x_of(w, text)), 40)          # (à gauche le miroir, 05/12)
+        self.assertIn(layers, w.tabifiedDockWidgets(dp), REARRANGED)
+        self.assertEqual(self.c.side(layers), 'droite')
 
-    def test_shown_again_never_on_the_datron_column(self):
-        self.empty_right()
+    def test_shown_again_takes_its_tab_with_it(self):
         w, dp, text = self.datron('droite')
         layers = self.dock('layers')
-        layers.toggleViewAction().trigger()                                     # Calques remontré
+        layers.toggleViewAction().trigger()                                     # Calques remontré à droite
         pump()
         self.assertFalse(layers.isHidden())
-        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
-        self.assertNotIn(dp, w.tabifiedDockWidgets(layers), BEFORE_E)
-        self.assertTrue(self.c.in_front(dp))                                    # la colonne Datron reste devant
-        self.assertTrue(self.c.in_front(text))
+        self.assertEqual(self.c.side(layers), 'droite', REARRANGED)
+        self.assertIn(dp, w.tabifiedDockWidgets(layers), REARRANGED)          # son onglet avec elle
         self.assertTrue(self.c.in_front(layers))
-        self.assertGreater(abs(x_of(w, layers) - x_of(w, dp)), 40)              # sa propre colonne
         w.snap_window()                                                         # F3 : son onglet, avec Calques
         pump()
         snaps = self.dock('accrochages')
         self.assertFalse(snaps.isHidden())
         self.assertIn(layers, w.tabifiedDockWidgets(snaps))
-        self.assertTrue(self.c.in_front(dp))
 
-    def test_a_tab_on_the_datron_column_comes_out(self):
-        self.empty_right()
+    def test_a_tab_on_the_program_window_stays(self):
         w, dp, text = self.datron('droite')
         sym = self.dock('symbols')
         self.c._quiet(lambda: (w.tabifyDockWidget(dp, sym), sym.setVisible(False)))   # une disposition d'avant
@@ -386,8 +377,7 @@ class DatronColumn(Base):
         sym.toggleViewAction().trigger()
         pump()
         self.assertFalse(sym.isHidden())
-        self.assertNotIn(dp, w.tabifiedDockWidgets(sym), BEFORE_E)
-        self.assertTrue(self.c.in_front(dp))
+        self.assertIn(dp, w.tabifiedDockWidgets(sym), REARRANGED)
         self.assertTrue(self.c.in_front(sym))
 
     def test_put_away_by_cad_then_another_drawing_never_in_tabs(self):
@@ -407,8 +397,7 @@ class DatronColumn(Base):
         self.assertTrue(self.c.in_front(dp))
         self.assertFalse(self.c._in_tabs(dp))
 
-    def test_hidden_old_tab_shown_again_comes_out(self):
-        self.empty_right()
+    def test_hidden_old_tab_shown_again_stays(self):
         w, dp, text = self.datron('droite')
         sym = self.dock('symbols')
         self.c._quiet(lambda: (w.tabifyDockWidget(sym, dp), dp.setVisible(False), sym.setVisible(True)))
@@ -417,11 +406,10 @@ class DatronColumn(Base):
         self.c.regroup([dp, sym])
         pump()
         self.assertFalse(dp.isHidden())
-        self.assertNotIn(sym, w.tabifiedDockWidgets(dp), BEFORE_E)
+        self.assertIn(sym, w.tabifiedDockWidgets(dp), REARRANGED)
 
-    def test_beside_the_program_window_left_in_tabs(self):
-        """(29/11 : plus de repli sous la fenêtre Programme — sa colonne à côté, toujours.)"""
-        self.empty_right()
+    def test_sent_beside_the_program_window_takes_its_tab(self):
+        """(29/11 au 06/12 : sa colonne à côté, toujours ; 07/12 : son onglet avec elle.)"""
         w, dp, text = self.datron('droite')
         sym, layers = self.dock('symbols'), self.dock('layers')
         self.c._quiet(lambda: (w.tabifyDockWidget(dp, sym), sym.setVisible(False)))   # voisin d'onglet caché
@@ -432,31 +420,23 @@ class DatronColumn(Base):
         self.c.move(layers, 'droite')
         pump()
         self.assertFalse(layers.isHidden())
-        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
-        self.assertNotIn(layers, w.tabifiedDockWidgets(dp), BEFORE_E)          # avant : en onglet sous elle
-        self.assertTrue(self.c.in_front(dp) and self.c.in_front(layers))
-        self.assertLessEqual(x_of(w, layers) + layers.width(), x_of(w, text), BEFORE_E + ' (sa colonne à part)')
-        for d in (dp, text):                                                    # ni au-dessus ni au-dessous d'elles
-            self.assertNotEqual(x_of(w, layers), x_of(w, d), BEFORE_E)
+        self.assertEqual(self.c.side(layers), 'droite', REARRANGED)
+        self.assertIn(dp, w.tabifiedDockWidgets(layers), REARRANGED)
+        self.assertTrue(self.c.in_front(layers))
 
-    def test_two_hidden_tab_mates_freed_once(self):
-        from unittest import mock
-        self.empty_right()
+    def test_hidden_tab_mate_shown_stays_with_it(self):
+        """(25/11 au 06/12 : elle sortait des onglets, `free_program`, retirée au 07/12.)"""
         w, dp, text = self.datron('droite')
         sym, layers = self.dock('symbols'), self.dock('layers')
         self.c._quiet(lambda: (w.tabifyDockWidget(dp, sym), w.tabifyDockWidget(dp, layers),
                                sym.setVisible(False), layers.setVisible(False)))   # deux voisins d'onglet cachés
         pump()
         self.assertTrue(self.c._in_tabs(dp))
-        with mock.patch.object(self.c, '_in_tabs', return_value=True):         # toujours « en onglet » :
-            self.assertTrue(self.c.free_program())                              # une fois, pas de récursion
-        pump()
-        self.assertFalse(self.c._in_tabs(dp))
+        self.assertFalse(hasattr(self.c, 'free_program'), REARRANGED)
         sym.toggleViewAction().trigger()
         pump()
         self.assertFalse(sym.isHidden())
-        self.assertNotIn(sym, w.tabifiedDockWidgets(dp))
-        self.assertTrue(self.c.in_front(dp))
+        self.assertIn(sym, w.tabifiedDockWidgets(dp), REARRANGED)
 
     def test_tab_menu_never_offers_the_datron_column(self):
         from PySide6.QtWidgets import QMenu
@@ -616,6 +596,9 @@ class TextWidth(Base):
 
     def test_closed_with_the_program_window(self):
         w, dp, d = self.datron('droite')
+        hist = next(k for k in self.c.docks() if k.objectName() == 'historique')   # (07/12 : la colonne de droite
+        self.c.show_in(hist, 'gauche', True)                                    # vidée ; un panneau dans l'autre)
+        settled(self.c)
         t0, p0, c0 = self.widths()
         near = next(k for s in ('droite', 'gauche') for k in self.c.column(s) if k not in (dp, d)   # (05/12 : dans
                     and not k.isHidden() and self.c.in_front(k))                # l'autre colonne)

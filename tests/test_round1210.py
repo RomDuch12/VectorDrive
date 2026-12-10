@@ -39,7 +39,6 @@ class PutTextLeft(unittest.TestCase):
         d.isFloating.return_value = False
         d.widget.return_value = viewer
         cols = mock.Mock()
-        cols.free_program.return_value = False
         cols.side.return_value = None
         cols._quiet.side_effect = lambda fn: fn()
         cols._win_shown = shown

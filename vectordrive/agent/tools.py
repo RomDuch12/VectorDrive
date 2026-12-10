@@ -848,7 +848,13 @@ class ToolSet:
                    'settings': {'type': 'object'}}, ['preset']), self.cam_add_operation, True)
         a('cam_edit_operation', 'CAM: change an operation — "settings" {name: value} (cam_operation_settings, '
           'checked: type, range, allowed values; not the "fixed" ones), "name", "enabled", "tool_id", "ids" (the '
-          'objects it machines, not colours); it is recomputed. One undo step.',
+          'objects it machines, not colours); it is recomputed. "enabled" switches its whole linked set (an '
+          'operation and every operation whose toolpaths or tool its computation uses where they cut: earlier '
+          'toolpaths, earlier range lines, earlier pockets for a pocket rest, the earlier tool; members are not '
+          'always adjacent — an operation in between that none of them uses is not a member and is not switched; '
+          'a disabled operation stays a member) — never half a set in the program; members without a '
+          'toolpath are computed, and the reply lists the operations switched with it in "linked_set". One undo '
+          'step.',
           _schema({'id': {'type': 'string'}, 'settings': {'type': 'object'}, 'name': {'type': 'string'},
                    'enabled': {'type': 'boolean'}, 'tool_id': {'type': 'string'}, 'ids': IDS}, ['id']),
           self.cam_edit_operation, True)
@@ -1388,17 +1394,37 @@ class ToolSet:
             self._cam_ref_tool(s, o)
         if name is not None:
             o.name = name.strip()
-        if enabled is not None:
-            o.enabled = enabled
         if ids is not None:
             o.items, o.sources = list(ids), []
         cam.save(s)
+        others, members = [], []
+        if enabled is not None:                          # tout son ensemble lié (08/12) : jamais à moitié actif
+            ops = cam.setup().operations
+            was = {x.id: bool(x.enabled) for x in ops}
+            r = next(i for i, x in enumerate(ops) if x.id == o.id)
+            members = [ops[k].id for k in cam.set_rows_on([r], enabled, compute=False)]   # calculés ci-dessous
+            others = [x for x in ops if x.id in members and x.id != o.id and was[x.id] != enabled]
+            if not enabled:
+                for x in others:
+                    cam.remove_op_paths(x)
         o = next(x for x in cam.setup().operations if x.id == o.id)
-        if o.enabled:
-            cam.compute_op(o)
+        if o.enabled:                                    # elle, et chaque membre de son ensemble sans parcours, dans
+            done: set = set()                            # l'ordre de la liste, une fois chacun (ceux qu'un calcul a
+            for oid in (members if enabled else []) or [o.id]:   # déjà refaits par `_relink_after` sautés)
+                if oid in done or (oid != o.id and any(t.op_id == oid for t in cam.toolpaths)):
+                    continue
+                x = next(y for y in cam.setup().operations if y.id == oid)
+                if cam.compute_op(x) is None:            # annulé : la suite aussi (l'ensemble est dit incomplet)
+                    break
+                done |= {oid} | set(getattr(cam, '_relinked', ()) or ())
         else:
             cam.remove_op_paths(o)
-        return {'operation': self._cam_summary(cam, next(x for x in cam.setup().operations if x.id == o.id))}
+        out = {'operation': self._cam_summary(cam, next(x for x in cam.setup().operations if x.id == o.id))}
+        if others:
+            out['linked_set'] = {'note': 'linked set: these operations were switched with it, never half a set in '
+                                         'the program',
+                                 'switched': [{'id': x.id, 'name': cam.op_label(x)} for x in others]}
+        return out
 
     def cam_remove_operation(self, args: dict) -> dict:
         cam = self._cam()

@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.152.0
+# Command guide — VectorDrive 1.176.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 
@@ -30,6 +30,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Print | Ctrl+P | The selection, the plate, some layers or the whole drawing — on a sheet from A6 to A1, fitted at the advised scale, at 1:1 or at the chosen zoom; or as a PDF at actual size; or the proof page |
 | Print the selection… |  | Print the selected objects alone: at 1:1 scale, or fitted to an A4 sheet with 15 mm margins |
 | Assembly stock… |  | The piece of material of the selected object or group, drawn and dimensioned separately on the proof: neither engraved, machined nor exported. Several objects selected: they are grouped |
+| Proof from an email… |  | A message saved as .eml or .msg (or dropped on the workspace, also straight from Outlook or Thunderbird): customer, quantity, dimensions, material, lead time and attachments picked up, reviewed before creating the draft proof and quote; nothing is run, no connection |
 | Batch processing… |  | Convert drawings or whole folders at once (VND to DXF, PDF, SVG…), proofs optional |
 | Export as STL… |  | The chosen reliefs (on a base) and the chosen closed shapes (extruded) as STL: 3D printing, other CAM software |
 

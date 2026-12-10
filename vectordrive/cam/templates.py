@@ -96,11 +96,42 @@ def _file(name: str) -> pathlib.Path:
     return user_dir() / f'{stem}.json'
 
 
+def _clash(new: str, old: str | None = None) -> bool:
+    """Le fichier du nom `new` existe-t-il déjà, sans être celui de `old` ? Le fichier est tiré du nom (caractères
+    remplacés par _, casse ignorée par Windows) : « Plaque / laiton » et « Plaque_laiton » ont le même (07/12)."""
+    f = _file(new)
+    if not f.exists():
+        return False
+    return old is None or os.path.normcase(str(f)) != os.path.normcase(str(_file(old)))
+
+
 def save_user(tpl: dict) -> pathlib.Path:
     f = _file(tpl['name'])
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(tpl, ensure_ascii=False, indent=1), encoding='utf-8')
+    t = f.with_name(f.name + '.tmp')                 # écrit à côté, puis mis à sa place : jamais à moitié (07/12)
+    try:
+        t.write_text(json.dumps(tpl, ensure_ascii=False, indent=1), encoding='utf-8')
+        t.replace(f)
+    except OSError:
+        _drop(t)
+        raise
     return f
+
+
+def _drop(t: pathlib.Path) -> None:
+    """Le fichier provisoire d'une écriture qui a échoué, effacé s'il se peut."""
+    try:
+        t.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _moved(old: str, tpl: dict) -> None:
+    """Le modèle `old` réécrit sous le nom de `tpl` : le nouveau fichier d'abord, l'ancien effacé ensuite, s'il en est
+    un autre — une écriture qui échoue ne perd jamais le modèle (07/12)."""
+    f, before = save_user(tpl), _file(old)
+    if os.path.normcase(str(before)) != os.path.normcase(str(f)) and before.is_file():
+        before.unlink()
 
 
 def delete_user(name: str) -> bool:
@@ -205,10 +236,10 @@ def rename_template(name: str, label: str) -> str | None:
     new = f'{folder} / {label}' if folder else label
     if new == name:
         return name
-    if new in user_templates():
+    if new in user_templates() or _clash(new, name):     # jamais le fichier d'un autre modèle (07/12)
         return None
-    delete_user(name)
-    save_user(dict(tpl, name=new))
+    _moved(name, dict(tpl, name=new))
+    _order_renamed({ORDER_MODEL + name: ORDER_MODEL + new})     # sa place dans l'ordre du panneau, gardée
     return new
 
 
@@ -225,11 +256,11 @@ def set_folder(name: str, folder: str, extra: dict | None = None) -> str | None:
     new = f'{folder} / {label}' if folder else label
     if new == name and not extra:
         return name
-    if new != name and new in user_templates():
+    if new != name and (new in user_templates() or _clash(new, name)):
         return None
-    delete_user(name)
-    tpl = dict(tpl, name=new, dossier=folder, **(extra or {}))
-    save_user(tpl)
+    _moved(name, dict(tpl, name=new, dossier=folder, **(extra or {})))
+    if new != name:
+        _order_renamed({ORDER_MODEL + name: ORDER_MODEL + new})
     return new
 
 
@@ -278,11 +309,12 @@ def root_of_source(source: str) -> str:
     return source
 
 
-def rename_folder(old: str, new: str, which=None) -> int:
+def rename_folder(old: str, new: str, which=None, order_prefix: str = 'g:') -> int:
     """Renomme (ou déplace, ou fusionne dans un existant) un dossier et ses
     sous-dossiers ; rend le nombre de modèles déplacés. Un dossier d'import de
     TypeEdit renommé le reste (`ROOT_KEY`). `which(modèle)` : ces modèles
-    seulement (les process de la palette ont leurs dossiers à part)."""
+    seulement (les process de la palette ont leurs dossiers à part) ; `order_prefix` : les clés de ses dossiers
+    dans l'ordre du panneau « Modèles FAO » (`order`), qui gardent leur place."""
     old_p, new_p = '/'.join(folder_parts(old)), '/'.join(folder_parts(new))
     n = 0
     for name, t in list(user_templates().items()):
@@ -298,7 +330,26 @@ def rename_folder(old: str, new: str, which=None) -> int:
     empty = empty_folders()
     if any(_in(f, old_p) for f in empty):
         _save_empty([(new_p + f[len(old_p):]).strip('/') if _in(f, old_p) else f for f in empty])
+    order_folder_renamed(old_p, new_p, order_prefix)
     return n
+
+
+def folder_clashes(old: str, new: str, which=None) -> list[str]:
+    """Les modèles du dossier `old` (de `which`) que `rename_folder(old, new)` ne déplacerait pas : leur nom, ou
+    leur fichier, déjà pris là-bas. Vide : tout le dossier passe (le panneau « Modèles FAO » refuse sinon le tout,
+    07/12)."""
+    old_p, new_p = '/'.join(folder_parts(old)), '/'.join(folder_parts(new))
+    users = user_templates()
+    out = []
+    for name, t in users.items():
+        f = '/'.join(folder_parts(t.get('dossier')))
+        if not _in(f, old_p) or (which is not None and not which(t)):
+            continue
+        folder, label = (new_p + f[len(old_p):]).strip('/'), label_of(t)
+        dest = f'{folder} / {label}' if folder else label
+        if dest != name and (dest in users or _clash(dest, name)):
+            out.append(name)
+    return out
 
 
 def delete_folder(folder: str, which=None) -> int:
@@ -323,6 +374,59 @@ def delete_imported(root: str) -> int:
         if t.get('origine') == 'typeedit' and _in(t.get('dossier'), root):
             n += delete_user(name)
     return n
+
+
+# --- ordre manuel (panneau « Modèles FAO », demande du 07/12) ---------------------------------------
+#: clés de l'ordre : un modèle (son nom), un dossier (son chemin)
+ORDER_MODEL, ORDER_FOLDER = 'm:', 'g:'
+
+
+def _order_file() -> pathlib.Path:
+    return user_dir() / '.ordre'
+
+
+def order() -> list[str]:
+    """L'ordre choisi dans le panneau « Modèles FAO » : les clés des modèles et des dossiers, dans l'ordre (ceux qui
+    n'y sont pas — un modèle d'avant, d'un autre poste — viennent après, par nom)."""
+    try:
+        v = json.loads(_order_file().read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    return [k for k in v if isinstance(k, str)] if isinstance(v, list) else []
+
+
+def set_order(keys) -> bool:
+    """Retient l'ordre `keys` (une clé en double : sa première place). L'ordre n'est qu'un affichage : une écriture
+    qui échoue est laissée de côté (rend False), le reste continue (la palette, l'import de TypeEdit l'appellent)."""
+    out = list(dict.fromkeys(k for k in keys if isinstance(k, str) and k))
+    f = _order_file()
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        t = f.with_name(f.name + '.tmp')
+        t.write_text(json.dumps(out, ensure_ascii=False, indent=0), encoding='utf-8')
+        t.replace(f)
+    except OSError:
+        _drop(f.with_name(f.name + '.tmp'))
+        return False
+    return True
+
+
+def _order_renamed(pairs: dict) -> None:
+    """Un modèle ou un dossier renommé, ou déplacé, garde sa place (`pairs` : {ancienne clé: nouvelle} ; jamais
+    d'erreur : `set_order`)."""
+    keys = order()
+    if pairs and any(k in pairs for k in keys):
+        set_order([pairs.get(k, k) for k in keys])
+
+
+def order_folder_renamed(old: str, new: str, prefix: str = ORDER_FOLDER) -> None:
+    """Le dossier `old` (et ses sous-dossiers) devenu `new` : leurs clés `prefix` (« g: » modèles, « q: » process)
+    gardent leur place dans l'ordre."""
+    old_p, new_p = '/'.join(folder_parts(old)), '/'.join(folder_parts(new))
+    if not old_p or old_p == new_p:
+        return
+    _order_renamed({k: prefix + (new_p + k[len(prefix) + len(old_p):]).strip('/') for k in order()
+                    if k.startswith(prefix) and _in(k[len(prefix):], old_p)})
 
 
 # --- application -------------------------------------------------------------------------------------

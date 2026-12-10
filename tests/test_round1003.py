@@ -130,7 +130,7 @@ class Button(Base):
         self.assertFalse(d.isHidden())
         self.assertFalse(d.isFloating())                            # sa colonne à elle, d'office (depuis le 01/12)
         self.assertEqual(self.w.columns.side(d), 'droite')
-        self.assertFalse(self.w.tabifiedDockWidgets(d))
+        self.assertTrue(self.w.tabifiedDockWidgets(d))                     # (07/12 : son onglet avec ceux de droite)
         self.assertIn('cam_program', self.w.A)
         self.assertTrue(self.w.columns.toggle_floating(d))          # détachée par l'utilisateur : une fenêtre à part
         app.processEvents()

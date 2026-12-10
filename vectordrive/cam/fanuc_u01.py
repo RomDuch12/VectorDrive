@@ -11,7 +11,12 @@ Sans Qt. Le programme est écrit par `cam.post.robocut_u01` ; ici :
   en coordonnées de la machine, le premier G92 posant le zéro), G50 / G51 / G52 et l'angle T, U V déclarés (en
   vigueur jusqu'aux suivants, comme les axes de la commande), M60 / M50 (fil enfilé, coupé). G10 et G04 ne bougent
   rien. Tant qu'aucun U ni V n'est déclaré, `Move.uv` vaut None : la commande penche le fil d'après la dépouille
-  (G51 / G52 T) ; un U V déclaré, U0 V0 compris, est l'écart de la tête du haut (U0 V0 : fil droit) ;
+  (G51 / G52 T) ; un U V déclaré, U0 V0 compris, est l'écart du fil entre le plan de programmation et l'autre face
+  de la pièce (U0 V0 : fil droit) — l'écart de la tête du haut sur la distance entre guides seulement pour un
+  programme écrit ainsi (`reglages['uv_sur']` 'guides', réglage du post U01) ;
+- `check(text)` : le programme comparé aux règles d'écriture du manuel de la Robocut (un code M par bloc, enfilage
+  et G92 hors décalage et dépouille, seulement des G00 entre la coupe du fil et l'enfilage, nombres sans point,
+  numéros gardés par la commande, angle, fin…) : [(ligne, message, grave, règle)] ; `review` : en avertissements ;
 - `force_uv(text, ligne, u, v, mode)` : U V forcés sur une ligne de mouvement. `mode` 'modal' : ils durent jusqu'à
   la prochaine déclaration (rien d'autre n'est écrit ; un M50 / M60 / M30 avant elle est signalé) ; 'ponctuel' :
   sur ce point seulement — la ligne de mouvement suivante redéclare les U V d'avant (`retour` 'precedent' ; U0 V0
@@ -32,9 +37,10 @@ Sans Qt. Le programme est écrit par `cam.post.robocut_u01` ; ici :
   (`text_from_layer`), et la ligne de mouvement suivante, si elle omettait X ou Y, les reçoit écrits (sa valeur
   d'avant : son point ne bouge pas) ; l'arrivée d'un G0 déplacée récrit avec elle le G92 qui la suit au même point.
 
-Hypothèses à faire valider par les techniciens (NOTES du round, questions du compte rendu Fanuc) : U V forcés =
-écart de la tête du haut sur la tête du bas, à la place de celui que la commande calcule (`UV_ABSOLUS`) ; le fil
-passe par le point programmé au plan de programmation, sa pente = U V ÷ distance entre guides.
+D'après le manuel de la Robocut (round rfanuc3) : un U V écrit sur un mouvement est l'écart du fil, au point
+d'arrivée, entre le plan de programmation et l'autre face de la pièce — compté sur l'épaisseur, pas sur la distance
+entre guides ; il prend la place de celui que la commande calcule (`UV_ABSOLUS`). Reste à faire confirmer par les
+techniciens : s'il dure jusqu'au suivant ou sur son bloc seul, et ce que G50 en fait (questions du round).
 """
 from __future__ import annotations
 
@@ -61,6 +67,22 @@ CUT_ENDS = (50.0, 60.0, 30.0, 2.0)
 ARC_STEP = 5.0
 #: demi-largeur de la croix d'un U V forcé (mm)
 CROSS = 0.6
+#: numéros de programme que la commande garde pour elle (ni modifiés ni sortis) et ceux qu'elle peut récrire
+#: d'elle-même (compensation de la dépouille) — manuel de la Robocut
+RESERVED_NUMBERS = (9000, 9999)
+TAPER_NUMBERS = (8000, 8999)
+#: résolution de la commande : 0,0001 mm (plus fin : arrondi) — décimales écrites, au plus
+MAX_DECIMALS = 4
+#: angle de dépouille le plus grand que la commande accepte (°) ; la machine et l'épaisseur en permettent moins
+MAX_TAPER = 45.0
+#: écart signalé entre le rayon de départ et le rayon d'arrivée d'un arc (mm) ; la commande a son propre réglage
+ARC_RADIUS_TOL = 0.005
+#: adresses dont un nombre sans point se lit en unités de la commande (dix-millièmes de mm) ; K L : écart du centre
+#: d'un arc en mode 11
+COORD_WORDS = 'XYUVIJKLR'
+#: appelés par le panneau FAO autour d'une pose du programme (07/12) : fn(fenêtre, 'avant' | 'apres') — un éditeur lié
+#: au calque (plugin) y reporte sa frappe en attente avant, reprend le texte du calque après
+POSE_HOOKS: list = []
 
 _WORD = re.compile(r'([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))')
 _UV = re.compile(r'\s*[UV]\s*[-+]?(?:\d+\.?\d*|\.\d+)')
@@ -401,6 +423,165 @@ def apply_forcings(text: str, forcings, mode: str = 'modal', retour: str = 'prec
     return text, out
 
 
+# --- le programme comparé au manuel de la Robocut (round rfanuc3) -----------------------------------------------------
+def check(text: str) -> list:
+    """[(ligne, message, grave, règle)] : le programme `text` comparé aux règles d'écriture du manuel de la Robocut
+    (lignes depuis 1 ; 0 : tout le programme). `grave` : la commande s'arrête en alarme, ou le fil ou la pièce en
+    souffrent ; sinon à vérifier. `règle` : 'm_multiples' (plus d'un code M dans un bloc), 'enfilage_decale' (M60 avec
+    G41 / G42 ou G51 / G52 en vigueur), 'g92_decale' (G92 de même), 'coupe_sans_fil' (G01 / G02 / G03 entre M50 et
+    M60), 'blocs_sans_mouvement' (trois de suite en décalage ou en dépouille : surcoupe), 'fin_decalee' (M02 / M30 en
+    décalage ou en dépouille), 'sans_point' (coordonnée sans point : des dix-millièmes de mm), 'numero_reserve'
+    (O9000 à O9999), 'numero_depouille' (O8000 à O8999), 'angle' (T au-delà de 45°), 'm15_apres_g92' (M15 après un
+    G92 sans autre G92 avant le mouvement suivant), 'sans_g90' (mouvement avant tout G90 / G91 : la commande démarre
+    en G91), 'g10_relatif' (G10 P9998 R non nul avant G90 : ajouté au lieu de remplacé), 'annule_apres_coupe' (G40
+    après M50, décalage en vigueur, sans deux fins de bloc vides entre eux), 'rayon_arc' (rayons de départ et
+    d'arrivée différents), 'sans_fin' (ni M02, ni M30, ni M99), 'mode11' (G50 / G51 / G52, T, R ou G48 / G49 avec
+    M15 P11)."""
+    lines = str(text).replace('\r\n', '\n').split('\n')
+    out = []
+    p11 = any(15.0 in _codes(ln, 'M') and 11.0 in _codes(ln, 'P') for ln in lines)
+    comp = cone = g92 = cut = ended = warned = fresh = False
+    mode, cut_at, idle, motion, blanks, m15_at = '', 0, 0, None, 0, 0
+    x = y = 0.0
+    absolute = True
+
+    def whole(v):                                        # un nombre de 400 chiffres : jamais d'OverflowError
+        return int(v) if math.isfinite(v) else -1
+    for no, raw in enumerate(lines, 1):
+        if cut and raw.strip() in ('', ';'):             # fin de bloc vide après la coupe du fil (la parade)
+            blanks += 1
+            continue
+        code = code_part(raw).strip()
+        found = _WORD.findall(code) if code and not code.startswith('%') else []
+        if found and found[0][0] == 'N':                 # numéro de bloc
+            found = found[1:]
+        if not found:
+            continue
+        ws = [(a, float(b)) for a, b in found]
+        if ws[0][0] == 'O':
+            n = whole(ws[0][1])
+            if RESERVED_NUMBERS[0] <= n <= RESERVED_NUMBERS[1]:
+                out.append((no, tr('O{0} : numéro gardé par la commande (O{1} à O{2} : ni modifiés ni sortis)').format(
+                    n, *RESERVED_NUMBERS), True, 'numero_reserve'))
+            elif TAPER_NUMBERS[0] <= n <= TAPER_NUMBERS[1]:
+                out.append((no, tr('O{0} : numéro que la commande peut récrire d’elle-même (O{1} à O{2}, compensation '
+                                   'de la dépouille)').format(n, *TAPER_NUMBERS), False, 'numero_depouille'))
+            continue
+        gs = {round(v, 3) for a, v in ws if a == 'G'}
+        ms = [round(v, 3) for a, v in ws if a == 'M']
+        got = {a: v for a, v in ws if a in 'XYUVIJRTP'}
+        if len(ms) > 1:
+            out.append((no, tr('{0} codes M dans le bloc : la commande n’en accepte qu’un par bloc').format(len(ms)),
+                        True, 'm_multiples'))
+        bare = [a + b for a, b in found if a in COORD_WORDS and '.' not in b and float(b) != 0
+                and not (a == 'L' and 98.0 in ms)]       # L d'un M98 : un nombre de répétitions
+        if bare and 4.0 not in gs:
+            out.append((no, tr('nombre sans point ({0}) : la commande le lit en dix-millièmes de mm (en millièmes avec '
+                               'son réglage « Entrée x10 ») — écrire le point').format(' '.join(bare)), False,
+                        'sans_point'))
+        if 'T' in got and abs(got['T']) > MAX_TAPER:
+            out.append((no, tr('angle de dépouille T{0} au-delà de {1}° : refusé par la commande').format(
+                fnum(got['T'], 5), f'{MAX_TAPER:g}'), True, 'angle'))
+        if p11 and 10.0 not in gs and (gs & {48.0, 49.0, 50.0, 51.0, 52.0} or 'T' in got or 'R' in got):
+            out.append((no, tr('G50 / G51 / G52, T, R ou G48 / G49 dans un programme en mode de dépouille 11 (M15 '
+                               'P11) : refusés par la commande dans ce mode'), True, 'mode11'))
+        if 90.0 in gs:
+            mode, absolute = 'G90', True
+        if 91.0 in gs:
+            mode, absolute = 'G91', False
+        if 10.0 in gs:
+            if whole(got.get('P', -1.0)) == 9998 and mode != 'G90' and abs(got.get('R', 0.0)) > 1e-12:
+                out.append((no, tr('G10 P9998 avant tout G90 : en relatif (G91, l’état de la commande au démarrage), '
+                                   'la valeur s’ajoute à la surépaisseur en cours au lieu de la remplacer'), False,
+                            'g10_relatif'))
+            continue
+        if 15.0 in ms and g92:                           # signalé si aucun G92 ne le suit avant le mouvement
+            m15_at = no
+        if 92.0 in gs:
+            if comp or cone:
+                out.append((no, tr('G92 avec le décalage du fil ou la dépouille en vigueur : alarme de la commande — '
+                                   'annuler (G40, G50) avant'), True, 'g92_decale'))
+            g92, m15_at = True, 0
+            x, y = got.get('X', x), got.get('Y', y)
+            continue
+        if 60.0 in ms:
+            if comp or cone:
+                out.append((no, tr('enfilage (M60) avec le décalage du fil ou la dépouille en vigueur : refusé par la '
+                                   'commande — annuler (G40, G50) avant'), True, 'enfilage_decale'))
+            cut = False
+        if 50.0 in ms:
+            cut, cut_at, blanks, fresh = True, no, 0, True
+        if set(ms) & {2.0, 30.0}:
+            if comp or cone:
+                out.append((no, tr('fin du programme avec le décalage du fil ou la dépouille en vigueur : le fil peut '
+                                   'mordre la pièce — annuler avant'), True, 'fin_decalee'))
+            ended = True
+        if 99.0 in ms:
+            ended = True
+        was_comp = comp
+        if 40.0 in gs:
+            comp = False
+        if gs & {41.0, 42.0}:
+            comp = True
+        if 50.0 in gs:
+            cone = False
+        if gs & {51.0, 52.0} and not p11:
+            cone = True
+        if cut and was_comp and 40.0 in gs and blanks < 2:
+            out.append((no, tr('décalage du fil annulé après la coupe du fil (M50, ligne {0}) : la commande peut '
+                               's’arrêter en alarme — l’annuler juste avant le M50, ou laisser deux fins de bloc '
+                               'après lui').format(cut_at), False, 'annule_apres_coupe'))
+        if cut and fresh and no != cut_at:               # premier bloc non vide après le M50 : les fins de bloc vides
+            blanks, fresh = 0, False                     # d'avant lui ne comptent plus pour un G40 plus loin
+        for g in (0.0, 1.0, 2.0, 3.0):
+            if g in gs:
+                motion = int(g)
+        mv = is_motion(raw)
+        if mv and m15_at:
+            out.append((m15_at, tr('M15 entre le G92 et la coupe qu’il prépare : la dépouille peut partir du mauvais '
+                                   'côté — l’écrire avant le G92'), False, 'm15_apres_g92'))
+            m15_at = 0
+        if mv and not mode and not warned:
+            warned = True
+            out.append((no, tr('mouvement avant tout G90 / G91 : au démarrage la commande est en relatif (G91) — '
+                               'écrire G90 au début'), False, 'sans_g90'))
+        if mv and cut and motion in (1, 2, 3):
+            out.append((no, tr('G0{0} entre la coupe du fil (M50, ligne {1}) et l’enfilage suivant : seuls des G00 '
+                               'y sont permis').format(motion, cut_at), True, 'coupe_sans_fil'))
+        if (comp or cone) and not mv:
+            idle += 1
+            if idle == 3:
+                out.append((no, tr('trois blocs de suite sans mouvement avec le décalage du fil ou la dépouille en '
+                                   'vigueur : surcoupe possible'), False, 'blocs_sans_mouvement'))
+        else:
+            idle = 0
+        if mv:
+            nx = (got['X'] if absolute else x + got['X']) if 'X' in got else x
+            ny = (got['Y'] if absolute else y + got['Y']) if 'Y' in got else y
+            if motion in (2, 3) and ('I' in got or 'J' in got):
+                cx, cy = x + got.get('I', 0.0), y + got.get('J', 0.0)
+                r0, r1 = math.hypot(x - cx, y - cy), math.hypot(nx - cx, ny - cy)
+                if abs(r0 - r1) > ARC_RADIUS_TOL:
+                    out.append((no, tr('arc : rayon de départ {0} et d’arrivée {1} (écart au-delà de {2} mm : alarme '
+                                       'possible de la commande)').format(fnum(r0, 4), fnum(r1, 4),
+                                                                          fnum(ARC_RADIUS_TOL, 3)),
+                                False, 'rayon_arc'))
+            x, y = nx, ny
+    if not ended and any(is_motion(ln) for ln in lines):
+        out.append((0, tr('pas de fin de programme (M02 ou M30)'), False, 'sans_fin'))
+    return out
+
+
+def review(text: str, label: str = 'Fanuc Robocut') -> list:
+    """Les écarts de `check` en avertissements (« <label> : ligne n : … ») ; jamais bloquants : le programme reste
+    écrit, un écart grave dit qu'il est à corriger avant l'usinage."""
+    out = []
+    for no, msg, grave, _rule in check(text):
+        where = tr('ligne {0}').format(no) + ' : ' if no else ''
+        out.append(f'{label} : {where}{msg}' + (' — ' + tr('à corriger avant l’usinage') if grave else ''))
+    return out
+
+
 # --- le calque du programme ----------------------------------------------------------------------------------------
 def record(layer) -> dict | None:
     """Le programme d'un calque de programme U01, ou None."""
@@ -426,9 +607,19 @@ def _heights(reglages: dict | None) -> tuple:
     return T, max(0.0, min(zp, T)) if T > 0 else 0.0, G
 
 
+def _sur(reglages: dict | None) -> str:
+    """Sur quoi les U V déclarés sont comptés : 'epaisseur' (le manuel : du plan de programmation à l'autre face de
+    la pièce) ou 'guides' (l'écart de la tête du haut sur la distance entre guides : un programme écrit ainsi). Des
+    réglages de calque d'avant le round rfanuc3 (`uv_mode` sans `uv_sur`) : 'guides', leur écriture."""
+    r = reglages or {}
+    if 'uv_sur' not in r:
+        return 'guides' if 'uv_mode' in r else 'epaisseur'
+    return 'guides' if r.get('uv_sur') == 'guides' else 'epaisseur'
+
+
 def _decimals(reglages: dict | None, default: int = 3) -> int:
     try:
-        return max(0, min(6, int((reglages or {}).get('decimales', default))))
+        return max(0, min(MAX_DECIMALS, int((reglages or {}).get('decimales', default))))
     except (TypeError, ValueError):
         return default
 
@@ -452,13 +643,18 @@ def _chains(prog: Program) -> list:
     return out
 
 
-def _top(chain: list, T: float, zp: float, G: float) -> list:
-    """Le dessus de la pièce le long d'une coupe : chaque point décalé de U V × (épaisseur − plan) ÷ distance entre
-    guides — U V déclarés (`UV_ABSOLUS` : U0 V0 compris, fil droit), sinon ceux de la dépouille (H × tan T, normale
-    du côté de la dépouille, à l'onglet aux coins : `wire_edm.taper_uv`). [] si le fil reste droit."""
+def _top(chain: list, T: float, zp: float, G: float, sur: str = 'epaisseur') -> list:
+    """Le dessus de la pièce le long d'une coupe : chaque point décalé de l'écart du fil du plan de programmation au
+    dessus — U V déclarés (`UV_ABSOLUS` : U0 V0 compris, fil droit) : l'écart lui-même, compté sur l'épaisseur
+    (`sur` 'epaisseur', le manuel ; rien si le plan est le dessus), ou × (épaisseur − plan) ÷ distance entre guides
+    (`sur` 'guides' : l'écart de la tête du haut, un programme écrit ainsi) ; sinon ceux de la dépouille ((épaisseur −
+    plan) × tan T, normale du côté de la dépouille, à l'onglet aux coins : `wire_edm.taper_uv`). [] si le fil reste
+    droit."""
     from .wire_edm import taper_uv
-    if T <= 0 or G <= 0:
+    by_guides = sur == 'guides'
+    if T <= 0 or (by_guides and G <= 0):
         return []
+    span = T - zp                                        # du plan de programmation au dessus
     pts = [(chain[0].start, chain[0])]
     for m in chain:
         pts += [(p, m) for p in m.points()]
@@ -472,15 +668,15 @@ def _top(chain: list, T: float, zp: float, G: float) -> list:
         if side and angle > 0 and j > k:
             signed = angle if side == 'gauche' else -angle
             run = [p for p, _m in pts[k:j + 1]]
-            for i, w in enumerate(taper_uv(run, signed, G, closed=math.dist(run[0], run[-1]) < 1e-6)):
+            for i, w in enumerate(taper_uv(run, signed, span, closed=math.dist(run[0], run[-1]) < 1e-6)):
                 uvs[k + i] = w
         k = j + 1
+    f = span / G if by_guides else (1.0 if span > 1e-9 else 0.0)
     out, leaning = [], False
     for i, (p, m) in enumerate(pts):
-        uv = m.uv if (UV_ABSOLUS and m.uv is not None) else (uvs[i] or (0.0, 0.0))
+        uv = (m.uv[0] * f, m.uv[1] * f) if (UV_ABSOLUS and m.uv is not None) else (uvs[i] or (0.0, 0.0))
         leaning = leaning or abs(uv[0]) > 1e-9 or abs(uv[1]) > 1e-9
-        f = (T - zp) / G
-        out.append((p[0] + uv[0] * f, p[1] + uv[1] * f))
+        out.append((p[0] + uv[0], p[1] + uv[1]))
     return out if leaning else []
 
 
@@ -529,7 +725,7 @@ def shapes(text: str, origin=(0.0, 0.0), reglages: dict | None = None) -> list:
             continue
         shape(tr('Coupe — lignes {0} à {1}').format(chain[0].line, chain[-1].line), 'coupe', rank, keep_p, keep_l)
         rank += 1
-        top = _top(chain, T, zp, G)
+        top = _top(chain, T, zp, G, _sur(reglages))
         if len(top) >= 2:
             shape(tr('Dessus de la pièce — lignes {0} à {1}').format(chain[0].line, chain[-1].line), 'dessus', rank,
                   top, [None] * len(top))
@@ -575,15 +771,18 @@ def main_layers(doc) -> list:
 
 
 def put_layer(doc, name: str, text: str, *, path: str = '', origin=(0.0, 0.0), reglages: dict | None = None,
-              label: str = '', post: str = '', main: bool = True) -> tuple:
+              label: str = '', post: str = '', main: bool = True, extra: dict | None = None) -> tuple:
     """(calque, créé) : le calque du programme `name`, créé à la fin du dessin (le calque actif ne change pas) ou,
     s'il existe, rempli à neuf (même calque, même place, même visibilité) ; ses objets d'avant sont retirés. `main`
-    faux : le programme des attaches coupées à part (les points forcés ne s'y appliquent pas)."""
+    faux : le programme des attaches coupées à part (les points forcés ne s'y appliquent pas). `extra` : gardé avec
+    le programme (07/12 : 'avertissements', 'parcours', 'traces', 'ecrit' — le texte écrit dans le fichier) ; le
+    texte posé (`genere`) et l'empreinte des objets (`empreinte`) : `retouched`."""
     from ..core.document import Layer
     rec = {'nom': str(name), 'texte': str(text), 'chemin': str(path or ''),
            'origine': [float(origin[0]), float(origin[1])], 'reglages': dict(reglages or {}), 'post': str(post or ''),
-           'principal': bool(main)}
+           'principal': bool(main), **(extra or {}), 'genere': str(text)}
     items = shapes(text, origin, reglages)
+    rec['empreinte'] = footprint(items)
     L = layer_of(doc, name)
     created = L is None
     if created:
@@ -599,6 +798,59 @@ def put_layer(doc, name: str, text: str, *, path: str = '', origin=(0.0, 0.0), r
     return L, created
 
 
+def footprint(items) -> str:
+    """L'empreinte des objets du calque (leurs points, au 1/10 000 de mm) : un point déplacé, ajouté, retiré la
+    change."""
+    import hashlib
+    pts = [tuple(round(float(c), 4) for c in p[:2]) for sh in items if hasattr(sh, 'path') for p in nodes(sh)]
+    return hashlib.sha1(repr(pts).encode('ascii')).hexdigest()[:16]
+
+
+def retouched(layer) -> bool:
+    """Le programme du calque a-t-il été retouché depuis qu'il a été posé — son texte (éditeur, « Forcer U V »,
+    points relus) ou ses objets (points déplacés dans le dessin) ? Un calque d'avant le 07/12, sans le texte posé :
+    vrai (jamais refait sans qu'on le demande)."""
+    rec = record(layer)
+    return rec is not None and (rec.get('texte') != rec.get('genere') or
+                                rec.get('empreinte') != footprint(layer.items))
+
+
+def unchanged(layer, text: str, *, path: str, origin, reglages: dict | None, main: bool) -> bool:
+    """Le calque porte déjà ce programme, tel quel (texte, fichier, zéro, réglages, rôle), sans retouche : le poser à
+    nouveau ne changerait rien (ni pas d'annulation, ni dessin modifié)."""
+    rec = record(layer) or {}
+    return (rec.get('texte') == str(text) and rec.get('chemin', '') == str(path or '')
+            and list(rec.get('origine') or ()) == [float(origin[0]), float(origin[1])]
+            and dict(rec.get('reglages') or {}) == dict(reglages or {})
+            and bool(rec.get('principal', True)) == bool(main) and not retouched(layer))
+
+
+def note(layer, extra: dict) -> None:
+    """Ce qui accompagne le programme (avertissements, parcours…) mis à jour, le programme inchangé."""
+    _mark(layer, {**(record(layer) or {}), **(extra or {})})
+
+
+def adoptable(doc, name: str):
+    """Le calque que le programme `name` reprend s'il n'a pas le sien (07/12) : le dernier programme principal posé
+    sans être écrit (pas de fichier), ou du même nom à l'extension près (l'extension réglée a changé) ; sinon None."""
+    if layer_of(doc, name) is not None:
+        return None
+    stem = str(name).rsplit('.', 1)[0].lower()
+    found = [L for L in main_layers(doc) if not (record(L) or {}).get('chemin')
+             or str((record(L) or {}).get('nom', '')).rsplit('.', 1)[0].lower() == stem]
+    return found[-1] if found else None
+
+
+def rename(layer, name: str, label: str = '') -> None:
+    """Le programme du calque renommé (fichier `name`, autre fichier : chemin et texte écrit oubliés)."""
+    rec = dict(record(layer) or {})
+    if str(rec.get('nom', '')).lower() != str(name).lower():
+        rec.update(nom=str(name), chemin='', ecrit='')
+    _mark(layer, rec)
+    if label:
+        layer.name = label
+
+
 def set_text(doc, layer, text: str) -> None:
     """Le programme du calque retouché : son texte gardé, ses objets refaits."""
     rec = dict(record(layer) or {})
@@ -608,9 +860,11 @@ def set_text(doc, layer, text: str) -> None:
 
 
 def set_path(layer, path: str) -> None:
-    """Le chemin du fichier du programme retenu dans le calque (enregistré ailleurs)."""
+    """Le chemin du fichier du programme retenu dans le calque (enregistré ailleurs, avec le texte du calque : il
+    devient le texte écrit)."""
     rec = dict(record(layer) or {})
     rec['chemin'] = str(path or '')
+    rec['ecrit'] = str(rec.get('texte') or '') if path else ""
     _mark(layer, rec)
 
 

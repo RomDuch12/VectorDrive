@@ -71,9 +71,12 @@ class Datron(r1204.Base):
         room_settled(self.c)
 
     def test_width_set_by_hand_is_kept(self):
-        """La fenêtre Programme élargie d'office à sa largeur naturelle ; rétrécie au séparateur par l'utilisateur :
-        retenu ; la fenêtre élargie, la colonne refaite, au lancement suivant : plus élargie d'office."""
-        dp, _text = self.datron('droite')
+        """La fenêtre Programme seule dans sa colonne (la colonne de gauche, vide ; depuis le 07/12, à droite, elle
+        prendrait son onglet avec Dimensions et Calques, sans largeur d'office) élargie d'office à sa largeur
+        naturelle ; rétrécie au séparateur par l'utilisateur : retenu ; la fenêtre élargie, la colonne refaite, au
+        lancement suivant : plus élargie d'office."""
+        self.assertFalse([d for d in self.c.column('gauche') if not d.isHidden()])
+        dp, _text = self.datron('gauche')
         self.wait()
         natural = dp.sizeHint().width()
         self.assertGreaterEqual(dp.width(), natural - 8, 'à sa largeur naturelle, d’office')
@@ -88,11 +91,12 @@ class Datron(r1204.Base):
         self.w.resize(2900, 1000)
         self.wait()
         self.assertLess(dp.width(), natural - 50, BEFORE_HAND + ' (fenêtre élargie)')
-        self.c.settle('droite')
+        self.c.settle('gauche')
         self.wait()
         self.assertLess(dp.width(), natural - 50, BEFORE_HAND + ' (colonne refaite)')
         self.restart()
-        dp, _text = self.datron('droite')
+        dp, _text = self.datron('gauche')
+        self.assertFalse(self.c.program_tabbed())        # (seule dans sa colonne au lancement suivant aussi)
         self.wait()
         self.assertLess(dp.width(), dp.sizeHint().width() - 50, BEFORE_HAND + ' (lancement suivant)')
 
@@ -129,6 +133,8 @@ class Outline(r1204.Base):
         """Le texte détaché, la place serrée (fenêtre de 1300 px) : le plan n'est pas replié d'office."""
         p = self.w.program_panel
         self.fao(True)
+        self.c.show_in(self.dock('fao'), 'droite', True)   # la colonne de gauche libérée (la palette FAO en
+        pump()                                           # face, comme avant le 07/12) : la colonne Datron seule
         _dp, text = self.datron('gauche')
         self.wait()
         self.c.toggle_floating(text)
@@ -150,17 +156,23 @@ class Outline(r1204.Base):
         nouveau, ni au redimensionnement, ni au tour suivant ; replié par lui : il le reste."""
         p = self.w.program_panel
         self.fao(True)
+        self.c.show_in(self.dock('fao'), 'droite', True)   # la colonne de gauche libérée (la palette FAO en
+        pump()                                           # face, comme avant le 07/12) : la colonne Datron seule
         self.datron('gauche')
         self.wait()
+        self.w.resize(1500, 1000)                        # la place serrée (07/12 : plus de largeur naturelle
+        self.wait()                                      # prise au dessin jusqu'à son minimum à 1919 px)
         self.assertTrue(p.outline_folded())
         p.plan_head.click()                              # déplié par l'utilisateur
         pump()
         self.assertFalse(p.outline_folded())
         self.wait()
-        self.w.resize(1900, 1000)
+        self.w.resize(1400, 1000)                        # (le dessin à son minimum : 07/12, à 1900 px il a sa place)
         self.wait()
         self.c._room_all()
         self.wait()
+        from vectordrive.ui.columns import DATRON_DRAWING_MIN
+        self.assertLessEqual(self.w.centralWidget().width(), DATRON_DRAWING_MIN, 'la place serrée')
         self.assertFalse(p.outline_folded(), BEFORE_OPEN)
         p.plan_head.click()                              # replié par lui
         pump()

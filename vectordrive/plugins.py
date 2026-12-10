@@ -109,6 +109,30 @@ class FormatSpec:
 
 
 @dataclass
+class WelcomeSpec:
+    """Accueil du premier lancement apporté par un plugin (`ui.welcome`, demande du 07/12) : `show(window)` montre
+    sa fenêtre et rend « fait », « plus_tard » ou « jamais » ; `version` montée : proposé de nouveau."""
+    key: str
+    label: str
+    show: Callable                  # show(window) → 'fait' | 'plus_tard' | 'jamais'
+    version: int = 1
+    plugin: str = ''
+
+
+@dataclass
+class CamSettingSpec:
+    """Réglage FAO d'un plugin : un bouton de la fenêtre « Réglages FAO » (bouton « Réglage… » du panneau FAO)."""
+    key: str
+    label: str
+    slot: Callable                  # slot(window)
+    family: str = ''                # clé ou titre d'une famille de la fenêtre ; inconnu : une famille à lui
+    icon: str = ''                  # nom d'une icône du cœur (`vectordrive.ui.icons`) ; vide : celle des options
+    tip: str = ''
+    posts: tuple = ()               # machines où le bouton se montre ; vide : toujours
+    plugin: str = ''
+
+
+@dataclass
 class Registry:
     """Contributions des plugins chargés."""
     plugins: list = field(default_factory=list)
@@ -143,9 +167,14 @@ class Registry:
     quotes: list = field(default_factory=list)
     #: sondes de ces devis : {fonction : ready() → vrai si un devis est réglé}, sans le calculer
     quote_ready: dict = field(default_factory=dict)
+    #: sections de la boîte noire du devis (08/12) : {nom : (libellé, valeur(réglages) → réglages actuels)}
+    blackbox_sections: dict = field(default_factory=dict)
+    #: champs de ces sections (09/12) : {nom : [(clé, libellé, état d'office)]} — masqué, affiché figé, technicien
+    blackbox_fields: dict = field(default_factory=dict)
     nc_readers: list = field(default_factory=list)           # (libellé, extensions, lecture, reconnaissance)
     #: catalogues d'opérations machine : (libellé, fonction() → [cam.catalog.Entry ou dict])
     instruction_catalogs: list = field(default_factory=list)
+    cam_settings: list = field(default_factory=list)         # CamSettingSpec : fenêtre « Réglages FAO »
     panels: list = field(default_factory=list)               # PanelSpec
     post_hooks: list = field(default_factory=list)           # fonction(window, clé de la machine) : machine changée
     #: export propre à une machine : clé de post → fonction(panneau FAO, parcours, réglage) → vrai si fait
@@ -155,6 +184,8 @@ class Registry:
     op_providers: dict = field(default_factory=dict)
     #: données emportées dans la configuration (.vdparam) : (clé `plugin:<clé>`, libellé, files, module du plugin)
     config_data: list = field(default_factory=list)
+    #: accueils du premier lancement (`ui.welcome`) : WelcomeSpec, dans l'ordre de chargement
+    welcomes: list = field(default_factory=list)
 
 
 REGISTRY = Registry()
@@ -273,6 +304,16 @@ class Api:
         """`fn(window)` une fois la fenêtre principale construite."""
         self._r.window_hooks.append(fn)
 
+    def add_welcome(self, key: str, label: str, show: Callable, *, version: int = 1) -> None:
+        """Accueil du premier lancement (`ui.welcome`, demande du 07/12) : `show(window)` montre la fenêtre du plugin
+        et rend « fait », « plus_tard » ou « jamais ». Le cœur choisit le moment (fenêtre principale montrée, un seul
+        accueil par lancement, jamais sans écran), retient la réponse dans le profil (« Plus tard » : reproposé une
+        fois) et met « Relancer l’accueil » dans F10 › Général. `version` : à monter quand l'accueil pose de
+        nouvelles questions (proposé de nouveau, sauf après « Ne plus demander »). Même clé : remplacé."""
+        k = str(key)
+        self._r.welcomes[:] = [w for w in self._r.welcomes if w.key != k]
+        self._r.welcomes.append(WelcomeSpec(k, str(label), show, max(1, int(version)), self.info.module))
+
     def add_about(self, line: str) -> None:
         self._r.about.append(line)
 
@@ -287,6 +328,18 @@ class Api:
         provider() → [cam.catalog.Entry, ou dict de ses champs], appelé à
         l'ouverture de la fenêtre."""
         self._r.instruction_catalogs.append((label, provider))
+
+    def add_cam_setting(self, key: str, label: str, slot: Callable, *, family: str = '', icon: str = '',
+                        tip: str = '', posts=()) -> None:
+        """Un bouton dans la fenêtre « Réglages FAO » (bouton « Réglage… » du panneau FAO) : `slot(window)` quand on
+        le choisit (la fenêtre fermée d'abord) ; `family` : une des familles de la fenêtre, par sa clé ('modeles',
+        'typeedit', 'programme', 'operations', 'piece', 'laser', 'controles', 'fichier', 'autres') ou son titre,
+        sinon une famille à vous, après celles du cœur (vide : « Autres réglages ») ; `icon` : nom d'une icône du
+        cœur (vide ou inconnu : celle des options ; déjà prise dans la fenêtre : une variante) ; `posts` : montré
+        seulement pour ces machines. Un second appel de même clé remplace le premier."""
+        self._r.cam_settings[:] = [c for c in self._r.cam_settings if c.key != key]
+        self._r.cam_settings.append(CamSettingSpec(key, label, slot, family, icon, tip, tuple(posts or ()),
+                                                   self.info.name))
 
     def add_bat_price(self, fn: Callable) -> None:
         """Prix d'une gravure sur le BAT : `fn(objets)` → texte (« 72,00 € HT »)
@@ -312,6 +365,24 @@ class Api:
         self._r.quotes.append(fn)
         if ready is not None:
             self._r.quote_ready[fn] = ready
+
+    def add_blackbox_section(self, name: str, label: str, current: Callable) -> None:
+        """Une section de la boîte noire du devis (demande du 08/12 : « boite noire à parametres figés pour le
+        devisage, devis totalement programmable pour la direction, non pour users » ; `io.blackbox`) : les réglages
+        de devis du plugin y sont scellés. `current(réglages)` → les réglages actuels du poste (dict JSON) : la première
+        programmation les y reprend. Le plugin lit sa section par `blackbox.section(name)` (None sans boîte noire ;
+        `BlackBoxError` : devis refusé, message clair), ne montre pas ses paramètres hors `blackbox.is_direction()`, et
+        les y scelle en mode direction par `blackbox.program({name: …})`. Même nom : remplacée."""
+        self._r.blackbox_sections[str(name)] = (str(label), current)
+
+    def add_blackbox_fields(self, name: str, fields) -> None:
+        """Les champs de la section `name` de la boîte noire du devis (réponse du 09/12 : « la direction doit pouvoir
+        décider de ce qu'elle masque/affiche fixe le réglage ou laisse le champ à technicien ») : `fields` =
+        [(clé, libellé)] ou [(clé, libellé, état d'office)] (`blackbox.HIDDEN` 'masque' d'office, `SHOWN` 'affiche',
+        `FREE` 'technicien'). La direction donne un état à chacun (fenêtre « Champs des techniciens ») ; le plugin le
+        lit par `blackbox.policy(name)` et l'applique dans ses fenêtres et ses textes. Même nom : remplacés."""
+        from .io.blackbox import clean_fields
+        self._r.blackbox_fields[str(name)] = clean_fields(fields)
 
     def add_translations(self, lang: str, table: dict) -> None:
         self._r.translations.setdefault(lang, {}).update(table)

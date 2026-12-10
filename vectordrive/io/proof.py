@@ -1455,10 +1455,12 @@ def image_streams(item) -> tuple[int, int, bytes, bytes | None] | None:
 
 
 def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: str = '', more=(),
-              sizes=()) -> bytes:
+              sizes=(), forms=()) -> bytes:
     """PDF (W × H points) : la page de `content_ops`, puis une page par liste d'opérations de `more` (la page du
     devis, celle des prix), les images (XObject /ImN, communes à toutes les pages) et les infos. `sizes` : le format
-    (points) de chaque page de `more` qui a le sien (None ou absent : W × H)."""
+    (points) de chaque page de `more` qui a le sien (None ou absent : W × H). `forms` : les cases à cocher
+    remplissables de chaque page, dans l'ordre des pages ([{'nom', 'rect' (points), 'libelle'}] ; 08/12 : délais du
+    devis) — un formulaire PDF (AcroForm) que le lecteur PDF laisse cocher."""
     objs: list[bytes] = [b'<< /Type /Catalog /Pages 2 0 R >>', b'']
     at = []
     sizes = list(sizes or ())
@@ -1485,11 +1487,13 @@ def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: s
                     f'/BitsPerComponent 8 /Interpolate false /Filter /FlateDecode /Length {len(rgb)}{smask} >>'
                     '\nstream\n'.encode() + rgb + b'\nendstream')
         xobj.append(f'/Im{k} {len(objs)} 0 R')
+    annots = _form_objects(objs, at, forms)               # 08/12 : cases à cocher (formulaire)
     # /Resources est obligatoire, même sans rien à déclarer : sans elle Inkscape 1.3 s'arrête à l'ouverture
     res = f'/Resources << /XObject << {" ".join(xobj)} >> >> ' if xobj else '/Resources << /ProcSet [/PDF] >> '
     for i in at:                                         # objet i + 1 : la page ; i + 2 : son contenu
         pw, ph = dims.get(i, (W, H))
-        objs[i] = (f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_f(pw)} {_f(ph)}] {res}'
+        widgets = f'/Annots [{" ".join(f"{n} 0 R" for n in annots[i])}] ' if annots.get(i) else ''
+        objs[i] = (f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_f(pw)} {_f(ph)}] {res}{widgets}'
                    f'/Contents {i + 2} 0 R >>').encode()
     title = ''.join(ch for ch in title if 32 <= ord(ch) < 127 and ch not in '()\\')
     objs.append(f'<< /Producer (VectorDrive) /Title ({title}) >>'.encode())
@@ -1505,6 +1509,45 @@ def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: s
     out += (f'trailer\n<< /Size {len(objs) + 1} /Root 1 0 R /Info {len(objs)} 0 R >>\n'
             f'startxref\n{xref}\n%%EOF\n').encode()
     return bytes(out)
+
+
+def _pdf_text(s: str) -> str:
+    """Une chaîne PDF en UTF-16 (accents compris)."""
+    return '<FEFF' + str(s).encode('utf-16-be').hex().upper() + '>'
+
+
+def _form_objects(objs: list, at: list, forms) -> dict:
+    """Les cases à cocher de `forms` (une liste par page) ajoutées à `objs` : apparences cochée (une coche) et vide,
+    le champ-widget ; le catalogue reçoit le formulaire (/AcroForm). Rend {objet de la page : [numéros des
+    widgets]}."""
+    annots: dict = {}
+    fields = []
+    for n, page_fields in enumerate(forms or ()):
+        if n >= len(at):
+            break
+        for f in page_fields or ():
+            x0, y0, x1, y1 = (float(v) for v in f['rect'])
+            w, h = max(1.0, x1 - x0), max(1.0, y1 - y0)
+            tick = (f'q 0 G {_f(max(0.6, w * 0.12))} w 1 J 1 j {_f(w * 0.2)} {_f(h * 0.52)} m {_f(w * 0.42)} '
+                    f'{_f(h * 0.25)} l {_f(w * 0.82)} {_f(h * 0.8)} l S Q').encode('ascii')
+            refs = []
+            for body in (tick, b''):
+                objs.append(f'<< /Type /XObject /Subtype /Form /BBox [0 0 {_f(w)} {_f(h)}] /Length {len(body)} >>'
+                            '\nstream\n'.encode() + body + b'\nendstream')
+                refs.append(len(objs))
+            name = ''.join(ch for ch in str(f.get('nom') or '')
+                           if ch.isascii() and (ch.isalnum() or ch in '_-'))   # « . » : séparateur de /T, exclu
+            name = name or f'case{len(fields) + 1}'                            # jamais un champ sans nom
+            objs.append(f'<< /Type /Annot /Subtype /Widget /FT /Btn /F 4 /T ({name}) '
+                        f'/TU {_pdf_text(f.get("libelle") or name)} /Rect [{_f(x0)} {_f(y0)} {_f(x1)} {_f(y1)}] '
+                        f'/P {at[n] + 1} 0 R /V /Off /AS /Off /MK << >> '
+                        f'/AP << /N << /Oui {refs[0]} 0 R /Off {refs[1]} 0 R >> >> >>'.encode())
+            fields.append(len(objs))
+            annots.setdefault(at[n], []).append(len(objs))
+    if fields:
+        objs[0] = (f'<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{" ".join(f"{k} 0 R" for k in fields)}] '
+                   f'>> >>').encode()
+    return annots
 
 
 #: carré unité du PDF (y vers le haut, 1re ligne en haut) → carré unité de l'image (v vers le bas)
@@ -1574,26 +1617,44 @@ def free_name(path) -> pathlib.Path:
     return p.parent / f'{base} ({k}){p.suffix}'
 
 
-def quote_page_of(doc: Document, info: ProofInfo, items=None):
+def quote_page_of(doc: Document, info: ProofInfo, items=None, errors: list | None = None):
     """La page du devis du BAT (`io.quote_page.QuotePage`) quand « Joindre le devis en page 2 » est coché et qu'un
-    devis est disponible ; sinon None (jamais d'erreur : le BAT se fait sans elle)."""
+    devis est disponible ; sinon None (jamais d'erreur : le BAT se fait sans elle ; 08/12 : la raison d'un devis
+    refusé parce que la boîte noire du devis est inutilisable ajoutée à `errors`)."""
     if not getattr(info, 'quote_page', False):
         return None
+    from . import blackbox
+    try:
+        blackbox.sections()                          # introuvable, altérée, remplacée : devis refusé, dit
+    except blackbox.BlackBoxError as ex:
+        if errors is not None:
+            errors.append(str(ex))
+        return None
+    found: list = []
     try:
         from . import quote_page
-        return quote_page.bat_page(doc, info, items)
+        page = quote_page.bat_page(doc, info, items, errors=found)
+    except blackbox.BlackBoxError as ex:             # la page du devis pas encore scellée…
+        if errors is not None:
+            errors.append(str(ex))
+        return None
     except Exception:                                # noqa: BLE001 — devis en défaut : le BAT sans sa page
         return None
+    if errors is not None:                           # seuls les refus de la boîte noire (section du plugin absente…)
+        errors.extend(str(e) for e in found if isinstance(e, quote_page.Refusal))
+    return page
 
 
 def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dict:
-    """Écrit le BAT. Rend {'pages' : nombre de pages, 'devis' : vrai si la page du devis y est}."""
+    """Écrit le BAT. Rend {'pages' : nombre de pages, 'devis' : vrai si la page du devis y est} et, si la
+    boîte noire du devis le refuse, 'erreur' : pourquoi. La page du devis garde ses cases remplissables."""
     from .pdf import path_ops
     from ..core.text import ensure_outlines
     info = info or ProofInfo()
     ensure_outlines(doc)                             # textes jamais affichés : présents sur le BAT
     prims, PW, PH = build(doc, info, items)          # sans les prix s'ils ont leur page
-    quote = quote_page_of(doc, info, items)          # 28/11 : la page du devis en page 2…
+    errors: list = []
+    quote = quote_page_of(doc, info, items, errors)  # 28/11 : la page du devis en page 2…
     pages = [] if quote is not None else price_pages(doc, info, items)   # … sinon les prix sur une page à part
     m = Affine.scaling(1 / PT_MM)
     ops = ['1 J 1 j']
@@ -1617,8 +1678,12 @@ def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dic
             more.append(['1 J 1 j'])
             _page_ops(page, m, more[-1], images, shared)
     title = 'BAT ' + (info.reference if info.reference else pathlib.Path(path).stem)
-    pathlib.Path(path).write_bytes(pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more, sizes))
-    return {'pages': 1 + len(more), 'devis': quote is not None}
+    forms = [[], quote.pdf_fields()] if quote is not None and getattr(quote, 'fields', None) else ()
+    pathlib.Path(path).write_bytes(pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more, sizes, forms))
+    got = {'pages': 1 + len(more), 'devis': quote is not None}
+    if errors:                                       # 08/12 : boîte noire du devis inutilisable
+        got['erreur'] = '\n'.join(errors)
+    return got
 
 
 def _page_ops(prims: list, m, ops: list, images: list, shared: dict) -> None:

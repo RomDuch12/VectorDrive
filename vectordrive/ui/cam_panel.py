@@ -2685,6 +2685,7 @@ class CamPanel(QWidget):
         self.ops.verticalHeader().hide()
         self.ops.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.ops.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.ops.setSelectionMode(QTableWidget.SelectionMode.ExtendedSelection)   # plusieurs lignes (08/12)
         self.ops.doubleClicked.connect(lambda i: self._op_double_clicked(i))
         self.ops.itemChanged.connect(self._op_checked)
         from .eye import IconCheckDelegate
@@ -2705,6 +2706,7 @@ class CamPanel(QWidget):
         self.ops.installEventFilter(self)                # Ctrl+I et Ctrl+T sur la liste (TE) : voir `eventFilter`
         self.ops.setMinimumHeight(self.ops.verticalHeader().defaultSectionSize() * 6 + 28)   # six lignes au moins
         gl.addWidget(self.ops)
+        self._multi_bar(gl)                              # plusieurs lignes : marche/arrêt, œil ; ensembles encadrés
         gl.addLayout(self._buttons((('+', tr('Nouvelle opération'), self.add_op),
                                     ('−', tr('Supprimer l\'opération'), self.remove_op),
                                     ('✎', tr('Modifier l\'opération'), self.edit_op),
@@ -2750,9 +2752,10 @@ class CamPanel(QWidget):
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         b.setStyleSheet('QToolButton#programButton { font-weight: bold; padding: 2px 10px; border: 2px solid #f76707; '
                         'border-radius: 6px; } QToolButton#programButton:hover { background: rgba(247, 103, 7, 60); }')
-        b.setToolTip(tr('Le programme machine dans sa fenêtre, dans sa colonne à côté du dessin : coloré, en direct ou '
-                        'à la demande ; « Enregistrer… » l’écrit dans un fichier'))
-        b.clicked.connect(lambda _=False: self.win.show_program())
+        b.setToolTip(tr('Le programme machine dans sa fenêtre, en onglet dans la colonne d’en face de ce panneau (sa '
+                        'colonne à elle si elle est vide), sans déplacer les autres panneaux : coloré, en direct ou à '
+                        'la demande ; « Enregistrer… » l’écrit dans un fichier'))
+        b.clicked.connect(lambda _=False: self.win.show_program(origin=self))   # en face de ce panneau (07/12)
         row.addWidget(b)
         b = self.process_button = QPushButton(tr('Ajouter aux process'))   # à côté du programme (demande du 16/11)
         process_tip = tr('Les opérations du dessin et leurs outils, enregistrées dans « Mes process » (palette FAO) : à appliquer à une autre gravure, puis ⟳ sur chaque opération pour ses formes')
@@ -2778,8 +2781,9 @@ class CamPanel(QWidget):
         self.rapids.toggled.connect(self._show_rapids)
         row.addWidget(self.rapids)
         b = QPushButton(tr('Réglage…'))
-        b.setToolTip(tr('Importer ou exporter le réglage FAO (outils et opérations, JSON)'))
-        b.clicked.connect(self.setup_menu)
+        b.setToolTip(tr('Réglages FAO dans leur fenêtre de boutons, plein écran ou non : modèles d’usinage, TypeEdit, '
+                        'programme machine, brut et montage, contrôles, import et export du réglage'))
+        b.clicked.connect(lambda _=False: self.setup_window())
         row.addWidget(b)
         self.setup_btn = b
         from . import modes
@@ -2797,6 +2801,8 @@ class CamPanel(QWidget):
         self.paths.installEventFilter(self)              # Ctrl+Espace : marche/arrêt du parcours choisi (Espace :
         # son œil) ; voir `eventFilter` — un raccourci de l'utilisateur sur ces touches passe avant
         gl.addWidget(self.paths)
+        from .linked_frames import LinkFrames            # ensembles liés marqués ici aussi (08/12)
+        self.paths_frames = LinkFrames(self.paths, lambda: getattr(self, '_path_marks', []))
         gl.addLayout(self._buttons((('↑', tr('Monter'), lambda: self.move_path(-1)),
                                     ('↓', tr('Descendre'), lambda: self.move_path(1)),
                                     ('✕', tr('Retirer le parcours'), self.remove_path),
@@ -2865,8 +2871,14 @@ class CamPanel(QWidget):
         return s
 
     def set_post(self, key: str) -> bool:
-        """Post-processeur du dessin (choisi dans les Options) ; rend vrai s'il a changé."""
+        """Post-processeur du dessin (choisi dans les Options) ; rend vrai s'il a changé. L'ancien post ISO de la
+        Robocut (réglage F10 d'avant la 1.152.0) : le post U01 d'abord (`robocut_u01.migrated`, 07/12), sauf pour un
+        dessin qui garde l'ISO."""
         s = self.setup()
+        from ..cam.post import robocut_u01 as U
+        if key == U.R.KEY and not U.iso_kept(s):
+            from ..cam import post
+            key = U.migrated(key, post.posts(self.machines_dir())) or key
         if not key or key == s.post:
             return False
         if self.post.findData(key) < 0:
@@ -3304,6 +3316,7 @@ class CamPanel(QWidget):
         except Exception as ex:                          # noqa: BLE001 — fiche machine absente, export refusé…
             out['note'] = tr('Programme impossible : {0}').format(ex)
             return out
+        warnings = self._half_notes(s) + warnings          # ensemble lié à moitié actif : dit (08/12)
         out.update(files=files, warnings=warnings, extension=ext, sections=sections)
         from ..plugins import REGISTRY
         if not files:
@@ -3313,10 +3326,93 @@ class CamPanel(QWidget):
                 'cette machine a son propre export : « Enregistrer… » l\'ouvre')
         return out
 
+    #: l'avis du passage de l'ancien post ISO Robocut au programme U01 : montré une seule fois par poste (07/12)
+    U01_NOTICE_KEY = 'fao/avis_robocut_u01'
+
+    def _machine_name(self, key: str, known) -> str:
+        """Le nom de la machine d'une clé de post ; l'ancien post ISO de la Robocut gardé par un dessin : « Fanuc
+        Robocut — ISO (.nc) » (07/12 : pas deux « Fanuc Robocut » dans la liste)."""
+        from ..cam.post import robocut_u01 as U
+        return tr(U.OLD_LABEL) if key == U.R.KEY else tr(known.label)
+
+    def _u01_migrate(self, s):
+        """L'ancien post ISO de la machine Fanuc Robocut (dessins, sessions, modèles d'usinage et réglage F10 d'avant la
+        1.152.0 ; demande du 07/12 : « Fanuc Robocut ne produit pas de U01 mais le MAH si ») : le réglage F10 et le
+        dessin passent au programme U01 (règle `cam.post.robocut_u01.migrated`), sauf un dessin qui garde exprès l'ISO
+        (`iso_kept`) ; le dessin est marqué (`MIGRATED`) et restocké sans « modifié » ; l'avis une seule fois
+        (`_u01_notice`). Rend le réglage FAO."""
+        from ..cam.post import robocut_u01 as U
+        st = self.win.settings
+        old = str(st.value('fao/post', '') or '')
+        mine = s.post == U.R.KEY and 'fao' in self.doc.extra and not U.iso_kept(s)
+        if old != U.R.KEY and not mine:
+            return s
+        from ..cam import post
+        available = post.posts(self.machines_dir())
+        changed = moved = False
+        if old == U.R.KEY and U.migrated(old, available):
+            st.setValue('fao/post', U.KEY)               # les nouveaux dessins aussi
+            changed = True
+            if 'fao' not in self.doc.extra:              # dessin sans réglage : le post des Options
+                s.post = U.KEY
+        if mine and U.migrated(s.post, available):
+            s.post = U.KEY
+            opts = dict(s.post_options or {})
+            opts[U.R.KEY] = {**(opts.get(U.R.KEY) or {}), U.MIGRATED: True}
+            s.post_options = opts
+            model.store(self.doc, s)                     # pas « modifié » : rien que l'utilisateur ait fait
+            changed = moved = True
+        if changed:
+            self._u01_notice(moved)
+        return s
+
+    def _u01_notice(self, moved: bool = True):
+        """Le passage au programme U01 dit dans la barre d'état ; l'avis (non modal) une seule fois par poste, avec
+        « Garder le programme ISO (.nc) pour ce dessin » quand le dessin lui-même est passé (`keep_iso`). Rend l'avis
+        montré, ou None."""
+        self.win.statusBar().showMessage(tr('Fanuc Robocut : programme U01 (format TAPE CUT W0) à la place de l’ancien '
+                                            'programme ISO (.nc)'), 10000)
+        st = self.win.settings
+        if st.value(self.U01_NOTICE_KEY, False) in (True, 'true', 1, '1'):
+            return None
+        st.setValue(self.U01_NOTICE_KEY, True)
+        box = QMessageBox(QMessageBox.Icon.Information, tr('Fanuc Robocut : programme U01'), tr(
+            'Ce dessin (ou le post-processeur des Options) était réglé sur l’ancien programme ISO (.nc) de la machine '
+            'Fanuc Robocut. Il passe au programme U01 au format FANUC TAPE CUT (W0) : dès le calcul des parcours, il '
+            'est posé dans un calque du dessin, sans rien enregistrer ; « Réglages du programme U01… » le pose, '
+            'l’ouvre dans l’éditeur, l’écrit.'), QMessageBox.StandardButton.Ok, self.win)
+        if moved:
+            keep = box.addButton(tr('Garder le programme ISO (.nc) pour ce dessin'), QMessageBox.ButtonRole.RejectRole)
+            doc = self.doc
+            box.buttonClicked.connect(lambda b: self.keep_iso(doc) if b is keep else None)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.show()
+        self.u01_box = box
+        return box
+
+    def keep_iso(self, doc=None) -> bool:
+        """Le dessin passé au U01 garde exprès l'ancien programme ISO (.nc) de la machine Fanuc Robocut : remis,
+        marqué (`robocut_u01.ISO_KEPT`), jamais repassé au U01. `doc` : le dessin de l'avis (un autre montré : rien) ;
+        un dessin qui n'est pas sur le post U01 : rien. Rend vrai si fait."""
+        from ..cam.post import robocut_u01 as U
+        if doc is not None and doc is not self.doc:
+            return False
+        s = self.setup()
+        if s.post != U.KEY:
+            return False
+        opts = dict(s.post_options or {})
+        opts[U.R.KEY] = {**(opts.get(U.R.KEY) or {}), U.ISO_KEPT: True}
+        s.post_options = opts
+        s.post = U.R.KEY
+        self.save(s)
+        return True
+
     # --- affichage --------------------------------------------------------------------
     def refresh(self) -> None:
         self._loading = True
         s = self.setup()
+        s = self._u01_migrate(s)                         # ancien post ISO Robocut → programme U01 (07/12)
         from ..cam import external
         changed, gone = external.sync(s, self.doc, s.post)   # opérations des plugins (question 48 : liste unique)
         if changed:
@@ -3326,12 +3422,12 @@ class CamPanel(QWidget):
         from ..cam import machines as MC
         known = MC.of_post(s.post)                       # la machine du post-processeur, si un plugin la déclare
         if self.post.findData(s.post) < 0 and (s.post.startswith('mah:') or known is not None):
-            self.post.addItem(tr(known.label) if known is not None
+            self.post.addItem(self._machine_name(s.post, known) if known is not None
                               else tr('Fiche {0}').format(pathlib.Path(s.post[4:]).name), s.post)
         self.post.setCurrentIndex(max(0, self.post.findData(s.post)))
         self.post.blockSignals(False)
         self.post_label.setText(tr('Machine : {0}').format(
-            (tr(known.label) if known is not None else self.post.currentText()) or '—'))
+            (self._machine_name(s.post, known) if known is not None else self.post.currentText()) or '—'))
         self.laser_row.setVisible(known.kind == 'laser' if known is not None else s.post == 'cielle')
         machine_changed = getattr(self.win, 'machine_changed', None)
         if machine_changed is not None:
@@ -3531,6 +3627,7 @@ class CamPanel(QWidget):
             cell.setToolTip(tr('Parcours affiché — cliquez pour le cacher') if on else
                             tr('Parcours caché — cliquez pour l’afficher'))
         self._sync_power(ops, by_op)
+        self._sync_sets()                                # ensembles liés : cadres, bulles (08/12)
 
     def _fill_loose_rows(self) -> None:
         """Réponse 13 du 14/11 : les parcours sans opération (programme relu, parcours TypeEdit, parcours d'une
@@ -3578,6 +3675,16 @@ class CamPanel(QWidget):
 
     def _eye_clicked(self, r: int, c: int) -> None:
         if c == self.EYE_COL:
+            rows = getattr(self, '_pressed_rows', None) or []
+            self._pressed_rows = []
+            if r in rows and len(rows) > 1 and not self._composing():   # plusieurs lignes : l'œil les prend toutes
+                at = self.op_paths(r)
+                on = not any(getattr(self.toolpaths[i], 'shown', True) for i in at) if at else True
+                for x in rows:
+                    self.toggle_op_paths(x, on)
+                self._reselect(rows)
+                self._sync_multi()
+                return
             self.toggle_op_paths(r)
         elif c == self.REFRESH_COL:
             self.retarget_op(r)
@@ -3849,6 +3956,13 @@ class CamPanel(QWidget):
         s = self.setup()
         r = item.row()
         self._sim_only = ''
+        rows = self._switch_rows(r)
+        if len(rows) > 1 or len(self._set_rows(r)) > 1:  # sélection multiple, ensemble lié : tous ensemble (08/12)
+            self.set_rows_on(rows, item.checkState() == Qt.CheckState.Checked)
+            if len(rows) > 1:                            # le clic relâché ramène la sélection à sa ligne : rendue
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(0, lambda: self._reselect(rows))
+            return
         loose = getattr(self, '_loose', [])
         if 0 <= r - len(s.operations) < len(loose):      # un parcours sans opération : son marche/arrêt
             self.set_path_on(loose[r - len(s.operations)], item.checkState() == Qt.CheckState.Checked)
@@ -3892,6 +4006,320 @@ class CamPanel(QWidget):
         from PySide6.QtCore import QItemSelectionModel
         f = QItemSelectionModel.SelectionFlag
         table.selectionModel().setCurrentIndex(table.model().index(r, 0), f.ClearAndSelect | f.Rows)
+
+    # --- sélection multiple et ensembles liés (demande du 08/12) -----------------------------------------
+    def _multi_bar(self, lay) -> None:
+        """Sous la liste des opérations : la barre des lignes choisies (demande du 08/12 : « Afficher boutons on/off
+        et oeil pour selection multiple »), cachée tant qu'une seule ligne l'est ; et le cadre des ensembles liés."""
+        from PySide6.QtCore import QSize
+        from .linked_frames import LinkFrames
+        bar = self.multi_bar = QWidget()
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(2)
+        self.multi_label = QLabel()
+        row.addWidget(self.multi_label)
+        for name, slot, text in (('multi_power', self.switch_chosen, tr('Marche/arrêt des lignes choisies')),
+                                 ('multi_eye', self.eye_chosen, tr('Œil des lignes choisies'))):
+            b = QToolButton()
+            b.setAutoRaise(True)
+            b.setIconSize(QSize(20, 20))
+            b.setAccessibleName(text)
+            b.clicked.connect(lambda _=False, f=slot: f())
+            row.addWidget(b)
+            setattr(self, name, b)
+        row.addStretch(1)
+        bar.setVisible(False)
+        lay.addWidget(bar)
+        self.ops.itemSelectionChanged.connect(lambda: self._sync_multi())
+        self.ops.pressed.connect(lambda _i: self._note_pressed())
+        self.ops_frames = LinkFrames(self.ops, lambda: getattr(self, '_op_marks', []))
+
+    def _chosen_rows(self) -> list:
+        """Les lignes choisies du tableau des opérations (opérations et parcours sans opération), dans l'ordre."""
+        table = getattr(self, 'ops', None)
+        return sorted({i.row() for i in table.selectedIndexes()}) if table is not None else []
+
+    def _note_pressed(self) -> None:
+        """Les lignes choisies à l'appui de la souris : le clic sur l'œil d'une d'elles, relâché, les ramène à sa
+        seule ligne — l'œil les prend toutes (`_eye_clicked`)."""
+        self._pressed_rows = [] if self._composing() else self._chosen_rows()
+
+    @staticmethod
+    def _composing() -> bool:
+        """Ctrl ou Maj tenu : on compose la sélection — le bouton ou l'œil cliqué ne vaut que pour sa ligne."""
+        from PySide6.QtWidgets import QApplication
+        mods = QApplication.keyboardModifiers()
+        return bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
+
+    def _switch_rows(self, r: int) -> list:
+        """Les lignes que le bouton (ou l'œil) de la ligne `r` bascule : toutes les lignes choisies si `r` en est et
+        qu'il y en a plusieurs (Ctrl ou Maj tenu : elle seule, `_composing`), sinon elle seule."""
+        chosen = self._chosen_rows()
+        return chosen if r in chosen and len(chosen) > 1 and not self._composing() else [r]
+
+    def _set_rows(self, r: int, sets=None) -> list:
+        """Les lignes de l'ensemble lié de l'opération de la ligne `r` ([r] : aucun, ou un parcours sans
+        opération)."""
+        from ..cam import linked_sets
+        s = self.setup()
+        return linked_sets.group_rows(s, r, sets, self.doc, **self._place()) if 0 <= r < len(s.operations) else [r]
+
+    def _reselect(self, rows) -> None:
+        """Les lignes `rows` de nouveau choisies (un clic sur le bouton d'une d'elles a ramené la sélection à sa
+        ligne)."""
+        from PySide6.QtCore import QItemSelection, QItemSelectionModel
+        try:
+            m = self.ops.model()
+            sel = QItemSelection()
+            for r in rows:
+                if 0 <= r < m.rowCount():
+                    sel.select(m.index(r, 0), m.index(r, m.columnCount() - 1))
+            f = QItemSelectionModel.SelectionFlag
+            self.ops.selectionModel().select(sel, f.ClearAndSelect | f.Rows)
+        except RuntimeError:                             # panneau fermé entre-temps
+            pass
+
+    def set_rows_on(self, rows, on: bool, compute: bool = True) -> list:
+        """Le bouton marche/arrêt de plusieurs lignes du tableau des opérations à la fois : les opérations activées
+        (leurs parcours à l'arrêt remis en marche) ou désactivées — chacune avec tout son ensemble lié
+        (`cam.linked_sets`) : jamais un ensemble à moitié dans le programme (demande du 08/12) —, les parcours sans
+        opération en marche ou à l'arrêt. Le réglage écrit une fois, un seul pas d'annulation pour tout (Ctrl+Z
+        défait l'ensemble d'un coup). `compute` faux : rien n'est calculé ici, l'appelant calcule lui-même les membres
+        (l'assistant IA). Rend les rangs des opérations basculées."""
+        from ..cam import external, linked_sets
+        s = self.setup()
+        n = len(s.operations)
+        loose = getattr(self, '_loose', [])
+        sets = linked_sets.groups(s, self.doc, **self._place())   # (dessin, place : 09/12)
+        asked = sorted({r for r in rows if 0 <= r < n})
+        done = sorted({k for r in asked for k in linked_sets.group_rows(s, r, sets)})
+        self._sim_only = ''
+        self.link_note = ''
+        if any(s.operations[k].enabled != bool(on) for k in done):
+            self.win.push_undo(tr('Marche/arrêt des opérations'), with_cam=True)   # (dans un pas tenu : rien)
+            s = self.setup()                             # (relu : l'instantané pris)
+        for r in rows:
+            if 0 <= r - n < len(loose):
+                self.set_path_on(loose[r - n], on)
+        if not done:
+            return []
+        ids = {s.operations[k].id for k in done}
+        if on:                                           # en marche : leurs parcours à l'arrêt aussi
+            for i, tp in enumerate(self.toolpaths):
+                if tp.op_id in ids and not getattr(tp, 'on', True):
+                    self.set_path_on(i, True)
+        for k in done:
+            o = s.operations[k]
+            o.enabled = bool(on)
+            if external.is_external(o) and external.active(o, s.post):   # le plugin la (dé)coche chez lui aussi
+                external.call(o, 'set_enabled', self.doc, external.ref_of(o), o.enabled)
+        self.save(s)
+        have = {tp.op_id for tp in self.toolpaths}
+        cancelled = False
+        if on and compute and self.toolpaths:            # un membre jamais calculé (désactivé au calcul) : calculé —
+            for k in done:                               # ceux d'après refaits avec lui (`_relink_after`) : pas un
+                o = s.operations[k]                      # ensemble à moitié dans le programme
+                if o.id not in have and len(linked_sets.group_rows(s, k, sets)) > 1 \
+                        and not external.is_external(o) and self.compute_op(o) is None:
+                    cancelled = True                     # annulé : la suite aussi ; l'ensemble est dit incomplet
+                    break                                # (`linked_sets.is_half`, compte rendu, cadre orangé)
+        if self.toolpaths:                               # le temps estimé : ce qui est écrit
+            self._report()
+        if len(done) > len(asked):                       # un ensemble choisi en partie : dit, pas en silence
+            self.link_note = (tr('Ensemble lié : {0} opérations mises en marche ensemble — jamais un ensemble '
+                                 'à moitié dans le programme') if on else
+                              tr('Ensemble lié : {0} opérations mises à l’arrêt ensemble — jamais un ensemble '
+                                 'à moitié dans le programme')).format(len(done))
+        if cancelled:
+            self.link_note = tr('Calcul annulé : ensemble lié incomplet, une opération active sans parcours — '
+                                '« Calculer » le complète')
+        if self.link_note:
+            self.win.statusBar().showMessage(self.link_note, 8000)
+        return done
+
+    def rows_power(self, rows):
+        """Le bouton marche/arrêt de plusieurs lignes : True (toutes dans le programme), False (aucune), None (en
+        partie : certaines, ou une opération dont des parcours sont à l'arrêt)."""
+        states = set()
+        for r in rows:
+            tp = self._loose_path(r)
+            if tp is not None:
+                states.add(self.path_state(tp) is True)
+                continue
+            cell = self.ops.item(r, 0)
+            if cell is not None:
+                st = cell.checkState()
+                states.add(None if st == Qt.CheckState.PartiallyChecked else st == Qt.CheckState.Checked)
+        return states.pop() if len(states) == 1 else (None if states else False)
+
+    def rows_eye(self, rows):
+        """L'œil de plusieurs lignes : True (leurs parcours tous montrés), False (tous cachés), None (en partie),
+        '' (aucun parcours calculé)."""
+        states = {any(getattr(self.toolpaths[i], 'shown', True) for i in at)
+                  for at in (self.op_paths(r) for r in rows) if at}
+        if not states:
+            return ''
+        return states.pop() if len(states) == 1 else None
+
+    def switch_chosen(self, on=None):
+        """Le bouton marche/arrêt des lignes choisies : toutes dans le programme — ou toutes hors de lui si elles y
+        sont déjà —, ensembles liés en entier. Rend l'état obtenu ; None sans ligne choisie."""
+        rows = self._chosen_rows()
+        if not rows:
+            return None
+        if on is None:
+            on = self.rows_power(rows) is not True
+        self.set_rows_on(rows, bool(on))
+        self._reselect(rows)
+        self._sync_multi()
+        return bool(on)
+
+    def eye_chosen(self, on=None):
+        """L'œil des lignes choisies : leurs parcours tous montrés — ou tous cachés s'ils le sont déjà —, à
+        l'écran seulement. L'œil reste celui de chaque ligne, même dans un ensemble lié : voir une finition seule ne
+        change rien au programme. Rend l'état obtenu ; None sans parcours."""
+        rows = self._chosen_rows()
+        state = self.rows_eye(rows)
+        if state == '':
+            return None
+        if on is None:
+            on = state is not True
+        for r in rows:
+            self.toggle_op_paths(r, bool(on))
+        self._sync_multi()
+        return bool(on)
+
+    def _sync_multi(self) -> None:
+        """La barre des lignes choisies : montrée pour deux lignes ou plus, ses deux boutons à l'état de la
+        sélection (vert, gris ou orangé en partie ; œil ouvert, barré, ou à l'iris orangé en partie)."""
+        bar = getattr(self, 'multi_bar', None)
+        if bar is None:
+            return
+        rows = self._chosen_rows()
+        bar.setVisible(len(rows) > 1)
+        if len(rows) < 2:
+            return
+        from .eye import POWER_COLORS, eye_icon, power_icon
+        n = len(rows)
+        self.multi_label.setText(tr('{0} lignes choisies :').format(n))
+        state = self.rows_power(rows)
+        self.multi_power.setIcon(power_icon(state))
+        tip = (tr('Les {0} lignes choisies sont dans le programme (SimPL) — un clic les en retire toutes') if state
+               else tr('Aucune des {0} lignes choisies n’est dans le programme (SimPL) — un clic les y remet toutes')
+               if state is False else
+               tr('Les {0} lignes choisies sont en partie dans le programme (SimPL) — un clic les y met toutes'))
+        self.multi_power.setToolTip(tip.format(n) + '\n' + tr('Un ensemble lié (même barre de couleur à gauche) '
+                                                              'bascule toujours en entier'))
+        eye = self.rows_eye(rows)
+        self.multi_eye.setEnabled(eye != '')
+        self.multi_eye.setIcon(eye_icon(eye is not False, POWER_COLORS[None] if eye is None else ''))
+        self.multi_eye.setToolTip(
+            tr('Pas encore de parcours : « Calculer »') if eye == '' else
+            tr('Parcours des lignes choisies affichés — un clic les cache tous') if eye else
+            tr('Parcours des lignes choisies cachés — un clic les affiche tous') if eye is False else
+            tr('Parcours des lignes choisies en partie affichés — un clic les affiche tous'))
+
+    def _multi_menu(self, pos=None, exec_menu: bool = True):
+        """Clic droit sur plusieurs lignes choisies (demande du 08/12) : toutes dans le programme ou hors de lui
+        (ensembles liés en entier), leurs parcours affichés ou cachés."""
+        from PySide6.QtWidgets import QMenu
+
+        from ..cam import linked_sets
+        from .eye import eye_icon, power_icon
+        rows = self._chosen_rows()
+        n = len(rows)
+        state, eye = self.rows_power(rows), self.rows_eye(rows)
+        m = QMenu(self)
+        a = m.addAction(power_icon(True), tr('Dans le programme : les {0} lignes choisies').format(n),
+                        lambda: self.switch_chosen(True))
+        a.setEnabled(state is not True)
+        a = m.addAction(power_icon(False), tr('Hors du programme : les {0} lignes choisies').format(n),
+                        lambda: self.switch_chosen(False))
+        a.setEnabled(state is not False)
+        m.addSeparator()
+        a = m.addAction(eye_icon(True), tr('Afficher leurs parcours'), lambda: self.eye_chosen(True))
+        a.setEnabled(eye != '' and eye is not True)
+        a = m.addAction(eye_icon(False), tr('Cacher leurs parcours'), lambda: self.eye_chosen(False))
+        a.setEnabled(eye != '' and eye is not False)
+        chosen = set(rows)
+        if any(chosen & set(g) and not set(g) <= chosen for g in linked_sets.groups(
+                self.setup(), self.doc, **self._place())):
+            m.addSeparator()
+            m.addAction(tr('Un ensemble lié n’est choisi qu’en partie : il bascule en entier')).setEnabled(False)
+        from .columns import add_layout_menu
+        add_layout_menu(m, self.ops)                     # « Disposition › » : la place du panneau (27/11)
+        if exec_menu:
+            m.exec(self.ops.viewport().mapToGlobal(pos) if pos is not None else self.cursor().pos())
+            m.deleteLater()
+        return m
+
+    def _place(self) -> dict:
+        """Le réglage de la place des ensembles liés (F10 › FAO, `cam.linked_sets`) : la marge autour du passage
+        des opérations, ou la place ignorée (toutes les opérations utilisées liées)."""
+        from .options import value
+        st = self.win.settings
+        return {'margin': value(st, 'fao/liens_marge'), 'anywhere': value(st, 'fao/liens_partout')}
+
+    def _sync_sets(self) -> None:
+        """Les ensembles liés (`cam.linked_sets`) : leurs marques dans la liste des opérations et dans celle des
+        parcours (`ui.linked_frames` : une barre de leur couleur sur chaque ligne membre, orangée pour un ensemble à
+        moitié actif, d'un dessin d'avant ; même rang, même couleur dans les deux listes), la bulle de leurs lignes qui
+        nomme les membres, la barre des lignes choisies. Les membres ne se suivent pas forcément (réponse du 09/12 :
+        « Opération liée à toutes celles utilisées »)."""
+        from ..cam import linked_sets
+        s = self.setup()
+        sets = linked_sets.groups(s, self.doc, **self._place())
+        tps = list(getattr(self, 'toolpaths', None) or [])
+        half = [linked_sets.is_half([s.operations[k] for k in g], tps) for g in sets]
+        self._op_marks = [(list(g), h) for g, h in zip(sets, half)]
+        where = {s.operations[k].id: j for j, g in enumerate(sets) for k in g}   # (les membres seulement)
+        rows: list = [[] for _g in sets]                 # la liste des parcours : ceux des membres
+        for i, tp in enumerate(tps):
+            j = where.get(tp.op_id) if tp.op_id else None
+            if j is not None:
+                rows[j].append(i)
+        self._path_marks = [(r, h) for r, h in zip(rows, half)]    # (un ensemble sans parcours garde son rang)
+        head = tr('Ensemble lié (barre de couleur à gauche) : {0}')
+        body = tr('Ses opérations vont au programme toutes ensemble ou pas du tout — le bouton marche/arrêt d’une '
+                  'd’elles les bascule toutes ; l’œil reste celui de la ligne. Une opération liée est rattachée à '
+                  'toutes celles dont son calcul utilise les parcours ou l’outil, là où elles passent ; une ligne '
+                  'entre deux membres, sans la barre, n’en est pas et ne bascule pas')
+        lead = head.split('{0}')[0]
+        member = {k: g for g in sets for k in g}
+        was, self._loading = getattr(self, '_loading', False), True   # (une bulle : pas un clic sur le bouton)
+        try:
+            for k in range(len(s.operations)):
+                cell = self.ops.item(k, 0)
+                if cell is None:
+                    continue
+                old = cell.toolTip()
+                lines = [x for x in (old.split('\n') if old else []) if not x.startswith(lead) and x != body]
+                if k in member:                          # les membres nommés (ceux d'avant retirés : à jour)
+                    lines += [head.format(', '.join('« ' + self.op_label(s.operations[i]) + ' »'
+                                                    for i in member[k])), body]
+                if '\n'.join(lines) != old:
+                    cell.setToolTip('\n'.join(lines))
+        finally:
+            self._loading = was
+        for name in ('ops_frames', 'paths_frames'):
+            f = getattr(self, name, None)
+            if f is not None:
+                f.update()
+        self._sync_multi()
+
+    def _half_notes(self, s=None) -> list:
+        """Les ensembles liés à moitié actifs (un dessin d'avant la règle du 08/12, un lien posé entre une
+        opération active et une désactivée) : signalés — compte rendu du panneau, fenêtre Programme —, jamais
+        corrigés en silence."""
+        from ..cam import linked_sets
+        s = self.setup() if s is None else s
+        return [tr('Ensemble lié à moitié actif : {0} — une partie seulement va au programme ; activez-le ou '
+                   'désactivez-le en entier (bouton marche/arrêt d’une de ses lignes, marquées d’une barre '
+                   'de couleur)').format(
+                       ', '.join('« ' + self.op_label(o) + ' »' for o in g))
+                for g in linked_sets.half_active(s, getattr(self, 'toolpaths', None) or [], doc=self.doc,
+                                                 **self._place())]
 
     # --- outils -------------------------------------------------------------------------
     #: tri retenu de la liste des outils (« colonne,1 » : décroissant)
@@ -4289,10 +4717,12 @@ class CamPanel(QWidget):
         """Clic droit sur une opération : mettre à jour avec le dessin
         sélectionné, modifier, dupliquer, supprimer, simuler en 2D ou en 3D."""
         from PySide6.QtWidgets import QMenu
-        if pos is not None:
-            idx = self.ops.indexAt(pos)
-            if idx.isValid():
-                self._select_row(self.ops, idx.row())
+        chosen = self._chosen_rows()
+        idx = self.ops.indexAt(pos) if pos is not None else None
+        if len(chosen) > 1 and (idx is None or idx.row() in chosen):   # plusieurs lignes : leur menu (08/12)
+            return self._multi_menu(pos, exec_menu)
+        if idx is not None and idx.isValid():
+            self._select_row(self.ops, idx.row())
         if self._row(self.ops) < 0:
             return self._loose_menu(pos, exec_menu)
         m = QMenu(self)
@@ -4476,7 +4906,8 @@ class CamPanel(QWidget):
         if it is None:
             return False
         self.ops.scrollToItem(it)
-        self.ops.editItem(it)
+        if self.ops.state() != QTableWidget.State.EditingState:   # déjà en cours (F2 ou Renommer une 2e fois) :
+            self.ops.editItem(it)                                # Qt refusait (« edit: editing failed »)
         return self.ops.state() == QTableWidget.State.EditingState
 
     def op_name_shown(self, r: int) -> str:
@@ -6028,6 +6459,9 @@ class CamPanel(QWidget):
         self.display(tps)                                # après : la vue 3D les voit à jour
         self.announce_zones()
         self.announce_chutes()
+        later = getattr(self, 'u01_later', None)         # programme U01 : son calque, une pose pour une boucle (07/12)
+        if later is not None:                            # (un panneau réduit, celui des essais de l'assistant : rien)
+            later()
         return tp
 
     def announce_chutes(self):
@@ -6374,18 +6808,12 @@ class CamPanel(QWidget):
         return ids, chosen_tool(fin, s, library), sp_stock.value(), sp_depth.value()
 
     # --- réglage ----------------------------------------------------------------------------------
-    def setup_menu(self) -> None:
+    def setup_menu(self, exec_menu: bool = True):
         from PySide6.QtWidgets import QMenu
-        from ..cam import templates as TPL
         m = QMenu(self)
-        sub = m.addMenu(tr('Appliquer un modèle d\'usinage'))
-        allt = TPL.all_templates()
-        for name, (origin, tpl) in sorted(allt.items()):
-            act = sub.addAction(name + ('' if origin == 'utilisateur' else f'  ({tr(origin)})'))
-            act.setToolTip(tpl.get('description', ''))
-            act.triggered.connect(lambda _=False, n=name: self.apply_template(n))
-        sub.setEnabled(bool(allt))
-        sub.setToolTipsVisible(True)
+        a = m.addAction(tr('Appliquer un modèle d\'usinage…'), lambda: self.templates_panel())
+        a.setToolTip(tr('Le panneau « Modèles FAO » : vos modèles en arborescence, par groupes, à appliquer, ranger, '
+                        'renommer…'))
         m.addAction(tr('Enregistrer le réglage comme modèle…'), self.save_template)
         a = m.addAction(tr('Enregistrer l\'opération choisie comme modèle…'), lambda: self.save_op_template())
         a.setEnabled(self._row(self.ops) >= 0)
@@ -6454,8 +6882,26 @@ class CamPanel(QWidget):
         m.addSeparator()
         m.addAction(tr('Importer un réglage FAO…'), self.import_setup)
         m.addAction(tr('Exporter le réglage FAO…'), self.export_setup)
+        if not exec_menu:                                 # (la fenêtre « Réglages FAO » en fait ses boutons)
+            return m
         m.exec(self.cursor().pos())
         m.deleteLater()                                   # menu ponctuel : libéré (sinon un par clic)
+
+    def setup_window(self, show: bool = True):
+        """« Réglage… » : la fenêtre « Réglages FAO » (`ui.cam_settings_window`, demande du 07/12), ses boutons
+        tirés du menu (`setup_menu(exec_menu=False)` : rendu sans être montré) — refaits, ou seulement recalés si
+        elle est déjà montrée ; `show` faux : bâtie sans être montrée (essais). Rend la fenêtre."""
+        from .cam_settings_window import CamSettingsWindow
+        w = getattr(self, '_setup_win', None)
+        if w is None:
+            w = self._setup_win = CamSettingsWindow(self)
+        if w.isVisible() and w.entries:
+            w.sync()
+        else:
+            w.refresh()
+        if show:
+            w.open_window()
+        return w
 
     # --- coupon d'essai laser -------------------------------------------------------------------------
     def _motif(self) -> list:
@@ -6571,6 +7017,20 @@ class CamPanel(QWidget):
         self.info.setText(tr('Modèle « {0} » : {1}').format(name, ' ; '.join(report)))
         return report
 
+    def templates_panel(self, exec_dialog: bool = True):
+        """« Appliquer un modèle d'usinage » (demande du 07/12) : le panneau de colonne « Modèles FAO »
+        (`ui.templates_panel`), montré et mis devant — son onglet dans sa colonne, à droite la première fois ;
+        seulement relu si `exec_dialog` est faux. Rend son contenu."""
+        from .templates_panel import show_panel
+        return show_panel(self.win, exec_dialog=exec_dialog)
+
+    def _templates_changed(self) -> None:
+        """Un modèle enregistré, repris ou supprimé : la palette FAO refaite (et avec elle le panneau « Modèles
+        FAO » s'il est affiché), comme après `save_template` (07/12)."""
+        pal = getattr(self.win, 'cam_palette', None)
+        if pal is not None:
+            pal.refresh()
+
     def save_template(self, name: str | None = None, description: str = '') -> dict | None:
         from PySide6.QtWidgets import QInputDialog
         from ..cam import templates as TPL
@@ -6617,12 +7077,13 @@ class CamPanel(QWidget):
         TPL.save_user(tpl)
         self.info.setText(tr('Modèle « {0} » enregistré : à appliquer sur d\'autres formes '
                              '(Réglage ▸ Appliquer un modèle)').format(name.strip()))
+        self._templates_changed()
         return tpl
 
     #: dossier des modèles .ttpl repris de TypeEdit
     TTPL_FOLDER = 'TypeEdit — modèles .ttpl'
 
-    def import_ttpl(self, path: str | None = None) -> dict | None:
+    def import_ttpl(self, path: str | None = None, refresh: bool = True) -> dict | None:
         """Modèle de parcours TypeEdit (.ttpl) → modèle d'usinage."""
         from ..cam import templates as TPL, ttpl as TT
         if not path:
@@ -6640,11 +7101,15 @@ class CamPanel(QWidget):
         tpl['name'] = 'TypeEdit : ' + tpl['name']
         TPL.save_user(tpl)
         self.info.setText(tr('Modèle « {0} » repris de TypeEdit').format(tpl['name']))
+        if refresh:
+            self._templates_changed()
         return tpl
 
     def import_installed_ttpl(self) -> int:
         from ..cam import ttpl as TT
-        n = sum(1 for p in TT.installed() if self.import_ttpl(str(p)) is not None)
+        n = sum(1 for p in TT.installed() if self.import_ttpl(str(p), refresh=False) is not None)
+        if n:
+            self._templates_changed()                    # une fois pour tous
         self.info.setText(tr('{0} modèle(s) de parcours TypeEdit repris').format(n))
         return n
 
@@ -6676,6 +7141,7 @@ class CamPanel(QWidget):
         name, ok = QInputDialog.getItem(self, tr('Supprimer un modèle'), tr('Modèle'), names, 0, False)
         if ok and name:
             TPL.delete_user(name)
+            self._templates_changed()
 
     def import_setup(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, tr('Réglage FAO'), '', 'JSON (*.json)')
@@ -6795,8 +7261,14 @@ class CamPanel(QWidget):
 
     def _path_on_clicked(self, index) -> None:
         r = index.row()
-        if 0 <= r < len(self.toolpaths):
-            self.set_path_on(r, not getattr(self.toolpaths[r], 'on', True))
+        if not 0 <= r < len(self.toolpaths):
+            return
+        tp = self.toolpaths[r]
+        k = next((j for j, o in enumerate(self.setup().operations) if tp.op_id and o.id == tp.op_id), -1)
+        if k >= 0 and len(self._set_rows(k)) > 1:        # d'un ensemble lié : l'ensemble entier (08/12)
+            self.set_rows_on([k], self.path_state(tp) is not True)
+            return
+        self.set_path_on(r, not getattr(tp, 'on', True))
 
     def _path_checked(self, item) -> None:
         """L'œil d'un parcours (la case de sa ligne) : montré ou caché, à l'écran seulement."""
@@ -6809,7 +7281,9 @@ class CamPanel(QWidget):
             self._sync_eyes()
             self._repaint_paths()
             self._report()
-            self._schedule_3d()
+            p3 = getattr(self.win, 'panel3d', None)         # la vue 3D suit sans tout refaire, si elle le peut
+            if p3 is None or not p3.eye_changed(self.toolpaths[r]):
+                self._schedule_3d()
             lp = getattr(self.win, 'layers_panel', None)
             if lp is not None and hasattr(lp, 'sync_paths'):
                 lp.sync_paths()                             # la ligne du parcours sous Trajectoires
@@ -7358,26 +7832,59 @@ class CamPanel(QWidget):
         self.display(tps)                                # après : la vue 3D les voit à jour
         self.announce_zones()
         self.announce_chutes()
+        self.u01_flush(force=True)                       # programme U01 : son calque, sans rien écrire (07/12)
         done = strategies.LAST_RUN
         if done.get('reused'):
             self.win.statusBar().showMessage(tr('{0} parcours repris tels quels (inchangés), {1} recalculé(s)').format(
                 done['reused'], done['computed']), 6000)
         return tps
 
+    def _moves_kept(self, tp, name: str, fn, extra=None):
+        """`fn()` — une valeur tirée de tous les mouvements du parcours `tp` (ses longueurs, son temps) —, gardée sous
+        `name` tant que ses mouvements sont la même liste, de même longueur (un calcul, une reprise, des liaisons
+        refaites la remplacent : `tp.moves = …` ; elle n'est jamais retouchée en place) et que `extra` (ce dont la
+        valeur dépend encore) est égal. Avant, chaque clic sur un œil ou sur un bouton marche/arrêt reparcourait
+        tous les mouvements de tous les parcours (09/12 : 600 000 mouvements, 1,3 s par clic sur un bouton)."""
+        memo = getattr(self, '_moves_memo', None)
+        if memo is None:
+            memo = self._moves_memo = {}
+        moves = tp.moves
+        hit = memo.get((id(tp), name))
+        if hit is not None and hit[0] is tp and hit[1] is moves and hit[2] == len(moves) and hit[3] == extra:
+            return hit[4]
+        value = fn()
+        memo[(id(tp), name)] = (tp, moves, len(moves), extra, value)
+        return value
+
+    def _path_seconds(self, tp, s, spec) -> float:
+        """`timing.path_seconds`, gardé (`_moves_kept`) tant que les mouvements du parcours, son opération, son outil
+        (copies du moment : toutes leurs valeurs comptent), les réglages du temps et les avances d'un programme relu
+        sont les mêmes."""
+        import copy
+        from ..cam import timing as TM
+        op = next((o for o in s.operations if o.id == tp.op_id), None)
+        extra = (copy.copy(op), copy.copy(s.tool(tp.tool_id)), copy.copy(spec), getattr(tp, 'feeds', None))
+        return self._moves_kept(tp, 'temps', lambda: TM.path_seconds(tp, s, spec), extra)
+
     def _report(self) -> None:
         from ..cam import timing as TM
+        memo = getattr(self, '_moves_memo', None)
+        if memo:                                         # parcours partis (recalcul, retrait) : leur mémoire rendue
+            live = {id(tp) for tp in self.toolpaths}
+            for k in [k for k in memo if k[0] not in live]:
+                del memo[k]
         s = self.setup()
         lines = []
         known = {o.id: o for o in s.operations}
         state = {id(tp): self.path_state(tp, known) for tp in self.toolpaths}
         run = [tp for tp in self.toolpaths if state[id(tp)] is True]   # le temps : ce qui est écrit, seulement
-        est = TM.estimate(run, s, TM.spec_from_settings(self.win.settings))
+        est = TM.estimate(run, s, TM.spec_from_settings(self.win.settings), self._path_seconds)
         secs = {id(tp): sec for tp, sec in est['paths']}
         out = {False: tr('{0} : à l’arrêt, hors du programme et du temps estimé'),
                'désactivée': tr('{0} : opération désactivée, hors du programme et du temps estimé'),
                'retirée': tr('{0} : opération retirée, hors du programme et du temps estimé')}
         for tp in self.toolpaths:
-            feed_len, rapid_len = tp.lengths()
+            feed_len, rapid_len = self._moves_kept(tp, 'longueurs', tp.lengths)
             lines.append(tr('{0} : {1} mm en avance, {2} mm en rapide, ~{3}').format(
                 tp.name or '—', f'{feed_len:.0f}', f'{rapid_len:.0f}', TM.format_duration(secs.get(id(tp), 0.0)))
                 if state[id(tp)] is True else out[state[id(tp)]].format(tp.name or '—'))
@@ -7391,6 +7898,7 @@ class CamPanel(QWidget):
         if stopped:                                      # un programme partiel ne s'écrit pas sans qu'on le sache
             lines.append('⚠ ' + tr('{0} opération(s) active(s) à l’arrêt : hors du programme (bouton marche/arrêt de '
                                     'leur ligne)').format(len(stopped)))
+        lines += ['⚠ ' + t for t in self._half_notes(s)]   # ensemble lié à moitié actif : dit (08/12)
         self.info.setText('\n'.join(lines), total)
         self.info_area.show_end()                        # déplié et long : la fin en vue (temps estimé, avertissement)
         self._program_changed()
@@ -7438,7 +7946,11 @@ class CamPanel(QWidget):
         return tr('Orientation de sortie : les opérations propres à la machine (celles de son plugin) ne sont pas '
                   'écrites, elles ne suivent pas l\'orientation')
 
-    def post_process(self) -> None:
+    def post_process(self, choice: str | None = None) -> None:
+        """Le programme machine écrit. Programme U01 dont le calque a été retouché : la même question que la fenêtre
+        des réglages U01 (`choice` : 'calque', 'refaire', sinon demandé ; `_u01_retouched_ok`)."""
+        if not self._u01_retouched_ok(choice):
+            return
         from ..cam import post
         tps = self.current_paths()                       # parcours d'avant : ancienne date, surface déplacée…
         if not tps:
@@ -7555,7 +8067,11 @@ class CamPanel(QWidget):
     def program_layers(self, key: str, results, folder, origin=None) -> list:
         """Programmes U01 d'électroérosion à fil (post dont la fonction a l'attribut `u01_layer`, demande du 06/12) :
         chacun dans un calque à lui (`cam.fanuc_u01.put_layer`), créé, ou rempli à neuf s'il existe (même calque),
-        annulable ; `results` : [(parcours, PostResult)] écrits dans `folder`. Rend les calques."""
+        annulable ; `results` : [(parcours, PostResult)] écrits dans `folder` (None : pas écrits — `u01_now` —, le
+        fichier déjà retenu par le calque gardé). Les fichiers de l'extension du post (.U01, ou celle du réglage) ; le
+        programme principal reprend le calque d'un programme posé sans fichier, ou d'une autre extension
+        (`fanuc_u01.adoptable`) ; ses avertissements, ses parcours, le texte écrit gardés avec lui ; un programme
+        identique à celui du calque : rien (ni pas d'annulation ni dessin modifié). Rend les calques."""
         from ..cam import fanuc_u01, post
         try:
             fn, _machine = post._resolve(key)
@@ -7565,25 +8081,241 @@ class CamPanel(QWidget):
         if not callable(settings_of):
             return []
         s = self.setup()
-        made = []
+        made, undo = [], False
+        org = origin or (0.0, 0.0)
         for part, r in results:
+            ext = str(getattr(r, 'extension', '') or '.U01').lower()      # .U01, ou celle du réglage (.NC…)
             for name, text in r.files:
-                if not str(name).lower().endswith('.u01'):
+                if not str(name).lower().endswith(ext):
                     continue
-                if not made:
+                main = name == r.files[0][0]             # le 1er fichier : le programme principal (pas les attaches)
+                old = fanuc_u01.layer_of(self.doc, name) or (fanuc_u01.adoptable(self.doc, name) if main else None)
+                rec = (fanuc_u01.record(old) or {}) if old is not None else {}
+                same = str(rec.get('nom', '')).lower() == str(name).lower()
+                path = (str(pathlib.Path(folder) / name) if folder is not None else
+                        str(rec.get('chemin') or '') if same else '')
+                reglages = settings_of(s, part)
+                extra = {'avertissements': [str(w) for w in r.warnings],
+                         'parcours': [str(getattr(tp, 'uid', '')) for tp in part],
+                         'traces': [str(n) for n in (getattr(r, 'traced', None) or ())],
+                         'ecrit': str(text) if folder is not None else str(rec.get('ecrit') or '') if same else ''}
+                if same and fanuc_u01.unchanged(old, text, path=path, origin=org, reglages=reglages, main=main):
+                    fanuc_u01.note(old, extra)           # le même programme : rien à défaire, rien de modifié
+                    made.append(old)
+                    continue
+                if not undo:
                     self.win.push_undo(tr('Calque du programme U01'))
+                    undo = True
+                label = tr('Programme U01 : {0}').format(name)
+                if old is not None and not same:         # posé sans fichier, autre extension : le même calque
+                    fanuc_u01.rename(old, name, label)
                 L, _created = fanuc_u01.put_layer(
-                    self.doc, name, text, path=str(pathlib.Path(folder) / name), origin=origin or (0.0, 0.0),
-                    reglages=settings_of(s, part), post=key, label=tr('Programme U01 : {0}').format(name),
-                    main=name == r.files[0][0])         # le 1er fichier : le programme principal (pas les attaches)
+                    self.doc, name, text, path=path, origin=org, reglages=reglages, post=key, label=label, main=main,
+                    extra=extra)
                 made.append(L)
-        if made:
+        if undo:
             self.win.modified = True
             canvas = getattr(self.win, 'canvas', None)
             if canvas is not None:
                 canvas.invalidate()
             self.win._on_doc_changed()
+            self._u01_hooks('apres')                     # un éditeur lié reprend le texte du calque
         return made
+
+    def _u01_hooks(self, phase: str) -> None:
+        """Les accroches d'une pose du programme U01 (`fanuc_u01.POSE_HOOKS`, éditeur lié d'un plugin)."""
+        from ..cam import fanuc_u01
+        for fn in list(fanuc_u01.POSE_HOOKS):
+            try:
+                fn(self.win, phase)
+            except Exception as ex:                      # noqa: BLE001 — un plugin ne casse pas la pose
+                self.win.statusBar().showMessage(tr('Plugin : {0}').format(ex), 10000)
+
+    def u01_now(self, auto: bool = False) -> list:
+        """Le programme U01 des parcours montrés posé dans son calque, sans rien écrire ni rien demander (demande du
+        07/12 : « directement exploitable sans avoir besoin de l'enregistrer au préalable puis de l'ouvrir ») — un
+        document neuf, jamais enregistré, compris ; seulement si le post du dessin est un post U01. Le calque du dernier
+        programme principal est rempli à neuf (son nom et son fichier gardés s'il a été écrit) ; sinon « Programme
+        U01 : <dessin>.U01 ». `auto` (après un calcul) : pas si le calque a été retouché depuis qu'il a été posé
+        (`fanuc_u01.retouched` — texte ou objets ; la frappe d'un éditeur lié reportée d'abord) ; sinon, le calque
+        montré. Des parcours tracés (pas de l'électroérosion à fil) : un avis non modal, quand ils changent. Rend les
+        calques posés ([] : post sans calque, rien à écrire)."""
+        from ..cam import fanuc_u01, post
+        s = self.setup()
+        try:
+            fn, _machine = post._resolve(s.post)
+        except Exception:                                # noqa: BLE001 — plugin absent ou en défaut
+            return []
+        if not callable(getattr(fn, 'u01_layer', None)):
+            return []
+        tps = self._writable(self.checked_paths())
+        if not tps:
+            return []
+        self._u01_hooks('avant')                         # la frappe d'un éditeur lié : dans le calque d'abord
+        main = fanuc_u01.main_layers(self.doc)
+        rec = fanuc_u01.record(main[-1]) if main else {}
+        if auto and len(main) > 1:                       # le post-traitement a coupé le programme en groupes : un
+            return []                                    # programme d'un bloc ne les remplace pas d'office
+        if auto and main and fanuc_u01.retouched(main[-1]):
+            said = getattr(self, '_u01_said', None)
+            if said is None:
+                said = self._u01_said = set()
+            if main[-1].id not in said:                  # dit une fois par calque, pas à chaque calcul
+                said.add(main[-1].id)
+                self.win.statusBar().showMessage(
+                    tr('Programme U01 retouché dans son calque : pas refait après le calcul (« Poser le programme '
+                       'dans son calque » des réglages U01 le refait)') if 'genere' in rec else
+                    tr('Programme U01 d’une version d’avant dans son calque : pas refait après le calcul (« Poser le '
+                       'programme dans son calque » des réglages U01 le refait)'), 10000)
+            return []
+        src = self.win.path or self.doc.source_path
+        title = pathlib.Path(src).stem if src else 'VectorDrive'
+        written = str(rec.get('chemin') or '')
+        stem = pathlib.Path(str(rec.get('nom') or '')).stem if written else title
+        box, origin = self._stock_box(), self.program_origin()
+        how = getattr(s, 'output_orient', 'normal')
+        try:
+            if box is not None:
+                tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
+            res = post.run(s.post, tps, s, title=title, stem=stem, box_mm=box, origin=origin, preview=True)
+        except Exception as ex:                          # noqa: BLE001 — export refusé…
+            self.win.statusBar().showMessage(tr('Programme impossible : {0}').format(ex), 10000)
+            return []
+        if not res.files:                                # refusé (bloquant…) : dit, calcul automatique compris
+            why = ' ; '.join(str(w) for w in res.warnings[:3])
+            self.win.statusBar().showMessage(tr('Programme U01 pas posé : {0}').format(why) if auto else
+                                             tr('Aucun programme écrit.') + ' ' + why, 10000)
+            return []
+        traced = [str(n) for n in (getattr(res, 'traced', None) or ())]
+        made = self.program_layers(s.post, [(tps, res)], None, origin)
+        if getattr(self, '_u01_said', None):
+            self._u01_said -= {L.id for L in made}
+        hidden = [L for L in made if not L.visible] if not auto else []
+        for L in hidden:                                 # demandé : le calque montré
+            L.visible = True
+        if hidden:
+            self.win._on_doc_changed()
+        if traced and traced != list(rec.get('traces') or ()):
+            self._traced_notice(res.warnings)
+        return made
+
+    def _traced_notice(self, warnings):
+        """L'avis (non modal) des parcours écrits en passages du fil, avec les avertissements du programme."""
+        box = QMessageBox(QMessageBox.Icon.Warning, tr('Programme U01 : parcours tracés'), tr(
+            'Des parcours qui ne sont pas de l’électroérosion à fil sont écrits : le fil passe sur leur tracé. À '
+            'vérifier avant de lancer la machine :') + '\n\n' + '\n'.join('• ' + str(w) for w in list(warnings)[:12]),
+            QMessageBox.StandardButton.Ok, self.win)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.show()
+        self.u01_trace_box = box
+        return box
+
+    def u01_auto(self) -> list:
+        """Après un calcul : le programme U01 posé dans son calque (machine dont le post en a un), sans rien écrire ;
+        dit dans la barre d'état. Le calcul ne casse jamais pour lui."""
+        try:
+            made = self.u01_now(auto=True)
+        except Exception as ex:                          # noqa: BLE001
+            self.win.statusBar().showMessage(tr('Programme U01 : {0}').format(ex), 10000)
+            return []
+        if made:
+            self.win.statusBar().showMessage(tr('Programme U01 posé dans le calque « {0} » (« Post-traitement » écrit '
+                                                'le fichier)').format(made[0].name), 8000)
+        return made
+
+    def u01_later(self) -> None:
+        """Après le calcul d'une opération : la pose du programme U01 en attente, faite au retour à la boucle
+        d'événements (`u01_flush`) — une seule pour une boucle de calculs (« Modifier l'outil », « Mettre à jour les
+        parcours », opérations ajoutées…) : un seul pas d'annulation, après celui de l'action. Jamais pendant un calcul
+        (la boucle d'attente de `progress.run` laisse passer les minuteurs : `u01_flush` attend sa fin) ; un Ctrl+Z
+        entre-temps l'annule."""
+        self._u01_pending = self.doc
+        self._u01_redo = len(getattr(self.win, '_redo', ()) or ())   # défaire ensuite : la pose oubliée
+        t = getattr(self, '_u01_timer', None)
+        if t is None:
+            from PySide6.QtCore import QTimer
+            t = self._u01_timer = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(self._u01_fire)
+        t.start(0)
+
+    def _u01_fire(self) -> None:
+        try:                                             # fenêtre en destruction : rien
+            self.u01_flush()
+        except (RuntimeError, AttributeError):
+            self._u01_pending = None
+
+    def _u01_busy(self) -> bool:
+        """Un calcul en cours (sa boucle d'attente imbriquée, le fil de calcul lit le dessin) ou une fenêtre modale :
+        la pose attend."""
+        from PySide6.QtWidgets import QApplication
+        from . import progress
+        return progress.busy() or bool(getattr(self, '_computing', False)) or \
+            QApplication.activeModalWidget() is not None
+
+    def u01_flush(self, force: bool = False) -> list:
+        """La pose en attente faite maintenant — pendant un calcul ou une fenêtre modale : gardée, faite après ;
+        dessin montré changé, ou Ctrl+Z, depuis : rien. `force` : tout de suite, même sans attente (après le calcul
+        de tous les parcours, sur le fil de l'interface). Rend les calques posés."""
+        t = getattr(self, '_u01_timer', None)
+        doc = getattr(self, '_u01_pending', None)
+        if not force and doc is not None and self._u01_busy():
+            t.start(50)                                  # l'attente gardée
+            return []
+        self._u01_pending = None
+        if t is not None:
+            t.stop()
+        if not force and (doc is not self.doc or len(getattr(self.win, '_redo', ()) or ()) > getattr(
+                self, '_u01_redo', 0)):
+            return []
+        return self.u01_auto()
+
+    def _u01_retouched_ok(self, choice) -> bool:
+        """« Post-traitement » d'un programme U01 dont le calque a été retouché (texte, objets ; calque d'avant le
+        07/12) : la même question que la fenêtre des réglages U01 — `choice` 'calque' (son texte écrit tel quel,
+        `write_layer_text`, rien d'autre), 'refaire' (le post-traitement, le calque refait), sinon demandé. Rend vrai
+        pour continuer le post-traitement."""
+        from ..cam import fanuc_u01, post
+        try:
+            fn, _machine = post._resolve(self.setup().post)
+        except Exception:                                # noqa: BLE001 — le post-traitement le dira
+            return True
+        found = fanuc_u01.main_layers(self.doc) if callable(getattr(fn, 'u01_layer', None)) else []
+        if not found or not fanuc_u01.retouched(found[-1]):
+            return True
+        if choice is None:
+            from . import u01_dialog
+            choice = u01_dialog._ask_write(self.win)
+        if choice == 'calque':
+            self.write_layer_text(found[-1])
+        return choice == 'refaire'
+
+    def write_layer_text(self, layer, path: str | None = None) -> str:
+        """Le texte du calque du programme (retouché : éditeur, points déplacés) écrit tel quel dans un fichier (CRLF,
+        comme le post-traitement) ; `path` : sinon demandé. Le calque prend le nom du fichier et le retient (texte
+        écrit). Rend le chemin écrit ('' : rien)."""
+        from ..cam import fanuc_u01
+        rec = fanuc_u01.record(layer) or {}
+        name = str(rec.get('nom') or 'programme.U01')
+        if not path:
+            ext = pathlib.Path(name).suffix or '.U01'
+            start = str(rec.get('chemin') or self.program_dir() / name)
+            path, _ = QFileDialog.getSaveFileName(self, tr('Programme machine'), start,
+                                                  tr('Programme ({0})').format('*' + ext))
+        if not path:
+            return ''
+        out = pathlib.Path(path)
+        text = str(rec.get('texte') or '').replace('\r\n', '\n')
+        out.write_text(text, encoding='ascii', errors='replace', newline='\r\n')
+        self.win.settings.setValue('dossier/programmes', str(out.parent))
+        self.win.push_undo(tr('Calque du programme U01'))
+        fanuc_u01.rename(layer, out.name, tr('Programme U01 : {0}').format(out.name))
+        fanuc_u01.set_path(layer, str(out))
+        self.win.modified = True
+        self.win._on_doc_changed()
+        self.win.statusBar().showMessage(tr('Programme écrit : {0}').format(out), 8000)
+        return str(out)
 
     def post_panels(self) -> None:
         """Parcellisation : les panneaux, puis un programme par panneau et leur rapport."""
@@ -7767,7 +8499,8 @@ class CamPanel(QWidget):
         rapids = self.rapid_issues(tps, files)
         rep = PF.inspect(self.doc, s, tps, post_warnings=warnings,
                          timing_spec=TM.spec_from_settings(self.win.settings), all_paths=self.toolpaths,
-                         zero=post.zero_text(self.doc.plate, self.program_origin()), rapids=rapids)
+                         zero=post.zero_text(self.doc.plate, self.program_origin()), rapids=rapids,
+                         linked=self._place())
         rep.locked = RC.locking(rapids, mode)
         self.last_preflight = PreflightDialog(self, rep, add_stops=(lambda: self.add_stops(tps)) if missing else None)
         if not exec_dialog:

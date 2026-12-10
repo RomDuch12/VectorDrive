@@ -302,13 +302,14 @@ def safety(doc, setup, toolpaths, post_warnings=()) -> list:
 
 
 def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_paths=None, zero=None,
-            rapids=None) -> Report:
+            rapids=None, linked=None) -> Report:
     """Récapitulatif et points à regarder (cam.timing pour la durée) ;
     `all_paths` : tous les parcours de la liste, cochés ou non (opération
     active absente du programme) ; `zero` : (texte, repérable) de
     `cam.post.zero_text`, le zéro du programme sur la plaque ; `rapids` : les
     rapides suspects déjà cherchés (`cam.rapid_check`, parcours et programme
-    écrit), sinon ceux des parcours."""
+    écrit), sinon ceux des parcours ; `linked` : le réglage de la place des ensembles liés
+    (`linked_sets.groups` : marge, place ignorée)."""
     from . import timing
     from ..core.document import Text
     r = Report()
@@ -442,6 +443,10 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
             add((lv, f'{tp.name or "parcours"} : {w}'))
     for w in post_warnings:
         add((BLOQUANT if w.startswith(('export refusé', 'BLOQUANT')) else INFO, w))
+    from . import linked_sets                                      # ensemble lié à moitié actif (08/12)
+    for g in linked_sets.half_active(setup, all_paths if all_paths is not None else toolpaths, doc=doc,
+                                     **(linked or {})):
+        add((ATTENTION, linked_sets.half_text(g)))
     if r.disabled:
         add((INFO, f'{r.disabled} opération(s) désactivée(s) : pas dans le programme.'))
     if r.duration_s > LONG_JOB_S:

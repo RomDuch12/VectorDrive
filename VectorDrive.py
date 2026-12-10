@@ -1786,6 +1786,9 @@ def main(argv=None) -> int:
     if args.script:
         QTimer.singleShot(0, lambda: w.run_script_file(args.script, args.script_params))
     QTimer.singleShot(500, w.check_recovery)             # dessins d'une version d'avant arrêtée brutalement
+    if not (args.new_window or args.script or args.fichier or args.lots):    # l'accueil d'un plugin au premier
+        from vectordrive.ui import welcome               # lancement (07/12), après la fenêtre et les dessins récupérés,
+        welcome.schedule(w)                              # un seul ; avec un fichier ou des lots : au lancement suivant
     return app.exec()
 
 

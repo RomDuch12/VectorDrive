@@ -100,8 +100,9 @@ class Base(unittest.TestCase):
     def parts(self):
         """La machine à parties : la fenêtre Programme, son texte à côté, Dimensions dans la colonne d'à côté."""
         w = self.w
-        w.cam_panel.set_post('essai_col')
-        pump()
+        w.settings.setValue(PREFIX + 'programme_derniere', 'gauche')   # (07/12 : seule, son texte à côté, dans la
+        w.cam_panel.set_post('essai_col')                              # colonne de gauche vide — en onglet avec
+        pump()                                                         # d'autres, le texte resterait sous ses parties)
         w.show_program(refresh=False)
         settled(self.c)
         dp, text = w.dock_program, w.dock_program_text

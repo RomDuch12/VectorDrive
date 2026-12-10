@@ -85,6 +85,16 @@ void main() {
 """
 #: modes d'affichage (modèle 3D et relief)
 DISPLAY = {'aretes': 'Ombré et arêtes', 'ombre': 'Ombré', 'filaire': 'Filaire (arêtes, parcours)'}
+#: éléments qu'on montre ou masque sans rien recharger (boutons de la barre, liste Éléments ; demande du 07/12) :
+#: clé → drapeau de la vue qui le dit (None : dans `View3D.hidden`)
+ELEMENT_FLAGS = {'matiere': None, 'plaque': 'show_plate', 'parcours': 'show_paths', 'rapides': 'show_rapids',
+                 'outil': None, 'grille': 'grid', 'triedre': 'triad', 'cotes': 'overlay'}
+#: réglage : la liste Éléments montrée à gauche de la vue
+LIST_KEY = 'vue3d/elements'
+#: taille des icônes de la barre de la vue 3D (px), F10 › taille des icônes du ruban « normales » (au prorata sinon)
+ICON_PX = 20
+#: éléments d'un onglet neuf (sans état retenu) : tous montrés sauf les rapides
+ELEMENTS_DEFAULT = {'hidden': ['rapides']}
 #: clic sur le modèle 3D : rien (tourner seulement), choisir des faces, choisir des contours fermés
 SELECT_MODES = {'off': 'Clic : points et cotes', 'faces': 'Clic : choisir des faces',
                 'contours': 'Clic : choisir des contours fermés'}
@@ -363,12 +373,14 @@ RAPID_COLOR = (0.88, 0.38, 0.0)
 DEPTH_TOP, DEPTH_BOTTOM = (0.55, 0.85, 0.35), (0.55, 0.05, 0.45)
 
 
-def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float = 0.0, colors=True):
+def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float = 0.0, colors=True,
+               meta=None):
     """Toutes les trajectoires en un seul tableau (n×9) et ses morceaux
     [(début, nombre)] à tracer en lignes brisées : un seul tampon OpenGL
     même pour un programme de 150 000 mouvements. Avances : une couleur par
     parcours (`colors` vrai ou 'parcours'), dégradé de la surface au fond
-    ('profondeur'), sinon bleu ; rapides en orange."""
+    ('profondeur'), sinon bleu ; rapides en orange. `meta` (une liste) :
+    reçoit (début, nombre, rang du parcours, rapide ?) de chaque morceau."""
     import numpy as np
     from ..cam.model import arc_points
     mode = 'parcours' if colors is True else ('unie' if not colors else str(colors))
@@ -396,6 +408,8 @@ def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float 
                     a[:, 6:9] = (1 - t) * np.array(DEPTH_TOP) + t * np.array(DEPTH_BOTTOM)
                 chunks.append(a)
                 ranges.append((first, len(run)))
+                if meta is not None:
+                    meta.append((first, len(run), ti, kind == 'rapid'))
                 first += len(run)
         for m in tp.moves:
             here = (m.x, m.y, m.z)
@@ -503,6 +517,7 @@ class View3D(QOpenGLWidget):
 
     #: faces ou contours choisis au clic (modèle 3D)
     selectionChanged = Signal()
+    orthoChanged = Signal(bool)             # projection orthogonale ou non (bouton, touches O et 5)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -529,6 +544,13 @@ class View3D(QOpenGLWidget):
         self.triad = True                   # trièdre des axes dans le coin
         self.grid = True                    # grille au sol sous la pièce
         self.overlay = True                 # cotes de la pièce et légende des parcours
+        self.hidden: set = set()            # éléments masqués sans drapeau à eux : 'matiere', 'outil' (ELEMENT_FLAGS)
+        self.hidden_paths: set = set()      # parcours masqués (rangs dans `drawn_paths()`), sans rien recharger
+        self._tags: list = []               # l'élément de chaque tracé de `_draws` (visible_draws)
+        self._path_arr = None               # sommets des trajectoires tracées, et leurs morceaux :
+        self._path_meta: list = []          # (début, nombre, rang du parcours, rapide ?)
+        self._paths_dirty = False           # leur tampon seul à refaire (refresh_paths)
+        self._visible_cache = None          # (clé, tracés) de visible_draws, d'une image à l'autre
         self.path_colors = True             # 'parcours' (ou vrai), 'profondeur', 'unie' (ou faux)
         self.picks: list = []               # points choisis au clic (au plus deux) : (x, y, z) vrais
         self.select_mode = 'off'            # SELECT_MODES : ce que choisit un clic sur le modèle 3D
@@ -565,6 +587,7 @@ class View3D(QOpenGLWidget):
     def set_relief(self, relief) -> None:
         self.relief = relief
         self.model = None
+        self.hidden_paths = set()
         self.picks, self._pick_pts = [], None
         self._dirty = True
         self.update()
@@ -577,6 +600,7 @@ class View3D(QOpenGLWidget):
             self.selectionChanged.emit()
         if model is not self.model:
             self.hidden_bodies, self.body_moves = set(), {}
+            self.hidden_paths = set()                    # rangs des parcours d'un autre modèle
         self.model = model
         self.relief = None
         self.zoom, self.pan = 1.0, QVector3D(0, 0, 0)
@@ -621,8 +645,11 @@ class View3D(QOpenGLWidget):
         self.update()
 
     def set_ortho(self, on: bool) -> None:
+        changed = self.ortho != bool(on)
         self.ortho = bool(on)
         self.update()
+        if changed:
+            self.orthoChanged.emit(self.ortho)          # le bouton Orthogonale suit (touches O, 5)
 
     def set_display(self, mode: str) -> None:
         self.display = mode if mode in DISPLAY else 'aretes'
@@ -665,8 +692,7 @@ class View3D(QOpenGLWidget):
         else:
             th = max(2.0, 3 * -min(r.sim.deepest, 0.0))
             bx = box(x0, y0, x1, y1, -th, 0.0)
-        lines = path_batch(r.toolpaths, exag=self.exag, rapids=self.show_rapids, colors=self.path_colors) \
-            if self.show_paths else (np.zeros((0, 9), np.float32), [])
+        lines = self._path_batch(r.toolpaths, exag=self.exag)         # montrées ou non : sans recharger
         return strips, per, np.ascontiguousarray(bx), lines
 
     # --- OpenGL -------------------------------------------------------------------------
@@ -704,6 +730,9 @@ class View3D(QOpenGLWidget):
             b.destroy()
         self._bufs = []
         self._draws = []
+        self._tags = []                                  # l'élément de chaque tracé (visible_draws)
+        self._path_arr, self._path_meta, self._paths_dirty = None, [], False
+        self._visible_cache = None
         if self.model is not None:
             shown, keep = self.shown_model()
             picked = self.selected_triangles()
@@ -716,72 +745,66 @@ class View3D(QOpenGLWidget):
             if len(tri) and self.display == 'filaire' and len(picked):   # filaire : les faces choisies seules
                 tri = np.ascontiguousarray(tri.reshape(-1, 3, 9)[picked].reshape(-1, 9))
             if len(tri) and (self.display != 'filaire' or len(picked)):
-                self._bufs.append(self._buffer(tri))
-                self._draws.append((self._bufs[-1], GL_TRIANGLES, [(0, len(tri))], 1.0, 1.0))
+                self._draw(tri, GL_TRIANGLES, [(0, len(tri))], 1.0, 1.0, 'matiere')
             if len(edge) and self.display != 'ombre':
-                self._bufs.append(self._buffer(edge))
-                self._draws.append((self._bufs[-1], GL_LINES, [(0, len(edge))], 0.0, 0.0))
-            if self.show_plate and self.stock_lines is not None and len(self.stock_lines):
-                self._bufs.append(self._buffer(self.stock_lines))
-                self._draws.append((self._bufs[-1], GL_LINES, [(0, len(self.stock_lines))], 0.0, 0.0))
-            ftri, fedge = self.fixture if self.show_plate else (None, None)
+                self._draw(edge, GL_LINES, [(0, len(edge))], 0.0, 0.0, 'matiere')
+            if self.stock_lines is not None and len(self.stock_lines):     # même masqués : montrés sans recharger
+                self._draw(self.stock_lines, GL_LINES, [(0, len(self.stock_lines))], 0.0, 0.0, 'plaque')
+            ftri, fedge = self.fixture
             if ftri is not None and len(ftri) and self.display != 'filaire':
-                self._bufs.append(self._buffer(ftri))
-                self._draws.append((self._bufs[-1], GL_TRIANGLES, [(0, len(ftri))], 1.0, 1.0))
+                self._draw(ftri, GL_TRIANGLES, [(0, len(ftri))], 1.0, 1.0, 'plaque')
             if fedge is not None and len(fedge):
                 if dark:                                   # fond sombre : arêtes du matériel éclaircies
                     fedge = fedge.copy()
                     fedge[:, 6:9] = FIXTURE_EDGE_DARK_BG
-                self._bufs.append(self._buffer(fedge))
-                self._draws.append((self._bufs[-1], GL_LINES, [(0, len(fedge))], 0.0, 0.0))
+                self._draw(fedge, GL_LINES, [(0, len(fedge))], 0.0, 0.0, 'plaque')
             if self.sel_loops:
                 arr, ranges = loop_lines(self.sel_loops)
                 if ranges:
-                    self._bufs.append(self._buffer(arr))
-                    self._draws.append((self._bufs[-1], GL_LINE_STRIP, ranges, 0.0, 0.0))
-            self._pick_pts = self._model_points(None)
-            if self.show_paths and self.model_paths:
-                arr, ranges = path_batch(self.model_paths, rapids=self.show_rapids, dz=self.model_dz,
-                                         colors=self.path_colors)
-                self._pick_pts = self._model_points(arr)
+                    self._draw(arr, GL_LINE_STRIP, ranges, 0.0, 0.0, 'selection')
+            if self.model_paths:
+                arr, ranges = self._path_batch(self.model_paths, dz=self.model_dz)
                 if ranges:
-                    self._bufs.append(self._buffer(arr))
-                    self._draws.append((self._bufs[-1], GL_LINE_STRIP, ranges, 0.0, 0.0))
+                    self._draw(arr, GL_LINE_STRIP, ranges, 0.0, 0.0, 'parcours')
+            self._picks_shown()
             self._add_grid()
             return
         if self.relief is None:
             return
         strips, per, bx, lines = self._geometry()
-        if self.display == 'filaire' and self.show_plate:   # filaire : les parcours, et les arêtes de la plaque
+        if self.display == 'filaire':                  # filaire : les parcours, et les arêtes de la plaque
             edges = box_edges(bx)
             if len(edges):
-                self._bufs.append(self._buffer(edges))
-                self._draws.append((self._bufs[-1], GL_LINES, [(0, len(edges))], 0.0, 0.0))
+                self._draw(edges, GL_LINES, [(0, len(edges))], 0.0, 0.0, 'plaque')
         if self.display != 'filaire':                  # filaire : les parcours seuls
-            self._bufs.append(self._buffer(strips))
-            self._draws.append((self._bufs[-1], GL_TRIANGLE_STRIP,
-                                [(j * per, per) for j in range(strips.shape[0])], 1.0, 0.0))
-            if self.show_plate:
-                self._bufs.append(self._buffer(bx))
-                self._draws.append((self._bufs[-1], GL_TRIANGLES, [(0, len(bx))], 1.0, 0.0))
+            self._draw(strips, GL_TRIANGLE_STRIP, [(j * per, per) for j in range(strips.shape[0])], 1.0, 0.0,
+                       'matiere')
+            self._draw(bx, GL_TRIANGLES, [(0, len(bx))], 1.0, 0.0, 'plaque')
         arr, ranges = lines
-        self._pick_pts = arr[:, :3] if len(arr) else None
         if ranges:
-            self._bufs.append(self._buffer(arr))
-            self._draws.append((self._bufs[-1], GL_LINE_STRIP, ranges, 0.0, 0.0))
+            self._draw(arr, GL_LINE_STRIP, ranges, 0.0, 0.0, 'parcours')
+        self._picks_shown()
         self._add_grid()
 
+    def _draw(self, arr, mode, ranges, lit, two, tag) -> None:
+        """Un tracé de plus : son tampon, et l'élément qu'il montre (`ELEMENT_FLAGS`, 'selection')."""
+        self._bufs.append(self._buffer(arr))
+        self._draws.append((self._bufs[-1], mode, ranges, lit, two))
+        self._tags.append(tag)
+
     def _add_grid(self) -> None:
-        """Grille au sol, sous le bas de ce qui est affiché."""
-        if not self.grid:
-            return
+        """Grille au sol, sous le bas de tout ce qui peut se montrer (le brut compris, même masqué : elle ne bouge pas
+        quand on le montre ou le masque) ; faite même cachée (`visible_draws` la saute)."""
         x0, y0, _z0, x1, y1, _z1 = self.bounds()
-        z = self.z_range()[0] - 0.01
+        keep, self.show_plate = self.show_plate, True
+        try:
+            z = self.z_range()[0] - 0.01
+        finally:
+            self.show_plate = keep
         dark = self._background().lightness() < 128      # fond sombre : grille discrète sous les arêtes claires
         g, self.grid_step = grid_lines(x0, y0, x1, y1, z, color=GRID_DARK_BG if dark else GRID)
         if len(g):
-            self._bufs.append(self._buffer(g))
-            self._draws.append((self._bufs[-1], GL_LINES, [(0, len(g))], 0.0, 0.0))
+            self._draw(g, GL_LINES, [(0, len(g))], 0.0, 0.0, 'grille')
 
     def camera(self) -> QMatrix4x4:
         x0, y0, z0, x1, y1, z1 = self.bounds()
@@ -824,6 +847,9 @@ class View3D(QOpenGLWidget):
             self.doneCurrent()
         self._bufs = []
         self._draws = []
+        self._tags = []
+        self._visible_cache = None
+        self._paths_dirty = False                        # tout est à refaire (_dirty)
         self._dirty = True
         return len(bufs)
 
@@ -848,6 +874,8 @@ class View3D(QOpenGLWidget):
         if self._dirty:
             self._upload()
             self._dirty = False
+        elif self._paths_dirty:                        # un œil de parcours : les trajectoires seules
+            self._upload_paths()
         self.prog.bind()
         self.prog.setUniformValue('mvp', self.camera())
         self.prog.setUniformValue1f('clipz', float(self.clip) if self.clip is not None else 1e9)
@@ -859,7 +887,7 @@ class View3D(QOpenGLWidget):
         if see_through:                                # matière translucide : les parcours se voient au travers
             f.glEnable(GL_BLEND)
             f.glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-        for buf, mode, ranges, lit, two in self._draws:
+        for buf, mode, ranges, lit, two in self.visible_draws():     # éléments masqués : sautés
             surface = mode in (GL_TRIANGLES, GL_TRIANGLE_STRIP)
             self.prog.setUniformValue1f('lit', float(lit))
             self.prog.setUniformValue1f('twosided', float(two))
@@ -883,7 +911,7 @@ class View3D(QOpenGLWidget):
         if see_through:
             f.glDepthMask(True)
             f.glDisable(GL_BLEND)
-        if self._tool_arr is not None and len(self._tool_arr):       # l'outil, par-dessus
+        if self._tool_arr is not None and len(self._tool_arr) and 'outil' not in self.hidden:   # l'outil, dessus
             buf = self._buffer(self._tool_arr)
             self.prog.setUniformValue1f('lit', 0.0)
             self.prog.setUniformValue1f('useidx', 0.0)
@@ -948,9 +976,10 @@ class View3D(QOpenGLWidget):
         tps = (self.model_paths if self.model is not None else
                (self.relief.toolpaths if self.relief is not None else [])) if self.show_paths else []
         if self.path_colors in (True, 'parcours') and len(tps) > 1:
-            for i, tp in enumerate(tps[:12]):
+            for i, tp in [(i, tp) for i, tp in enumerate(tps) if i not in self.hidden_paths][:12]:
                 out.append((str(getattr(tp, 'name', '') or tr('Parcours {0}').format(i + 1)) + self._stat_text(tp),
                             PATH_COLORS[i % len(PATH_COLORS)]))
+        tps = [tp for i, tp in enumerate(tps) if i not in self.hidden_paths]   # masqués : pas comptés
         if tps and self.path_colors == 'profondeur':          # échelle des couleurs de profondeur
             deep = min((m.z for tp in tps for m in tp.moves if m.kind != 'rapid'), default=0.0)
             out.append((tr('Surface : 0 mm'), DEPTH_TOP))
@@ -1016,10 +1045,127 @@ class View3D(QOpenGLWidget):
         self.alpha = max(0.0, min(1.0, float(a)))
         self.update()
 
+    # --- éléments montrés ou masqués (demande du 07/12) ------------------------------------
+    def hidden_tags(self) -> set:
+        """Les éléments masqués (étiquettes des tracés à sauter)."""
+        out = set(self.hidden)
+        for key, attr in ELEMENT_FLAGS.items():
+            if attr and not getattr(self, attr):
+                out.add(key)
+        return out
+
+    def visible_draws(self) -> list:
+        """Les tracés à faire (`_draws` sans ceux des éléments masqués) ; des trajectoires, les morceaux des parcours
+        montrés et les rapides s'ils le sont. Rien n'est rechargé : montrer ou masquer ne coûte qu'une image. Gardés
+        d'une image à l'autre tant que rien ne change (vidés par `_upload`, `_upload_paths`, `release_gpu`)."""
+        off = frozenset(self.hidden_tags())
+        key = (id(self._path_meta), frozenset(self.hidden_paths), bool(self.show_rapids), off, len(self._draws))
+        kept = self._visible_cache
+        if kept is not None and kept[0] == key:
+            return kept[1]
+        tags = self._tags if len(self._tags) == len(self._draws) else [''] * len(self._draws)
+        ok = None
+        out = []
+        for d, tag in zip(self._draws, tags):
+            if tag in off:
+                continue
+            if tag == 'parcours' and (self.hidden_paths or not self.show_rapids):
+                if ok is None:
+                    ok = {(f, n) for f, n, i, rapid in self._path_meta
+                          if i not in self.hidden_paths and (self.show_rapids or not rapid)}
+                ranges = [r for r in d[2] if tuple(r) in ok]
+                if not ranges:
+                    continue
+                d = (d[0], d[1], ranges, d[3], d[4])
+            out.append(d)
+        self._visible_cache = (key, out)
+        return out
+
+    def shown(self, key: str) -> bool:
+        """L'élément `key` (ELEMENT_FLAGS) est-il montré ?"""
+        attr = ELEMENT_FLAGS.get(key)
+        return bool(getattr(self, attr)) if attr else key not in self.hidden
+
+    def set_shown(self, key: str, on: bool) -> None:
+        """Un élément montré ou masqué tout de suite, sans rien recalculer ni recharger."""
+        attr = ELEMENT_FLAGS.get(key)
+        if attr:
+            setattr(self, attr, bool(on))
+        elif on:
+            self.hidden.discard(key)
+        else:
+            self.hidden.add(key)
+        if key in ('parcours', 'rapides') and not self._dirty:
+            self._picks_shown()                          # le clic ne vise que ce qui se voit
+        self.update()
+
+    def set_hidden_paths(self, ranks) -> None:
+        """Les parcours masqués (rangs dans `drawn_paths()`), sans rien recharger."""
+        self.hidden_paths = set(int(i) for i in ranks)
+        if not self._dirty:
+            self._picks_shown()
+        self.update()
+
+    def drawn_paths(self) -> list:
+        """Les trajectoires que la vue trace (masquées comprises)."""
+        if self.model is not None:
+            return list(self.model_paths)
+        return list(self.relief.toolpaths) if self.relief is not None else []
+
+    def _path_batch(self, toolpaths, exag: float = 1.0, dz: float = 0.0):
+        """`path_batch` de toutes les trajectoires, rapides comprises (montrés ou non, sans recharger), ses morceaux
+        notés (`_path_meta`)."""
+        meta = []
+        arr, ranges = path_batch(toolpaths, exag=exag, rapids=True, dz=dz, colors=self.path_colors, meta=meta)
+        self._path_arr, self._path_meta = arr, meta
+        return arr, ranges
+
+    def _path_points(self):
+        """Sommets des trajectoires montrées (n, 3), ou None."""
+        import numpy as np
+        arr = self._path_arr
+        if arr is None or not len(arr) or not self.show_paths:
+            return None
+        keep = [(f, n) for f, n, i, rapid in self._path_meta
+                if i not in self.hidden_paths and (self.show_rapids or not rapid)]
+        return np.concatenate([arr[f:f + n, :3] for f, n in keep]) if keep else None
+
+    def _picks_shown(self) -> None:
+        """Points visés au clic : les sommets des trajectoires montrées (et les arêtes du modèle)."""
+        pts = self._path_points()
+        self._pick_pts = self._model_points(pts) if self.model is not None else pts
+
+    def refresh_paths(self) -> None:
+        """Les trajectoires seules changées (l'œil d'un parcours) : leur tampon seul refait à la prochaine image ; la
+        matière, le brut, la grille restent tels quels sur la carte graphique."""
+        self._paths_dirty = True
+        self._path_arr, self._pick_pts = None, None
+        self.update()
+
+    def _upload_paths(self) -> None:
+        """Refait le tampon des trajectoires seul (voir `refresh_paths`), à sa place dans les tracés."""
+        self._paths_dirty = False
+        self._visible_cache = None
+        k = next((i for i, t in enumerate(self._tags) if t == 'parcours'), -1)
+        if k >= 0:
+            old = self._draws[k][0]
+            old.destroy()
+            self._bufs = [b for b in self._bufs if b is not old]
+            del self._draws[k], self._tags[k]
+        exag, dz = (1.0, self.model_dz) if self.model is not None else (self.exag, 0.0)
+        arr, ranges = self._path_batch(self.drawn_paths(), exag=exag, dz=dz)
+        if ranges:
+            at = k if k >= 0 else len(self._draws)
+            buf = self._buffer(arr)
+            self._bufs.append(buf)
+            self._draws.insert(at, (buf, GL_LINE_STRIP, ranges, 0.0, 0.0))
+            self._tags.insert(at, 'parcours')
+        self._picks_shown()
+
     def _paint_fallback(self) -> None:
         p = QPainter(self)
         p.fillRect(self.rect(), self._background())
-        if self.model is not None:
+        if self.model is not None and 'matiere' not in self.hidden:
             self._paint_wireframe(p)
         elif self.relief is not None:
             from ..cam.simulate import render
@@ -1346,17 +1492,10 @@ class View3D(QOpenGLWidget):
     def _points(self):
         """Sommets des trajectoires montrées (repère affiché : profondeurs exagérées)."""
         if (self._dirty or self._pick_pts is None) and (self.relief is not None or self.model is not None):
-            import numpy as np
-            if self.model is not None:
-                arr, _r = path_batch(self.model_paths, rapids=self.show_rapids, dz=self.model_dz) \
-                    if self.show_paths else (np.zeros((0, 9), np.float32), [])
-                self._pick_pts = self._model_points(arr)
-                return self._pick_pts
-            elif self.relief is not None and self.show_paths:
-                arr, _r = path_batch(self.relief.toolpaths, exag=self.exag, rapids=self.show_rapids)
-            else:
-                arr = np.zeros((0, 9), np.float32)
-            self._pick_pts = arr[:, :3] if len(arr) else None
+            if self._dirty or self._path_arr is None:     # pas encore tracées : leurs sommets calculés ici
+                exag, dz = (1.0, self.model_dz) if self.model is not None else (self.exag, 0.0)
+                self._path_batch(self.drawn_paths(), exag=exag, dz=dz)
+            self._picks_shown()                          # parcours et rapides masqués : pas visés
         return self._pick_pts
 
     def _model_points(self, paths):
@@ -1515,11 +1654,17 @@ class Player(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(6, 0, 6, 3)
         self.buttons = {}
-        for key, text, tip in (('debut', '⏮', 'Début'), ('arriere', '◀', 'Mouvement précédent'),
-                               ('lecture', '▶', 'Lecture / pause (Espace)'), ('avant', '▶|', 'Mouvement suivant'),
-                               ('fin', '⏭', 'Fin : tout l\'usinage')):
-            b = QToolButton()
+        from .icons import icon
+        for key, text, tip, name in (('debut', '⏮', 'Début', 'v3d_first'),
+                                     ('arriere', '◀', 'Mouvement précédent', 'v3d_prev'),
+                                     ('lecture', '▶', 'Lecture / pause (Espace)', 'v3d_play'),
+                                     ('avant', '▶|', 'Mouvement suivant', 'v3d_next'),
+                                     ('fin', '⏭', 'Fin : tout l\'usinage', 'v3d_last')):
+            b = QToolButton()                            # à icône (demande du 07/12), le signe pour texte
             b.setText(text)
+            b.setProperty('vd_icon', name)
+            b.setIcon(icon(name))
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
             b.setToolTip(tr(tip))
             b.setAutoRaise(True)
             b.clicked.connect(lambda _=False, k=key: self.command(k))
@@ -1556,6 +1701,20 @@ class Player(QWidget):
         self.full = None                                # relief complet (fin)
         self.stages: dict = {}                          # numéro → SimResult
         self.setVisible(False)
+
+    def _playing(self, on: bool) -> None:
+        """Le bouton Lecture : ▶ à l'arrêt, ⏸ pendant la lecture (son icône aussi)."""
+        from .icons import icon
+        b = self.buttons['lecture']
+        b.setText('⏸' if on else '▶')
+        b.setProperty('vd_icon', 'v3d_pause' if on else 'v3d_play')
+        b.setIcon(icon(b.property('vd_icon')))
+
+    def restyle(self) -> None:
+        """Icônes à l'encre du thème."""
+        from .icons import icon
+        for b in self.buttons.values():
+            b.setIcon(icon(b.property('vd_icon')))
 
     def load(self, toolpaths, relief=None) -> None:
         """Parcours à lire ; `relief` : relief de simulation complet (matière enlevée)."""
@@ -1597,15 +1756,15 @@ class Player(QWidget):
         if key == 'lecture':
             if self.timer.isActive():
                 self.timer.stop()
-                self.buttons['lecture'].setText('▶')
+                self._playing(False)
             else:
                 if k >= n:
                     self.slider.setValue(0)
                 self.timer.start()
-                self.buttons['lecture'].setText('⏸')
+                self._playing(True)
             return
         self.timer.stop()
-        self.buttons['lecture'].setText('▶')
+        self._playing(False)
         self.slider.setValue({'debut': 0, 'arriere': max(0, k - 1), 'avant': min(n, k + 1), 'fin': n}[key])
 
     def _tick(self) -> None:
@@ -1614,7 +1773,7 @@ class Player(QWidget):
         if k >= n:
             k = n
             self.timer.stop()
-            self.buttons['lecture'].setText('▶')
+            self._playing(False)
         self.slider.setValue(k)
         import time
         if self.full is not None and time.monotonic() - getattr(self, '_last_cut', 0.0) > 0.5:
@@ -1723,21 +1882,21 @@ class Panel3D(QWidget):
                                   'ou {0} mm)').format(0.3))
         self.source.currentIndexChanged.connect(lambda _i: self.refresh())
         bar.addWidget(self.source)
-        for key, label in (('dessus', 'Dessus'), ('face', 'Face'), ('cote', 'Côté'), ('graveur', 'Graveur'),
-                           ('iso', 'Perspective')):
-            b = QToolButton()
-            b.setText(tr(label))
-            b.setAutoRaise(True)
+        # boutons à icônes groupés (demande du 07/12) : vues, affichage, éléments, actions
+        self.icon_buttons: dict = {}                     # icône → bouton de la barre (restyle : libellés, thème)
+        bar.addWidget(self._sep())
+        for key, name, label, keys in (('dessus', 'v3d_top', tr('Dessus'), '7'), ('face', 'v3d_front', tr('Face'), '1'),
+                                       ('cote', 'v3d_side', tr('Côté'), '3'),
+                                       ('graveur', 'view_engraver', tr('Graveur'), 'Ctrl+4'),
+                                       ('iso', 'view_iso', tr('Perspective'), '0')):
+            b = self._ibtn(name, label, keys)
             b.clicked.connect(lambda _=False, k=key: self.view.set_view(k))
             bar.addWidget(b)
-        b = QToolButton()
-        b.setText(tr('Tout voir'))
-        b.setAutoRaise(True)
-        b.setToolTip(tr('Cadrer toute la pièce (F)'))
+        b = self._ibtn('zoom_fit', tr('Tout voir'), 'F', tr('Cadrer toute la pièce'))
         b.clicked.connect(lambda _=False: self.view.fit())
         bar.addWidget(b)
-        self.ortho = QCheckBox(tr('Orthogonale'))
-        self.ortho.setToolTip(tr('Projection sans perspective : les cotes se lisent à l\'écran (O)'))
+        self.ortho = self._ibtn('v3d_ortho', tr('Orthogonale'), 'O, 5',
+                                tr('Projection sans perspective : les cotes se lisent à l\'écran'), checkable=True)
         self.ortho.toggled.connect(lambda on: self.view.set_ortho(on))
         bar.addWidget(self.ortho)
         self.display = QComboBox()
@@ -1746,7 +1905,36 @@ class Panel3D(QWidget):
         self.display.setToolTip(tr('Affichage du modèle 3D ou de la matière'))
         self.display.setCurrentIndex(self.display.findData('filaire'))   # comme la vue : filaire par défaut
         self.display.currentIndexChanged.connect(lambda _i: self.view.set_display(self.display.currentData()))
-        bar.addWidget(self.display)
+        self.display.setParent(self)                     # le mode : trois boutons à icônes (07/12)
+        self.display.setVisible(False)
+        from PySide6.QtWidgets import QButtonGroup, QSlider
+        bar.addWidget(self._sep())
+        self.display_group = QButtonGroup(self)
+        self.display_buttons: dict = {}
+        for key, name, label in (('filaire', 'v3d_wire', tr('Filaire')), ('ombre', 'v3d_shaded', tr('Ombré')),
+                                 ('aretes', 'v3d_edges', tr('Arêtes'))):
+            b = self._ibtn(name, label, '', tr(DISPLAY[key]), checkable=True)
+            b.setChecked(key == 'filaire')
+            b.clicked.connect(lambda _=False, k=key: self._display_clicked(k))
+            self.display_group.addButton(b)
+            self.display_buttons[key] = b
+            bar.addWidget(b)
+        self.display.currentIndexChanged.connect(lambda _i: self._sync_display())
+        self._alpha_last = 50                            # transparence rendue par son bouton
+        self.xray = self._ibtn('v3d_xray', tr('Transparence'), '',
+                               tr('Matière et modèle 3D translucides : les parcours (et le dessin) se voient au '
+                                  'travers — 0 : opaque'), checkable=True)
+        self.xray.toggled.connect(lambda on: self._xray(on))
+        bar.addWidget(self.xray)
+        self.alpha = QSlider(Qt.Orientation.Horizontal)
+        self.alpha.setRange(0, 90)
+        self.alpha.setValue(0)
+        self.alpha.setFixedWidth(90)
+        self.alpha.setToolTip(tr('Matière et modèle 3D translucides : les parcours (et le dessin) se voient au '
+                                 'travers — 0 : opaque'))
+        self.alpha.valueChanged.connect(lambda v: self.view.set_alpha(1.0 - v / 100.0))
+        self.alpha.valueChanged.connect(lambda v: self._alpha_moved(v))
+        bar.addWidget(self.alpha)
         self.select = QComboBox()
         for key, label in SELECT_MODES.items():
             self.select.addItem(tr(label), key)
@@ -1793,13 +1981,49 @@ class Panel3D(QWidget):
         self.setup_view = QComboBox(self)                # prise montrée : choisie par les onglets (pas montrée)
         self.setup_view.setVisible(False)
         self.setup_view.currentIndexChanged.connect(lambda _i: self._setup_view_changed())
-        b = QPushButton(tr('Recalculer'))
-        b.clicked.connect(self.refresh)
+        bar.addWidget(self._sep())
+        self.elem_buttons: dict = {}                     # élément → son bouton cochable (ELEMENT_FLAGS)
+        traj = bool(getattr(getattr(win, 'canvas', None), 'toolpaths_visible', True))
+        for key, name, label, tip in (
+                ('matiere', 'v3d_matter', tr('Pièce'),
+                 tr('La pièce : le modèle 3D, ses volumes, ou la matière usinée (surface du relief)')),
+                ('plaque', 'v3d_stock', tr('Plaque'),
+                 tr('Plaque de travail (bloc de matière, ses arêtes en filaire) : décocher pour ne voir que les '
+                    'trajectoires et la surface usinée')),
+                ('parcours', 'v3d_paths', tr('Trajectoires'),
+                 tr('Les trajectoires : le calque Trajectoires du dessin, en 2D et en 3D ; chaque parcours a sa '
+                    'case dans la liste Éléments (son œil)')),
+                ('rapides', 'v3d_rapids', tr('Rapides'), tr('Déplacements rapides des parcours (en orange)')),
+                ('outil', 'v3d_tool', tr('Outil'), tr('L’outil à sa place pendant la lecture des parcours')),
+                ('grille', 'grid', tr('Grille'), tr('Grille au sol sous la pièce (pas affiché en haut à gauche)')),
+                ('triedre', 'v3d_triad', tr('Trièdre'), tr('Trièdre des axes X, Y, Z en bas à gauche')),
+                ('cotes', 'v3d_dims', tr('Cotes'),
+                 tr('Cotes de la pièce (X × Y × Z) et légende des parcours, en surimpression'))):
+            b = self._ibtn(name, label, '', tip, checkable=True)
+            b.setChecked(traj if key == 'parcours' else key != 'rapides')
+            b.toggled.connect(lambda on, k=key: self._element_toggled(k, on))
+            bar.addWidget(b)
+            self.elem_buttons[key] = b
+        E = self.elem_buttons                            # leurs noms d'avant (cases à cocher)
+        self.paths, self.rapids, self.plate, self.grid, self.overlay = (E['parcours'], E['rapides'], E['plaque'],
+                                                                         E['grille'], E['cotes'])
+        self.list_btn = self._ibtn('v3d_elements', tr('Éléments'), '',
+                                   tr('La liste des éléments de la vue 3D, à gauche : une case par élément, parcours, '
+                                      'corps et calque'), checkable=True)
+        self.list_btn.toggled.connect(lambda on: self._toggle_list(on))
+        bar.addWidget(self.list_btn)
+        bar.addWidget(self._sep())
+        b = self._ibtn('refresh', tr('Recalculer'))
+        b.clicked.connect(lambda _=False: self.refresh())
         bar.addWidget(b)
-        b = QPushButton(tr('Animation'))
-        b.setToolTip(tr('Les corps de la pièce 3D en mouvement ; liaisons, course, sens et collisions dans sa fenêtre'))
-        b.clicked.connect(lambda: self.animate())
+        b = self._ibtn('anim_3d', tr('Animation'), '', tr('Les corps de la pièce 3D en mouvement ; liaisons, course, '
+                                                          'sens et collisions dans sa fenêtre'))
+        b.clicked.connect(lambda _=False: self.animate())
         bar.addWidget(b)
+        b = self._ibtn('v3d_image', tr('Image…'), '', tr('Enregistrer la vue 3D en image (PNG, JPEG)'))
+        b.clicked.connect(lambda _=False: self.export_image())
+        bar.addWidget(b)
+        bar.addWidget(self._sep())
         bar2.addWidget(QLabel(tr('Relief ×')))
         self.exag = QDoubleSpinBox()
         self.exag.setRange(0.5, 50.0)
@@ -1808,28 +2032,10 @@ class Panel3D(QWidget):
         self.exag.setToolTip(tr('Exagération des profondeurs (1 = vraie grandeur)'))
         self.exag.valueChanged.connect(lambda v: self.view.set_exag(v))
         bar2.addWidget(self.exag)
-        self.paths = QCheckBox(tr('Parcours'))
-        self.paths.setChecked(True)
-        self.paths.toggled.connect(self._paths)
-        bar2.addWidget(self.paths)
-        self.rapids = QCheckBox(tr('Rapides'))
-        self.rapids.setToolTip(tr('Déplacements rapides des parcours (en orange)'))
-        self.rapids.toggled.connect(self._rapids)
-        bar2.addWidget(self.rapids)
         self.fill = QCheckBox(tr('Contours fermés évidés'))
         self.fill.setToolTip(tr('Relief du dessin : creuser l\'intérieur des contours fermés (sinon seulement le trait)'))
         self.fill.toggled.connect(lambda _on: self.refresh())
         bar2.addWidget(self.fill)
-        from PySide6.QtWidgets import QSlider
-        bar2.addWidget(QLabel(tr('Transparence')))
-        self.alpha = QSlider(Qt.Orientation.Horizontal)
-        self.alpha.setRange(0, 90)
-        self.alpha.setValue(0)
-        self.alpha.setFixedWidth(90)
-        self.alpha.setToolTip(tr('Matière et modèle 3D translucides : les parcours (et le dessin) se voient au '
-                                 'travers — 0 : opaque'))
-        self.alpha.valueChanged.connect(lambda v: self.view.set_alpha(1.0 - v / 100.0))
-        bar2.addWidget(self.alpha)
         bar2.addWidget(QLabel(tr('Coupe')))
         self.clip = QSlider(Qt.Orientation.Horizontal)
         self.clip.setRange(0, 100)
@@ -1850,22 +2056,6 @@ class Panel3D(QWidget):
         self.finesse.currentIndexChanged.connect(lambda _i: self._finesse_changed())
         bar2.addWidget(QLabel(tr('Finesse')))
         bar2.addWidget(self.finesse)
-        self.plate = QCheckBox(tr('Plaque'))
-        self.plate.setChecked(True)
-        self.plate.setToolTip(tr('Plaque de travail (bloc de matière, ses arêtes en filaire) : décocher pour ne '
-                                 'voir que les trajectoires et la surface usinée'))
-        self.plate.toggled.connect(lambda on: self._set_view_flag('show_plate', on))
-        bar2.addWidget(self.plate)
-        self.grid = QCheckBox(tr('Grille'))
-        self.grid.setChecked(True)
-        self.grid.setToolTip(tr('Grille au sol sous la pièce (pas affiché en haut à gauche)'))
-        self.grid.toggled.connect(lambda on: self._set_view_flag('grid', on))
-        bar2.addWidget(self.grid)
-        self.overlay = QCheckBox(tr('Cotes'))
-        self.overlay.setChecked(True)
-        self.overlay.setToolTip(tr('Cotes de la pièce (X × Y × Z) et légende des parcours, en surimpression'))
-        self.overlay.toggled.connect(lambda on: self._set_view_flag('overlay', on, upload=False))
-        bar2.addWidget(self.overlay)
         self.colors = QComboBox()
         for key, label in (('parcours', 'Couleur par parcours'), ('profondeur', 'Couleur par profondeur'),
                            ('unie', 'Couleur unie')):
@@ -1875,12 +2065,6 @@ class Panel3D(QWidget):
         self.colors.currentIndexChanged.connect(
             lambda _i: self._set_view_flag('path_colors', self.colors.currentData(), as_bool=False))
         bar2.addWidget(self.colors)
-        b = QToolButton()
-        b.setText(tr('Image…'))
-        b.setAutoRaise(True)
-        b.setToolTip(tr('Enregistrer la vue 3D en image (PNG, JPEG)'))
-        b.clicked.connect(lambda _=False: self.export_image())
-        bar2.addWidget(b)
         self.info = ElideLabel('')
         self.info.setContentsMargins(6, 0, 6, 2)
         lay.addWidget(self.bar)
@@ -1895,21 +2079,268 @@ class Panel3D(QWidget):
             self.view.edge_color = rgb_of(st.value(EDGE_COLOR_KEY, ''))
         self.view.selectionChanged.connect(self._selection_changed)
         from PySide6.QtWidgets import QSplitter
+        from .elements3d import Elements3D
         from .ops3d_list import Ops3DList
-        self.split = QSplitter(Qt.Orientation.Horizontal)  # la vue, et la liste des usinages à sa droite
+        self.split = QSplitter(Qt.Orientation.Horizontal)  # la liste Éléments, la vue, la liste des usinages
+        self.elements = Elements3D(self)
+        self.split.addWidget(self.elements)
         self.split.addWidget(self.view)
         self.ops_list = Ops3DList(self)
         self.split.addWidget(self.ops_list)
-        self.split.setStretchFactor(0, 1)
-        self.split.setStretchFactor(1, 0)
-        self.split.setCollapsible(0, False)
-        self.split.setSizes([900, 300])
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
+        self.split.setStretchFactor(2, 0)
+        self.split.setCollapsible(1, False)
+        self.split.setSizes([190, 900, 300])
         lay.addWidget(self.split, 1)
         self.relief = None
         self.model = None
         self._model_key = None
         self.stale = True
         self._sync_actions()
+        self._init_elements()
+
+    # --- barre à icônes, éléments montrés ou masqués (demande du 07/12) -------------------
+    def _ibtn(self, name: str, label: str, keys: str = '', tip: str = '', checkable: bool = False) -> QToolButton:
+        """Un bouton à icône de la barre : l'icône `name` (icons.py), le libellé `label` (traduit) dessous si les
+        libellés du ruban sont montrés (F10), la bulle : libellé, touche, explication."""
+        from .icons import icon
+        b = QToolButton()
+        b.setText(label)
+        b.setProperty('vd_icon', name)
+        b.setIcon(icon(name))
+        b.setAutoRaise(True)
+        b.setCheckable(checkable)
+        b.setToolTip(label + (f'  ({keys})' if keys else '') + (f'\n{tip}' if tip else ''))
+        self.icon_buttons[name] = b
+        return b
+
+    def _sep(self) -> QWidget:
+        """Un trait vertical entre deux groupes de boutons."""
+        from PySide6.QtWidgets import QFrame
+        f = QFrame()
+        f.setFrameShape(QFrame.Shape.VLine)
+        f.setFrameShadow(QFrame.Shadow.Sunken)
+        return f
+
+    def restyle(self) -> None:
+        """Libellés sous les icônes selon F10 › « Libellés sous les icônes du ruban », taille selon « Taille des
+        icônes » du ruban, icônes à l'encre du thème."""
+        from PySide6.QtCore import QSize
+        from .icons import icon
+        from .ribbon import ICON_SIZES
+        st = getattr(self.win, 'settings', None)
+        labels, px = True, ICON_PX
+        if st is not None:
+            from .options import value
+            labels = bool(value(st, 'vue/ruban_libelles'))
+            big = ICON_SIZES.get(value(st, 'vue/ruban_icones'), ICON_SIZES['normales'])[0]
+            px = round(ICON_PX * big / ICON_SIZES['normales'][0])
+        for name, b in self.icon_buttons.items():
+            b.setIcon(icon(b.property('vd_icon') or name))
+            b.setIconSize(QSize(px, px))
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon if labels
+                                 else Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.player.restyle()
+        self.elements.restyle()
+
+    def element_labels(self) -> dict:
+        """Élément → son libellé (celui de son bouton), dans l'ordre de la barre."""
+        return {k: b.text() for k, b in self.elem_buttons.items()}
+
+    def _init_elements(self) -> None:
+        """La vue faite : ses éléments comme leurs boutons, la liste Éléments montrée ou non (retenu), les
+        libellés."""
+        for k, b in self.elem_buttons.items():
+            self.view.set_shown(k, b.isChecked())
+        self.view.orthoChanged.connect(lambda _on: self._sync_ortho())   # touches O, 5 : le bouton suit
+        st = getattr(self.win, 'settings', None)
+        on = (st.value(LIST_KEY, True) if st is not None else True) not in (False, 'false', '0', 0)
+        self.list_btn.blockSignals(True)
+        self.list_btn.setChecked(on)
+        self.list_btn.blockSignals(False)
+        self.elements.setVisible(on)
+        self.restyle()
+        self.elements.fill()
+
+    def _toggle_list(self, on: bool) -> None:
+        self.elements.setVisible(bool(on))
+        st = getattr(self.win, 'settings', None)
+        if st is not None:
+            st.setValue(LIST_KEY, bool(on))
+        if on:
+            self.elements.fill()
+
+    def _element_toggled(self, key: str, on: bool) -> None:
+        """Un élément montré ou masqué (son bouton, sa case dans la liste) : tout de suite dans la vue, sans rien
+        recalculer ni recharger ; « Trajectoires » est le calque Trajectoires du dessin (2D et 3D)."""
+        view = getattr(self, 'view', None)
+        if view is None:
+            return
+        view.set_shown(key, on)
+        if key == 'parcours':
+            c = getattr(self.win, 'canvas', None)
+            if c is not None and bool(getattr(c, 'toolpaths_visible', on)) != bool(on) and \
+                    hasattr(self.win, 'set_toolpaths_visible'):
+                self.win.set_toolpaths_visible(on)
+        self._sync_elements()
+
+    def set_element(self, key: str, on: bool) -> None:
+        """Un élément montré ou masqué comme par son bouton."""
+        b = self.elem_buttons.get(key)
+        if b is None:
+            return
+        if b.isChecked() != bool(on):
+            b.setChecked(bool(on))                       # _element_toggled
+        elif self.view.shown(key) != bool(on):
+            self._element_toggled(key, on)
+
+    def elements_state(self) -> dict:
+        """Ce que retient l'onglet du dessin (MainWindow._view_state) : les éléments masqués."""
+        return {'hidden': [k for k in self.elem_buttons if k != 'parcours' and not self.view.shown(k)]}
+
+    def apply_state(self, state) -> None:
+        """L'état d'un onglet remis (MainWindow._apply_view_state, _load_tab) : ses éléments masqués (« Trajectoires »
+        suit le calque du dessin ; None, un onglet neuf : ceux d'office, les rapides masqués), la barre comme la vue
+        (mode d'affichage, projection)."""
+        if not isinstance(state, dict):
+            state = ELEMENTS_DEFAULT
+        hidden = set(state.get('hidden') or ())
+        for k in self.elem_buttons:
+            if k != 'parcours':
+                self.set_element(k, k not in hidden)
+        i = self.display.findData(self.view.display)
+        if i >= 0 and i != self.display.currentIndex():
+            self.display.blockSignals(True)
+            self.display.setCurrentIndex(i)
+            self.display.blockSignals(False)
+        self._sync_display()
+        self._sync_ortho()
+
+    def _sync_ortho(self) -> None:
+        """Le bouton Orthogonale comme la vue (sans la toucher)."""
+        if self.ortho.isChecked() != bool(self.view.ortho):
+            self.ortho.blockSignals(True)
+            self.ortho.setChecked(bool(self.view.ortho))
+            self.ortho.blockSignals(False)
+
+    def _display_clicked(self, key: str) -> None:
+        i = self.display.findData(key)
+        if i >= 0:
+            self.display.setCurrentIndex(i)              # la vue (set_display), puis les boutons
+
+    def _sync_display(self) -> None:
+        b = self.display_buttons.get(self.display.currentData())
+        if b is not None and not b.isChecked():
+            b.setChecked(True)
+
+    def _xray(self, on: bool) -> None:
+        """Le bouton Transparence : la dernière transparence choisie, ou opaque."""
+        self.alpha.setValue(self._alpha_last if on else 0)
+
+    def _alpha_moved(self, v: int) -> None:
+        if v:
+            self._alpha_last = v
+        if self.xray.isChecked() != (v > 0):
+            self.xray.blockSignals(True)
+            self.xray.setChecked(v > 0)
+            self.xray.blockSignals(False)
+
+    def path_rows(self) -> list:
+        """[(rang, nom, montré)] des parcours de la liste Éléments : ceux du panneau FAO (la case est leur œil),
+        sinon ceux que la vue trace (programme ouvert comme dessin : masqués dans la vue seule)."""
+        cp = getattr(self.win, 'cam_panel', None)
+        name = lambda i, tp: str(getattr(tp, 'name', '') or tr('Parcours {0}').format(i + 1))   # noqa: E731
+        if cp is not None and cp.toolpaths:
+            return [(i, name(i, tp), bool(getattr(tp, 'shown', True))) for i, tp in enumerate(cp.toolpaths)]
+        return [(i, name(i, tp), i not in self.view.hidden_paths) for i, tp in enumerate(self.view.drawn_paths())]
+
+    def set_paths_shown(self, states: dict) -> None:
+        """{rang: montré} des parcours de la liste : leur œil (panneau FAO, calque Trajectoires, dessin), la vue 3D
+        suivant une fois pour toutes ; sans parcours du panneau FAO : dans la vue seule."""
+        cp = getattr(self.win, 'cam_panel', None)
+        if cp is None or not cp.toolpaths:
+            h = set(self.view.hidden_paths)
+            for i, on in states.items():
+                (h.discard if on else h.add)(int(i))
+            self.view.set_hidden_paths(h)
+            self._sync_elements()
+            return
+        self._eyes_batch, self._eyes_pending = True, False
+        try:
+            for i, on in states.items():
+                cp.set_path_shown(int(i), bool(on))      # _path_checked → eye_changed
+        finally:
+            self._eyes_batch = False
+        if self._eyes_pending and self.relief is not None:
+            self.player.load(self.relief.toolpaths or [], self.relief)
+        self._sync_elements()
+
+    def eye_changed(self, tp) -> bool:
+        """L'œil d'un parcours changé (panneau FAO, calque Trajectoires, liste Éléments) : la vue suit sans rien
+        recalculer — en simulation, ses traits masqués ou montrés (la matière ne change pas : l'œil n'est pas
+        marche/arrêt) ; en trajectoires, leur tampon seul refait. Faux : à recalculer comme avant (pièce 3D, autre
+        source, vue à refaire, parcours hors de la plaque montrée, plus aucun parcours montré)."""
+        done = self._eye_dynamic(tp)
+        self._sync_elements()
+        return done
+
+    def _eye_dynamic(self, tp) -> bool:
+        r, cp = self.relief, getattr(self.win, 'cam_panel', None)
+        if self.stale or r is None or self.view.relief is not r or self.view.model is not None or cp is None \
+                or not cp.toolpaths or getattr(self.win, '_agent_away', 0):   # l'assistant dans son onglet
+            return False
+        if r.source == 'simulation':
+            if getattr(self, '_sim_only_at', ''):          # une opération simulée seule : celle de tous à refaire
+                return False
+            self._apply_eyes()
+            return True
+        if r.source != 'parcours':
+            return False
+        shown = [t for t in self._shown_paths(cp) if t.moves]   # comme RL.build : sans mouvement, pas tracé
+        if not shown or any(not self._inside(t, r) for t in shown if not any(t is u for u in r.toolpaths)):
+            return False
+        r.toolpaths = shown
+        r.sim.deepest = min(0.0, min(m.z for t in shown for m in t.moves))   # comme relief.from_paths
+        self.view.refresh_paths()
+        if getattr(self, '_eyes_batch', False):
+            self._eyes_pending = True                    # la lecture rechargée une fois, à la fin
+        else:
+            self.player.load(shown, r)
+        return True
+
+    @staticmethod
+    def _inside(tp, r) -> bool:
+        """Le parcours tient-il dans la surface du relief montré (sinon la vue est à refaire) ?"""
+        x0, y0, x1, y1 = r.area
+        tol = max(float(r.sim.res), 0.01) * 2
+        return all(x0 - tol <= m.x <= x1 + tol and y0 - tol <= m.y <= y1 + tol for m in tp.moves)
+
+    def _apply_eyes(self) -> None:
+        """Simulation : les traits des parcours à l'œil fermé masqués (la matière enlevée reste)."""
+        r, cp = self.relief, getattr(self.win, 'cam_panel', None)
+        if r is not None and self.view.relief is r and r.source == 'simulation' and cp is not None and cp.toolpaths:
+            self.view.set_hidden_paths({i for i, t in enumerate(r.toolpaths) if not getattr(t, 'shown', True)})
+
+    def layers_changed(self) -> None:
+        """La visibilité d'un calque du dessin changée (panneau Calques, onglets, liste Éléments) : la liste suit ; un
+        relief tiré du dessin, ou ses volumes, sont à refaire (une carte de hauteurs, pas un objet par calque) — tout
+        de suite si la vue 3D est montrée ; la pièce 3D d'un fichier et les trajectoires n'en dépendent pas."""
+        self._sync_elements()
+        r = self.relief
+        drawn = (r is not None and r.source == 'dessin' and self.view.relief is r) or \
+            (getattr(self, 'volumes_shown', False) and self.view.model is not None)
+        if drawn:
+            self.stale = True
+            t = getattr(self.win, '_refresh3d', None)
+            mode = getattr(self.win, 'view_mode', None)
+            if t is not None and callable(mode) and mode() == '3d':
+                t.start()
+
+    def _sync_elements(self) -> None:
+        el = getattr(self, 'elements', None)
+        if el is not None:
+            el.sync()
 
     def _sync_actions(self) -> None:
         """Boutons cochables du ruban FAO 3D comme la vue : mode de clic,
@@ -2708,16 +3139,6 @@ class Panel3D(QWidget):
             cache = self._program_cache = (key, [p for p in parts if p.moves])
         return list(cache[1])
 
-    def _rapids(self, on: bool) -> None:
-        self.view.show_rapids = on
-        self.view._dirty = True
-        self.view.update()
-
-    def _paths(self, on: bool) -> None:
-        self.view.show_paths = on
-        self.view._dirty = True
-        self.view.update()
-
     def machining_path(self) -> str | None:
         """Pièce que les usinages 3D de la vue visent : le fichier 3D du
         dessin, '' pour les volumes du dessin, None s'il n'y en a pas."""
@@ -2734,6 +3155,13 @@ class Panel3D(QWidget):
         return model3d.source_of(self.win.canvas.doc)
 
     def refresh(self) -> bool:
+        """La vue refaite (`_refresh`), puis les yeux des parcours (simulation) et la liste Éléments."""
+        done = self._refresh()
+        self._apply_eyes()
+        self._sync_elements()
+        return done
+
+    def _refresh(self) -> bool:
         """Modèle 3D du fichier, ou relief du dessin courant (barre de
         progression)."""
         from ..cam import relief as RL
@@ -2764,13 +3192,15 @@ class Panel3D(QWidget):
         key = self.source.currentData() or 'auto'
         if key == 'auto' and not self._active_ops() and self._program_paths():
             key = 'parcours'                             # programme ouvert comme dessin : ses trajectoires
-        if key in ('parcours', 'simulation'):
+        sim_only = ''                                    # « Simuler » d'une seule opération (_eye_dynamic) :
+        if key in ('parcours', 'simulation'):            # le 1er œil l'oublie, la simulation de tous est à refaire
             extra = {'toolpaths': self._computed_paths()}
             cp = getattr(self.win, 'cam_panel', None)
             if cp is not None and hasattr(cp, 'sim_paths'):    # simulation : marche/arrêt ; trajectoires : l'œil seul
                 extra['toolpaths'] = (cp.sim_paths(extra['toolpaths']) if key == 'simulation' else
                                       self._shown_paths(cp) if cp.toolpaths else
                                       [tp for tp in extra['toolpaths'] if getattr(tp, 'shown', True)])
+                sim_only = getattr(cp, '_sim_only', '') if key == 'simulation' else ''
             if not extra['toolpaths'] and cp is not None and cp.toolpaths:
                 known = {o.id: o for o in cp.setup().operations}   # le message : ce qui manque vraiment
                 pool = ([tp for tp in cp.toolpaths if getattr(tp, 'shown', True)] if key == 'parcours' else
@@ -2803,6 +3233,7 @@ class Panel3D(QWidget):
         self.relief = r
         self.model = None
         self.stale = False
+        self._sim_only_at = sim_only
         from ..cam import model as _M
         self.view.setup = _M.setup_of(doc)              # avances du réglage : temps de la légende
         self.view.set_relief(r)
@@ -3348,7 +3779,7 @@ class Panel3D(QWidget):
             a = m.addAction(tr('{0} ({1} triangles)').format(model.body_name(b), int(counts[b])))
             a.setCheckable(True)
             a.setChecked(b not in self.view.hidden_bodies)
-            a.toggled.connect(lambda on, k=b: self.view.set_body_hidden(k, not on))
+            a.toggled.connect(lambda on, k=b: self._body_shown(k, on))
         m.addSeparator()
         m.addAction(tr('Tout montrer'), self.show_all_bodies)
         m.addAction(tr('Convertir en volumes du dessin'), lambda: self.to_volumes())
@@ -3426,3 +3857,9 @@ class Panel3D(QWidget):
         self.view.hidden_bodies = set()
         self.view._dirty = True
         self.view.update()
+        self._sync_elements()                            # leurs cases dans la liste Éléments
+
+    def _body_shown(self, b: int, on: bool) -> None:
+        """Un corps montré ou masqué (menu Corps) : la vue, sa case dans la liste Éléments."""
+        self.view.set_body_hidden(b, not on)
+        self._sync_elements()

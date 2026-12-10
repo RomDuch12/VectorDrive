@@ -1,7 +1,9 @@
 """Round rprog2 (relecture du round 1235 : la fenêtre Programme toujours seule dans sa colonne) : détachée à la souris,
 elle le reste ; une colonne cachée puis remontrée la ramène ; « Détacher seul » tenu au lancement sans session ; fermée,
 sa place va au dessin, pas à la colonne voisine ; reposée à la souris : la disposition d'avant la FAO oubliée, le
-« Au-dessous de » du panneau reposé sur elle retiré ; le texte du programme (SimPL) jamais empilé non plus."""
+« Au-dessous de » du panneau reposé sur elle retiré ; le texte du programme (SimPL) jamais empilé non plus.
+Depuis le 07/12 : la fenêtre Programme prend son onglet comme les autres, jamais dans une pile ; les essais de son texte
+et de sa place rendue au dessin la font paraître seule, dans la colonne de droite vidée."""
 import os
 import tempfile
 import unittest
@@ -118,20 +120,33 @@ class Base(unittest.TestCase):
         return self.w.dock_program
 
     def alone(self, d, side='droite'):
-        """`d` montré, ancré du côté `side`, seul dans sa colonne (aucun onglet, aucun panneau à sa place)."""
+        """`d` montré, ancré du côté `side`, jamais dans une pile (aucun panneau au-dessus ni au-dessous) ; la fenêtre
+        Programme peut être en onglet avec les autres panneaux de sa colonne (07/12), son texte jamais."""
         w = self.w
         pump()
         self.assertFalse(d.isHidden())
         self.assertFalse(d.isFloating())
         self.assertEqual(self.c.side(d), side)
-        self.assertFalse(w.tabifiedDockWidgets(d))
+        mine = next(b for b in self.c.blocks(side) if d in b)
+        if d is w.dock_program_text:
+            self.assertFalse(w.tabifiedDockWidgets(d))
+            self.assertEqual(len(mine), 1)
+        at = x_of(w, next((m for m in mine if self.c.in_front(m)), d))   # (l'onglet de devant de son bloc)
+        tabbed = len([m for m in mine if not m.isHidden()]) > 1
         for b in self.c.blocks(side):
             if d in b:
-                self.assertEqual(len(b), 1)
                 continue
-            for m in b:
+            for m in ([] if tabbed else b):   # (en onglet dans un groupe : la pile de la colonne est aux autres)
                 if self.c.in_front(m):
-                    self.assertGreater(abs(x_of(w, m) - x_of(w, d)), 2, m.objectName())
+                    self.assertGreater(abs(x_of(w, m) - at), 2, m.objectName())
+
+    def empty(self, side='droite'):
+        """La colonne `side` vidée de ses panneaux montrés : la fenêtre Programme y sera seule (07/12 : en onglet avec
+        d'autres, son texte reste sous ses parties et sa fermeture ne rend rien au dessin)."""
+        for m in self.c.column(side):
+            if not m.isHidden():
+                self.c.close(m)
+        pump()
 
 
 class Detached(Base):
@@ -192,6 +207,7 @@ class HiddenColumn(Base):
 
     def test_with_its_text(self):
         w = self.w
+        self.empty()
         dp = self.open('essai_col')
         text = w.dock_program_text
         self.assertFalse(text.isHidden())
@@ -210,6 +226,8 @@ class ClosedRoom(Base):
         """Fermée, sa place va au dessin ; la colonne voisine (Dimensions, Calques) garde sa largeur (avant : Qt la
         lui donnait). Rouverte, chacun reprend la sienne."""
         w = self.w
+        self.empty()
+        self.c.show_in(self.dock('historique'), 'gauche', True)                # (un panneau dans l'autre colonne)
         dp = self.open('robocut')
         central = w.centralWidget()
         near = next(m for s in ('droite', 'gauche') for b in self.c.blocks(s) if dp not in b for m in b
@@ -260,20 +278,24 @@ class Dropped(Base):
     def test_the_text_dropped_into_tabs(self):
         """Le texte du programme (SimPL) reposé dans les onglets de Calques : il en ressort, sa colonne à part."""
         w = self.w
+        self.empty()
         dp = self.open('essai_col')
         text, layers = w.dock_program_text, self.dock('layers')
+        self.c.show_in(layers, 'gauche', True)                                  # Calques dans l'autre colonne
         text.setFloating(True)
         pump()
         w.tabifyDockWidget(layers, text)
         text.setFloating(False)
         pump(10)
-        self.alone(text, 'gauche')                                              # (Calques passé à gauche, 05/12)
+        self.alone(text, 'gauche')                                              # (Calques montré à gauche, 07/12)
         self.alone(dp)
 
     def test_a_panel_dropped_on_the_text(self):
         w = self.w
+        self.empty()
         self.open('essai_col')
         text, layers = w.dock_program_text, self.dock('layers')
+        self.c.show_in(layers, 'gauche', True)                                  # Calques dans l'autre colonne
         layers.setFloating(True)
         pump()
         w.tabifyDockWidget(text, layers)
@@ -281,7 +303,7 @@ class Dropped(Base):
         pump(10)
         self.alone(text)
         self.assertNotIn(layers, w.tabifiedDockWidgets(text))
-        self.assertEqual(self.c.side(layers), 'gauche')  # (05/12 : la colonne de la fenêtre Programme à elle seule, les autres dans l'autre)
+        self.assertEqual(self.c.side(layers), 'droite')  # (07/12 : rien ne passe en face)
 
 
 if __name__ == '__main__':

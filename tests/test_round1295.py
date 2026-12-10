@@ -95,7 +95,8 @@ class Base(unittest.TestCase):
         st.setValue(F2_KEY, self.f2)
         st.setValue('fenetre/plein_ecran', False)
         st.setValue(f'{PREFIX}place/programme', self.side)
-        st.setValue(f'{PREFIX}place/fao', 'gauche')
+        st.setValue(f'{PREFIX}programme_derniere', self.side)   # sa dernière colonne (07/12 : pas le panneau d'où
+        st.setValue(f'{PREFIX}place/fao', 'gauche')             # on la demande)
         r = plugins.REGISTRY
         saved = (dict(r.posts), list(r.post_providers), list(r.actions), list(r.panels), list(r.post_hooks),
                  dict(r.post_exports))
@@ -175,25 +176,29 @@ class Base(unittest.TestCase):
         self.alone()
 
     def alone(self):
-        """La fenêtre Programme montrée de son côté, seule avec son texte (la règle du 05/12, gardée)."""
-        w = self.w
-        dp = w.dock_program
+        """La fenêtre Programme montrée de son côté. Du 05/12 au 06/12, seule avec son texte, les autres panneaux
+        passés en face ; depuis le 07/12 (« ne pas réagencer les panels dans les colonnes »), personne n'est passé en
+        face (aucune note)."""
+        dp = self.w.dock_program
         self.assertFalse(dp.isHidden())
         self.assertEqual(self.c.side(dp), self.side)
-        self.assertEqual([d.objectName() for d in self.c.column(self.side) if not d.isHidden()
-                          and d not in (dp, w.dock_program_text)], [], self.lay())
+        self.assertEqual(self.c._notes(), {}, self.lay())
 
     def tab_over_there(self, d, width):
-        """`d` passé dans la colonne d'en face : son onglet dans son groupe, devant, une seule colonne de panneaux, à la
-        largeur `width` qu'elle avait."""
+        """`d` montré dans la colonne de la fenêtre Programme : depuis le 07/12, il y reste et prend son onglet avec
+        elle, une seule colonne de panneaux (son texte mis à part), lui ou elle devant ; la colonne d'en face garde sa
+        largeur `width`. Du 05/12 au 06/12 : il passait dans la colonne d'en face, en onglet."""
+        w = self.w
         self.assertFalse(d.isHidden())
         self.assertFalse(d.isFloating())
-        self.assertEqual(self.c.side(d), self.other, self.lay())
-        self.assertEqual(len(self.columns_of(self.other)), 1, f'{LATERAL} — {self.lay()}')
-        natives = [m for m in self.w.tabifiedDockWidgets(d) if self.c._notes().get(m.objectName()) is None]
-        self.assertTrue(natives, f'{LATERAL} — {self.lay()}')
-        self.assertTrue(self.c.in_front(d), self.lay())
-        self.assertLessEqual(abs(d.width() - width), 3, self.lay())
+        self.assertEqual(self.c.side(d), self.side, self.lay())
+        text = w.dock_program_text
+        self.assertEqual(len({self.x(b[0]) for b in self.c.blocks(self.side) if text not in b}), 1,
+                         f'{LATERAL} — {self.lay()}')
+        self.assertTrue([m for m in w.tabifiedDockWidgets(d) if not m.isHidden()], f'{LATERAL} — {self.lay()}')
+        self.assertTrue(self.c.in_front(d) or self.c.in_front(w.dock_program), self.lay())
+        self.assertEqual(self.c._notes(), {}, self.lay())
+        self.assertLessEqual(abs(self.front(self.other).width() - width), 3, self.lay())
 
 
 class Left(Base):
@@ -210,14 +215,15 @@ class Left(Base):
         return self.dock('fao')
 
     def test_fao_opened_after_the_program(self):
-        """La FAO ouverte, la fenêtre Programme déjà à gauche : la palette prend son onglet à droite, devant ; la
-        colonne de droite garde sa largeur, le dessin aussi."""
+        """La FAO ouverte, la fenêtre Programme déjà à gauche : la palette prend son onglet chez elle, avec la fenêtre
+        Programme, devant (07/12 ; avant : à droite) ; la colonne de droite garde sa largeur, le dessin aussi (leur
+        colonne rendue à sa largeur d'avant, `_program_mate_width`)."""
         self.program()
         right = self.front('droite').width()
         drawing = self.w.centralWidget().width()
         pal = self.open_fao()
         self.alone()
-        self.tab_over_there(pal, right)
+        self.tab_over_there(pal, right)                  # (07/12 : son onglet avec la fenêtre Programme)
         self.assertGreaterEqual(self.w.centralWidget().width(), drawing - 6, self.lay())
 
     def test_program_opened_after_the_fao(self):
@@ -279,8 +285,9 @@ class Left(Base):
         self.assertIn(color, self.w.tabifiedDockWidgets(hist))
         right = self.front('droite').width()
         self.program()
-        for d in (color, hist):
-            self.assertEqual(self.c.side(d), 'droite', self.lay())
+        for d in (color, hist):                          # (07/12 : ils restent à gauche, en onglets avec elle)
+            self.assertEqual(self.c.side(d), 'gauche', self.lay())
+            self.assertIn(self.w.dock_program, self.w.tabifiedDockWidgets(d), self.lay())
         self.assertEqual(len(self.columns_of('droite')), 1, f'{LATERAL} — {self.lay()}')
         self.assertLessEqual(abs(self.front('droite').width() - right), 3, self.lay())
         self.w.dock_program.close()
@@ -312,11 +319,16 @@ class Left(Base):
         pump()
         self.assertEqual(len(self.columns_of('droite')), 2, self.lay())   # (la disposition d'avant)
         right = self.c.main_group('droite')[0].width()   # la colonne de ses panneaux, à côté de la sienne
-        self.assertEqual(w.settings.value(f'{PREFIX}exil/fao'), 'gauche')
+        w.settings.setValue(f'{PREFIX}exil/fao', 'gauche')   # sa note de retour (07/12 : la version d'avant l'écrivait)
         self.restart()
         pal = self.dock('fao')
-        self.alone()
-        self.tab_over_there(pal, right)
+        self.assertEqual(self.c.side(pal), 'droite', self.lay())             # en onglet là-bas, une colonne
+        self.assertEqual(len(self.columns_of('droite')), 1, f'{LATERAL} — {self.lay()}')
+        self.assertIn(pal, self.c.main_group('droite'), self.lay())
+        self.assertLessEqual(abs(self.front('droite').width() - right), 3, self.lay())
+        self.w.dock_program.close()                      # elle fermée : de retour chez lui (07/12 : la version d'avant
+        settled(self.c)                                  # seulement, plus rien ne passe en face)
+        self.assertEqual(self.c.side(pal), 'gauche', self.lay())
 
     def test_full_screen_then_back(self):
         """La palette passée à droite mise en plein écran translucide puis rendue : de nouveau dans son onglet."""
@@ -341,19 +353,20 @@ class Left(Base):
         self.assertEqual(self.c.blocks('droite'), [])
         self.program()
         color = self.dock('couleur')
-        self.c.show_in(color, 'gauche', True)
+        self.c.show_in(color, 'gauche', True)            # (07/12 : il reste à gauche, son onglet avec elle)
         settled(self.c)
         self.alone()
-        self.assertEqual(self.c.side(color), 'droite', self.lay())
+        self.assertEqual(self.c.side(color), 'gauche', self.lay())
+        self.assertIn(self.w.dock_program, self.w.tabifiedDockWidgets(color), self.lay())
         dims = self.dock('dims')
-        self.w.f2()
+        self.w.f2()                                      # Dimensions dans sa colonne, vide : seul, une colonne
         settled(self.c)
         self.alone()
         self.assertFalse(dims.isHidden())
         self.assertEqual(self.c.side(dims), 'droite', self.lay())
-        self.assertIn(color, self.w.tabifiedDockWidgets(dims), f'avant : Dimensions empilé sous Couleur — {self.lay()}')
         self.assertEqual(len(self.columns_of('droite')), 1, f'{LATERAL} — {self.lay()}')
         self.assertTrue(self.c.in_front(dims))
+        self.assertEqual(self.c.side(color), 'gauche', self.lay())
 
     def test_detached_left_alone(self):
         """Les opérations FAO détachées restent détachées ; la palette, elle, prend son onglet à droite."""
@@ -404,11 +417,12 @@ class Right(Base):
         pal = self.dock('fao')
         w.resizeDocks([pal], [700], Qt.Orientation.Horizontal)
         settled(self.c)
-        self.program()
-        ops = self.dock('fao_liste')
-        self.assertEqual(self.c.side(ops), 'gauche', self.lay())
+        self.program()                                   # (07/12 : son onglet avec eux, à droite ; rien ne passe
+        ops = self.dock('fao_liste')                     # à gauche)
+        self.assertEqual(self.c.side(ops), 'droite', self.lay())
+        self.assertIn(w.dock_program, w.tabifiedDockWidgets(ops), self.lay())
         self.assertEqual(len(self.columns_of('gauche')), 1, f'{LATERAL} — {self.lay()}')
-        self.assertIn(pal, w.tabifiedDockWidgets(ops))
+        self.assertNotIn(ops, w.tabifiedDockWidgets(pal))
         self.assertLessEqual(abs(self.front('gauche').width() - 700), 3, self.lay())
 
     def test_f2_after_the_program(self):
@@ -458,14 +472,24 @@ class Narrow(Base):
         self.assertGreaterEqual(cp.height(), cp.minimumSizeHint().height())
 
     def test_fao_with_the_program(self):
-        """La fenêtre Programme à gauche, puis la FAO : la palette passe à droite, les opérations aussi, en onglets."""
+        """La fenêtre Programme à gauche, puis la FAO : la palette prend son onglet avec elle à gauche (07/12 ; du
+        05/12 au 06/12, elle passait à droite), les opérations le leur à droite ; la colonne de droite garde sa
+        largeur, le dessin aussi, la colonne de gauche la sienne (`_program_mate_width`)."""
         self.program()
         right, drawing = self.front('droite').width(), self.w.centralWidget().width()
+        left = self.front('gauche').width()
         self.w.A['cam_panel'].setChecked(True)
         settled(self.c)
         self.alone()
-        self.kept(right, drawing)
-        self.assertTrue(self.c.in_front(self.dock('fao')), self.lay())
+        pal, ops = self.dock('fao'), self.dock('fao_liste')
+        self.assertEqual(self.c.side(pal), 'gauche', self.lay())
+        self.assertIn(self.w.dock_program, self.w.tabifiedDockWidgets(pal), self.lay())
+        self.assertTrue(self.c.in_front(pal), self.lay())
+        self.assertEqual(self.c.side(ops), 'droite', self.lay())
+        self.assertLessEqual(abs(self.front('droite').width() - right), 3, f'{NARROW} — {self.lay()}')
+        self.assertLessEqual(abs(self.w.centralWidget().width() - drawing), 3, f'{NARROW} — {self.lay()}')
+        self.assertLessEqual(abs(self.front('gauche').width() - left), 3, self.lay())
+        self.assertEqual(len(self.columns_of('droite')), 1, f'{LATERAL} — {self.lay()}')
 
     def test_fao_without_the_program(self):
         """Sans fenêtre Programme, la palette rangée à droite (« Droite ») : la FAO rouverte, ses deux panneaux en
@@ -516,17 +540,19 @@ class NarrowDefault(Narrow):
 
 
 class Piles(Base):
-    """La fenêtre Programme à droite ; à droite d'abord, des panneaux en piles choisies (relecture du 06/12) : passés à
-    gauche, ils restent des piles, jamais un onglet."""
+    """La fenêtre Programme à droite ; à droite d'abord, des panneaux en piles choisies (relecture du 06/12) : du 05/12
+    au 06/12 passés à gauche, toujours en piles ; depuis le 07/12, ils restent à droite, toujours des piles, jamais un
+    onglet — la fenêtre Programme prend son onglet dans le groupe de la colonne."""
     side = 'droite'
     f2 = 'dessus'                                        # poste neuf : Dimensions au-dessus de Calques
 
-    def pile(self, d):
+    def pile(self, d, side='droite'):
         self.assertFalse(d.isHidden(), d.objectName())
-        self.assertEqual(self.c.side(d), 'gauche', self.lay())
+        self.assertEqual(self.c.side(d), side, self.lay())
         self.assertEqual([m for m in self.w.tabifiedDockWidgets(d) if not m.isHidden()], [],
                          f'avant : la pile passée en face y devenait un onglet — {self.lay()}')
-        self.assertEqual(len(self.columns_of('gauche')), 1, f'{LATERAL} — {self.lay()}')
+        self.assertEqual(len(self.columns_of(side)), 1, f'{LATERAL} — {self.lay()}')
+        self.assertNotIn(self.w.dock_program, self.w.tabifiedDockWidgets(d))
 
     def test_new_station_dims_above_layers(self):
         """Poste neuf : Dimensions au-dessus de Calques à droite ; la fenêtre Programme ouverte à droite : passés à
@@ -539,11 +565,11 @@ class Piles(Base):
         self.assertNotIn(layers, self.w.tabifiedDockWidgets(dims), self.lay())   # (la pile d'office du poste neuf)
         self.program()
         self.pile(dims)
-        self.assertEqual(self.c.side(layers), 'gauche', self.lay())
-        rank = [i for i, b in enumerate(self.c.blocks('gauche')) for m in b if m in (dims, layers)]
+        self.assertEqual(self.c.side(layers), 'droite', self.lay())
+        rank = [i for i, b in enumerate(self.c.blocks('droite')) for m in b if m in (dims, layers)]
         self.assertEqual(len(set(rank)), 2, self.lay())                         # chacun son bloc, Dimensions au-dessus
-        self.assertLess(next(i for i, b in enumerate(self.c.blocks('gauche')) if dims in b),
-                        next(i for i, b in enumerate(self.c.blocks('gauche')) if layers in b), self.lay())
+        self.assertLess(next(i for i, b in enumerate(self.c.blocks('droite')) if dims in b),
+                        next(i for i, b in enumerate(self.c.blocks('droite')) if layers in b), self.lay())
         self.w.dock_program.close()                                              # de retour : toujours une pile
         settled(self.c)
         self.assertEqual(self.c.side(dims), 'droite', self.lay())
@@ -564,9 +590,10 @@ class Piles(Base):
         self.program()
         self.pile(color)
         self.assertIn('couleur', self.c._shares())                               # sa pile retenue
-        blocks = self.c.blocks('gauche')
-        self.assertIn(self.dock('fao'), blocks[-1], self.lay())                 # le groupe en bas, la pile au-dessus
+        blocks = self.c.blocks('droite')
+        self.assertIn(self.w.dock_program, blocks[-1], self.lay())              # le groupe en bas, la pile au-dessus
         self.assertNotIn(color, blocks[-1], self.lay())
+        self.assertEqual(self.c.side(self.dock('fao')), 'gauche', self.lay())  # la palette reste à gauche
 
 
 class Centre(Base):

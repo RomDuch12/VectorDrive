@@ -234,7 +234,9 @@ Dans la fenêtre principale, après le chargement :
 3. les colonnes sont bâties (les panneaux des plugins y sont rangés comme ceux du cœur) ;
 4. chaque `on_window(fn)` est appelée : `fn(window)` ;
 5. la machine du dessin est appliquée : les commandes et panneaux déclarés avec `posts=` sont montrés ou cachés,
-   puis chaque `on_post_changed(fn)` est appelée.
+   puis chaque `on_post_changed(fn)` est appelée ;
+6. à un lancement ordinaire seulement, la fenêtre montrée : l’accueil du premier lancement d’un plugin, s’il en
+   déclare un (`api.add_welcome`, [§ 5.11](#511-accueil-du-premier-lancement)).
 
 Une exception dans une fabrique de panneau, un `on_window` ou un `on_post_changed` est montrée dans la barre
 d’état (« Plugin : … ») ; la fenêtre se construit quand même. Une exception dans une commande est écrite dans le
@@ -381,7 +383,8 @@ def ouvrir_simulation(window):
 place), avant que la machine du dessin soit appliquée. C’est le lieu pour rouvrir un onglet de travail laissé
 ouvert à la séance précédente ou brancher un signal de la fenêtre (`window.canvas.selectionChanged`…). Une
 exception est montrée dans la barre d’état. N’y changez pas le thème, la disposition du ruban ni le rangement des
-panneaux du cœur : ce sont des choix de l’utilisateur.
+panneaux du cœur : ce sont des choix de l’utilisateur — pour les lui proposer, déclarez un accueil du premier
+lancement ([§ 5.11](#511-accueil-du-premier-lancement)).
 
 ```python
 def au_demarrage(window):
@@ -493,6 +496,23 @@ le texte est de ce langage (sinon : reconnu à l’extension).
 Un catalogue d’opérations machine (FAO › Ajouter depuis un catalogue) : `provider()` →
 `[vectordrive.cam.catalog.Entry ou dict de ses champs]`, appelé à l’ouverture de la fenêtre.
 
+#### `api.add_cam_setting(key, label, slot, *, family='', icon='', tip='', posts=())`
+
+Un bouton dans la fenêtre **Réglages FAO** (bouton « Réglage… » du panneau FAO, mode expert) : `slot(window)` quand
+on le choisit — la fenêtre se ferme d’abord, comme pour les réglages du cœur. `family` : une des familles de la
+fenêtre, par sa clé (`'modeles'`, `'typeedit'`, `'programme'`, `'operations'`, `'piece'`, `'laser'`,
+`'controles'`, `'fichier'`, `'autres'`) ou par son titre ; un autre titre fait une famille à vous, après celles du
+cœur ; vide : « Autres réglages ». `icon` : nom d’une icône du cœur (`vectordrive.ui.icons.ICONS`) ; vide ou
+inconnu : celle des options ; déjà prise par un autre bouton de la fenêtre : une variante marquée de l’initiale du
+libellé. `label` et `tip` passent par `tr` (vos traductions : `api.add_translations`). `posts` : montré seulement
+quand la machine du dessin est l’une de celles-ci, comme `add_action`. Libellés sous les icônes ou non : choix de
+l’utilisateur (case de la fenêtre, F10 › FAO). Un second appel de même clé remplace le premier.
+
+```python
+api.add_cam_setting('demo_cnc_broche', 'Broche Démo CNC…', lambda window: None, family='programme',
+                    icon='tools', tip='Vitesse et sens de la broche de la Démo CNC', posts=('demo_fraiseuse',))
+```
+
 #### `api.add_operation_provider(key, provider)`
 
 Des opérations du plugin dans la liste des opérations FAO, à leur place dans le programme (`vectordrive.cam.external`).
@@ -558,7 +578,29 @@ Un thème de l’interface (`{'key', 'name', 'dark', 'colors', 'canvas'}` ; les 
   à part, le BAT passe à deux pages.
 - `api.add_quote(fn, ready=None)` : `fn(dessin, gravures, reglage_bat_ou_None)` → dict du devis (`numero`, `date`,
   `client`, `reference`, `notes`, `devise`, `lignes` : `[{designation, quantite, prix_unitaire, total, …}]`) ou
-  `None` ; `ready()` : sonde légère, vrai si un devis est réglé.
+  `None` ; `ready()` : sonde légère, vrai si un devis est réglé. Le dict peut donner `delais` :
+  `[{cle, total, majoration, libelle, duree}]` (clés `standard`, `eco`, `garanti` ; seule la clé est obligatoire) :
+  la page les montre en cases à cocher, remplissables dans le PDF (devis à choix multiple) ; libellé et durée vides :
+  ceux de la mise en page (onglet « Délais »).
+- `api.add_blackbox_section(nom, libelle, actuel)` : les réglages de devis du plugin scellés dans la boîte noire du
+  devis (`vectordrive.io.blackbox`) : paramètres figés pour les postes, programmés par la direction (mot de passe,
+  dont seule une empreinte salée est gardée). `actuel(reglages)` → les réglages actuels du poste (dict JSON), repris
+  à la première programmation. Lecture : `blackbox.section(nom)` → la section, `None` sans boîte noire ; lève
+  `blackbox.BlackBoxError` (message clair à montrer, devis refusé) si la boîte est introuvable, altérée, remplacée ou
+  sans cette section — jamais de repli sur les réglages du poste. Hors `blackbox.is_direction()`, ne montrez pas ces
+  paramètres ; en mode direction, scellez-les par `blackbox.program({nom: réglages})` (rend `''`, ou un message à
+  montrer : le fichier était altéré, les autres réglages sont oubliés). La fenêtre de la boîte noire :
+  `vectordrive.ui.blackbox_dialog.open_blackbox(parent)`.
+- `api.add_blackbox_fields(nom, champs)` (09/12) : les champs de cette section, `[(cle, libelle)]` ou
+  `[(cle, libelle, etat_d_office)]`. La direction donne à chacun un état (fenêtre de la boîte noire › « Champs des
+  techniciens… », scellé dans la boîte) : `blackbox.HIDDEN` (`'masque'`, d'office : le technicien ne le voit pas, la
+  valeur scellée s'applique), `blackbox.SHOWN` (`'affiche'` : vu en lecture seule, valeur scellée) ou
+  `blackbox.FREE` (`'technicien'` : il le règle ; gardez sa valeur sur le poste ou dans le document, jamais dans la
+  boîte — la valeur scellée n'est que celle d'office). Lecture : `blackbox.policy(nom)` → `{cle: etat}` (champs
+  déclarés, état scellé sinon celui d'office ; `None` sans boîte noire ; `BlackBoxError` si elle est inutilisable).
+  Une boîte d'avant le 09/12 n'a aucun état scellé : chaque champ prend celui d'office. Appliquez ces états partout
+  où le paramètre se voit : fenêtre, textes copiés, pages et remarques du BAT. Le cœur en fait autant pour la page
+  du devis (`quote_page.PAGE_FIELDS`). Écriture (mode direction) : `blackbox.set_policy({nom: {cle: etat}})`.
 
 ### 5.8 Traductions
 
@@ -597,6 +639,64 @@ Il n’y a pas d’espace de réglages réservé par plugin : tous partagent les
   et lève en cas d’échec.
 - `api.add_about(line)` : une ligne dans Aide › À propos.
 - `api.set_update_manifest(name)` : nom du manifeste de mise à jour suivi par une édition qui embarque le plugin.
+
+### 5.11 Accueil du premier lancement
+
+#### `api.add_welcome(key, label, show, *, version=1)`
+
+Une fenêtre d’accueil du plugin, proposée **une fois par profil** : au premier lancement avec le plugin, ou au
+premier lancement d’une version du plugin qui l’apporte (un profil d’avant n’a rien retenu). `show(window)` montre
+la fenêtre (modale) et rend la décision de l’utilisateur :
+
+| Valeur rendue | Sens | Ensuite |
+|---|---|---|
+| `'fait'` (`vectordrive.ui.welcome.DONE`) | choix appliqués | plus proposé, sauf `version` plus grande |
+| `'plus_tard'` (`vectordrive.ui.welcome.LATER`) | « Plus tard », ou fenêtre fermée par sa croix | reproposé au lancement suivant, une fois, puis tenu pour vu |
+| `'jamais'` (`vectordrive.ui.welcome.NEVER`) | « Ne plus demander » | plus jamais proposé de lui-même |
+
+Le cœur s’occupe du reste (`vectordrive.ui.welcome`) :
+
+- **le moment** : à un lancement ordinaire de l’application (sans fichier ni lots donnés en argument, ni nouvelle
+  fenêtre, ni script : sinon au lancement ordinaire suivant), une fois la fenêtre principale montrée, la session
+  rouverte et la question des dessins récupérés posée ; une fenêtre modale encore ouverte, il attend qu’elle se
+  ferme. **Un seul accueil par lancement** : celui d’un second plugin attend le lancement suivant ;
+- **le silence** : jamais sans écran (plateforme Qt `offscreen` ou `minimal` : essais, `VectorDrive.py --autotest`),
+  jamais avec `VECTORDRIVE_NO_WELCOME=1`, jamais pour une fenêtre principale créée par un essai ;
+- **la mémoire** : réglages `accueil/<key>` (version vue, ou `jamais`) et `accueil/<key>_plus_tard` du profil ;
+- **la relance** : F10 › Général › « Relancer l’accueil » (avec le `label` quand plusieurs plugins en ont un) valide
+  les options puis appelle `show(window)` ; « Plus tard » n’y change rien de ce qui est retenu.
+
+Une exception dans `show` est dite dans la barre d’état, écrite dans le journal des erreurs et comptée comme « Plus
+tard ». Montez `version` quand l’accueil pose de nouvelles questions.
+
+**Les choix sont des options du cœur, déjà dans F10 : pas de réglage parallèle.** L’accueil ne les écrit pas
+lui-même (les clés du cœur restent en lecture seule, [§ 8.2](#82-règles-à-respecter)) : il les confie à
+`vectordrive.ui.welcome.apply_choices(window, {clé: valeur})`, qui les contrôle (clé de `vectordrive.ui.options`
+de nature simple — case, nombre, liste, thème, texte — ou `raccourcis/jeu`, le jeu de raccourcis de F10 ›
+Raccourcis ; une valeur hors des choix lève `ValueError` sans rien écrire), n’écrit que ce qui change, puis les met en
+œuvre comme OK de F10 (thème, ruban, raccourcis). Pour un aperçu immédiat défait si l’utilisateur renonce :
+`vectordrive.ui.welcome.snapshot(settings, clés)` à l’ouverture, `vectordrive.ui.welcome.restore(window, instantané)`
+à « Plus tard » ou « Ne plus demander ».
+
+```python
+def accueil(window):
+    from PySide6.QtWidgets import QMessageBox
+    from vectordrive.i18n import tr
+    from vectordrive.ui import welcome
+    rep = QMessageBox.question(window, tr('Démo CNC'), tr('Passer au thème sombre ?'),
+                               QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    if rep == QMessageBox.StandardButton.Yes:
+        welcome.apply_choices(window, {'vue/theme': 'sombre'})
+    return welcome.DONE
+
+
+def register(api):
+    if hasattr(api, 'add_welcome'):                  # cœur d'avant l'accueil : rien
+        api.add_welcome('demo_cnc', 'Démo CNC', accueil)
+```
+
+Pour les essais du plugin, donnez à la fonction de la fenêtre un moyen de ne pas l’exécuter (`exec_dialog=False`,
+`params=`) : une fenêtre modale réelle bloque un essai.
 
 ---
 
@@ -677,7 +777,7 @@ def register(api):
 | Niveau | Contenu | Promesse |
 |---|---|---|
 | **API publique** | `PLUGIN`, `register(api)`, chaque méthode de `vectordrive.plugins.Api` et les signatures des fonctions qu’on lui donne (posts, lecteurs, fournisseurs…), `vectordrive.plugins.API_VERSION`, `vectordrive.plugins.default` | un changement incompatible fait monter `API_VERSION` |
-| **Modèle de données** | `vectordrive.core.document` (`Document`, `Layer`, `Shape`, `Group`, `Text`), `vectordrive.core.geom` (`Path`, `Contour`, `Line`…), `vectordrive.cam.model` (`Toolpath`, `Move`, `CamTool`, `CamSetup`), `vectordrive.cam.post.PostResult`, `vectordrive.cam.catalog.Entry`, `vectordrive.i18n.tr`, `vectordrive.portable.settings` / `vectordrive.portable.data_dir`, `vectordrive.ui.workdirs.start_folder`, `vectordrive.cam.blank_tapping.register_writer` | changements additifs ; un champ retiré est annoncé dans le CHANGELOG |
+| **Modèle de données** | `vectordrive.core.document` (`Document`, `Layer`, `Shape`, `Group`, `Text`), `vectordrive.core.geom` (`Path`, `Contour`, `Line`…), `vectordrive.cam.model` (`Toolpath`, `Move`, `CamTool`, `CamSetup`), `vectordrive.cam.post.PostResult`, `vectordrive.cam.catalog.Entry`, `vectordrive.i18n.tr`, `vectordrive.portable.settings` / `vectordrive.portable.data_dir`, `vectordrive.ui.workdirs.start_folder`, `vectordrive.cam.blank_tapping.register_writer`, l’accueil du premier lancement : `vectordrive.ui.welcome.apply_choices`, `vectordrive.ui.welcome.snapshot`, `vectordrive.ui.welcome.restore`, `vectordrive.ui.welcome.DONE` / `vectordrive.ui.welcome.LATER` / `vectordrive.ui.welcome.NEVER` (§ 5.11) | changements additifs ; un champ retiré est annoncé dans le CHANGELOG |
 | **Fenêtre (toléré)** | les attributs de la fenêtre du [§ 6](#6-agir-sur-le-dessin-et-la-fenêtre-depuis-une-commande) (stylet compris, § 6.1), `window.add_workspace`, `window.plugin_docks` | utilisable ; peut changer d’une version à l’autre |
 | **Interne** | tout nom qui commence par `_`, les tables de module (`vectordrive.ui.columns`, `vectordrive.ui.shortcuts`…), `REGISTRY` lu ou écrit directement, les classes de l’interface (`OptionsDialog`, `CamPanel`…) | aucune ; à ne pas employer |
 
@@ -721,7 +821,7 @@ Ces règles sont le contrat entre le cœur et ses plugins ; elles préparent l�
 | **Disques réseau** | ne pas lire un partage réseau au démarrage ni dans une fabrique de panneau : un partage injoignable figerait l’application ; lire à la demande, avec un délai |
 | **Réseau** | aucune connexion sans un geste de l’utilisateur ; dire où l’on se connecte |
 | **Programmes externes** | les lancer seulement sur un geste de l’utilisateur ; jamais en tâche cachée permanente |
-| **Réglages** | clés sous `<module>/` ; les clés du cœur en lecture seule (valeurs d’office par `set_defaults`) |
+| **Réglages** | clés sous `<module>/` ; les clés du cœur en lecture seule (valeurs d’office par `set_defaults` ; choix de l’utilisateur dans un accueil par `vectordrive.ui.welcome.apply_choices`) |
 | **Dessin** | modifier le dessin seulement dans une commande, après `window.push_undo` ; données propres dans `doc.extra['<module>:…']` |
 | **Interface** | ses commandes, panneaux et onglets seulement ; ne pas déplacer, cacher ni restyler ceux du cœur |
 | **Fils d’exécution** | tout fil ou minuteur s’arrête avec la fenêtre (`stop()` d’un onglet de travail, `destroyed` d’un widget) |

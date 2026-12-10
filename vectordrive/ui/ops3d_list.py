@@ -238,12 +238,13 @@ class Ops3DList(QWidget):
         op = next((o for o in s.operations if o.id == oid), None) if s is not None else None
         if op is None:
             return
+        r = next(i for i, o in enumerate(s.operations) if o.id == oid)
         self._in_change = True
-        try:
-            op.enabled = item.checkState(0) == Qt.CheckState.Checked
-            cp.save(s)
+        try:                                             # tout son ensemble lié (08/12) ; le panneau enregistre
+            cp.set_rows_on([r], item.checkState(0) == Qt.CheckState.Checked)
         finally:
             self._in_change = False
+        self._refill.start()                             # les cases des autres membres suivent (après le signal)
         cp._schedule_3d()                                  # trajectoires d'une opération désactivée : cachées
 
     def _need(self):

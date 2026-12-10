@@ -15,7 +15,20 @@ Le devis lui-même vient d'un plugin (`Api.add_quote`) ou de la fenêtre qui l'a
      (minutes, ou texte), 'matiere', 'reference', 'unite', 'remise' (%)}]}
 
 Même écriture que le BAT (`io.proof`) : textes en contours vectoriels, PDF écrit par VectorDrive ; le BAT la met en
-page 2 de son PDF (« Joindre le devis en page 2 »)."""
+page 2 de son PDF (« Joindre le devis en page 2 »).
+
+Délais (demande du 08/12 : « Cases à cocher pour les 3 types de délais eux aussi paramétrables et présents dans un
+devis à choix multiple (pdf fillable) ») : trois délais (`DELAY_KEYS`) réglés dans la mise en page (libellé, durée,
+majoration) ; un devis qui donne `'delais'` ([{'cle', 'total' (HT, avant la remise de la page), 'majoration' (%),
+'libelle', 'duree'}], chaque champ facultatif sauf la clé) les montre sous les totaux, chacun avec sa case et son
+prix ; dans le PDF, ces cases sont des champs de formulaire que le client coche (`QuoteLayout.fillable`). Ce que le
+devis donne passe avant la mise en page ; sans total, le prix est le HT de la page majoré du délai.
+
+Boîte noire (`io.blackbox`) : quand le poste en a une, la mise en page en vigueur est celle qu'elle scelle
+(`saved_layout`) ; elle n'est réglable qu'en mode direction.
+
+09/12 : chaque champ de la page (`PAGE_FIELDS`) suit l'état que la direction lui donne (`blackbox.policy`) ; ceux
+« laissés au technicien » se règlent sur le poste (`CHOICES_KEY`) et passent avant la valeur scellée."""
 from __future__ import annotations
 
 import dataclasses
@@ -49,6 +62,30 @@ SIZE = (1.0, 30.0)
 LOGO = (0.0, 60.0)
 RATE = (0.0, 100.0)
 DECIMALS = (0, 4)
+#: les trois délais du devis (08/12) : clé → libellé et durée d'office (ceux d'une case laissée vide)
+DELAY_KEYS = ('standard', 'eco', 'garanti')
+DELAY_LABELS = {'standard': 'Standard', 'eco': 'Éco', 'garanti': 'Garanti'}
+DELAY_DURATIONS = {'standard': 'moins d’une semaine', 'eco': '1 à 2 semaines', 'garanti': 'prioritaire'}
+MAJORATION = (-90.0, 500.0)                              # bornes de la majoration d'un délai (%)
+#: champs de la page sous boîte noire (09/12) : clé → (libellé, réglages de `QuoteLayout` qu'il couvre)
+PAGE_FIELDS = {
+    'title': ('Titre', ('title',)),
+    'show_fields': ('Numéro, date, référence et client montrés',
+                    ('show_number', 'show_date', 'show_reference', 'show_client', 'client_logo')),
+    'entete': ('En-tête (logo, entreprise)', ('logo', 'logo_h', 'company', 'company_side')),
+    'tableau': ('Tableau (colonnes, traits)', ('columns', 'labels', 'grid', 'zebra')),
+    'totaux': ('Totaux HT et TTC, devise, décimales', ('show_ht', 'show_ttc', 'currency', 'decimals')),
+    'remise': ('Remise sur le total', ('discount',)),
+    'tva': ('TVA', ('show_tva', 'tva')),
+    'conditions': ('Conditions', ('conditions',)),
+    'footer': ('Pied de page', ('footer',)),
+    'delais': ('Délais à cocher', ('show_delays', 'fillable', 'delays_title', 'delays')),
+    'style': ('Style (police, tailles, couleurs, marges, format)',
+              ('font', 'size_title', 'size_company', 'size_text', 'size_small', 'color_text', 'color_accent',
+               'color_header', 'color_lines', 'margin_top', 'margin_bottom', 'margin_left', 'margin_right', 'page',
+               'orientation')),
+}
+CHOICES_KEY = 'devis_page/choix'                         # sous boîte noire : les champs laissés au technicien
 
 
 @dataclass
@@ -91,6 +128,10 @@ class QuoteLayout:
     decimals: int = 2
     conditions: str = ''                 # conditions, mentions (texte libre, sous les totaux)
     footer: str = ''                     # pied de page (texte libre, centré au bas de la page)
+    show_delays: bool = True             # les délais à cocher, quand le devis en donne (08/12)
+    delays_title: str = ''               # vide : « Délai : cochez votre choix »
+    delays: list = field(default_factory=lambda: clean_delays([]))   # libellé, durée, majoration des 3 délais
+    fillable: bool = True                # cases des délais remplissables dans le PDF (formulaire)
 
     def to_dict(self) -> dict:
         return dataclasses.asdict(self)
@@ -107,6 +148,9 @@ class QuoteLayout:
                 continue
             v, cur = d[f.name], getattr(out, f.name)
             try:
+                if f.name == 'delays':
+                    setattr(out, f.name, clean_delays(v))
+                    continue
                 if isinstance(cur, bool):
                     v = v in (True, 'true', 1, '1')
                 elif isinstance(cur, int):
@@ -160,7 +204,24 @@ class QuoteLayout:
             self.company_side = 'gauche'
         if not str(self.font or '').strip():
             self.font = proof.FONT
+        self.delays = clean_delays(self.delays)
         return self
+
+
+def clean_delays(v) -> list:
+    """Les trois délais, dans l'ordre de `DELAY_KEYS` : [{'cle', 'libelle', 'duree', 'majoration'}] ; libellé et
+    durée vides : ceux d'office ; majoration bornée ; ce qui manque ou ne se lit pas : sa valeur d'office."""
+    got = {}
+    for x in (v if isinstance(v, (list, tuple)) else ()):
+        if isinstance(x, dict) and str(x.get('cle')) in DELAY_KEYS:
+            got.setdefault(str(x['cle']), x)
+    out = []
+    for k in DELAY_KEYS:
+        x = got.get(k, {})
+        m = max(MAJORATION[0], min(MAJORATION[1], _num(x.get('majoration'), 0.0)))
+        out.append({'cle': k, 'libelle': str(x.get('libelle') or '').strip(),
+                    'duree': str(x.get('duree') or '').strip(), 'majoration': m})
+    return out
 
 
 # --- réglages et modèles ---------------------------------------------------------------------------------------------
@@ -172,7 +233,66 @@ def _settings(settings=None):
 
 
 def saved_layout(settings=None) -> QuoteLayout:
-    """La mise en page gardée (la dernière réglée) ; d'office, la page neutre."""
+    """La mise en page en vigueur : celle scellée dans la boîte noire du devis si le poste en a une (`io.blackbox` ;
+    lève `BlackBoxError`, message clair, si elle est inutilisable : le devis est refusé), sinon la dernière réglée sur
+    le poste ; d'office, la page neutre."""
+    from . import blackbox
+    s = _settings(settings)
+    sealed = blackbox.section(blackbox.PAGE_SECTION, s)
+    if sealed is not None:                               # 09/12 : + les champs laissés au technicien
+        d = dict(sealed)
+        local = choices(s)
+        for key in free_fields(s):
+            d.update({a: local[a] for a in PAGE_FIELDS[key][1] if a in local})
+        return QuoteLayout.from_dict(d)
+    return settings_layout(s)
+
+
+def sealed_layout(settings=None) -> QuoteLayout | None:
+    """La mise en page scellée dans la boîte noire, sans les champs du technicien (mode direction) ; None sans
+    boîte noire. Lève `BlackBoxError`."""
+    from . import blackbox
+    sealed = blackbox.section(blackbox.PAGE_SECTION, _settings(settings))
+    return None if sealed is None else QuoteLayout.from_dict(sealed)
+
+
+def free_fields(settings=None) -> list:
+    """Les champs de la page laissés au technicien par la boîte noire ([] sans boîte noire). Lève
+    `BlackBoxError`."""
+    from . import blackbox
+    got = blackbox.policy(blackbox.PAGE_SECTION, _settings(settings)) or {}
+    return [k for k in PAGE_FIELDS if got.get(k) == blackbox.FREE]
+
+
+def choices(settings=None) -> dict:
+    """Les réglages du technicien sous boîte noire (`CHOICES_KEY`) : {réglage : valeur}."""
+    try:
+        d = json.loads(str(_settings(settings).value(CHOICES_KEY, '') or '{}'))
+    except (ValueError, TypeError):
+        d = {}
+    return d if isinstance(d, dict) else {}
+
+
+def save_choices(layout: QuoteLayout, settings=None) -> bool:
+    """Sous boîte noire : les champs laissés au technicien gardés sur le poste (jamais dans la boîte, ni les
+    autres champs) ; une valeur égale à celle scellée n'est pas gardée (elle suit alors la boîte). Rend vrai s'il y
+    a des champs laissés au technicien."""
+    s = _settings(settings)
+    keys = free_fields(s)
+    if not keys:
+        return False
+    d, cur, sealed = layout.to_dict(), choices(s), sealed_layout(s).to_dict()
+    for a in (a for k in keys for a in PAGE_FIELDS[k][1]):
+        if d[a] != sealed[a]:
+            cur[a] = d[a]
+        else:
+            cur.pop(a, None)
+    s.setValue(CHOICES_KEY, json.dumps(cur, ensure_ascii=False))
+    return True
+
+
+def settings_layout(settings=None) -> QuoteLayout:
+    """La mise en page gardée dans les réglages du poste (la dernière réglée hors boîte noire)."""
     try:
         raw = json.loads(str(_settings(settings).value(LAYOUT_KEY, '') or '{}'))
     except (ValueError, TypeError):
@@ -246,6 +366,9 @@ def normalized(data) -> dict:
     out = {k: str(d.get(k) or '') for k in ('titre', 'numero', 'date', 'client', 'client_info', 'client_logo',
                                             'reference', 'notes')}
     out['devise'] = str(d.get('devise') or '')
+    delays = d.get('delais')
+    if isinstance(delays, (list, tuple)):                # les délais à cocher (08/12), s'il en donne
+        out['delais'] = [dict(x) for x in delays if isinstance(x, dict) and str(x.get('cle') or '').strip()]
     lines = d.get('lignes') or []
     out['lignes'] = [dict(x) for x in lines if isinstance(x, dict) and any(str(v).strip() for v in x.values())]
     return out
@@ -254,7 +377,7 @@ def normalized(data) -> dict:
 def sample() -> dict:
     """Un devis d'exemple, pour régler la mise en page sans devis calculé (aucune donnée réelle)."""
     return {'titre': '', 'numero': '0001', 'date': dt.date.today().strftime('%d/%m/%Y'), 'client': tr('Client'),
-            'client_info': '', 'reference': '', 'notes': '',
+            'client_info': '', 'reference': '', 'notes': '', 'delais': [{'cle': k} for k in DELAY_KEYS],
             'lignes': [{'designation': tr('Exemple de ligne'), 'quantite': 2, 'prix_unitaire': 10.0, 'temps': 30,
                         'matiere': tr('Laiton'), 'reference': 'A1', 'unite': tr('pièce')}]}
 
@@ -269,6 +392,52 @@ def totals(data: dict, layout: QuoteLayout) -> dict:
     ht = round(brut - remise, d)
     tva = round(ht * float(layout.tva) / 100, d) if layout.show_tva else 0.0
     return {'brut': brut, 'remise': remise, 'ht': ht, 'tva': tva, 'ttc': round(ht + tva, d)}
+
+
+def delay_rows(data, layout: QuoteLayout) -> list:
+    """Les délais à cocher du devis : [{'cle', 'libelle', 'duree', 'ht', 'ttc'}] ; [] si la mise en page ne les
+    montre pas ou que le devis n'en donne pas. Libellé et durée : ceux du devis, sinon ceux de la mise en page, sinon
+    ceux d'office. Prix : le total du devis pour ce délai (remise de la page déduite), sinon le HT de la page majoré
+    du délai ; le TTC avec la TVA de la page (sans TVA : TTC = HT)."""
+    L = layout
+    given = normalized(data).get('delais')
+    if not L.show_delays or not given:
+        return []
+    dec = int(L.decimals)
+    ht_page = totals(data, L)['ht']
+    mine = {x['cle']: x for x in clean_delays(L.delays)}
+    out, seen = [], set()
+    for g in given:
+        k = str(g.get('cle') or '').strip()
+        if field_name(k) in seen:                        # une clé donnée deux fois : la première (champs PDF uniques)
+            continue
+        seen.add(field_name(k))
+        if len(out) >= 6:
+            break
+        own = mine.get(k, {})
+        lab = str(g.get('libelle') or '').strip() or str(own.get('libelle') or '').strip() \
+            or tr(DELAY_LABELS.get(k, k))
+        dur = str(g.get('duree') or '').strip() or str(own.get('duree') or '').strip() \
+            or (tr(DELAY_DURATIONS[k]) if k in DELAY_DURATIONS else '')
+        total = _num(g.get('total'))
+        if total is not None:
+            ht = round(round(total, dec) * (1 - float(L.discount) / 100), dec)
+        else:
+            maj = _num(g.get('majoration'), _num(own.get('majoration'), 0.0))
+            ht = round(ht_page * (1 + maj / 100), dec)
+        tva = round(ht * float(L.tva) / 100, dec) if L.show_tva else 0.0
+        out.append({'cle': k, 'libelle': lab, 'duree': dur, 'ht': ht, 'ttc': round(ht + tva, dec)})
+    return out
+
+
+def field_name(key: str) -> str:
+    """Le nom du champ PDF de la case d'un délai : « delai_<clé> » (lettres, chiffres, _)."""
+    return 'delai_' + ''.join(ch if ch.isascii() and (ch.isalnum() or ch == '_') else '_' for ch in str(key))
+
+
+class Refusal(str):
+    """Message d'un devis refusé par la boîte noire du devis (`io.blackbox`), dans les `errors` de `quote_for` /
+    `bat_page` : le BAT le dit tel quel (les autres messages restent muets)."""
 
 
 def currency_of(data: dict, layout: QuoteLayout) -> str:
@@ -340,6 +509,14 @@ class QuotePage:
     columns: list
     shown: int
     hidden: int
+    #: cases remplissables (08/12) : [{'nom', 'rect' (x0, y0, x1, y1 en mm), 'libelle'}] ; [] si non remplissable
+    fields: list = field(default_factory=list)
+    delays: list = field(default_factory=list)          # les délais montrés (`delay_rows`)
+
+    def pdf_fields(self) -> list:
+        """Les cases remplissables en points PDF (pour `proof.pdf_bytes(forms=…)`)."""
+        return [{'nom': f['nom'], 'libelle': f['libelle'], 'rect': tuple(v / proof.PT_MM for v in f['rect'])}
+                for f in self.fields]
 
 
 def page_size(layout: QuoteLayout) -> tuple:
@@ -494,7 +671,9 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
     totals_h = len(rows) * lead + (L.size_text * 0.6 if rows else 0) + (4 if rows else 0)
     texts_h = (len(notes) + len(conds)) * small_lead + (4 if notes or conds else 0)
     foot_h = len(foot) * small_lead + (3 if foot else 0)
-    floor = mb + foot_h + texts_h + totals_h
+    drows = delay_rows(d, L)                             # les délais à cocher (08/12)
+    delays_h = ((len(drows) + 1) * lead + 4) if drows else 0.0
+    floor = mb + foot_h + texts_h + totals_h + delays_h
     # le tableau
     cols = [k for k in L.columns if k in COLUMNS] or list(DEFAULT_COLUMNS)
     total_w = sum(WEIGHTS[k] for k in cols)
@@ -561,6 +740,23 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
         pg.text(money(v, L, cur), size, x1, y, 'right', col)
     if rows:
         y -= L.size_text * 0.6
+    fields = []
+    if drows:                                            # les délais, chacun sa case et son prix (08/12)
+        y -= 4 + lead
+        pg.text(L.delays_title or tr('Délai : cochez votre choix'), L.size_text, x0, y, color=L.color_accent)
+        box = L.size_text * 1.25
+        for r in drows:
+            y -= lead
+            by = y - box * 0.18
+            pg.prims.append(proof.Prim(Path([geom.rect(x0, by, box, box)]), proof._rgb(L.color_text), 0.25))
+            price = tr('{0} HT').format(money(r['ht'], L, cur))
+            if L.show_tva and L.show_ttc:
+                price += ' · ' + tr('{0} TTC').format(money(r['ttc'], L, cur))
+            pw = pg.text(price, L.size_text, x1, y, 'right')
+            label = r['libelle'] + (f' ({r["duree"]})' if r['duree'] else '')
+            pg.text(_fit(label, fs, L.size_text, max(5.0, width - box - 2 - pw - 4)), L.size_text, x0 + box + 2, y)
+            if L.fillable:
+                fields.append({'nom': field_name(r['cle']), 'rect': (x0, by, x0 + box, by + box), 'libelle': label})
     # remarques du devis, conditions, puis le pied de page au bas
     if notes or conds:
         y -= 4
@@ -571,7 +767,7 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
     for s in foot:
         pg.text(s, L.size_small, PW / 2, fy, 'center', '#555555')
         fy -= small_lead
-    return QuotePage(pg.prims, PW, PH, pg.texts, cols, shown, hidden)
+    return QuotePage(pg.prims, PW, PH, pg.texts, cols, shown, hidden, fields, drows)
 
 
 def write(path, data, layout: QuoteLayout | None = None) -> QuotePage:
@@ -584,7 +780,7 @@ def write(path, data, layout: QuoteLayout | None = None) -> QuotePage:
     d = normalized(data)
     title = (tr('Devis') + ' ' + d['numero']).strip()
     pathlib.Path(path).write_bytes(proof.pdf_bytes(ops, page.width / proof.PT_MM, page.height / proof.PT_MM, images,
-                                                   title))
+                                                   title, forms=[page.pdf_fields()] if page.fields else ()))
     return page
 
 
@@ -682,8 +878,9 @@ def quote_for(doc, info=None, items=None, errors: list | None = None) -> dict | 
             v = fn(doc, eng, info)
             d = normalized(v) if isinstance(v, dict) else None
         except Exception as ex:                          # noqa: BLE001 — devis d'un plugin en défaut : sans devis
-            if errors is not None:
-                errors.append(tr('Devis illisible : {0}').format(ex))
+            from .blackbox import BlackBoxError
+            if errors is not None:                       # boîte noire inutilisable : sa raison, telle quelle
+                errors.append(Refusal(ex) if isinstance(ex, BlackBoxError) else tr('Devis illisible : {0}').format(ex))
             continue
         if d is None or not d['lignes']:
             continue
@@ -707,12 +904,13 @@ def quote_for(doc, info=None, items=None, errors: list | None = None) -> dict | 
     return None
 
 
-def bat_page(doc, info, items=None, layout: QuoteLayout | None = None) -> QuotePage | None:
+def bat_page(doc, info, items=None, layout: QuoteLayout | None = None, errors: list | None = None) -> QuotePage | None:
     """La page du devis pour le BAT (« Joindre le devis en page 2 » coché) ; None si la case est décochée ou
-    qu'aucun devis n'est disponible. La mise en page : celle gardée (fenêtre « Page PDF du devis »)."""
+    qu'aucun devis n'est disponible (la raison d'un devis refusé ajoutée à `errors`). La mise en page : celle en
+    vigueur (`saved_layout` : boîte noire, sinon fenêtre « Page PDF du devis »)."""
     if not getattr(info, 'quote_page', False):
         return None
-    data = quote_for(doc, info, items)
+    data = quote_for(doc, info, items, errors)
     if data is None:
         return None
     return build(data, layout or saved_layout())

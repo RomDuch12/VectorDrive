@@ -1226,7 +1226,10 @@ def arc_3points(a: Point, b: Point, c: Point) -> Contour | None:
 
 
 def _corner_ok(s0: Segment, s1: Segment) -> bool:
-    return isinstance(s0, Line) and isinstance(s1, Line)
+    """Un coin à traiter : entre deux droites, dont aucune n'est de longueur nulle (points doubles : pas de
+    direction — avant, ZeroDivisionError)."""
+    return (isinstance(s0, Line) and isinstance(s1, Line)
+            and dist(s0.p0, s0.p1) > 1e-12 and dist(s1.p0, s1.p1) > 1e-12)
 
 
 def _unit(p: Point, q: Point) -> tuple[Point, float]:
@@ -1292,7 +1295,9 @@ def corner_contour(c: Contour, size: float, kind: str = 'fillet',
             a = cut[prev][2]
         if i in cut:
             b = cut[i][0]
-        if dist(a, b) > 1e-12:
+        if not isinstance(s, Line):                # une courbe n'est jamais voisine d'un coin traité : gardée telle
+            out.append(s)                          # quelle (avant : redressée — l'arc d'un congé d'avant devenait
+        elif dist(a, b) > 1e-12:                   # un chanfrein)
             out.append(Line(a, b))
         if i in cut:
             p0, v, p1, w = cut[i]

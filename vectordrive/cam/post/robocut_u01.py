@@ -41,13 +41,30 @@ Réglages (`OPTIONS`, gardés dans le dessin : `CamSetup.post_options['robocut_u
 - **U V forcés** : valeurs proposées `u` `v`, `uv_mode` 'modal' (jusqu'à la prochaine déclaration, d'office) ou
   'ponctuel' (sur ce point seulement : la ligne de mouvement suivante redéclare les U V d'avant, `uv_retour`
   'precedent', ou U0 V0 — fil droit —, 'zero'), et `forcages` [{'ligne', 'u', 'v', 'mode', 'x', 'y'}] récrits à
-  chaque génération, chacun vérifié par le point X Y de sa ligne (`cam.fanuc_u01.apply_forcings`).
+  chaque génération, chacun vérifié par le point X Y de sa ligne (`cam.fanuc_u01.apply_forcings`) ;
+- **U V des contours haut et bas** (`uv_sur`, round rfanuc3 d'après le manuel de la Robocut) : 'guides' (d'office,
+  comme avant : l'écart de la tête du haut sur la distance entre guides) ou 'epaisseur' (le mode de dépouille 11 du
+  manuel : la ligne `mode_11` avant le premier G92, l'épaisseur I et le plan J sur chaque G92, U V = l'écart du fil
+  du plan de programmation à l'autre face, ni G50 / G51 / G52 — refusés par la commande dans ce mode) ;
+  `hauteurs_g92` : I J écrits sur chaque G92 aussi en dépouille par angle (sinon la commande prend ceux de son
+  écran de dépouille).
 
-Après l'écriture, le panneau FAO pose le programme dans un calque à lui (`write.u01_layer`, `cam.fanuc_u01`).
+Le programme écrit est relu d'après les règles d'écriture du manuel (`cam.fanuc_u01.review`) : ses écarts sont des
+avertissements, jamais bloquants. Numéros O9000 à O9999 refusés (gardés par la commande), O8000 à O8999 signalés
+(elle peut les récrire) ; décimales au plus 4 (résolution 0,0001 mm).
+
+Après l'écriture — et dès le calcul des parcours, sans rien écrire (07/12) —, le panneau FAO pose le programme dans un
+calque à lui (`write.u01_layer`, `cam.fanuc_u01`).
+
+Demande du 07/12 (« Fanuc Robocut ne produit pas de U01 mais le MAH si ») : les tracés et contours (ce qu'une fiche
+machine TypeEdit FANUC TAPE CUT écrit) sont écrits comme des passages du fil sur leur tracé (`autres_parcours`
+'tracer', d'office ; 'tous' : aussi les gravures, poches… ; 'ignorer' : pas écrits) ; extension `.U01` d'office
+(`.NC` proposé, `EXTENSIONS`) ; un dessin réglé sur l'ancien post ISO passe au U01 (`migrated`).
 **Rien n'a été essayé sur une machine** : les questions ouvertes sont dans les notes du round.
 """
 from __future__ import annotations
 
+import math
 import re
 
 from . import PostResult
@@ -92,8 +109,26 @@ OPTIONS = {
     'uv_retour': 'precedent',       # après un forçage ponctuel : 'precedent' (U V d'avant) ou 'zero' (U0 V0)
     'forcages': [],                 # [{'ligne': n, 'u', 'v', 'mode': '' | 'modal' | 'ponctuel', 'x', 'y' (vérifiés)}]
     'extension': '.U01',
+    'autres_parcours': 'tracer',    # parcours qui ne sont pas de l'électroérosion (07/12) : 'tracer' (tracés et
+                                    # contours : le fil sur leur tracé), 'tous', 'ignorer'
+    'uv_sur': 'guides',             # contours haut et bas : 'guides' (écart de la tête du haut sur la distance entre
+                                    # guides) ou 'epaisseur' (mode de dépouille 11 du manuel, rfanuc3)
+    'mode_11': 'M15 P11',           # ligne du mode de dépouille 11, avant le premier G92 (`uv_sur` 'epaisseur')
+    'hauteurs_g92': False,          # épaisseur I et plan J sur chaque G92 (sinon : l'écran de dépouille de la machine)
 }
-CHOICES = {'retour': ('depart', 'zero', 'aucun'), 'uv_mode': ('modal', 'ponctuel'), 'uv_retour': ('precedent', 'zero')}
+CHOICES = {'retour': ('depart', 'zero', 'aucun'), 'uv_mode': ('modal', 'ponctuel'), 'uv_retour': ('precedent', 'zero'),
+           'autres_parcours': ('tracer', 'tous', 'ignorer'), 'uv_sur': ('guides', 'epaisseur')}
+#: extensions proposées (le contenu est le même : .U01 comme FANUC TAPE CUT, .NC si la machine le demande)
+EXTENSIONS = ('.U01', '.NC')
+#: natures d'opération écrites d'office en passages du fil (« Tracé » = gravure qui suit le trait, « Découpe » =
+#: contour) ; les autres (poche, perçage…) seulement avec `autres_parcours` 'tous'
+TRACE_KINDS = ('gravure', 'contour')
+#: marques de `post_options['robocut']` : le dessin garde exprès l'ancien programme ISO (.nc), jamais repassé au U01 ;
+#: le dessin est passé de lui-même de l'ISO au U01 (07/12)
+ISO_KEPT = 'iso_garde'
+MIGRATED = 'passe_u01'
+#: le nom montré pour l'ancien post ISO quand un dessin le garde (pas deux « Fanuc Robocut » dans la liste)
+OLD_LABEL = 'Fanuc Robocut — ISO (.nc)'
 #: réglages de la machine repris du post ISO (`post_options['robocut']`) quand ils n'en ont pas ici
 INHERITED = ('decimales', 'inverser_uv', 'arcs', 'arret', 'enfilage', 'coupe_fil', 'gauche', 'droite', 'sans',
              'mot_decalage', 'cone_gauche', 'cone_droite', 'cone_sans', 'mot_angle')
@@ -122,7 +157,9 @@ def options_of(setup) -> dict:
     for k, allowed in CHOICES.items():
         if o[k] not in allowed:
             o[k] = OPTIONS[k]
-    o['decimales'] = max(0, min(6, int(o['decimales'])))
+    o['decimales'] = max(0, min(4, int(o['decimales'])))     # résolution de la commande : 0,0001 mm
+    if not re.fullmatch(r'\.[A-Za-z0-9]{1,8}', str(o['extension'])):     # « U01 », « .n c », vide : celle d'office
+        o['extension'] = OPTIONS['extension']
     o['forcages'] = [dict(f) for f in o['forcages'] if isinstance(f, dict)]
     o.update(absolu=True, numeroter=False, pas_numero=10, cone_seul=False)   # ce que lit l'écrivain du post ISO
     return o
@@ -142,25 +179,158 @@ def heights(setup, toolpaths) -> dict:
     return {'epaisseur': o['epaisseur'] if o['epaisseur'] > 0 else float(r.get('epaisseur') or 0.0),
             'plan': o['plan'] if o['plan'] >= 0 else float(r.get('plan') or 0.0),
             'guides': o['guides'] if o['guides'] > 0 else float(r.get('guides') or 0.0),
-            'uv_mode': o['uv_mode'], 'uv_retour': o['uv_retour'], 'decimales': o['decimales']}
+            'uv_mode': o['uv_mode'], 'uv_retour': o['uv_retour'], 'decimales': o['decimales'],
+            'uv_sur': o['uv_sur']}
+
+
+def program_heights(reglages: dict):
+    """(I, J) d'un G92 d'après les hauteurs d'une opération, ou None (épaisseur inconnue) : I, l'épaisseur du plan
+    de programmation à l'autre face (+ : elle est au-dessus ; − : au-dessous, le plan est le dessus) ; J, la hauteur
+    du plan au-dessus de la table (la pièce posée sur la table : le plan au-dessus du dessous de la pièce)."""
+    T = float((reglages or {}).get('epaisseur') or 0.0)
+    if T <= 0:
+        return None
+    zp = max(0.0, min(float(reglages.get('plan') or 0.0), T))
+    return (T - zp if T - zp > 1e-9 else -T), zp
+
+
+def _uv_scale(cy, o: dict) -> tuple:
+    """(facteur des U V, (I, J) des G92 ou None) d'un cycle : U V comptés sur l'épaisseur (`uv_sur` 'epaisseur') =
+    écart de la tête du haut × I ÷ distance entre guides ; sinon tels quels (facteur 1). I J : les hauteurs du
+    réglage U01 quand elles y sont données (comme `heights`, le calque), sinon celles de l'opération ; la distance
+    entre guides est celle du cycle (celle qui a donné ses U V)."""
+    r = cy.get('reglages') or {}
+    ij = program_heights({'epaisseur': o['epaisseur'] if o['epaisseur'] > 0 else r.get('epaisseur'),
+                          'plan': o['plan'] if o['plan'] >= 0 else r.get('plan')})
+    H = float(r.get('guides') or 0.0)
+    if o['uv_sur'] != 'epaisseur' or ij is None or H <= 0:
+        return 1.0, ij
+    return ij[0] / H, ij
+
+
+def _scaled(q, k: float):
+    if k == 1.0 or len(q) < 4:
+        return q
+    return [q[0], q[1], float(q[2]) * k, float(q[3]) * k] + list(q[4:])
+
+
+def _iso_marks(setup) -> dict:
+    iso = (getattr(setup, 'post_options', None) or {}).get(R.KEY) if setup is not None else None
+    return iso if isinstance(iso, dict) else {}
+
+
+def iso_kept(setup) -> bool:
+    """Le dessin garde exprès l'ancien programme ISO (.nc) de la machine (« Garder le programme ISO »)."""
+    return bool(_iso_marks(setup).get(ISO_KEPT))
+
+
+def migrated_here(setup) -> bool:
+    """Le dessin est passé de lui-même de l'ancien programme ISO au U01 (il peut y revenir : « Garder l'ISO »)."""
+    return bool(_iso_marks(setup).get(MIGRATED))
+
+
+def migrated(key: str, available) -> str:
+    """Le post à prendre à la place de `key` (demande du 07/12) : KEY pour l'ancien post ISO de la machine Fanuc
+    Robocut (`robocut` : celui des dessins, des sessions, des modèles d'usinage et du réglage F10 d'avant la 1.152.0)
+    quand le U01 est disponible et qu'une machine déclarée le met avant l'ISO — l'ISO n'est alors plus proposé : la clé
+    ne vient pas d'un choix fait depuis ; '' sinon (rien à changer). Le dessin qui garde exprès l'ISO : `iso_kept`."""
+    if key != R.KEY or KEY not in available:
+        return ''
+    from .. import machines as MC
+    m = MC.of_post(R.KEY)
+    return KEY if m is not None and MC.resolve(m, available) == KEY else ''
+
+
+def _trace_blocks(tp, tol: float = 0.01) -> tuple:
+    """(blocs, passes répétées) d'un parcours qui n'est pas de l'électroérosion à fil (un tracé, un contour… — ce
+    qu'écrit une fiche machine TypeEdit FANUC TAPE CUT, demande du 07/12) : chaque suite de mouvements d'usinage dans
+    la pièce (Z ≤ 0) devient une coupe du fil, enfilé à son départ (trou : G92, enfilage), fil droit, sans décalage
+    (G40 G50 remis : le chemin écrit est celui du parcours, comme la sortie W0), fil coupé à la fin ; un rapide ou une
+    liaison au-dessus de la pièce (Z > 0) arrête la suite et n'est jamais une coupe, un mouvement seulement vertical
+    (descente d'une passe à la suivante) aussi ; arcs aplatis à `tol` (l'écrivain les refait en G2 / G3 à la
+    tolérance des arcs, s'il y en a une) ; une suite qui repasse par les mêmes points, dans un sens ou dans l'autre
+    (passes en profondeur), n'est écrite qu'une fois."""
+    from ..model import arc_sweep
+    tol = max(1e-4, float(tol or 0.01))
+    runs, cur, prev = [], [], None
+    for m in tp.moves:
+        vertical = (prev is not None and not m.is_arc and abs(m.x - prev[0]) < 1e-9 and abs(m.y - prev[1]) < 1e-9
+                    and abs(m.z - prev[2]) > 1e-9)
+        if m.kind == 'rapid' or m.z > 1e-6 or vertical:  # rapide, liaison au-dessus, descente : la suite s'arrête
+            if len(cur) > 1:
+                runs.append(cur)
+            cur = []
+        else:
+            if not cur and prev is not None:
+                cur = [(prev[0], prev[1])]
+            pts = [(m.x, m.y)]
+            if m.is_arc and prev is not None:
+                r, a0, sweep = arc_sweep(prev, m)
+                step = 2 * math.acos(max(-1.0, 1 - tol / r)) if r > tol else math.pi / 2
+                n = min(720, max(2, math.ceil(abs(sweep) / max(step, 1e-3))))
+                pts = [(m.cx + r * math.cos(a0 + sweep * k / n), m.cy + r * math.sin(a0 + sweep * k / n))
+                       for k in range(1, n)] + pts
+            for q in pts:
+                if not cur or math.hypot(q[0] - cur[-1][0], q[1] - cur[-1][1]) > 1e-6:
+                    cur.append(q)
+        prev = (m.x, m.y, m.z)
+    if len(cur) > 1:
+        runs.append(cur)
+    blocks, seen, repeats = [], set(), 0
+    for run in runs:
+        sig = tuple((round(x, 3), round(y, 3)) for x, y in run)
+        if sig in seen or sig[::-1] in seen:
+            repeats += 1
+            continue
+        seen.add(sig)
+        blocks += [{'op': 'rapide', 'pt': [run[0][0], run[0][1]]}, {'op': 'enfiler'}, {'op': 'comp', 'cote': ''},
+                   {'op': 'cone', 'cote': ''}, {'op': 'coupe', 'pts': [[x, y] for x, y in run[1:]]},
+                   {'op': 'couper_fil'}]
+    return blocks, repeats
+
+
+def kept_number(n: int) -> bool:
+    """Un numéro que la commande garde pour elle (O9000 à O9999 : ni modifiés ni sortis — manuel de la Robocut)."""
+    from ..fanuc_u01 import RESERVED_NUMBERS
+    return RESERVED_NUMBERS[0] <= int(n) <= RESERVED_NUMBERS[1]
+
+
+def _taper_note(n: int) -> str:
+    from ..fanuc_u01 import TAPER_NUMBERS
+    a, b = TAPER_NUMBERS
+    if a <= n <= b:
+        return (f'Fanuc Robocut U01 : O{n:04d} est parmi les numéros que la commande peut récrire d’elle-même (O{a} à '
+                f'O{b}, compensation de la dépouille) : en choisir un autre si cette fonction sert sur la machine')
+    return ''
 
 
 def number_of(stem: str, o: dict) -> tuple:
     """(numéro, avertissement ou '') du programme : celui du nom du fichier (« O1234 », « 1234 »), sinon le
-    réglage ; hors de 1 à `MAX_NUMBER` (quatre chiffres) : refusé, le réglage (sinon 1) pris, avec un avertissement."""
+    réglage ; hors de 1 à `MAX_NUMBER` (quatre chiffres) ou gardé par la commande (O9000 à O9999, `kept_number`) :
+    refusé, le réglage (sinon 1) pris, avec un avertissement ; O8000 à O8999 : pris, avec un avertissement."""
     setting, warn = int(o['numero']), ''
-    if not 1 <= setting <= MAX_NUMBER:
-        warn = (f'Fanuc Robocut U01 : numéro de programme du réglage {setting} hors de O0001 à O{MAX_NUMBER} : '
-                f'O0001 écrit')
+    if not 1 <= setting <= MAX_NUMBER or kept_number(setting):
+        warn = (f'Fanuc Robocut U01 : numéro de programme du réglage {setting} hors de O0001 à O{MAX_NUMBER} ou gardé '
+                f'par la commande (O9000 à O9999) : O0001 écrit')
         setting = 1
     m = re.fullmatch(r'[Oo]?(\d{1,8})', str(stem or '').strip())
     if not m:
-        return setting, warn
+        return setting, warn or _taper_note(setting)
     n = int(m.group(1))
+    if 1 <= n <= MAX_NUMBER and not kept_number(n):
+        return n, _taper_note(n)
     if 1 <= n <= MAX_NUMBER:
-        return n, ''
+        return setting, (f'Fanuc Robocut U01 : le nom du fichier donne le numéro {n}, gardé par la commande (O9000 à '
+                         f'O9999 : ni modifiés ni sortis) : O{setting:04d} écrit (réglage « numero »)')
     return setting, (f'Fanuc Robocut U01 : le nom du fichier donne le numéro {n}, hors de O0001 à O{MAX_NUMBER} '
                      f'(quatre chiffres) : O{setting:04d} écrit (réglage « numero »)')
+
+
+def next_number(n: int) -> int:
+    """Le numéro du programme des attaches : le suivant, sinon 1 (au-delà de `MAX_NUMBER` ou gardé par la
+    commande)."""
+    m = int(n) + 1
+    return m if m <= MAX_NUMBER and not kept_number(m) else 1
 
 
 class _TapeCut(R._Writer):
@@ -171,6 +341,7 @@ class _TapeCut(R._Writer):
 
     def __init__(self, o: dict, four: bool):
         super().__init__(o, four)
+        self.mode11 = four and o.get('uv_sur') == 'epaisseur'   # mode de dépouille 11 : ni G50 / G51 / G52 ni T
         self.motion = ''                                 # G0 / G1 / G2 / G3 en vigueur
         self.start = False                               # le prochain mouvement ouvre un contour
         self.home = None                                 # le premier trou (retour de fin)
@@ -196,6 +367,11 @@ class _TapeCut(R._Writer):
                 out.append(f'{letter}{self.num(new[i])}')
         self.pos = tuple(new)
         return ' '.join(out)
+
+    def modal(self) -> str:
+        if self.mode11:                                  # refusés par la commande en mode 11 : jamais écrits
+            self.cone = self.want_cone
+        return super().modal()
 
     def _condition(self) -> str:
         o = self.o
@@ -244,14 +420,22 @@ class _TapeCut(R._Writer):
         self.want_comp = ('', 0)
         self.want_cone = ('', 0.0)
 
-    def hole(self, pt) -> None:
-        """Un trou : G92 à son point (le premier, puis chaque trou si `g92_trous`)."""
+    def hole(self, pt, ij=None) -> None:
+        """Un trou : G92 à son point (le premier, puis chaque trou si `g92_trous`) ; en mode de dépouille 11, la ligne
+        du mode (`mode_11`) avant le premier, l'épaisseur I et le plan J (`ij`) sur chacun, sans U V — I J aussi avec
+        `hauteurs_g92`."""
         first = self.home is None
         if first:
             self.home = (float(pt[0]), float(pt[1]))
+            if self.mode11 and self.o['mode_11'].strip():
+                self.emit(self.o['mode_11'].strip())
         if first or self.o['g92_trous']:
-            self.emit(f'G92 X{self.num(pt[0])} Y{self.num(pt[1])}' +
-                      (f' U{self.num(0)} V{self.num(0)}' if self.four else ''))
+            line = f'G92 X{self.num(pt[0])} Y{self.num(pt[1])}'
+            if self.four and not self.mode11:
+                line += f' U{self.num(0)} V{self.num(0)}'
+            if ij is not None and (self.mode11 or self.o['hauteurs_g92']):
+                line += f' I{self.num(ij[0])} J{self.num(ij[1])}'
+            self.emit(line)
         self.pos = (float(self.num(pt[0])), float(self.num(pt[1])), 0.0, 0.0)
 
     def finish(self) -> None:
@@ -281,7 +465,7 @@ def _blocks(w: _TapeCut, blocks: list, regs: dict) -> None:
         if op == 'rapide':
             if w.home is not None:
                 w.move('G00', b['pt'])
-            w.hole(b['pt'])
+            w.hole(b['pt'], b.get('ij'))
         elif op == 'enfiler':
             if not w.threaded:
                 w.emit(o['enfilage'])
@@ -331,33 +515,64 @@ def _program(o: dict, four: bool, tol: float, dvals: dict, number: int, title: s
 
 
 def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'programme', box_mm=None) -> PostResult:
-    """Le programme U01 (format TAPE CUT W0) des parcours d'électroérosion à fil ; les autres parcours sont laissés
-    de côté. Attaches coupées « à part » : un second fichier `<nom>_attaches.U01`. Un avertissement bloquant : rien
-    n'est écrit. Les U V forcés du réglage sont récrits sur leurs lignes."""
-    from ..fanuc_u01 import apply_forcings
+    """Le programme U01 (format TAPE CUT W0) des parcours d'électroérosion à fil ; les tracés et contours en passages
+    du fil sur leur tracé (`autres_parcours` 'tracer' ; 'tous' : tout parcours ; `_trace_blocks`), les autres laissés
+    de côté (les noms des tracés : `PostResult.traced`). Attaches coupées « à part » : un second fichier
+    `<nom>_attaches.U01`. Un avertissement bloquant : rien n'est écrit. Les U V forcés du réglage sont récrits sur
+    leurs lignes."""
+    from ..fanuc_u01 import apply_forcings, review
     from ..wire_edm import BLOCKING, KIND, split_wire
     o = options_of(setup)
     warnings = ['Fanuc Robocut U01 : format de FANUC TAPE CUT (W0) repris d\'un exemple — à vérifier sur la machine '
                 'avant le premier usinage']
     others, wire = split_wire(toolpaths)
-    if others:
-        warnings.append(f'{len(others)} parcours qui ne sont pas de l\'électroérosion à fil : pas écrits')
-    if not wire:
+    mode = o['autres_parcours']                          # parcours ordinaires : le fil sur leur tracé (07/12)
+    kinds = {op.id: op.kind for op in (getattr(setup, 'operations', None) or ())}
+    traced, repeats = {}, 0
+    for tp in others:
+        if mode == 'tous' or (mode == 'tracer' and kinds.get(tp.op_id) in TRACE_KINDS):
+            blocks, n = _trace_blocks(tp, float(getattr(setup, 'tolerance', 0.01) or 0.01))
+            if blocks:
+                traced[id(tp)] = blocks
+                repeats += n
+    names = [tp.name or 'parcours' for tp in others if id(tp) in traced]
+    if traced:
+        warnings.append(f"Fanuc Robocut U01 : {len(traced)} parcours qui ne sont pas de l'électroérosion à fil "
+                        f"({', '.join(f'« {n} »' for n in names)}) écrits comme des passages du fil sur leur tracé, "
+                        "comme le fait une fiche machine TypeEdit : fil droit, enfilé au départ de chaque tracé, sans "
+                        "décalage (le chemin du parcours), sans attache ni contrôle des chutes — vérifier les trous "
+                        "d'enfilage (réglage « autres_parcours » : « ignorer » pour ne pas les écrire)")
+    if repeats:
+        warnings.append(f'Fanuc Robocut U01 : {repeats} passe(s) qui repassent au même endroit (profondeurs) : '
+                        'écrites une fois')
+    if len(others) > len(traced):
+        warnings.append(f"{len(others) - len(traced)} parcours qui ne sont pas de l'électroérosion à fil : pas écrits"
+                        + (" (ni tracé ni contour : réglage « autres_parcours » « tous » pour les écrire aussi)"
+                           if mode == 'tracer' else ''))
+    if not wire and not traced:
         return PostResult('', warnings + ['aucun parcours d\'électroérosion à fil à écrire'], o['extension'])
     main, apart, cys, blockers = [], [], [], []
-    for tp in wire:
+    wired = {id(tp) for tp in wire}
+    for tp in toolpaths:                                 # dans l'ordre des parcours : tracés et cycles du fil
+        if id(tp) in traced:
+            main += traced[id(tp)]
+        if id(tp) not in wired:
+            continue
         cy = next(c for c in tp.cycles if isinstance(c, dict) and c.get('kind') == KIND)
         blockers += R._blockers(tp, cy, setup)
         dx, dy, _gap = R._shift(tp, cy)
+        k, ij = _uv_scale(cy, o)                         # U V sur l'épaisseur (mode 11), I J des G92
 
-        def moved(blocks, dx=dx, dy=dy):
+        def moved(blocks, dx=dx, dy=dy, k=k, ij=ij):
             out = []
             for b in blocks:
                 b = dict(b)
                 if 'pt' in b:
-                    b['pt'] = R._moved(b['pt'], dx, dy)
+                    b['pt'] = _scaled(R._moved(b['pt'], dx, dy), k)
                 if 'pts' in b:
-                    b['pts'] = [R._moved(q, dx, dy) for q in b['pts']]
+                    b['pts'] = [_scaled(R._moved(q, dx, dy), k) for q in b['pts']]
+                if b.get('op') == 'rapide':
+                    b['ij'] = ij
                 out.append(b)
             return out
         cys.append(cy)
@@ -372,6 +587,34 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
     four = any(abs(float(q[2])) > 1e-12 or abs(float(q[3])) > 1e-12
                for b in main + apart for q in ([b['pt']] if 'pt' in b else []) + list(b.get('pts') or [])
                if len(q) >= 4)
+    mode11 = four and o['uv_sur'] == 'epaisseur'
+    if mode11 or o['hauteurs_g92']:                      # I sur chaque G92 (manuel) : les tracés, sans cycle à eux,
+        ij0 = next((b['ij'] for b in main + apart        # prennent ceux du premier cycle
+                    if b.get('op') == 'rapide' and b.get('ij')), None)
+        for b in main + apart:
+            if b.get('op') == 'rapide' and not b.get('ij'):
+                b['ij'] = ij0
+        if mode11 and ij0 is None:
+            warnings.append("Fanuc Robocut U01 : mode de dépouille 11 sans épaisseur connue (ni dans les réglages du "
+                            "programme U01, ni dans l'opération) : G92 écrits sans I J, que la commande exige dans ce "
+                            "mode — donner l'épaisseur et le plan")
+    tapered =[b for b in main + apart if b.get('op') == 'cone' and b.get('cote') and float(b.get('angle') or 0) > 0]
+    if mode11 and tapered:                               # G51 / G52 T refusés en mode 11 : jamais avalés en silence
+        return PostResult('', [f"{BLOCKING} : Fanuc Robocut U01 : une dépouille par angle (G51 / G52 T) et des "
+                               "contours haut et bas dans le même programme, avec « U V des contours haut et bas » › "
+                               "« écart du fil sur l'épaisseur » (mode de dépouille 11) : la commande refuse G51 / G52 "
+                               "dans ce mode — écrire ces opérations dans deux programmes, ou garder l'écart de la "
+                               "tête sur la distance entre guides"] + warnings, o['extension'])
+    if mode11:
+        warnings.append('Fanuc Robocut U01 : contours haut et bas en mode de dépouille 11 du manuel (ligne « '
+                        + o['mode_11'].strip() + ' » avant le premier G92, épaisseur I et plan J sur chaque G92, U V = '
+                        "écart du fil du plan de programmation à l'autre face, ni G50 / G51 / G52 ; arcs écrits en "
+                        "droites : un arc y demande aussi l'écart de son centre, K L) — à vérifier sur la machine")
+    elif four:
+        warnings.append("Fanuc Robocut U01 : contours haut et bas — U V écrits en écart de la tête du haut sur la "
+                        "distance entre guides ; le manuel de la Robocut compte les U V d'un programme sur "
+                        "l'épaisseur de la pièce (mode de dépouille 11) : réglage « U V des contours haut et bas » › "
+                        "« écart du fil sur l'épaisseur », à confirmer sur la machine")
     regs = R._registers(main + apart)
     if regs:
         warnings.append('Fanuc Robocut U01 : compensation par la commande (G41 / G42) — régler sur la machine les '
@@ -379,7 +622,7 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
                         ' ; TAPE CUT (W0) écrit le chemin du fil (G40) : « Décalage du fil : Calculé ici » pour '
                         'la même forme')
     tol = float(getattr(setup, 'arc_fit', 0.0) or 0.0) if o['arcs'] else 0.0
-    if o['decimales'] < 3:
+    if o['decimales'] < 3 or mode11:                    # mode 11 : droites seules (un arc y demande K L)
         tol = 0.0
     hts = heights(setup, wire)
     number, nwarn = number_of(stem, o)
@@ -388,15 +631,16 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
     dvals = {i: d for d, i in regs.items()}
     text, w, warns = _program(o, four, tol, dvals, number, title, hts, main, regs)
     text, fwarns = apply_forcings(text, o['forcages'], o['uv_mode'], o['uv_retour'], o['decimales'])
-    warnings += warns + fwarns
+    warnings += warns + fwarns + review(text, 'Fanuc Robocut U01')
     text += '\n'
     files = [(stem + o['extension'], text)]
     tight = list(w.tight)
     if apart:
-        t2, w2, warns2 = _program(o, four, tol, dvals, number + 1 if number < MAX_NUMBER else 1,
+        t2, w2, warns2 = _program(o, four, tol, dvals, next_number(number),
                                   (title or 'programme') + ' attaches', hts, apart, regs)
         files.append((stem + '_attaches' + o['extension'], t2 + '\n'))
-        warnings += warns2 + ['attaches coupées dans un programme à part : ' + files[-1][0] +
+        warnings += warns2 + review(t2, 'Fanuc Robocut U01 (attaches)')
+        warnings += ['attaches coupées dans un programme à part : ' + files[-1][0] +
                               ' (fil à placer au trou de départ de la première attache)']
         tight += w2.tight
     if tight:
@@ -404,7 +648,9 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
         warnings.append(f'Fanuc Robocut U01 : {len(tight)} arc(s) concave(s) pas plus grand(s) que le décalage du fil '
                         f'(le premier : rayon {r:.3f} mm en X {x:.3f} Y {y:.3f}, décalage {off:.3f} mm, D{d}) : '
                         'écrits en droites ; agrandir ces rayons du dessin')
-    return PostResult(text, warnings, o['extension'], files=files)
+    res = PostResult(text, warnings, o['extension'], files=files)
+    res.traced = names                                   # les parcours écrits en passages du fil (avis, 07/12)
+    return res
 
 
 write.wire_edm = True                                    # électroérosion à fil : ce post écrit les cycles fil_edm

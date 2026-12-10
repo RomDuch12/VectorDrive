@@ -205,9 +205,63 @@ def insert_node(c: Contour, seg: int, t: float) -> Contour:
     return Contour(segs, c.closed)
 
 
+def _kept_handle(s: Segment, at_start: bool) -> Point | None:
+    """La poignée que garde le segment `s` quand le nœud de son autre bout est supprimé : celle d'une cubique du côté
+    de `at_start` (le départ, sinon l'arrivée), qui appartient au nœud qui reste ; None pour une droite, pour une
+    conique (son contrôle touche le nœud supprimé : il part avec lui) et pour une poignée confondue avec son nœud."""
+    if not isinstance(s, Cubic):
+        return None
+    h, p = (s.p1, s.p0) if at_start else (s.p2, s.p3)
+    return h if dist(h, p) > 1e-9 else None
+
+
+def _bridge(a: Segment, b: Segment) -> Segment:
+    """Le segment qui remplace les segments `a` … `b` dont les nœuds intérieurs sont supprimés, de `a.start` à
+    `b.end` : il garde la poignée du nœud d'avant (côté départ de `a`) et celle du nœud d'après (côté arrivée de `b`)
+    — aucune → droite ; une → conique (quadratique) ; deux → cubique."""
+    ha, hb = _kept_handle(a, True), _kept_handle(b, False)
+    if ha is None and hb is None:
+        return Line(a.start, b.end)
+    if ha is None or hb is None:
+        return Conic(a.start, hb if ha is None else ha, b.end, 1.0)
+    return Cubic(a.start, ha, hb, b.end)
+
+
+def delete_nodes(c: Contour, ks) -> Contour:
+    """Supprime plusieurs nœuds d'un coup, par séries de nœuds consécutifs (en boucle sur un contour fermé, départ
+    compris) : chaque série et ses points hors courbe voisins font place à un seul segment, entre le nœud d'avant la
+    série et celui d'après, qui garde leurs deux poignées (`_bridge`). Le résultat ne dépend pas de l'ordre. Bouts
+    d'un contour ouvert : leurs segments partent en entier. Contour fermé : le segment qui couvre l'ancien premier
+    reste en tête (même départ que `delete_node`). Moins de deux nœuds restants : le contour est rendu tel quel."""
+    segs = list(c.segments)
+    count = node_count(c)
+    sel = {k for k in ks if 0 <= k < count}
+    left = [k for k in range(count) if k not in sel]          # les nœuds qui restent
+    if not sel or len(left) < 2:
+        return c
+    if c.closed:                                       # la marche part du segment qui part d'un nœud qui reste
+        order = [(left[0] + 1 + i) % len(segs) for i in range(len(segs))]
+    else:                                              # les segments entre le premier et le dernier nœud qui restent
+        order = list(range(left[0], left[-1]))
+    groups, cur = [], []
+    for s in order:
+        cur.append(s)
+        if (s if c.closed else s + 1) not in sel:     # nœud d'arrivée du segment s : il reste, la série se ferme
+            groups.append(cur)
+            cur = []
+    out = [(g, segs[g[0]] if len(g) == 1 else _bridge(segs[g[0]], segs[g[-1]])) for g in groups]
+    if c.closed:
+        i0 = next(i for i, (g, _s) in enumerate(out) if 0 in g)
+        out = out[i0:] + out[:i0]
+    return Contour([s for _g, s in out], c.closed)
+
+
 def delete_node(c: Contour, k: int) -> Contour:
-    """Supprime le nœud k : les deux segments voisins n'en font plus qu'un
-    (droite si les deux étaient droits, Bézier sinon)."""
+    """Supprime le nœud k et ses points hors courbe voisins (demande du 09/12, comme TypeEdit, où un contour est une
+    suite de points en et hors courbe) : les poignées qui touchent le nœud — les deux d'une cubique de son côté, le
+    contrôle d'une conique — partent avec lui. Les deux segments voisins n'en font plus qu'un, avec les poignées qui
+    restent aux deux nœuds voisins (`_bridge`). Bout d'un contour ouvert : son segment part en entier. Moins de deux
+    nœuds restants : le contour est rendu tel quel. Plusieurs nœuds : `delete_nodes` (par séries)."""
     segs = list(c.segments)
     n = len(segs)
     if c.closed:
@@ -223,12 +277,7 @@ def delete_node(c: Contour, k: int) -> Contour:
             return Contour(segs[:-1], False)
         i_in, i_out = k - 1, k
     a, b = segs[i_in], segs[i_out]
-    if isinstance(a, Line) and isinstance(b, Line):
-        merged: Segment = Line(a.start, b.end)
-    else:
-        h1 = a.p1 if not isinstance(a, Line) else lerp(a.start, a.end, 1 / 3)
-        h2 = (b.p2 if isinstance(b, Cubic) else b.p1) if not isinstance(b, Line) else lerp(b.start, b.end, 2 / 3)
-        merged = Cubic(a.start, h1, h2, b.end)
+    merged = _bridge(a, b)                             # les poignées des deux nœuds voisins
     if c.closed and i_out == 0:
         segs = [merged] + segs[1:-1]
     else:

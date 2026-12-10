@@ -68,7 +68,7 @@ class NaturalWidth(unittest.TestCase):
         f = fake(win=win, _st=lambda: st, side=lambda d: 'gauche')
         C.Columns.program_natural_width(f)
         st.remove.assert_called_once_with(C.PROGRAM_SET_KEY)
-        f._program_grown.assert_called_once_with('gauche', 1500 - C.DRAWING_MIN)
+        f._program_grown.assert_called_once_with('gauche', 1500 - C.DRAWING_MIN, asked=True)   # (en onglet aussi)
         f._room_soon.assert_called_once_with()
 
 

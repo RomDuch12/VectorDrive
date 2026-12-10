@@ -232,31 +232,29 @@ class DatronColumn(Base):
         w.show_program(refresh=False)
         pump()
         self.assertTrue(self.c._datron(w.dock_program))
-        self.assertFalse(w.dock_program_text.isHidden())
-        self.assertEqual(self.c.side(w.dock_program_text), side)
+        if not self.c.program_tabbed():                  # seule dans sa colonne : son texte à côté (en onglet avec
+            self.assertFalse(w.dock_program_text.isHidden())   # d'autres, sous les parties : 07/12)
+            self.assertEqual(self.c.side(w.dock_program_text), side)
         return w.dock_program, w.dock_program_text
 
     def own_column(self, side, why):
-        """La fenêtre Programme et son texte : la colonne `side` pour eux seuls, chacun sa colonne (demande du 05/12 :
-        « panneau datron : pas de voisin : sa colonne à lui ») ; les autres panneaux montrés de ce côté sont passés
-        dans l'autre colonne, ensemble — une seule colonne, un seul groupe d'onglets —, notés pour revenir (avant le
-        05/12 : une colonne à côté d'elle, au bord, de ce côté). Depuis le 06/12 (rfaocol) : en onglets avec les
-        panneaux de l'autre colonne s'il y en a, jamais une colonne de plus à côté d'eux."""
+        """Depuis le 07/12 (« ne pas réagencer les panels dans les colonnes ») : la fenêtre Programme dans la colonne
+        `side`, en onglet avec les panneaux montrés de ce côté — un seul bloc, jamais une colonne de plus à côté d'eux
+        ni une pile —, ou seule, son texte à côté d'elle ; aucun panneau passé dans l'autre colonne (du 05/12 au
+        06/12 : la colonne pour elle seule et son texte, les autres passés en face)."""
         pump()
         w, c = self.w, self.c
         dp, text = w.dock_program, w.dock_program_text
-        other = 'droite' if side == 'gauche' else 'gauche'
         layout = [(s, [m.objectName() for m in b], self.x(b[0]), b[0].width()) for s in SIDES for b in c.blocks(s)]
-        self.assertEqual([b for b in c.blocks(side) if dp not in b and text not in b], [], f'{why} — {layout}')
-        self.assertGreater(abs(self.x(text) - self.x(dp)), 2, f'{why} — {layout}')
-        xs = [self.x(text), self.x(dp)]                                         # [dessin][texte][fenêtre Programme],
-        self.assertEqual(xs, sorted(xs, reverse=side == 'gauche'), f'{why} — {layout}')   # à gauche le miroir
-        self.assertTrue(c.in_front(dp) and c.in_front(text), why)
-        moved = [b for b in c.blocks(other) if any(self.key(f'exil/{m.objectName()}') == side for m in b)]
-        self.assertTrue(moved, f'{why} — {layout}')
-        self.assertEqual(len({self.x(b[0]) for b in moved}), 1, f'{why} — une seule colonne : {layout}')
-        self.assertEqual(len(moved), 1, f'{why} — un seul groupe d’onglets : {layout}')
-        self.assertNotIn(dp, w.tabifiedDockWidgets(moved[0][0]), why)
+        self.assertFalse(dp.isHidden(), why)
+        self.assertEqual(c.side(dp), side, f'{why} — {layout}')
+        self.assertFalse([k.objectName() for k in c.docks() if self.key(f'exil/{k.objectName()}')],
+                         f'{why} — passés en face : {layout}')
+        rest = [b for b in c.blocks(side) if text not in b]
+        self.assertEqual(len(rest), 1, f'{why} — un seul bloc : {layout}')
+        self.assertIn(dp, rest[0], f'{why} — {layout}')
+        if text.isHidden():                                                     # en onglet : le texte sous les
+            self.assertIs(w.program_panel.viewer.parentWidget(), w.program_panel.vsplit)   # parties
 
     def test_shown_in_a_column_already_used(self):
         """La colonne Datron envoyée à droite, où Dimensions, Calques et Bibliothèque sont en onglets : sa colonne à

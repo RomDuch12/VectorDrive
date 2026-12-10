@@ -9,7 +9,9 @@ bibliothèque d'outils, fichiers) part d'abord dans un dossier de sauvegarde.
 Un ancien export de réglages `.ini` s'importe aussi.
 
 Les réglages propres au poste (fichiers récents, dossiers, session, place
-de la fenêtre : `local_keys`) ne sont jamais exportés ni importés, pas plus
+de la fenêtre : `local_keys` ; toujours la boîte noire du devis du poste,
+`ALWAYS_LOCAL` : un import ne doit ni la vider ni en imposer une autre — 08/12)
+ne sont jamais exportés ni importés, pas plus
 qu'un secret : un réglage connu (`SECRET_KEYS` : le jeton du serveur MCP
 `agent/jeton`) ou dont un segment de clé est un mot de secret entier
 (`secret_key`), un fichier de l'assistant ou d'un plugin dont un mot du nom
@@ -49,6 +51,7 @@ import datetime
 import json
 import os
 import pathlib
+import re
 import shutil
 import tempfile
 import zipfile
@@ -88,6 +91,9 @@ ASSISTANT_SKIP_DIRS = ('copies',)
 ASSISTANT_SKIP_FILES = ('copies.json',)
 #: réglages secrets connus : jamais exportés ni importés
 SECRET_KEYS = ('agent/jeton',)
+#: réglages toujours propres au poste, quels que soient les `local_keys` de l'appelant : la boîte noire du devis
+#: (emplacement et clé de la direction retenue, `io.blackbox.LOCAL_PREFIX` ; 08/12)
+ALWAYS_LOCAL = ('devis/boite_noire',)
 #: mots de secret : un segment de clé de réglage, ou un mot du nom d'un fichier de l'assistant ou d'un plugin, qui en
 #: est un (mot entier, séparé par « _ », « - », « . », espace…) n'est jamais exporté ni importé
 SECRET_WORDS = ('jeton', 'jetons', 'token', 'tokens', 'secret', 'secrets', 'password', 'passwords', 'passwd', 'pwd',
@@ -217,9 +223,51 @@ def _files(cat: str, secrets: list | None = None) -> list[pathlib.Path]:
     return sorted(out)
 
 
+def _key_forms(key: str) -> tuple[str, str]:
+    """La clé normalisée comme Qt (« \\ » → « / », « // » → « / », sans « / » aux bouts), en deux replis de casse
+    (`casefold` : « ſ » → « s » ; `upper().lower()` : « ı » → « i »), comme les compare Qt sous Windows."""
+    k = re.sub('/+', '/', str(key).replace('\\', '/')).strip('/')
+    return k.casefold(), k.upper().lower()
+
+
+def local_key(key: str, local_keys=()) -> bool:
+    """Le réglage `key` est-il propre au poste (un préfixe de `local_keys`, ou `ALWAYS_LOCAL`) ? Comparé comme Qt
+    compare les clés des INI et du registre sous Windows (casse, séparateurs, repli Unicode) : un fichier retouché ne
+    doit pas passer le filtre (08/12)."""
+    prefixes = []
+    for p in (*local_keys, *ALWAYS_LOCAL):
+        p = re.sub('/+', '/', str(p).replace('\\', '/')).lstrip('/')
+        prefixes += [p.casefold(), p.upper().lower()]
+    return any(f.startswith(tuple(prefixes)) for f in _key_forms(key))
+
+
+def canonical_local(key: str) -> bool:
+    """La clé est-elle une de `ALWAYS_LOCAL` sous sa forme exacte, celle qu'écrit l'application (casse comprise,
+    déjà normalisée comme Qt) ? Seule forme reprise d'une ancienne version portable par un poste sans boîte (08/12)."""
+    k = str(key)
+    return k == re.sub('/+', '/', k.replace('\\', '/')).strip('/') and k.startswith(ALWAYS_LOCAL)
+
+
+def local_snapshot(settings) -> dict:
+    """Les réglages toujours propres au poste (`ALWAYS_LOCAL` : la boîte noire du devis), relus avant un import ;
+    `local_restore` les rétablit à l'identique après — garde définitive, quelle que soit la forme des clés du fichier
+    importé (08/12)."""
+    return {k: settings.value(k) for k in settings.allKeys() if local_key(k)}
+
+
+def local_restore(settings, kept: dict) -> None:
+    """Rétablit les réglages relus par `local_snapshot` : toute autre clé de même nom (autre forme) retirée."""
+    for k in settings.allKeys():
+        if local_key(k) and k not in kept:
+            settings.remove(k)
+    for k, v in kept.items():
+        settings.setValue(k, v)
+    settings.sync()
+
+
 def _settings_keys(settings, local_keys, secrets: list | None = None) -> list[str]:
     """Les réglages à emporter ; `secrets` : y sont ajoutés ceux laissés parce qu'ils sont secrets."""
-    keys = [k for k in settings.allKeys() if not k.startswith(tuple(local_keys))]
+    keys = [k for k in settings.allKeys() if not local_key(k, local_keys)]
     if secrets is not None:
         secrets += [k for k in keys if secret_key(k)]
     return [k for k in keys if not secret_key(k)]
@@ -522,7 +570,8 @@ def contents(path) -> dict:
     pas un fichier de paramètres."""
     if _is_ini(path):
         from PySide6.QtCore import QSettings
-        return {'reglages': len(QSettings(str(path), QSettings.Format.IniFormat).allKeys())}
+        keys = QSettings(str(path), QSettings.Format.IniFormat).allKeys()
+        return {'reglages': len([k for k in keys if not local_key(k)])}   # 08/12 : sans la boîte noire du poste
     names, man = _manifest(path)
     out = {}
     if SETTINGS_INI in names:
@@ -651,20 +700,24 @@ def import_(path, settings, cats=None, *, local_keys=(), backup_dir=None,
 
     def apply_settings(src) -> int:
         nonlocal used
-        secret: list = []
-        keys = _settings_keys(src, local_keys, secret)
-        errors.extend(_secret_note(k) for k in secret)
-        if keys:
-            backup.mkdir(parents=True, exist_ok=True)
-            old = QSettings(str(backup / SETTINGS_INI), QSettings.Format.IniFormat)
-            for k in _settings_keys(settings, local_keys):
-                old.setValue(k, settings.value(k))
-            old.sync()
-            used = True
-        for k in keys:
-            settings.setValue(k, src.value(k))
-        settings.sync()
-        return len(keys)
+        kept = local_snapshot(settings)                  # 08/12 : la boîte noire du poste rétablie à l'identique
+        try:
+            secret: list = []
+            keys = _settings_keys(src, local_keys, secret)
+            errors.extend(_secret_note(k) for k in secret)
+            if keys:
+                backup.mkdir(parents=True, exist_ok=True)
+                old = QSettings(str(backup / SETTINGS_INI), QSettings.Format.IniFormat)
+                for k in _settings_keys(settings, local_keys):
+                    old.setValue(k, settings.value(k))
+                old.sync()
+                used = True
+            for k in keys:
+                settings.setValue(k, src.value(k))
+            settings.sync()
+            return len(keys)
+        finally:
+            local_restore(settings, kept)
 
     def put(z, name: str, root: pathlib.Path, rel: str, cat: str) -> bool:
         """Un fichier de l'archive écrit à sa place ; vrai s'il l'a été."""

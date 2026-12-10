@@ -79,8 +79,9 @@ class Base(unittest.TestCase):
         self.c = self.w.columns
 
     def open(self, key):
-        self.w.cam_panel.set_post(key)
-        pump()
+        self.w.settings.setValue(PREFIX + 'programme_derniere', 'gauche')   # (07/12 : seule dans la colonne de
+        self.w.cam_panel.set_post(key)                                      # gauche, vide — en onglet avec d'autres,
+        pump()                                                              # rien de retenu à sa fermeture)
         self.w.show_program(refresh=False)
         pump()
         return self.w.dock_program

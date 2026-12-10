@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.152.0
+# Guide des commandes — VectorDrive 1.176.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 
@@ -30,6 +30,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Imprimer | Ctrl+P | La sélection, la plaque, des calques ou tout le dessin — sur une feuille de A6 à A1, ajusté à l’échelle conseillée, à 1:1 ou au zoom choisi ; ou en PDF à la taille réelle ; ou la page BAT |
 | Imprimer la sélection… |  | Imprimer les objets sélectionnés seuls : à l'échelle 1:1, ou ajustés à une feuille A4 avec des marges de 15 mm |
 | Brut de l'ensemble… |  | Le morceau de matière de l'objet ou du groupe sélectionné, dessiné et coté à part sur le BAT : ni gravé, ni usiné, ni exporté. Plusieurs objets sélectionnés : ils sont groupés |
+| BAT depuis un mail… |  | Un message enregistré en .eml ou .msg (ou glissé sur le plan de travail, aussi depuis Outlook ou Thunderbird) : client, quantité, dimensions, matière, délai et pièces jointes relevés, relus avant de créer le brouillon du BAT et du devis ; rien n’est exécuté, aucune connexion |
 | Traitement par lots… |  | Convertir d'un coup des dessins ou des dossiers entiers (VND en DXF, PDF, SVG…), BAT au choix |
 | Exporter en STL… |  | Les reliefs choisis (sur un socle) et les formes fermées choisies (extrudées) en STL : impression 3D, autre logiciel de FAO |
 

@@ -257,6 +257,8 @@ class ExportDialog(QDialog):
 
 #: données du dessin qui ne suivent pas un export de la sélection (FAO des autres objets, lecture du VND)
 _NOT_EXPORTED = ('fao', 'fao_journal', 'work_time', 'compagnon', 'vnd_signature', 'vnd_partial', 'ia_credits')
+_NOT_EXPORTED += ('ia_conversations',)                   # ni les conversations de l'assistant (07/12)
+_NOT_EXPORTED += ('demande_mail',)                       # ni la demande reçue par mail : ses coordonnées (08/12)
 
 
 def selection_document(src, items: list):

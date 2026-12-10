@@ -3,7 +3,7 @@ choisi et X empilés dans un seul onglet, à la place de celui de X ; les autres
 quels. Le bouton « Groupes » de la fenêtre d'une colonne (clic droit sur son bouton) crée un groupe, y ajoute ou en
 retire un panneau, le défait. Un panneau du groupe masqué en sort ; le groupe réduit à un panneau est défait ; retenu
 d'un lancement à l'autre. La fenêtre Programme n'entre jamais dans un groupe, et laissée par nos fonctions dans une
-colonne partagée, elle reprend sa colonne à elle.
+colonne partagée, elle reprend sa colonne à elle (depuis le 07/12 : elle y garde son onglet, jamais dans une pile).
 
 Les menus ne sont jamais ouverts (`QMenu.exec`) : leurs actions sont déclenchées."""
 import os
@@ -233,29 +233,31 @@ class ColumnButton(Base):
 
 
 class Program(r1204.Base):
-    """La fenêtre Programme (une machine à parties, comme Datron) : jamais dans un groupe ; laissée dans une colonne
-    partagée par nos fonctions, sa colonne à elle au tour suivant."""
+    """La fenêtre Programme (une machine à parties, comme Datron) : jamais dans un groupe ni dans une pile ; laissée
+    en onglet par nos fonctions, elle y reste (07/12 ; avant : sa colonne à elle au tour suivant)."""
     plugin = True
     size = (2700, 1000)
     datron = r1204.DatronColumn.datron
     own_column = r1204.DatronColumn.own_column
 
     def alone(self, why):
-        """La fenêtre Programme seule dans sa colonne : en onglet avec personne, aucun autre panneau à sa place ; les
-        autres panneaux de ce côté au bord (à droite d'elle)."""
+        """La fenêtre Programme jamais dans un groupe ni dans une pile : en onglet avec d'autres panneaux, comme eux
+        (07/12) ; seule dans son bloc, aucun autre panneau au-dessus ni au-dessous d'elle (du 01/12 au 06/12 : sa
+        colonne à elle, toujours)."""
         pump()
         w, c = self.w, self.c
         dp, text = w.dock_program, w.dock_program_text
         layout = [([m.objectName() for m in b], self.x(b[0])) for b in c.blocks('droite')]
-        self.assertFalse(w.tabifiedDockWidgets(dp), f'{why} — {layout}')
-        self.assertFalse(c._in_tabs(dp), why)
+        self.assertIsNone(c.group_of(dp), f'{why} — {layout}')
+        mine = next(b for b in c.blocks('droite') if dp in b)
+        if len([m for m in mine if not m.isHidden()]) > 1:
+            return                                       # en onglet : la pile de la colonne est aux autres
         for b in c.blocks('droite'):
             if dp in b or text in b:
-                self.assertEqual(len(b), 1, f'{why} — {layout}')
                 continue
             for m in b:
                 if c.in_front(m):
-                    self.assertGreater(self.x(m), self.x(dp) + 2, f'{why} — {layout}')
+                    self.assertGreater(abs(self.x(m) - self.x(dp)), 2, f'{why} — {layout}')
 
     def test_never_in_a_group(self):
         from vectordrive.ui.columns import full_title
@@ -269,7 +271,7 @@ class Program(r1204.Base):
 
     def test_shown_again_in_tabs(self):
         """Rangée cachée (l'onglet CAD…), sa place prise dans le groupe d'onglets de Calques, puis remontrée par nos
-        fonctions (l'onglet FAO…) : elle en sort, sa colonne à elle."""
+        fonctions (l'onglet FAO…) : elle y reste, en onglet (07/12 ; avant : elle en sortait, sa colonne à elle)."""
         w = self.w
         dp, _text = self.datron('droite')
 

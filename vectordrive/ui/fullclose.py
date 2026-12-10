@@ -26,8 +26,9 @@ SIZE, MARGIN = 30, 6
 #: ce que le ✕ ne doit pas couvrir (un bouton ⛶ en haut à droite, un champ…)
 BUSY = (QAbstractButton, QComboBox, QLineEdit, QAbstractSpinBox, QAbstractSlider, QTabBar)
 
+# (la ligne du milieu n'est pas une f-string : une seule accolade — avec deux, Qt refusait toute la feuille)
 STYLE = (f'QToolButton#{NAME} {{ font-size: 17px; border: none; border-radius: {SIZE // 2}px; '
-         'background: rgba(128, 128, 128, 70); }} '
+         'background: rgba(128, 128, 128, 70); } '
          f'QToolButton#{NAME}:hover {{ background: #e03131; color: white; }}')
 
 

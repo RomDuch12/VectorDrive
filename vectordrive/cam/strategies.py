@@ -2602,10 +2602,17 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
         # entrée et sortie tangentes dans la chute : dehors pour un détourage
         # extérieur, dedans pour un intérieur (fraisage : sans rampe)
         marks = []
+        if manual:                                       # pontet posé à la main sur le départ : le départ s'écarte
+            order = [(lead_seam(pts, path_geom, op.side == 'exterieur', lead_how, manual, wtab, abs(r) + wtab, fixed,
+                                any(ld)), closed) for (pts, closed), ld in zip(order, leads_of)]
         chains = [with_leads(pts, path_geom, op.side == 'exterieur', *ld, keep_start=pts[0] in fixed or not any(ld), **lead_how)
                   for (pts, _closed), ld in zip(order, leads_of)]
         pierce_check(chains, reg, leads_of, pierce, tp)
-        for (pts, _closed), chain in zip(order, chains):
+        for ((pts, _closed), chain), ld in zip(zip(order, chains), leads_of):
+            if tab_z is not None and not manual and any(ld) and pts[0] not in fixed:
+                # l'entrée a déplacé le départ (milieu du plus long côté) : pontets répartis depuis lui,
+                # aucun à cheval sur lui (09/12 : celui qui y tombait était enlevé à la fin du tour)
+                pts = with_leads(pts, path_geom, op.side == 'exterieur', 0.0, 0.0, **lead_how)
             mine = tab_points(pts, ring_tabs(pts))
             marks += mine
             tabs = manual_tab_intervals(chain, mine, wtab, 1e-3) if mine else None
@@ -2623,7 +2630,8 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
                                     abs(cut_radius(op, tool)))
         mine = marked_leads([p for p, _c in rings], own_leads, near) if own_leads else {}
         for k, (pts, _closed) in enumerate(rings):
-            ld = mine.get(k, lead)
+            ld = mine.get(k, lead)                       # (jamais un départ dans un pontet de l'ébauche)
+            pts = lead_seam(pts, fin, op.side == 'exterieur', lead_how, marks, wtab, finish_near, fixed, any(ld))
             chain = with_leads(pts, fin, op.side == 'exterieur', *ld, keep_start=pts[0] in fixed or not any(ld), **lead_how)
             tabs = manual_tab_intervals(chain, marks, wtab, finish_near) if marks else None
             if gaps:
@@ -2649,6 +2657,9 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
     elif getattr(op, 'chain_cut', False) and op.side == 'exterieur' and tab_z is None:
         _chain_cut(em, order, reg, abs(r), zs, tp)
     else:
+        if manual:                                       # pontet posé à la main sur le départ : le départ s'écarte
+            order = [(pts if pts[0] in fixed else seam_off_tabs(pts, manual, wtab, abs(r) + wtab), closed)
+                     for pts, closed in order]
         plan = [(pts, ring_tabs(pts)) for pts, closed in order]
         marks = [m for pts, tabs in plan for m in tab_points(pts, tabs)]
         connected = bool(getattr(op, 'link_passes', False))
@@ -2672,6 +2683,7 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
                              _quad_segs(max(cut_radius(op, tool), tol), tol))
         rings = rings_of(fin, region_right, exteriors=keep_exteriors(op, reg))
         for pts, closed in apply_starts(order_chains([(p, True) for p in rings], em.pos), starts, near, abs(r))[0]:
+            pts = seam_off_tabs(pts, marks, wtab, finish_near)       # jamais un départ dans un pontet de l'ébauche
             tabs = manual_tab_intervals(pts, marks, wtab, finish_near) if marks else None
             if gaps:
                 cut_gaps(pts, True, [zs[-1]], tabs, ramp=op.ramp, ramp_angle=ramp_angle_of(op))
@@ -2753,6 +2765,39 @@ def manual_tab_intervals(pts: list, marks: list, width: float, near: float) -> l
         if b - a > 1e-9:
             out.append((a, b))
     return sorted(out) or None
+
+
+def seam_off_tabs(pts: list, marks: list, width: float, near: float) -> list:
+    """Anneau fermé dont le départ tombe dans un pontet repéré (`marks`, comme `manual_tab_intervals`) : le même
+    anneau, parti du milieu du plus grand écart entre deux pontets ; sinon l'anneau tel quel. Un pontet à cheval sur
+    le départ est coupé : son intervalle s'arrête au bout de l'anneau, et l'outil, qui finit son tour à la cote de
+    coupe, l'enlève (09/12 : finition partie d'où l'ébauche en rampe s'était arrêtée, pontet posé à la main
+    près du départ — un pont de moins, la pièce tenue par ceux qui restent)."""
+    from shapely.geometry import LineString, Point
+    if not marks or len(pts) < 4 or math.dist(pts[0][:2], pts[-1][:2]) > 1e-9:
+        return pts
+    ring = LineString([p[:2] for p in pts])
+    L = ring.length
+    at = sorted(ring.project(Point(m)) for m in marks if ring.distance(Point(m)) <= near)
+    if not at or (at[0] >= width / 2 and at[-1] <= L - width / 2):
+        return pts
+    _gap, s = max((b - a, (a + b) / 2) for a, b in zip(at, at[1:] + [at[0] + L]))
+    return begin_at(pts, tuple(ring.interpolate(s % L).coords[0]))
+
+
+def lead_seam(pts: list, region, scrap_outside: bool, how: dict, marks: list, width: float, near: float,
+              fixed: set, leads: bool = True) -> list:
+    """Anneau fermé à entrée ou sortie tangente (`leads`) : son départ — le milieu du plus long côté, où
+    `with_leads` le met — écarté des pontets `marks` comme par `seam_off_tabs`. Un départ choisi (`fixed`) reste là ;
+    un départ écarté y est ajouté, pour que `with_leads` le garde."""
+    if not marks or pts[0] in fixed:
+        return pts
+    turned = with_leads(pts, region, scrap_outside, 0.0, 0.0, **how) if leads else pts
+    moved = seam_off_tabs(turned, marks, width, near)
+    if moved is turned:
+        return pts
+    fixed.add(moved[0])
+    return moved
 
 
 def cut_short(pts: list, length: float) -> list:

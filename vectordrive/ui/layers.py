@@ -439,6 +439,9 @@ class LayersPanel(QWidget):
             L.visible = item.checkState(self.COL_VIS) == Qt.CheckState.Checked
             self._sync_header()
             self.win.canvas.update()
+            p3 = getattr(self.win, 'panel3d', None)
+            if p3 is not None:                               # liste Éléments de la vue 3D, relief tiré du dessin
+                p3.layers_changed()
         elif col == self.COL_NAME:
             name = item.text(self.COL_NAME).replace('🔒', '').strip()     # le cadenas, même sans ses espaces
             if name and name != L.name:

@@ -438,8 +438,14 @@ class ProgramPanel(QWidget):
         return getattr(self.win, 'dock_program_text', None)
 
     def split_wanted(self) -> bool:
-        """Le texte dans sa colonne à part : des parties de plugin sont montrées et l'option F10 le veut (d'office)."""
+        """Le texte dans sa colonne à part : des parties de plugin sont montrées et l'option F10 le veut (d'office) ;
+        pas quand la fenêtre Programme est en onglet avec d'autres panneaux (07/12) — le texte sous les parties, jamais
+        une colonne de plus à côté d'eux."""
         if self.text_dock() is None or not self.sections_shown():
+            return False
+        cols = getattr(self.win, 'columns', None)
+        if cols is not None and hasattr(cols, 'program_tabbed') and cols.program_tabbed() \
+                and not self.text_dock().isFloating():   # (détachée par l'utilisateur : elle le reste)
             return False
         try:
             from .options import value
@@ -493,8 +499,6 @@ class ProgramPanel(QWidget):
         cols = getattr(w, 'columns', None)
         if d is None or cols is None or d.isFloating() or d.widget() is not self.viewer:
             return
-        if cols.free_program():                          # la fenêtre encore en onglet : sortie, son texte refait
-            return
         side = side if side in ('gauche', 'droite') else self.text_side()
         self._text_side = self.text_side()
         if getattr(self, '_laid', None) == side and cols.side(d) == side and not w.tabifiedDockWidgets(d):
@@ -512,7 +516,7 @@ class ProgramPanel(QWidget):
         # à droite, Qt l'ajouterait au bord de la fenêtre : la colonne remise après elle, ses onglets et ses hauteurs
         blocks = [[m for m in b if m is not d] for b in cols.blocks('droite')]
         blocks = [b for b in blocks if b]
-        # la fenêtre Programme Datron : sa colonne à elle, contre son texte ; les autres panneaux dans une colonne à
+        # la fenêtre Programme Datron seule dans son bloc : contre son texte ; les autres panneaux dans une colonne à
         # côté, jamais au-dessus ni au-dessous d'elle (demande du 29/11 : elle « se met en pile avec d'autres »)
         own = [b for b in blocks if len(b) == 1 and cols._datron(b[0])]
         blocks = [b for b in blocks if b not in own]
@@ -539,7 +543,7 @@ class ProgramPanel(QWidget):
                     w.splitDockWidget(prev, b[0], Qt.Orientation.Vertical)
                 b[0].setVisible(True)
                 prev = b[0]
-            hosts = [b for b in blocks if cols.host_ok(b)]   # jamais en onglet sur la colonne Datron (25/11)
+            hosts = [b for b in blocks if cols.host_ok(b)]   # jamais en onglet sur son texte (07/12)
             main = max(hosts, key=len)[0] if hosts else None
             edge, later = None, []
             for x in asleep:                             # les cachés : leur onglet dans le groupe, ou sous la colonne

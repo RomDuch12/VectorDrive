@@ -109,7 +109,12 @@ class Room(r1204.Base):
         (fenêtre élargie) : déplié de nouveau, la fenêtre Programme à sa largeur naturelle. Replié par l'utilisateur :
         il le reste."""
         p = self.w.program_panel
-        self.opened('gauche')
+        self.fao(True)                                   # (07/12 : la palette passée à droite, la fenêtre Programme
+        self.c.move(self.dock('fao'), 'droite')          # seule à gauche, son texte à côté — en onglet avec la
+        self.datron('gauche')                            # palette, le texte resterait sous ses parties)
+        self.wait()
+        self.w.resize(1500, 1000)                        # (les colonnes gardent leur largeur : la place manque en
+        self.wait()                                      # rétrécissant la fenêtre)
         self.assertTrue(p.outline_folded(), BEFORE_PLAN)
         self.assertIsNone(self.w.settings.value('fao/programme_plan'), 'rien de retenu')
         self.w.resize(2900, 1000)

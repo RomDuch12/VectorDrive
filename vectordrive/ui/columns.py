@@ -20,9 +20,9 @@
   B au-dessus de C) ; `settle` remet chaque pile dans l'ordre (`_stacked`). Les paires sont refaites à la première
   fenêtre montrée, entre panneaux montrés (`_rejoin_all`) ; un panneau caché attend dans les onglets, et revient près
   de son repère à son retour ou à celui du repère (`_call_back`).
-- Demande du 29/11 : la colonne Datron (la fenêtre Programme et ses parties de plugin) a toujours sa colonne à elle,
-  contre son texte, jamais au-dessus ni au-dessous des panneaux déjà là ; les autres panneaux de ce côté sont dans une
-  colonne à côté, au bord, comme une colonne ordinaire — chacun son onglet (`_datron_settle`) ; toujours : le texte,
+- Demande du 29/11 : la colonne Datron (la fenêtre Programme et ses parties de plugin) avait sa colonne à elle,
+  contre son texte, jamais au-dessus ni au-dessous des panneaux déjà là (jusqu'au 06/12 ; depuis le 07/12 : son onglet
+  dans sa colonne, comme les autres, son texte à côté quand elle y est seule) ; toujours : le texte,
   la colonne d'à côté, la fenêtre Programme rétrécissent pour laisser au dessin `DATRON_DRAWING_MIN`
   (`_drawing_room`), Polices et Accrochages défilent (`narrow`). Un panneau d'une pile masqué par l'utilisateur en
   sort, ceux qui la partageaient reprennent leur onglet ; remontré, il prend le sien (`_left_pile`, remplace la règle
@@ -92,6 +92,22 @@
   Les panneaux FAO n'imposent plus leur largeur à la colonne où ils prennent leur onglet : leurs rangées de boutons
   passent à la ligne (`ui.cam_panel`, `ui.cam_palette`, `ui.flow.RowFlow`). Le programme ne va plus au centre, à la
   place du dessin (▣ du 15/11, retiré : `MainWindow.program_center`).
+- Demande du 07/12 (« J'ai un parcours (colonne droite) je clique sur programme_button puis tous les onglets passent à
+  gauche et programme à droite : ne pas réagencer les panels dans les colonnes, seulement mettre programme à la
+  colonne opposée du panel où j'ai cliqué sur Programme ou bien dans sa dernière colonne utilisée ») : la fenêtre
+  Programme qui paraît (le bouton « Programme », sa commande, le bouton SimPL d'un plugin, l'œil d'une colonne) ne
+  déplace plus aucun panneau — ni de colonne, ni d'onglet, ni de pile. Elle va dans sa dernière colonne
+  (`PROGRAM_LAST_KEY` : celle où elle était à sa fermeture, où on l'a mise ; retenue d'un lancement à l'autre) — sauf
+  si c'est celle du panneau d'où on la demande, qu'elle ne cache pas : en face —, sinon dans la colonne d'en face de
+  ce panneau (`program_column`), et y prend son onglet dans le groupe
+  d'onglets (`move`), devant ; une colonne vide ou cachée : sa colonne à elle, la place prise au dessin. Déjà montrée :
+  devant, sans déplacement. Remplace « sa colonne pour elle seule, les autres dans l'autre colonne » du 05/12 et du
+  06/12 (`_exile` ne sert plus qu'au retour des panneaux passés en face par la version d'avant, `_back_home`) ; jamais
+  dans une pile ni dans un onglet groupe, comme avant. En onglet avec d'autres panneaux, sa colonne garde sa largeur
+  — ni la place du dessin refaite pour elle, ni sa largeur naturelle, ni sa largeur d'avant reprise à la réouverture
+  (`program_tabbed`) — et son texte reste sous les parties (`ProgramPanel.split_wanted`) ; seule dans sa colonne, son
+  texte a sa colonne à part à côté d'elle, comme avant. Le panneau Datron du plugin (des parties de la fenêtre
+  Programme) suit la même règle.
 - Un panneau envoyé dans une colonne y prend son onglet, dans le groupe d'onglets de la colonne — jamais avec un
   panneau rangé à part ; sa colonne est retenue. Un panneau masqué, montré par son bouton, sa commande ou le menu de Qt,
   y prend aussi son onglet : il n'est jamais empilé avec un autre, sauf « Au-dessus de » / « Au-dessous de » choisi
@@ -146,7 +162,7 @@ TAB_MODES = ('court', 'entier')
 TAB_ICONS = {'dims': 'tab_dims', 'layers': 'tab_layers', 'symbols': 'tab_library', 'fao': 'tab_paths',
              'fao_liste': 'tab_ops', 'programme': 'tab_program', 'polices': 'tab_fonts',
              'assistant': 'tab_assistant', 'couleur': 'contour_color', 'programme_texte': 'tab_program_text',
-             'formes': 'command_search'}
+             'formes': 'command_search', 'modeles_fao': 'tab_templates'}
 #: mots de liaison jamais laissés au bout d'un libellé court tiré d'un titre
 LINK_WORDS = frozenset(('et', 'de', 'du', 'des', 'la', 'le', 'les', 'à', 'au', 'aux', 'en', 'pour', 'sur', 'ou',
                         '—', '-', '&', 'and', 'of', 'the', 'or', 'for'))
@@ -192,7 +208,7 @@ def tab_icon(dock):
 AREAS = {'gauche': Qt.DockWidgetArea.LeftDockWidgetArea, 'droite': Qt.DockWidgetArea.RightDockWidgetArea}
 #: panneaux montrés seulement à la demande (F3, le tableau des panneaux, leur commande) : une colonne rouverte sans
 #: rien de retenu pour elle ne les fait pas paraître ; montrés puis cachés avec leur colonne, ils reviennent avec elle
-ON_DEMAND = ('polices', 'accrochages', 'historique', 'assistant', 'couleur', 'formes')
+ON_DEMAND = ('polices', 'accrochages', 'historique', 'assistant', 'couleur', 'formes', 'modeles_fao')
 KEY = 'panneaux_colonnes'
 #: réglage : le rangement d'office de Dimensions (F2) et Calques, décidé une fois par poste - 'dessus' (poste neuf,
 #: depuis 0.928.0 : Dimensions au-dessus de Calques, réponse du 17/11 à la question 36) ou 'onglet' (poste déjà servi :
@@ -221,8 +237,11 @@ ORDER_KEY = f'{KEY}/ordre'
 #: n'est plus élargie d'office à sa largeur naturelle (`_program_grown`)
 PROGRAM_SET_KEY = f'{KEY}/programme_reglee'
 #: réglage : la fenêtre Programme détachée par l'utilisateur (« Détacher seul », le bouton de sa barre) — vrai : elle
-#: le reste ; sinon elle s'ouvre toujours dans sa colonne à elle (demande du 01/12)
+#: le reste ; sinon elle s'ouvre ancrée, en onglet dans sa colonne (demande du 01/12 ; 07/12 : `place_program`)
 PROGRAM_FLOAT_KEY = f'{KEY}/programme_detachee'
+#: réglage : la dernière colonne de la fenêtre Programme ('gauche' | 'droite', demande du 07/12) — celle où elle était
+#: à sa fermeture, où on l'a rangée : elle y reparaît, en onglet ; sans elle, en face du panneau d'où on la demande
+PROGRAM_LAST_KEY = f'{KEY}/programme_derniere'
 #: réglages : les onglets groupes (demande du 03/12) — `groupes/<nom du groupe>` = les noms de ses panneaux, de haut en
 #: bas, séparés par des virgules ; le groupe est un panneau de plus, nommé `groupe_1`, `groupe_2`…
 GROUPS_KEY = f'{KEY}/groupes'
@@ -305,7 +324,6 @@ class Columns(QObject):
         self._settle_due = False
         self._started = False                            # `settle_all` déjà passé une fois (28/11)
         self._sep_down = False                           # un séparateur de colonnes tiré à la souris (25/11)
-        self._freeing = False                            # `free_program` en cours (`put_text_dock` la rappelle)
         self._adopt_new()
         self._groups_restore()                           # les onglets groupes retenus (03/12), avant les places
         self._order_prune()                              # (l'ordre retenu : ni doublon, ni groupe oublié)
@@ -530,6 +548,9 @@ class Columns(QObject):
         if dock is getattr(self.win, 'dock_program', None) and not dock.isFloating() \
                 and self.win.dockWidgetArea(dock) != Qt.DockWidgetArea.NoDockWidgetArea:
             self._st().remove(PROGRAM_FLOAT_KEY)
+            if self._started and not self._busy and not dock.isHidden() and self.side(dock):   # (pas par nos
+                self._st().setValue(PROGRAM_LAST_KEY, self.side(dock))   # fonctions) sa dernière colonne (07/12)
+                self._program_placed = True
         if not self._busy and dock is not getattr(self.win, 'dock_program_text', None) and not self._place_kept(dock):
             side = self.side(dock)
             if side:
@@ -605,7 +626,7 @@ class Columns(QObject):
             return
         side = self.side(dock)
         if side is not None and self._program_dropped(dock, side):
-            return                                       # (la fenêtre Programme : sa colonne à elle, 01/12)
+            return                                       # (la fenêtre Programme reposée à la main, 07/12)
         if side is None or self._datron(dock) or dock is getattr(w, 'dock_program_text', None):
             return
         w._docks_before_cam = None                       # rangé à la main : fermer la FAO ne le défait pas
@@ -630,8 +651,8 @@ class Columns(QObject):
 
     def _program_dropped(self, dock, side: str) -> bool:
         """`dock` reposé à la souris dans la colonne `side` (demande du 01/12) : la fenêtre Programme elle-même —
-        reposée dans des onglets ou au-dessus ou au-dessous d'un panneau, elle en sort, sa colonne à elle, les autres
-        à côté (`free_program`, `settle`) — ; le texte du programme reposé dans des onglets ou dans la colonne d'un
+        depuis le 07/12, reposée dans des onglets elle y reste (son onglet, comme les autres), la colonne rangée
+        (`settle`) — ; le texte du programme reposé dans des onglets ou dans la colonne d'un
         autre — sa colonne à part refaite (`put_text_dock`) — ; un panneau reposé sur l'un d'eux (en onglet avec lui,
         ou dans sa colonne) — il prend son onglet dans le groupe de la colonne d'à côté, plus au-dessus ni au-dessous
         d'un autre. Reposé à la main : la disposition d'avant la FAO n'est plus rendue. Rend vrai si c'était l'un
@@ -652,7 +673,6 @@ class Columns(QObject):
         if dock is dp:
             w._docks_before_cam = None                   # reposée à la main : la disposition d'avant la FAO oubliée
             self._st().remove(PROGRAM_FLOAT_KEY)         # ancrée à la main : plus « détachée »
-            self.free_program()
             self.settle(side)
             return True
         if dock is text:                                 # le texte : jamais en onglet ni sous un autre (sa colonne)
@@ -671,7 +691,6 @@ class Columns(QObject):
             return False
         w._docks_before_cam = None
         self._st().remove(f'{KEY}/partage/{dock.objectName()}')   # reposé à la main : plus rangé par rapport à un autre
-        self.free_program()                              # en onglet avec elle : elle en sort d'abord
         self._take_tab(dock, side)
         if text in own and (text in w.tabifiedDockWidgets(dock) or abs(x(dock) - x(text)) <= 2):
             prog = getattr(w, 'program_panel', None)     # (resté sur le texte, faute de groupe : sa colonne refaite)
@@ -756,10 +775,13 @@ class Columns(QObject):
         if not group and not self._datron(dock) and not self._beside(side):   # seuls des panneaux passés là pour la
             host = self._host(side, 'droite' if side == 'gauche' else 'gauche', without=dock)   # fenêtre Programme
             group = [host] if host is not None else []   # (06/12) : son onglet avec eux
-        if self._datron(dock):                           # la colonne Datron : jamais en onglet (demande du 25/11)
+        # (la fenêtre Programme : son onglet dans le groupe de la colonne, comme les autres — demande du 07/12 ; du
+        # 25/11 au 06/12, jamais en onglet ; une colonne vide ou cachée : sa colonne à elle, les panneaux cachés
+        # laissés à part — ils reviennent à côté d'elle, dans leurs onglets, quand on remontre la colonne)
+        if self._datron(dock) and not [d for d in there if not d.isHidden()]:
             group = []
-        # à côté d'elle : sa propre colonne, toujours — le dessin et le texte rétrécissent (29/11 : sous la fenêtre
-        # Programme, c'était la pile signalée) ; `settle` la met du côté du bord (`_datron_settle`)
+        # sans groupe, à côté de la colonne Datron seule : sa propre colonne — le dessin et le texte rétrécissent
+        # (29/11 : sous la fenêtre Programme, c'était la pile signalée)
         beside = not group and not self._datron(dock) and self._beside(side)
 
         def do():
@@ -767,8 +789,8 @@ class Columns(QObject):
             if beside:
                 self.win.removeDockWidget(dock)
                 self.win.addDockWidget(AREAS[side], dock, Qt.Orientation.Horizontal)
-            elif self._datron(dock):                     # la colonne Datron : sa colonne à elle, jamais empilée avec
-                self.win.removeDockWidget(dock)          # les panneaux déjà là (29/11)
+            elif self._datron(dock) and not group:       # la fenêtre Programme sans groupe là : sa colonne à elle,
+                self.win.removeDockWidget(dock)          # jamais empilée avec les panneaux déjà là (29/11)
                 self.win.addDockWidget(AREAS[side], dock, Qt.Orientation.Horizontal)
             else:
                 self.win.addDockWidget(AREAS[side], dock)
@@ -781,14 +803,14 @@ class Columns(QObject):
                 dock.setVisible(not hidden)
                 for d in front:                          # les onglets qui étaient devant le restent
                     d.raise_()
+        hold = self._program_mate_width(dock, group)
         self._quiet(do)
+        self._give_width(dock, hold)
         text = prog.text_dock() if prog is not None and dock is getattr(self.win, 'dock_program', None) else None
         if text is not None and prog.split_wanted():
             prog._laid = None                            # la fenêtre Programme à parties ancrée : son texte refait
             if not text.isHidden():                      # à côté d'elle, pas elle sous leur zone (25/11) ; caché,
                 prog.put_text_dock(side)                 # à sa réouverture
-        if show and dock is getattr(self.win, 'dock_program', None):
-            self.settle(side)                            # sa colonne à elle, les autres à côté, au bord (01/12)
         if remember:
             st = self._st()
             before = self.split_names()
@@ -799,6 +821,9 @@ class Columns(QObject):
             self._unnote(dock.objectName())                  # ni noté pour revenir ailleurs (05/12)
             if dock is getattr(self.win, 'dock_program', None):
                 st.remove(PROGRAM_FLOAT_KEY)             # ancrée : plus « détachée » (01/12)
+                if show:                                 # sa dernière colonne (07/12), rangée pendant la session —
+                    st.setValue(PROGRAM_LAST_KEY, side)  # jamais cachée (la disposition simple d'un plugin, poste
+                    self._program_placed = True          # neuf : rangée sans être montrée)
             if dock.objectName() == 'dims' and group and str(st.value(F2_KEY, '') or '') == 'dessus':
                 head = next((d for d in group if d.objectName() == 'layers'), group[0])
                 st.setValue(f'{KEY}/onglet/dims', head.objectName())   # poste neuf : son onglet retenu (27/11)
@@ -817,7 +842,7 @@ class Columns(QObject):
     def restore(self) -> None:
         """Au lancement : chaque panneau dans la colonne retenue pour lui, sans le montrer ni le mettre devant ; un
         panneau détaché d'office (le programme machine) aussi, une fois rangé dans une colonne."""
-        self._program_keys()                             # (la fenêtre Programme : jamais en onglet ni en pile, 01/12)
+        self._program_keys()                             # (ses réglages d'onglet ou de pile d'avant : retirés, 01/12)
         for d in self.docks():
             want = str(self._st().value(f'{KEY}/place/{d.objectName()}', '') or '')
             if want in AREAS and self.side(d) != want and not (d is getattr(self.win, 'dock_program', None)
@@ -847,8 +872,8 @@ class Columns(QObject):
     def _program_keys(self) -> None:
         """Au lancement (demande du 01/12) : les réglages d'une version d'avant qui mettaient la fenêtre Programme ou
         son texte en onglet ou dans une pile — « En onglet avec », « Sortir des onglets », « Au-dessus de /
-        Au-dessous de », eux par rapport à un autre ou un autre par rapport à eux — sont retirés : elle a toujours sa
-        colonne à elle. Sa colonne retenue (`place/`) est gardée."""
+        Au-dessous de », eux par rapport à un autre ou un autre par rapport à eux — sont retirés : elle est rangée
+        par `place_program` (07/12 : son onglet dans sa colonne). Sa colonne retenue (`place/`) est gardée."""
         st = self._st()
         for name in NOT_PARTNERS:
             for group in ('onglet', 'seul', 'partage'):
@@ -1314,9 +1339,10 @@ class Columns(QObject):
         return out
 
     def _datron(self, dock) -> bool:
-        """Le panneau a-t-il toujours sa colonne à lui (la colonne Datron) : le texte du programme, ou la fenêtre
-        Programme — avec des parties de plugin (`add_panel(host='programme')`) ou sans, pour toute machine (demande du
-        01/12 : « Comportement panneau programme (Datron et autres) dans sa propre colonne ») ?"""
+        """Le panneau est-il de la colonne Datron : le texte du programme, ou la fenêtre Programme — avec des parties
+        de plugin (`add_panel(host='programme')`) ou sans, pour toute machine ? Du 01/12 au 06/12, toujours sa colonne
+        à lui ; depuis le 07/12, la fenêtre Programme prend son onglet comme les autres (`place_program`), seul le
+        texte garde sa colonne à part."""
         w = self.win
         return dock is not None and (dock is getattr(w, 'dock_program_text', None)
                                      or dock is getattr(w, 'dock_program', None))
@@ -1326,14 +1352,17 @@ class Columns(QObject):
         (01/12)."""
         return str(self._st().value(PROGRAM_FLOAT_KEY, '')).lower() in ('1', 'true')
 
-    def place_program(self, show: bool = True) -> bool:
-        """La fenêtre Programme dans sa colonne à elle, pour toute machine (demande du 01/12 : « Toujours seul dans
-        sa colonne ») : détachée sans que l'utilisateur l'ait voulu (d'office avant le 01/12) — ancrée dans sa colonne,
-        du côté retenu (sinon à droite), les autres panneaux de ce côté dans une colonne à côté, au bord
-        (`_datron_settle`) ; ancrée, encore en onglet ou dans la pile d'une autre colonne (une disposition d'avant) —
-        sortie dans sa colonne. Détachée par l'utilisateur (`program_detached`), en plein écran translucide : rien ;
-        montrée détachée, seulement pour la disposition d'un lancement (`show` faux : cachée, rien). Rend vrai si elle
-        a été rangée."""
+    def place_program(self, show: bool = True, origin=None, side: str | None = None) -> bool:
+        """La fenêtre Programme qui paraît (demande du 07/12 : « ne pas réagencer les panels dans les colonnes,
+        seulement mettre programme à la colonne opposée du panel où j'ai cliqué sur Programme ou bien dans sa dernière
+        colonne utilisée ») : cachée, ou détachée sans que l'utilisateur l'ait voulu (d'office avant le 01/12) — dans la
+        colonne `side` si elle est donnée (l'œil d'une colonne), sinon dans `program_column(origin)`, en onglet dans le
+        groupe d'onglets de cette colonne, devant (`move`) ; une colonne vide ou cachée : sa colonne à elle. Aucun autre
+        panneau ne change de colonne, d'onglet ni de pile, les colonnes gardent leur largeur. Déjà montrée dans une
+        colonne : rien (mise devant par `MainWindow.show_program`). Détachée par l'utilisateur (`program_detached`), en
+        plein écran translucide : rien ; montrée détachée, seulement pour la disposition d'un lancement (`show` faux :
+        cachée, rien ; ancrée dans sa colonne retenue). Rend vrai si elle a été rangée.
+        Du 01/12 au 06/12 : sa colonne à elle seule, les autres panneaux de ce côté passés dans l'autre colonne."""
         w = self.win
         dp = getattr(w, 'dock_program', None)
         if dp is None or getattr(w, '_program_moving', False) or (dp.isHidden() and not show):
@@ -1341,60 +1370,177 @@ class Columns(QObject):
         ov = self.overlay(dp, create=False)
         if ov is not None and ov.active:
             return False
-        if dp.isFloating():
-            if self.program_detached() or (show and not dp.isHidden()):
-                return False                             # (montrée détachée : laissée, relecture du round 1235)
+        if not dp.isFloating() and not dp.isHidden():
+            return False                                 # déjà montrée dans une colonne : sans déplacement
+        if dp.isFloating() and (self.program_detached() or (show and not dp.isHidden())):
+            return False                                 # (montrée détachée : laissée, relecture du round 1235)
+        if not show:                                     # montrée détachée d'office au lancement : sa colonne retenue
             want = str(self._st().value(f'{KEY}/place/{dp.objectName()}', '') or '')
-            self.move(dp, want if want in AREAS else 'droite')
-            return True
-        side = self.side(dp)
-        if side is None or dp.isHidden():
-            return False
-        freed = self.free_program()
-        return self.settle(side) or freed
+            to = want if want in AREAS else 'droite'
+        else:
+            to = side if side in AREAS else self.program_column(origin)
+        held = [(d, n) for s in SIDES for d, n in self._widths(s)]   # les colonnes montrées : leur largeur gardée
+        self.move(dp, to, remember=show, show=show)      # (la disposition d'un lancement : rien de retenu)
+        if show:
+            self._program_placed = True                  # rangée pendant la session : sa fermeture retenue
+        keep = []
+        for d, n in held:
+            if d.isHidden() or d.isFloating():
+                continue
+            if not dp.isHidden() and dp in w.tabifiedDockWidgets(d):   # la colonne où elle prend son onglet : sa
+                keep.append((dp, max(n, dp.minimumSizeHint().width())))   # largeur (au moins la sienne minimale)
+            elif self.in_front(d):
+                keep.append((d, n))
+        held = keep
+        if held:
+            self._quiet(lambda: w.resizeDocks([d for d, _n in held], [n for _d, n in held], Qt.Orientation.Horizontal))
+        if show:
+            self._held_widths = held                     # encore une fois, la mise en page passée : son texte mis à
+            self._room_soon()                            # côté d'elle, Qt refait les colonnes (`_room_all`)
+        return True
+
+    def program_column(self, origin=None) -> str:
+        """La colonne où paraît la fenêtre Programme (demande du 07/12) : sa dernière colonne (`PROGRAM_LAST_KEY`),
+        sauf si c'est celle du panneau d'où on la demande — elle n'y cache pas le panneau où l'on a cliqué : en face ;
+        sans dernière colonne, la colonne d'en face de ce panneau ; sinon sa colonne retenue (`place/`) ; sinon la
+        droite. Le panneau d'où on la demande : celui de `origin` (un de ses widgets, le bouton « Programme » du panneau
+        FAO) ; sans `origin`, celui qui a le clavier, sinon celui sous la souris (un bouton ne prend pas le clavier au
+        clic : le bouton d'un plugin)."""
+        from PySide6.QtGui import QCursor
+        st, dp = self._st(), getattr(self.win, 'dock_program', None)
+        if origin is not None:
+            here = self._widget_side(origin, dp)
+        else:
+            here = self._widget_side(QApplication.focusWidget(), dp) \
+                or self._widget_side(QApplication.widgetAt(QCursor.pos()), dp)
+        there = ('droite' if here == 'gauche' else 'gauche') if here in AREAS else None
+        last = str(st.value(PROGRAM_LAST_KEY, '') or '')
+        if last in AREAS:
+            return there if last == here else last
+        if there is not None:
+            return there
+        want = str(st.value(f'{KEY}/place/programme', '') or '')
+        return want if want in AREAS else 'droite'
+
+    def _widget_side(self, widget, dp=None):
+        """La colonne du panneau montré et ancré qui montre `widget` — un panneau d'un onglet groupe : celle du groupe
+        (03/12) — ; None : hors d'un panneau de colonne, dans la fenêtre Programme `dp`, détaché ou caché."""
+        try:
+            docks = self.docks()
+            d = widget
+            while d is not None:
+                if isinstance(d, QDockWidget):
+                    if d is dp:
+                        return None
+                    group = self.group_of(d)
+                    if group is not None:                # un panneau d'un onglet groupe : le groupe
+                        d = group
+                        continue
+                    if any(d is k for k in docks):
+                        return None if d.isFloating() or d.isHidden() else self.side(d)
+                d = d.parentWidget()
+        except RuntimeError:                             # panneau détruit entre-temps
+            return None
+        return None
 
     def host_ok(self, block) -> bool:
-        """Un bloc peut-il accueillir l'onglet d'un autre panneau : pas la colonne Datron, ni un groupe d'onglets où
-        elle est (demande du 25/11 : jamais en onglet par-dessus la fenêtre Programme et ses parties)."""
-        return not any(self._datron(m) for m in block)
+        """Un bloc peut-il accueillir l'onglet d'un autre panneau : pas le texte du programme (sa colonne à part).
+        Depuis le 07/12, la fenêtre Programme prend son onglet comme les autres : son groupe en accueille d'autres (du
+        25/11 au 06/12 : jamais en onglet par-dessus la fenêtre Programme et ses parties)."""
+        text = getattr(self.win, 'dock_program_text', None)
+        return not any(m is text for m in block)
 
     def _beside(self, side: str) -> bool:
-        """La colonne Datron (la fenêtre Programme et ses parties) est-elle montrée dans la colonne `side` ?"""
+        """La colonne Datron (la fenêtre Programme et ses parties) est-elle montrée dans la colonne `side`, seule — pas
+        en onglet avec d'autres panneaux montrés (07/12 : leur colonne, sans place du dessin refaite pour elle) ?"""
         dp = getattr(self.win, 'dock_program', None)
-        return dp is not None and not dp.isHidden() and self.side(dp) == side and self._datron(dp)
+        return dp is not None and not dp.isHidden() and self.side(dp) == side and self._datron(dp) \
+            and not self.program_tabbed(fresh=False)
 
-    def free_program(self) -> bool:
-        """La fenêtre Programme devenue colonne Datron (ses parties de plugin montrées) encore en onglet avec
-        d'autres panneaux — une disposition d'avant, ancrée sous une autre machine — : sortie de son groupe, son texte
-        refait à côté d'elle ; le groupe accueille de nouveau les panneaux remontrés (25/11). Rend vrai si elle en est
-        sortie."""
+    def program_tabbed(self, fresh: bool = True) -> bool:
+        """La fenêtre Programme montrée, ancrée, en onglet avec d'autres panneaux montrés (07/12) ? Sa colonne est
+        alors la leur : elle garde sa largeur (ni la place du dessin refaite pour elle, ni sa largeur naturelle, ni sa
+        largeur d'avant reprise à la réouverture) et son texte reste sous les parties. `fresh` : la mise en page passée
+        d'abord (les onglets d'après les derniers changements)."""
         w = self.win
-        dp, prog = getattr(w, 'dock_program', None), getattr(w, 'program_panel', None)
-        if getattr(self, '_freeing', False):             # déjà en cours (`put_text_dock` la rappelle) : une fois
-            return False
+        dp = getattr(w, 'dock_program', None)
         try:
-            if dp is None or prog is None or dp.isHidden() or dp.isFloating() or not self._datron(dp):
+            if dp is None or dp.isHidden() or dp.isFloating():
                 return False
-            w.layout().activate()                        # les onglets à jour avant de les lire
-            side, mates = self.side(dp), w.tabifiedDockWidgets(dp)
+            if fresh:
+                w.layout().activate()
+            return any(not m.isHidden() for m in w.tabifiedDockWidgets(dp))
         except RuntimeError:                             # fenêtre détruite entre-temps
             return False
-        if side is None or not (mates or self._in_tabs(dp)):
-            return False
 
-        def do():
-            w.removeDockWidget(dp)
-            w.addDockWidget(AREAS[side], dp, Qt.Orientation.Horizontal)   # sa colonne à elle, pas sous un autre (29/11)
-            dp.setVisible(True)
-            dp.raise_()
-        self._freeing = True
+    def _calm_soon(self) -> None:
+        """Une largeur a changé : celles des colonnes relevées au tour suivant, au repos (`_calm_note`) — jamais la
+        fenêtre pas montrée (pas de minuterie pendant la destruction des fenêtres, round 1185)."""
+        if getattr(self, '_calm_due', False) or not getattr(self, '_win_shown', False):
+            return
+        self._calm_due = True
+        QTimer.singleShot(0, self, self._calm_note)
+
+    def _calm_note(self) -> None:
+        """Les largeurs des colonnes au repos : [(panneau de devant, largeur)] (`_program_width_before`, 07/12)."""
+        self._calm_due = False
         try:
-            self._quiet(do)
-            prog._laid = None
-            prog.put_text_dock(side)
-        finally:
-            self._freeing = False
-        return True
+            self._calm = [(d, n) for s in SIDES for d, n in self._widths(s)]
+        except RuntimeError:                             # fenêtre détruite entre-temps
+            self._calm = []
+
+    def _program_width_before(self, dock) -> None:
+        """Un panneau qui paraît, la fenêtre Programme montrée devant (07/12) : les largeurs des colonnes d'avant que Qt
+        ne lui fasse une place (à côté d'elle, prise à elle et à son texte ; relevées au repos, `_calm_note`), rendues
+        s'il prend ensuite son onglet avec elle (`_program_mate_width`, qui les consomme) — sinon oubliées deux tours
+        plus tard (son `_join_group`, programmé à son Show après ceci, passe d'abord)."""
+        w = self.win
+        dp = getattr(w, 'dock_program', None)
+        try:
+            if dp is None or dock is dp or dock is getattr(w, 'dock_program_text', None) or dp.isHidden() \
+                    or dp.isFloating() or not self.in_front(dp) or getattr(self, '_dp_before', None) is not None:
+                return
+            calm = list(getattr(self, '_calm', None) or ())
+            if not any(d is dp for d, _n in calm):
+                return
+            note = self._dp_before = (dock, calm)        # (le panneau avec elles : rendues pour lui seul)
+        except RuntimeError:                             # panneau ou fenêtre détruits entre-temps
+            return
+
+        def forget():
+            if getattr(self, '_dp_before', None) is note:   # (pas celles relevées pour un autre depuis)
+                self._dp_before = None
+        QTimer.singleShot(0, self, lambda: QTimer.singleShot(0, self, forget))
+
+    def _program_mate_width(self, dock, group):
+        """`dock` va prendre son onglet dans `group`, où est la fenêtre Programme montrée (07/12) : les largeurs à
+        rendre ensuite (`_give_width`) — [(panneau, largeur)], celles d'avant que le panneau paraisse (la sienne :
+        celle de la fenêtre Programme), sinon la largeur de leur colonne à présent ; None : pas avec elle."""
+        dp = getattr(self.win, 'dock_program', None)
+        try:
+            if dp is None or dock is dp or dp.isHidden() or dp.isFloating() or not any(m is dp for m in group or ()):
+                return None
+            now = next((m for m in group if not m.isHidden() and self.in_front(m)), dp).width()
+        except RuntimeError:                             # panneau détruit entre-temps
+            return None
+        note = getattr(self, '_dp_before', None)
+        if note is None or note[0] is not dock:          # (relevées pour un autre panneau : pas les siennes)
+            return [(dock, now)]
+        self._dp_before = None                           # (consommées : une fois)
+        return [(dock if d is dp else d, n) for d, n in note[1] if d is not dock]
+
+    def _give_width(self, dock, held) -> None:
+        """`dock`, en onglet avec la fenêtre Programme, devant : les largeurs `held` rendues (Qt gardait à leur colonne
+        la largeur des deux colonnes réunies, prise au dessin ou au texte)."""
+        try:
+            if not held or dock.isHidden() or dock.isFloating():
+                return
+            held = [(d, n) for d, n in held if not d.isHidden() and not d.isFloating()
+                    and (d is dock or self.in_front(d))]
+            self._quiet(lambda: self.win.resizeDocks([d for d, _n in held], [n for _d, n in held],
+                                                     Qt.Orientation.Horizontal))
+        except RuntimeError:                             # panneau détruit entre-temps
+            return
 
     def _in_tabs(self, dock) -> bool:
         """`dock` est-il dans un groupe d'onglets, même seul montré (ses voisins cachés) ? `tabifiedDockWidgets` ne
@@ -1481,9 +1627,7 @@ class Columns(QObject):
         if not self.win.isVisible() or self.win.isMinimized():
             self._settle_due = True                      # les places ne se lisent pas : à la prochaine fois montrée
             return False
-        if self._beside(side):                           # la colonne Datron montrée là : sa colonne à elle (29/11)
-            return self._datron_settle(side)
-        blocks = self.blocks(side)
+        blocks = self.blocks(side)                       # (la fenêtre Programme : un panneau comme les autres, 07/12)
         main = self.main_group(side)
         if not main:                                     # rien que des panneaux passés là pour la fenêtre Programme :
             host = self._host(side, 'droite' if side == 'gauche' else 'gauche')   # leur groupe, en bas aussi (06/12)
@@ -1515,7 +1659,7 @@ class Columns(QObject):
         placed = self.placed()
         # les panneaux cachés de la colonne (la FAO fermée…) : leur onglet dans le groupe, pour quand ils reviennent
         asleep = [d for d in self.column(side) if d.isHidden() and d.objectName() not in placed
-                  and not self._datron(d)                    # (ni la colonne Datron cachée : jamais en onglet, 25/11,
+                  and not self._datron(d)                    # (ni la colonne Datron cachée : `place_program`, 07/12,
                   and self._notes().get(d.objectName()) in (None, side)] if main else []   # ni un passé là, 05/12)
 
         def do():
@@ -1541,77 +1685,29 @@ class Columns(QObject):
             self._settling = False
         return True
 
-    def _datron_settle(self, side: str) -> bool:
-        """La colonne `side` où la colonne Datron est montrée : la fenêtre Programme et son texte l'ont pour eux seuls
-        (demande du 05/12 : « panneau datron : pas de voisin : sa colonne à lui »). Les autres panneaux montrés de ce
-        côté passent dans l'autre colonne (`_exile`) ; du 29/11 au 05/12, ils étaient dans une colonne à côté d'elle,
-        dans la même zone de Qt — qui leur partageait sa largeur. La place manque : le texte, les colonnes de l'autre
-        côté puis la fenêtre Programme rétrécissent, le dessin garde au moins `DATRON_DRAWING_MIN` (`_drawing_room`).
-        Rend vrai si des panneaux ont changé de colonne."""
+    def _exile(self, rest: list, side: str) -> None:
+        """Les blocs montrés `rest` de la colonne `side`, passés là pour la fenêtre Programme par une version d'avant
+        (05/12 au 06/12, notés `exil/`), reviennent dans l'autre colonne, la leur (`_back_home`) : leurs onglets d'avant
+        refaits (`_homes`, `_home_blocks`), ceux qui y étaient devant mis devant, plus notés. Les colonnes déjà là et
+        celles qui restent gardent leur largeur ; une colonne vide : le premier bloc la fait, à sa largeur d'avant la
+        fenêtre Programme (`_vd_free_w`). Un panneau d'une pile choisie (`placed`) garde sa pile, sous le groupe le
+        temps que `settle` la remette au-dessus. Leur colonne retenue (`place/`) ne change pas. Depuis le 07/12 plus
+        rien ne passe en face : seulement ce retour."""
         w = self.win
-        self.free_program()                              # encore en onglet : sortie d'abord (son texte refait)
-        dp, text = getattr(w, 'dock_program', None), getattr(w, 'dock_program_text', None)
-        rest = [b for b in self.blocks(side) if not any(m is dp or m is text for m in b)]
-        if not rest or dp is None:
-            return False
-        self._settling = True
-        try:
-            self._exile(rest, side)
-            self._drawing_room(side)
-            self._room_soon()
-        finally:
-            self._settling = False
-        placed = self.placed()
-        if any(len(b) == 1 and b[0].objectName() in placed for b in rest):
-            self.settle('droite' if side == 'gauche' else 'gauche')   # une pile passée là : au-dessus du groupe (06/12)
-        return True
-
-    def _exile(self, rest: list, side: str, back: bool = False) -> None:
-        """Les blocs montrés `rest` de la colonne `side` passent dans l'autre (05/12). Depuis le 06/12 (« Les
-        affichages ne doivent pas s'ajouter latéralement aux panels en cours d'affichage, mais prendre un nouvel
-        onglet_colonne ») : chaque panneau y prend son onglet dans le groupe d'onglets de cette colonne (`_host` :
-        celui de ses panneaux, sinon le bloc de ceux déjà passés là), ceux de devant mis devant — jamais une colonne de
-        plus à côté de celles qui y sont (avant : chaque colonne de panneaux refaite à côté, la place prise au dessin) ;
-        les colonnes déjà là gardent leur largeur. Une colonne sans groupe d'onglets : le premier bloc l'y fait (ses
-        onglets, à sa largeur d'avant la fenêtre Programme, `_vd_free_w`), les suivants y prennent leur onglet. Un
-        panneau d'une pile choisie (« Au-dessus de / Au-dessous de », `placed`) garde sa pile, sous le groupe le temps
-        que `settle` la remette au-dessus. Notés (`exil/`) pour revenir dans `side`, leurs onglets d'avant retenus
-        (`_homes`) ; `back` : ils y reviennent, ces onglets refaits (`_home_blocks`), plus notés (`_back_home`). Leur
-        colonne retenue (`place/`) ne change pas."""
-        w, notes = self.win, self._notes()
         to = 'droite' if side == 'gauche' else 'gauche'
         w.layout().activate()
-        homes = getattr(self, '_homes', None)
-        if homes is None:
-            homes = self._homes = {}
+        homes = getattr(self, '_homes', None) or {}
         placed = self.placed()
         moved = {id(m) for b in rest for m in b}
-        if back:                                         # ceux qui étaient devant avant leur passage
-            fronts = [next((m for m in b if homes.get(m.objectName(), ((), False))[1]), b[0]) for b in rest]
-        else:
-            fronts = [next((m for m in b if self.in_front(m)), b[0]) for b in rest]
-            for b, f in zip(rest, fronts):
-                for m in b:
-                    homes[m.objectName()] = (tuple(x.objectName() for x in b), m is f)
-                    if not getattr(m, '_vd_free_w', None):   # jamais seul de son côté (montré à côté d'elle) : la
-                        m._vd_free_w = m.width()             # largeur que Qt lui y donnait, pour son retour
-        host = self._host(to, side) if not back else next(iter(self.main_group(to)), None)
+        fronts = [next((m for m in b if homes.get(m.objectName(), ((), False))[1]), b[0]) for b in rest]
+        host = next(iter(self.main_group(to)), None)
         empty = not self.blocks(to)                      # la colonne vide : le premier bloc la fait, à sa largeur
         piles = [b for b in rest if len(b) == 1 and b[0].objectName() in placed]
         tabbed = [b for b in rest if not any(b is p for p in piles)]
-
         widths = {id(b[0]): next((m._vd_free_w for m in b if getattr(m, '_vd_free_w', None)), b[0].width())
                   for b in rest}                         # (lues avant de les déplacer)
         starter = []                                     # le bloc qui fait la colonne vide : [(tête, largeur)]
         held = self._widths(to) + self._held(side, moved)    # les colonnes déjà là, celles qui restent : leur largeur
-        if not back:                                     # la fenêtre Programme et son texte : celle qu'ils avaient
-            # seuls, pas la place du panneau qui part (06/12) — jamais plus que la leur d'à présent et celle des
-            # colonnes qui partent (retenue avant un changement de taille de la fenêtre)
-            leaving = sum({m.mapTo(w, QPoint(0, 0)).x(): m.width() for b in rest for m in b
-                           if self.in_front(m)}.values())
-            held += [(d, min(d._vd_alone_w, d.width() + leaving)) for d in self._closable()
-                     if getattr(d, '_vd_alone_w', None) and not d.isHidden() and not d.isFloating()
-                     and self.side(d) == side]
 
         def do():
             nonlocal host
@@ -1649,10 +1745,7 @@ class Columns(QObject):
             self._exiling = False
         for b in rest:
             for d in b:
-                if back or notes.get(d.objectName()) == to:
-                    self._unnote(d.objectName())         # (de retour dans sa colonne)
-                else:
-                    self._note(d.objectName(), side)
+                self._unnote(d.objectName())             # (de retour dans sa colonne)
 
     def _host(self, to: str, side: str, without=None):
         """Le panneau de devant du groupe d'onglets de la colonne `to` où prend son onglet un panneau passé là de la
@@ -1744,10 +1837,6 @@ class Columns(QObject):
             notes = self._exil = {}
         return notes
 
-    def _note(self, name: str, side: str) -> None:
-        self._notes()[name] = side
-        self._st().setValue(f'{KEY}/exil/{name}', side)
-
     def _unnote(self, name: str) -> None:
         """Plus noté : retiré des réglages seulement si cette fenêtre le tenait (écrit, ou repris au lancement)."""
         (getattr(self, '_homes', None) or {}).pop(name, None)   # (ses onglets d'avant : plus à refaire, 06/12)
@@ -1820,7 +1909,7 @@ class Columns(QObject):
             blocks = self._home_blocks(docks)
             self._settling = True
             try:
-                self._exile(blocks, 'droite' if want == 'gauche' else 'gauche', back=True)
+                self._exile(blocks, 'droite' if want == 'gauche' else 'gauche')
             finally:
                 self._settling = False
             placed = self.placed()
@@ -1855,27 +1944,17 @@ class Columns(QObject):
         except RuntimeError:                             # panneau ou fenêtre détruits entre-temps
             return
 
-    def _alone_width(self, dock) -> None:
-        """La largeur de la fenêtre Programme ou de son texte tant qu'ils sont seuls de leur côté (06/12) : celle qu'ils
-        gardent quand un panneau montré de ce côté (Qt le met à côté d'eux) passe dans l'autre colonne (`_exile`) —
-        avant, ils prenaient sa place, le dessin réduit d'autant."""
-        try:
-            if getattr(self, '_exiling', False) or dock.isHidden() or dock.isFloating():
-                return
-            side, dp = self.side(dock), getattr(self.win, 'dock_program', None)
-            if side is None or dp is None or dp.isHidden() or dp.isFloating() or self.side(dp) != side \
-                    or self._program_shared(dp, side):
-                return
-            dock._vd_alone_w = dock.width()
-        except RuntimeError:                             # panneau ou fenêtre détruits entre-temps
-            return
-
     def _drawing_room(self, side: str) -> None:
         """À côté de la colonne Datron, le dessin réduit sous `DATRON_DRAWING_MIN` : le texte du programme, la colonne
         d'onglets d'à côté, les colonnes de l'autre côté (29/11), puis la fenêtre Programme rétrécissent (jusqu'à leur
         largeur minimale) pour le lui rendre.
         Réglé plus large à la souris : rien (le dessin a déjà sa largeur). Le plan du programme est d'abord replié
-        d'office en sa bande, rendu déplié quand la place revient (29/11, un écran de 1920 px : `outline_for_room`)."""
+        d'office en sa bande, rendu déplié quand la place revient (29/11, un écran de 1920 px : `outline_for_room`).
+        Depuis le 07/12 (la fenêtre Programme n'est plus élargie d'office à côté : rien ne pousse plus le dessin sous
+        son minimum, Qt l'y tient) : le dessin à son minimum compte comme une place qui manque (`tight`) — aussi quand
+        c'est le texte élargi à la main qui l'y a mené — ; replié d'office, le texte rend au dessin la place du plan,
+        pas plus (`_vd_fold_room` : sa largeur au repli, moins le plan déplié et plus sa bande ; jamais sous sa
+        largeur minimale) — rendre davantage le ferait déplier au passage suivant."""
         w = self.win
         central = w.centralWidget()
         if central is None:
@@ -1887,12 +1966,30 @@ class Columns(QObject):
         # le plan seulement quand le texte est dans sa colonne de ce côté : ni fermé, ni détaché (29/11)
         docked = text is not None and not text.isHidden() and not text.isFloating() and self.side(text) == side \
             and text.widget() is getattr(prog, 'viewer', None)
-        if docked and hasattr(prog, 'outline_for_room') and prog.outline_for_room(lack):
+        tight = central.width() <= max(DATRON_DRAWING_MIN, central.minimumSizeHint().width())   # (07/12)
+        need = lack if lack > 0 or not tight else 1      # (le dessin tenu à son minimum : la place manque aussi)
+        if docked and hasattr(prog, 'outline_for_room') and prog.outline_for_room(need):
+            if prog.outline_folded() and getattr(prog, '_auto_folded', False):
+                text._vd_fold_room = text.width()        # (sa largeur au repli : la place du plan rendue ensuite)
             w.layout().activate()
             lack = DATRON_DRAWING_MIN - central.width()
             self._room_soon()                            # encore une fois, le texte à sa nouvelle largeur minimale
         elif not docked and hasattr(prog, 'outline_released'):
             prog.outline_released()                      # (replié d'office pour cette place : rendu déplié)
+        room = getattr(text, '_vd_fold_room', None) if text is not None else None
+        if room is not None and not (docked and prog.outline_folded() and getattr(prog, '_auto_folded', False)):
+            text._vd_fold_room = room = None             # (déplié, détaché, fermé : plus rien à rendre)
+        if room is not None and tight:                   # replié d'office, le dessin à son minimum : la place du
+            from .program_window import OUTLINE_BAND
+            band = prog.outline_width() - OUTLINE_BAND
+            least = text.minimumSizeHint().width()       # plan rendue au dessin, une fois (07/12 : rien d'autre ne
+            if least < room:                             # la reprenait) ; la largeur minimale du texte pas encore
+                text._vd_fold_room = None                # refaite après le repli : au passage suivant
+                want = max(least, room - band)
+                if text.width() > want:
+                    w.resizeDocks([text], [want], Qt.Orientation.Horizontal)
+                    w.layout().activate()
+                    lack = DATRON_DRAWING_MIN - central.width()
         if lack <= 0:
             self._program_grown(side, central.width() - DRAWING_MIN)
             return
@@ -1916,16 +2013,19 @@ class Columns(QObject):
         if docks:
             w.resizeDocks(docks, widths, Qt.Orientation.Horizontal)
 
-    def _program_grown(self, side: str, spare: int) -> None:
+    def _program_grown(self, side: str, spare: int, asked: bool = False) -> None:
         """La fenêtre Programme plus étroite que sa largeur naturelle (`sizeHint` ; rétrécie faute de place, ou posée
         ainsi par Qt) alors que le dessin a `spare` px de plus que `DRAWING_MIN` : elle la reprend, autant que la place
         le permet (29/11 : sa largeur minimale — une rangée qui passe à la ligne, des parties qui défilent — n'est
         plus celle d'avant, 830 px : sa largeur naturelle reste un minimum tant que la place ne manque pas). Un
         séparateur tiré à la souris : rien pendant ce temps ; sa largeur réglée ainsi par l'utilisateur est retenue
         (`PROGRAM_SET_KEY`, `_program_set_by_hand`) : plus rien d'office, ni au rangement, ni au redimensionnement,
-        ni au lancement suivant."""
+        ni au lancement suivant. En onglet avec d'autres panneaux (07/12) : rien d'office ; `asked` (« Largeur
+        naturelle », une commande de l'utilisateur) : leur colonne à sa largeur naturelle quand même."""
         dp = getattr(self.win, 'dock_program', None)
         if spare <= 0 or dp is None or dp.isHidden() or dp.isFloating() or self.side(dp) != side or self._sep_down:
+            return
+        if self.program_tabbed() and not asked:          # en onglet avec d'autres (07/12) : leur colonne, sa largeur
             return
         if self._st().value(PROGRAM_SET_KEY, False) in (True, 'true'):
             return
@@ -1976,12 +2076,13 @@ class Columns(QObject):
 
     def program_natural_width(self) -> None:
         """« Largeur naturelle » (menu de la fenêtre Programme, 29/11) : le réglage à la souris effacé, la fenêtre
-        Programme ancrée rendue à sa largeur naturelle, le dessin gardant `DRAWING_MIN` (comme d'office)."""
+        Programme ancrée rendue à sa largeur naturelle, le dessin gardant `DRAWING_MIN` (comme d'office) — en onglet
+        avec d'autres panneaux aussi (07/12 : leur colonne ; demandée, pas d'office)."""
         self._st().remove(PROGRAM_SET_KEY)
         dp, central = getattr(self.win, 'dock_program', None), self.win.centralWidget()
         side = self.side(dp) if dp is not None else None
         if side is not None and central is not None:
-            self._program_grown(side, central.width() - DRAWING_MIN)
+            self._program_grown(side, central.width() - DRAWING_MIN, asked=True)
             self._room_soon()
 
     def _room_soon(self) -> None:
@@ -1998,8 +2099,13 @@ class Columns(QObject):
     def _room_all(self) -> None:
         """Chaque côté où la colonne Datron est montrée : le dessin garde au moins `DATRON_DRAWING_MIN`."""
         try:
+            held, self._held_widths = getattr(self, '_held_widths', None), None   # (une fois, même sans suite)
             if self._busy or self._settling or self.win.isMinimized() or not getattr(self, '_win_shown', False):
                 return
+            held = [(d, n) for d, n in held or () if not d.isHidden() and not d.isFloating() and self.in_front(d)]
+            if held:                                     # la fenêtre Programme parue (07/12) : les autres colonnes à
+                self.win.resizeDocks([d for d, _n in held], [n for _d, n in held],   # leur largeur, Qt les ayant
+                                     Qt.Orientation.Horizontal)                      # refaites (son texte à côté)
             for side in ('gauche', 'droite'):
                 if self._beside(side):
                     self._drawing_room(side)
@@ -2133,7 +2239,7 @@ class Columns(QObject):
         side = self.side(other)
         if side is None or dock is other or self._datron(dock) or self._datron(other) \
                 or self.group_of(dock) is not None or self.group_of(other) is not None:
-            return False                                 # (la fenêtre Programme : jamais en onglet, 01/12)
+            return False                                 # (la fenêtre Programme : son onglet par `move`, 07/12)
         group = self._group_to_join(dock, other, side) if remember else []
         if group:
             return self._bring_into_group(dock, other, group, side, show)
@@ -2542,6 +2648,12 @@ class Columns(QObject):
         mates = w.tabifiedDockWidgets(at) if at is not None else []
         host = at if mates and self.host_ok(mates) else None
         main = [m for m in self.main_group(side) if not any(m is d for d in out)]
+        if host is None and not main and at is None and not any(not d.isHidden() for d in self.column(side)):
+            # la colonne cachée (ou sans panneau montré) : son onglet avec ses panneaux cachés, comme un panneau envoyé
+            # là (`move`) — à part, la colonne remontrée avait deux groupes d'onglets l'un sur l'autre (09/12)
+            placed = self.placed()
+            main = [d for d in self.column(side) if not any(d is o for o in out) and not self.is_group(d)
+                    and d.objectName() not in placed and self.host_ok([d])][:1]
         # montré s'il a un panneau à montrer — pas un qui doit rester caché (relecture du round 1277)
         visible = any(self._member_allowed(d) and (show or not d.isHidden()) for d in out)
         before, names = self.split_names(), [d.objectName() for d in out]
@@ -2588,7 +2700,7 @@ class Columns(QObject):
         onglet groupe, `dock` au-dessous ou au-dessus de lui — `other` déjà dans un groupe : `dock` y entre, contre lui
         (déjà dans ce groupe : il y change de place). Rend vrai s'ils sont dans le même groupe."""
         if dock is other or not self.groupable(dock) or not self.groupable(other):
-            return False                                 # (la fenêtre Programme : sa colonne à elle, 01/12)
+            return False                                 # (la fenêtre Programme : jamais dans un groupe, 01/12)
         g = self.group_of(other)
         if g is None:
             g = self.make_group([other, dock] if below else [dock, other], at=other)
@@ -2604,8 +2716,8 @@ class Columns(QObject):
         if self.group_of(dock) is g:                     # dans ce groupe : à sa nouvelle place
             order = rest[:at] + [dock] + rest[at:]
             body = g.widget()
-            self._quiet(lambda: [body.insertWidget(i, m) for i, m in enumerate(order)])
-            self._group_list(g)
+            self._quiet(lambda: ([body.insertWidget(i, m) for i, m in enumerate(order)], g.raise_()))
+            self._group_list(g)                          # (devant, comme un panneau qui y entre, 09/12)
         else:
             self._quiet(lambda: (self._into_group(g, dock, at), g.raise_()))
             st = self._st()
@@ -2898,11 +3010,13 @@ class Columns(QObject):
         QTimer.singleShot(0, self, self._program_check)
 
     def _program_check(self) -> None:
-        """La fenêtre Programme montrée, ancrée, laissée dans une colonne partagée — en onglet, au-dessus ou au-dessous
-        d'un autre panneau, ou depuis le 05/12 tout autre panneau montré de son côté (une disposition remise, un panneau
-        remontré, F2…) — : sa colonne pour elle seule, les autres dans l'autre colonne (`place_program`). Les panneaux
-        passés dans l'autre colonne reviennent dans la leur quand elle n'y est plus (`_back_home`). Regardé à chaque
-        changement hors de nos fonctions (`_changed`), la fenêtre montrée ; rien en plein écran translucide."""
+        """Du 03/12 au 06/12 : la fenêtre Programme laissée dans une colonne partagée en sortait, les autres panneaux
+        de son côté passés dans l'autre colonne. Depuis le 07/12 (« ne pas réagencer les panels dans les colonnes »),
+        elle prend son onglet comme les autres : seuls les panneaux passés en face par la version d'avant (`_notes`)
+        reviennent dans leur colonne quand elle n'y est plus (`_back_home`) ; jamais dans une pile — reposée à la
+        souris au-dessus ou au-dessous d'un panneau (ou un panneau reposé sur elle) : son onglet avec lui, rien d'autre
+        ne bouge (`_program_pile`). Regardé à chaque changement hors de nos fonctions (`_changed`), la fenêtre
+        montrée ; rien en plein écran translucide."""
         self._program_due = False
         w = self.win
         try:
@@ -2915,27 +3029,36 @@ class Columns(QObject):
                 return
             side = None if dp is None or dp.isHidden() or dp.isFloating() else self.side(dp)
             self._back_home(side)
-            if side is None or not self._program_shared(dp, side):
+            under = self._program_pile(dp, side) if side is not None else None
+            if under is None:
                 self._shared_wait = False
                 return
             if not getattr(self, '_shared_wait', False):  # au tour d'après : les regards déjà programmés d'abord
-                self._shared_wait = True                  # (un panneau reposé à la souris, `_hand_docked` ; remontré,
-                QTimer.singleShot(0, self, self._program_check_soon)   # `_join_group`)
+                self._shared_wait = True                  # (un panneau reposé à la souris, `_hand_docked`)
+                QTimer.singleShot(0, self, self._program_check_soon)
                 return
             self._shared_wait = False
         except RuntimeError:                             # fenêtre détruite entre-temps
             return
-        self.place_program(show=False)
+        self._quiet(lambda: (w.tabifyDockWidget(under, dp), dp.setVisible(True), dp.raise_()))
+        self.settle(side)
 
-    def _program_shared(self, dp, side: str) -> bool:
-        """La fenêtre Programme partage-t-elle sa colonne : en onglet, ou un autre panneau montré de son côté (son
-        texte mis à part) — depuis le 05/12, n'importe où dans la colonne, pas seulement au-dessus ou au-dessous
-        d'elle ?"""
+    def _program_pile(self, dp, side: str):
+        """Le panneau de devant d'un bloc montré au-dessus ou au-dessous de la fenêtre Programme seule dans son bloc
+        (à sa place dans la colonne `side` : une pile, 07/12), sinon None. En onglet dans un groupe, la pile de la
+        colonne est celle des autres panneaux : laissée. Son texte n'en est pas un."""
         w = self.win
-        if w.tabifiedDockWidgets(dp) or self._in_tabs(dp):
-            return True
         text = getattr(w, 'dock_program_text', None)
-        return any(d is not dp and d is not text and not d.isHidden() for d in self.column(side))
+        if any(not m.isHidden() for m in w.tabifiedDockWidgets(dp)):
+            return None
+        at = dp.mapTo(w, QPoint(0, 0)).x()
+        for b in self.blocks(side):
+            if dp in b or text in b:
+                continue
+            for m in b:
+                if not m.isHidden() and self.in_front(m) and abs(m.mapTo(w, QPoint(0, 0)).x() - at) <= 2:
+                    return m
+        return None
 
     # --- la fenêtre d'une colonne (clic droit sur son bouton) ------------------------------------------------------
     def show_panel(self, side: str, button=None):
@@ -3003,21 +3126,16 @@ class Columns(QObject):
 
     def _take_tab(self, dock, side: str) -> bool:
         """`dock`, montré dans la colonne `side`, y prend son onglet dans le groupe d'onglets (demande du 25/11) : déjà
-        dans des onglets (sans la colonne Datron), il est mis devant ; en onglet avec la colonne Datron, il en sort ;
-        sans groupe d'onglets, il forme son propre bloc — seuls des panneaux passés là pour la fenêtre Programme : son
-        onglet avec eux (06/12) ; du côté de la colonne Datron, il passe dans l'autre colonne au tour suivant
-        (`_program_check`, 05/12). La colonne Datron elle-même (la fenêtre Programme et ses parties de plugin) n'est
-        jamais mise en onglet. Qt
-        ne compte que les panneaux montrés dans `tabifiedDockWidgets` (vérifié au round 1162). Rend vrai s'il a été
-        mis en onglet."""
+        dans des onglets, il est mis devant ; depuis le 07/12, le groupe peut être celui de la fenêtre Programme (sa
+        colonne rendue à sa largeur d'avant, `_program_mate_width`) ; sans groupe d'onglets, il forme son propre bloc —
+        seuls des panneaux passés là pour la fenêtre Programme par une version d'avant : son onglet avec eux (06/12).
+        La fenêtre Programme et son texte ne sont pas déplacés ici (`place_program`). Qt ne compte que les panneaux
+        montrés dans `tabifiedDockWidgets` (vérifié au round 1162). Rend vrai s'il a été mis en onglet."""
         w = self.win
         if self.group_of(dock) is not None:              # dans un onglet groupe : il y reste (03/12)
             return False
-        if self._datron(dock):                           # la colonne Datron elle-même : jamais en onglet — en onglet
-            if dock is getattr(w, 'dock_program', None):   # (rangée cachée dans un groupe), elle en sort
-                self.free_program()
-                self.settle(side)                        # ni dans une pile : les autres à côté (01/12)
-            return False
+        if self._datron(dock):                           # la fenêtre Programme, son texte : laissés où ils sont (la
+            return False                                 # fenêtre Programme paraît par `place_program`, 07/12)
         mates = w.tabifiedDockWidgets(dock)
         if mates and self.host_ok(mates):                # déjà dans des onglets : mis devant, puisque montré
             self._quiet(dock.raise_)
@@ -3034,7 +3152,9 @@ class Columns(QObject):
             to = self._host(side, 'droite' if side == 'gauche' else 'gauche', without=dock)   # (06/12) : son onglet
             group = [to] if to is not None else []       # avec eux, jamais empilé ni à côté
         if group:
+            hold = self._program_mate_width(dock, group)
             self._quiet(lambda: (w.tabifyDockWidget(group[0], dock), dock.setVisible(True), dock.raise_()))
+            self._give_width(dock, hold)
             self._joined(dock, group)
             self.settle(side)                            # le groupe d'onglets toujours en bas
             return dock in w.tabifiedDockWidgets(group[0])
@@ -3074,8 +3194,6 @@ class Columns(QObject):
                     continue
                 if not d.isHidden() and not d.isFloating() and self._call_back(d):
                     continue                             # ceux qui l'attendaient : près de lui (28/11)
-                if d is getattr(self.win, 'dock_program', None) and self._datron(d):
-                    self.free_program()                  # remontrée encore en onglet (rangée cachée) : elle en sort
                 if d.isHidden() or d.isFloating() or d.objectName() in placed or self._datron(d):
                     continue
             except RuntimeError:                         # panneau détruit entre-temps
@@ -3101,6 +3219,7 @@ class Columns(QObject):
             if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)) and act is not None \
                     and not act.isChecked():             # FAO (relecture du round 1277)
                 act.trigger()
+                self._fao_mate_joined(dock)
             if not g.isHidden() and dock.isHidden() and self._member_allowed(dock):
                 self._quiet(lambda: self._member_visible(dock, True))
             self.show_in(g, side, True)
@@ -3109,11 +3228,12 @@ class Columns(QObject):
         if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)) and act is not None \
                 and not act.isChecked():
             act.trigger()                                # la FAO ouverte : ses deux panneaux
+            self._fao_mate_joined(dock)
         host = getattr(dock, '_as_window', None)
         if host is not None and host.in_window():        # panneau d'un plugin dans sa propre fenêtre : rendu au panneau
             host.to_dock()
         if dock is getattr(w, 'dock_program', None):
-            w.show_program()                             # montré et à jour, comme par son bouton
+            w.show_program(side=side)                    # montré et à jour, comme par son bouton, dans cette colonne
         if dock.isFloating() or self.side(dock) != side:
             self.move(dock, side)
         else:
@@ -3125,6 +3245,15 @@ class Columns(QObject):
             elif was_hidden and not self._call_back(dock):
                 self._take_tab(dock, side)               # revenu : son onglet dans le groupe (demande du 25/11)
             self.settle(side)
+
+    def _fao_mate_joined(self, dock) -> None:
+        """La FAO vient d'être ouverte pour montrer `dock` (l'œil d'une colonne, « Seul à … », le tableau) : l'autre
+        panneau FAO, montré avec elle, prend son onglet tout de suite — son regard programmé au tour suivant
+        (`_join_group`) le remettait devant, par-dessus le panneau demandé quand ils partagent leurs onglets (09/12)."""
+        w = self.win
+        for d in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)):
+            if d is not None and d is not dock and getattr(d, '_vd_join_due', False):
+                self._join_group(d)
 
     # --- montrer, cacher une colonne -----------------------------------------------------------------------------
     def shown(self, side: str) -> bool:
@@ -3314,7 +3443,10 @@ class Columns(QObject):
         waiting = self._waiting(dock)                    # dans les onglets, son choix gardé : « Seul à … » l'oublie
         tips = (tr('Son onglet dans le groupe d’onglets de la colonne de gauche'),
                 tr('Son onglet dans le groupe d’onglets de la colonne de droite'))
-        if self._datron(dock):                           # la fenêtre Programme, son texte : leur colonne (01/12)
+        if dock is getattr(self.win, 'dock_program', None):   # son onglet, jamais dans une pile (07/12)
+            tips = (tr('Son onglet dans la colonne de gauche — jamais dans une pile'),
+                    tr('Son onglet dans la colonne de droite — jamais dans une pile'))
+        elif self._datron(dock):                         # son texte : sa colonne (01/12)
             tips = (tr('Sa colonne à lui, à gauche — jamais en onglet ni dans une pile'),
                     tr('Sa colonne à lui, à droite — jamais en onglet ni dans une pile'))
         for side, label, tip in zip(SIDES, (tr('Seul à gauche'), tr('Seul à droite')), tips):
@@ -3329,8 +3461,8 @@ class Columns(QObject):
         near = [d for d in self.docks() if d is not dock and self.side(d) is not None and not d.isHidden()
                 and d.objectName() not in NOT_PARTNERS   # (la fenêtre Programme, son texte : la colonne Datron)
                 and not self.is_group(d)]                # (un groupe : ses panneaux, 03/12)
-        if self._datron(dock) or self.is_group(dock):    # elle-même : toujours sa colonne à elle, jamais dans une
-            near = []                                    # pile (29/11) ; un groupe n'entre pas dans un autre (03/12)
+        if self._datron(dock) or self.is_group(dock):    # elle-même : jamais dans une pile (29/11) ; un groupe
+            near = []                                    # n'entre pas dans un autre (03/12)
         near.sort(key=lambda d: self.side(d) != here)    # ceux de sa colonne d'abord
         for title, name, below in ((tr('Au-dessus de'), 'au_dessus_de', False),
                                    (tr('Au-dessous de'), 'au_dessous_de', True)):
@@ -3481,6 +3613,10 @@ class Columns(QObject):
                 QTimer.singleShot(0, obj, lambda d=obj: setattr(d, '_vd_closing', False))
             if t in (QEvent.Type.Resize, QEvent.Type.Show):
                 self._place_grip(obj)                    # la poignée reste dans le coin
+            if t == QEvent.Type.Show and not obj.isWindow():
+                self._program_width_before(obj)          # (les largeurs d'avant lui, 07/12)
+            elif t == QEvent.Type.Resize and not obj.isWindow():
+                self._calm_soon()                        # (relevées au repos)
             if t == QEvent.Type.Show and getattr(self, '_fao_due', False) and obj in self._fao_docks_main():
                 QTimer.singleShot(0, self, self.fao_opened)   # le rangement d'une fois par poste qui attendait
             if obj is getattr(self.win, 'dock_program', None):   # fermée : sa colonne repliée, la place au dessin
@@ -3488,6 +3624,9 @@ class Columns(QObject):
                     # 1235) ; par nos fonctions : retenue sans rien rétrécir ; détachée : pas une fermeture (relecture
                     # du round 1238), regardé au tour suivant — seulement une largeur retenue, la fenêtre montrée
                     # (jamais une minuterie pendant la destruction des fenêtres, round 1185 ; relecture du round 1240)
+                    if self._started and getattr(self, '_win_shown', False) and self.side(obj) \
+                            and getattr(self, '_program_placed', False):   # (rangée pendant la session : jamais
+                        self._st().setValue(PROGRAM_LAST_KEY, self.side(obj))   # la place d'une session d'avant)
                     if self._text_closed(obj) and getattr(self, '_win_shown', False):
                         self._closed_check(obj)
                 elif t == QEvent.Type.Show and not obj.isWindow():
@@ -3502,8 +3641,6 @@ class Columns(QObject):
                     self._text_opened(obj)               # elle s'élargit d'autant
             if t == QEvent.Type.Resize:                  # une voisine du texte ou de la fenêtre Programme fermés
                 self._hand_check(obj)                    # réglée à la souris ? (le texte aussi, relecture du 1244)
-                if self._datron(obj):
-                    self._alone_width(obj)               # seule de son côté : sa largeur (06/12)
                 if obj is getattr(self.win, 'dock_program', None):
                     self._program_set_by_hand(obj, ev)   # sa largeur réglée à la souris : retenue (29/11)
                 elif getattr(self, '_win_shown', False):
@@ -3538,9 +3675,9 @@ class Columns(QObject):
                                       else None)
                     if obj is not getattr(self.win, 'dock_program', None) and not obj.isFloating() \
                             and self._beside(self.side(obj) or ''):
-                        self._program_check_soon()       # remontré dans la colonne de la fenêtre Programme : elle y
-                        #                                  reste seule, après son `_join_group` (relecture du 1277 ;
-                        #                                  reposé à la souris : `_program_dropped`)
+                        self._program_check_soon()       # remontré dans la colonne de la fenêtre Programme :
+                        #                                  jamais elle dans une pile (`_program_pile`, 07/12), après
+                        #                                  son `_join_group` (reposé à la souris : `_program_dropped`)
             elif t == QEvent.Type.ShowToParent and not obj.isVisible():
                 obj._vd_was_hidden = False               # montré fenêtre cachée (disposition du lancement) : laissé
             return False
@@ -3582,7 +3719,7 @@ class Columns(QObject):
             for g in self.groups():                      # les groupes suivent leurs panneaux, cachés avant que la
                 self.group_follow(g)                     # fenêtre soit montrée (la machine, la FAO ; relecture du 1277)
             self._regroup_once()
-            self.place_program(show=False)               # une disposition d'avant : dans sa colonne à elle (01/12)
+            self.place_program(show=False)               # détachée d'office : ancrée dans sa colonne retenue
             self._fao_layout_once()                      # (une fois par poste, 27/11)
             self._model_layout_once()                    # (le modèle du 27/11, une fois par poste)
             self._lonely_targets()                       # un repère resté seul, son partenaire masqué : son onglet
@@ -3604,7 +3741,6 @@ class Columns(QObject):
         if str(st.value(REGROUPED_KEY, '')).lower() in ('1', 'true') or not self.win.isVisible() \
                 or self.win.isMinimized():
             return
-        self.free_program()                              # la colonne Datron encore en onglet : sortie d'abord
         for side in SIDES:
             blocks = self.blocks(side)
             if len(blocks) > 1 and not self._side_by_side([b for b in blocks if self.host_ok(b)]):
@@ -3642,6 +3778,9 @@ class Columns(QObject):
         side = self.side(dock)
         if side is None:
             return False
+        if dock is getattr(w, 'dock_program', None) and any(not m.isHidden() for m in w.tabifiedDockWidgets(dock)):
+            dock._vd_room = dock._vd_after = dock._vd_base = None   # en onglet (07/12) : la colonne est aux autres
+            return False                                 # panneaux, rien de rétréci ni de retenu
         self._sep_down = False                           # (un appui resté sans relâchement : plus compté ; seulement
                                                          # une largeur retenue, relecture du round 1240)
         keep = self._widths(side, without=dock)          # (lues avant que Qt ne leur donne sa place)
@@ -3818,6 +3957,8 @@ class Columns(QObject):
         try:
             if dock.isHidden() or dock.isFloating() or not w.isVisible():
                 return
+            if dock is getattr(w, 'dock_program', None) and self.program_tabbed():
+                return                                   # rouverte en onglet (07/12) : la colonne garde sa largeur
             side = self.side(dock)
             w.layout().activate()                        # les largeurs données par Qt à la réouverture
             live, xs = [], [dock.mapTo(w, QPoint(0, 0)).x()]

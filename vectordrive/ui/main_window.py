@@ -142,6 +142,11 @@ class DimensionsPanel(QWidget):
         top, xy = QHBoxLayout(), QFormLayout()           # X et Y, la grille de référence à leur droite
         top.addLayout(xy, 1)
         form.addRow(top)
+        #: Mode Point : ce que disent X et Y (les points choisis, pas la forme), caché sinon (demande du 09/12)
+        self.pts_note = QLabel()
+        self.pts_note.setWordWrap(True)
+        self.pts_note.setVisible(False)
+        form.addRow(self.pts_note)
         for key, label in (('x', 'X'), ('y', 'Y'), ('w', tr('Largeur L')), ('h', tr('Hauteur H'))):
             sb = DimSpinBox() if key in 'wh' else QDoubleSpinBox()
             sb.setDecimals(3)
@@ -238,6 +243,11 @@ class DimensionsPanel(QWidget):
             esc.setContext(Qt.ShortcutContext.WidgetShortcut)
             esc.activated.connect(win._back_to_canvas)
 
+    def showEvent(self, ev) -> None:
+        """Montré : à jour (en Mode Point, le panneau caché ne suit pas chaque mouvement d'un point)."""
+        super().showEvent(ev)
+        self.refresh()
+
     def _saved_reference(self):
         try:
             v = str(self.win.settings.value('f2/reference', '0.5,0.5')).split(',')
@@ -310,17 +320,39 @@ class DimensionsPanel(QWidget):
             self.win.canvas.transform_selection(
                 Affine.translation(*c) @ Affine.scaling(k) @ Affine.translation(-c[0], -c[1]))
 
+    def points(self) -> list:
+        """Mode Point (demande du 09/12) : les points choisis de la forme active, en et hors courbe ; vide hors du
+        Mode Point ou sans point choisi (le panneau dit alors la sélection entière)."""
+        fn = getattr(self.win.canvas.tool_obj, 'selected_points', None)
+        return fn() if fn is not None else []
+
+    @staticmethod
+    def _bbox_of(pts):
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        return min(xs), min(ys), max(xs), max(ys)
+
     def refresh(self) -> None:
-        bb = self.win.canvas.selection_bbox()
+        pts = self.points()                              # Mode Point : les points choisis, pas la forme
+        bb = self._bbox_of(pts) if pts else self.win.canvas.selection_bbox()
         self._loading = True
+        self._shown = None                               # X et Y tels qu'affichés (`_move_points`)
         en = bb is not None
+        xy = (self.fields['x'], self.fields['y'])
         for sb in list(self.fields.values()) + list(self.pct.values()) + [self.rot, self.scale]:
-            sb.setEnabled(en)
+            sb.setEnabled(en and (not pts or sb in xy))  # Mode Point : X et Y seuls se tapent
+        self.pts_note.setVisible(bool(pts))
+        if pts:
+            self.pts_note.setText(tr('Mode Point : X et Y donnent la position du point choisi — taper une valeur '
+                                     'le déplace') if len(pts) == 1 else
+                                  tr('Mode Point : X et Y donnent le point de référence de l’encadrement des {0} '
+                                     'points choisis — taper une valeur les déplace ensemble ; L et H : leur '
+                                     'étendue').format(len(pts)))
         if bb:
             ox, oy = self.win.canvas.origin                # position lue depuis l'origine du dessin
             rx, ry = self._ref_point(bb)
             self.fields['x'].setValue(rx - ox)
             self.fields['y'].setValue(ry - oy)
+            self._shown = (self.fields['x'].value(), self.fields['y'].value())
             self.fields['w'].setValue(bb[2] - bb[0])
             self.fields['h'].setValue(bb[3] - bb[1])
             L = self.win.selection_length(limit=PERIMETER_LIVE_LIMIT)
@@ -329,9 +361,28 @@ class DimensionsPanel(QWidget):
             self.perim.setText('—')
         self._loading = False
 
+    def _move_points(self, pts) -> None:
+        """Mode Point : X ou Y tapé — les points choisis vont ensemble à la position dite (le point de référence de
+        leur encadrement) ; une valeur laissée telle qu'elle était affichée ne bouge pas. Un pas d'annulation."""
+        rx, ry = self._ref_point(self._bbox_of(pts))
+        ox, oy = self.win.canvas.origin
+        x, y = self.fields['x'].value(), self.fields['y'].value()
+        sx, sy = getattr(self, '_shown', None) or (None, None)      # retenus par `refresh`, arrondis par Qt
+        dx = x + ox - rx if sx is None or abs(x - sx) > 1e-9 else 0.0
+        dy = y + oy - ry if sy is None or abs(y - sy) > 1e-9 else 0.0
+        if not (dx or dy):
+            return
+        tool = self.win.canvas.tool_obj
+        self.win.push_undo()
+        tool._translate_selected(dx, dy)                 # (un point hors courbe attaché à un nœud choisi : une fois)
+        self.win.canvas.overlay_update()
+
     def apply(self) -> None:
         if self._loading:
             return
+        pts = self.points()
+        if pts:
+            return self._move_points(pts)
         c = self.win.canvas
         bb = c.selection_bbox()
         if not bb:
@@ -689,6 +740,7 @@ class MainWindow(QMainWindow):
         self.canvas.toolFinished.connect(lambda: self.set_tool('select'))
         self.canvas.toolExitRequested.connect(lambda: self.set_tool('select'))
         self.canvas.fileDropped.connect(self._file_dropped)
+        self.canvas.mailDropped.connect(lambda got: self._mail_dropped(got))     # mail glissé sans fichier (09/12)
         self.canvas.textRequested.connect(self.new_text)
         self.canvas.itemDoubleClicked.connect(self._item_double_clicked)
         self.canvas.noteDoubleClicked.connect(lambda i: self.edit_note(i))
@@ -985,6 +1037,10 @@ class MainWindow(QMainWindow):
         a('import', tr('Importer'), self.import_dialog, 'Ctrl+I', 'import')
         a('export', tr('Exporter'), self.export_dialog, 'Ctrl+E', 'export')
         a('proof', tr('BAT PDF'), self.export_proof, 'Ctrl+Shift+P', 'pdf', tip=tr('Épreuve PDF (bon à tirer)'))
+        a('bat_mail', tr('BAT depuis un mail…'), lambda _=False: self.bat_from_mail(), None, 'import',
+          tip=tr('Un message enregistré en .eml ou .msg (ou glissé sur le plan de travail, aussi depuis Outlook ou '
+                 'Thunderbird) : client, quantité, dimensions, matière, délai et pièces jointes relevés, relus avant '
+                 'de créer le brouillon du BAT et du devis ; rien n’est exécuté, aucune connexion'))
         a('bat_brut', tr('Brut de l\'ensemble…'), lambda _=False: self.set_brut(), None, 'bounding',
           tip=tr('Le morceau de matière de l\'objet ou du groupe sélectionné, dessiné et coté à part sur le BAT : ni '
                  'gravé, ni usiné, ni exporté. Plusieurs objets sélectionnés : ils sont groupés'))
@@ -2629,6 +2685,7 @@ class MainWindow(QMainWindow):
             g.add(A[k])
         g.add(A['print_selection'], big=False)
         g.add(A['bat_brut'], big=False)
+        g.add(A['bat_mail'], big=False)
         g.add(A['batch'], big=False)
         g.add(A['export_stl'], big=False)               # aussi pour la 3D : une seule fois, ici
         g = t.group(tr('Comparer'))
@@ -3262,6 +3319,8 @@ class MainWindow(QMainWindow):
         d12.setVisible(False)
         d12.visibilityChanged.connect(lambda on: self.shape_panel() if on else None)   # remis par la session aussi
         self.dock_shapes = d12
+        from .templates_panel import make_dock           # « Modèles FAO » (demande du 07/12) : un panneau de colonne,
+        make_dock(self)                                  # son contenu fait la première fois qu'il paraît
         from .fao_guard import Guard                     # formes à la base d'un parcours : l'alarme (17/11, 0 h 15)
         self.fao_guard = Guard(self)
         self.cam_panel.ops.itemSelectionChanged.connect(lambda: self.program_panel.follow_op())
@@ -3901,9 +3960,16 @@ class MainWindow(QMainWindow):
         guard = getattr(self, 'fao_guard', None)
         if guard is not None:                            # une forme d'un parcours déplacée ou modifiée ?
             guard.changed()
+        cam = getattr(self, 'cam_panel', None)
+        if cam is not None and not getattr(cam, '_loading', False):   # ensembles liés : la place suit le dessin
+            cam._sync_sets()
         self.program_changed()                           # le programme montré « en direct » suit le dessin
         self.layers_panel.refresh()
         self._layer_status()
+        if type(self.canvas.tool_obj).__name__ == 'NodeTool':
+            self.canvas.tool_obj.shape()                 # les points choisis valent-ils encore pour ce tracé ?
+            if self.dims.isVisible():
+                self.dims.refresh()                      # F2 suit les points déplacés ou supprimés en Mode Point
 
     def _layer_status(self) -> None:
         doc = self.canvas.doc
@@ -4120,6 +4186,8 @@ class MainWindow(QMainWindow):
             self._sync_check_all()
         self.canvas.invalidate()
         self.layers_panel.refresh()
+        if getattr(self, 'panel3d', None) is not None:
+            self.panel3d.layers_changed()                  # liste Éléments de la vue 3D, relief tiré du dessin
 
     def _layer_show_all(self, on: bool) -> None:
         self.settings.setValue('vue/calques_tous', bool(on))
@@ -4284,6 +4352,8 @@ class MainWindow(QMainWindow):
         self.ribbon.configure(big=big, small=small, labels=value(st, 'vue/ruban_libelles'),
                               captions=value(st, 'vue/legendes') != 'aucune')
         self.ribbon.set_collapsed(value(st, 'vue/ruban_reduit'))
+        if getattr(self, 'panel3d', None) is not None:
+            self.panel3d.restyle()                         # la barre de la vue 3D : mêmes libellés, encre du thème
         act = self.A['ribbon_collapse']
         act.blockSignals(True)
         act.setChecked(self.ribbon.collapsed)
@@ -6227,7 +6297,8 @@ class MainWindow(QMainWindow):
     # --- réglages d'un poste à l'autre ---------------------------------------------------------------
     #: réglages propres au poste, jamais exportés ni importés
     LOCAL_KEYS = ('fichiers/recents', 'fichiers/onglets_fermes', 'fichiers/a_rouvrir', 'fichiers/dossier_',
-                  'session/', 'fenetre/')
+                  'session/', 'fenetre/',
+                  'devis/boite_noire')          # 08/12 : boîte noire du devis (emplacement, clé) : jamais importée
 
     def batch_dialog(self, exec_dialog: bool = True):
         from .batch_dialog import BatchDialog
@@ -6370,11 +6441,12 @@ class MainWindow(QMainWindow):
 
     def export_settings(self, path: str) -> int:
         from PySide6.QtCore import QSettings
+        from ..io import params
         out = QSettings(str(path), QSettings.Format.IniFormat)
         out.clear()
         n = 0
         for k in self.settings.allKeys():
-            if not k.startswith(self.LOCAL_KEYS):
+            if not params.local_key(k, self.LOCAL_KEYS):      # comparée comme Qt (08/12)
                 out.setValue(k, self.settings.value(k))
                 n += 1
         out.sync()
@@ -6383,12 +6455,17 @@ class MainWindow(QMainWindow):
     def import_settings(self, path: str) -> int:
         """Reprend les réglages d'un fichier exporté et les applique."""
         from PySide6.QtCore import QSettings
+        from ..io import params
         src = QSettings(str(path), QSettings.Format.IniFormat)
         n = 0
-        for k in src.allKeys():
-            if not k.startswith(self.LOCAL_KEYS):
-                self.settings.setValue(k, src.value(k))
-                n += 1
+        kept = params.local_snapshot(self.settings)       # 08/12 : la boîte noire du poste rétablie à l'identique
+        try:
+            for k in src.allKeys():
+                if not params.local_key(k, self.LOCAL_KEYS):  # comparée comme Qt (08/12)
+                    self.settings.setValue(k, src.value(k))
+                    n += 1
+        finally:
+            params.local_restore(self.settings, kept)
         self._apply_imported_settings()
         return n
 
@@ -6798,16 +6875,19 @@ class MainWindow(QMainWindow):
         ov = self.overlays[which]
         return ov.set_active(not ov.active if on is None else on)
 
-    def show_program(self, refresh: bool = True) -> None:
-        """Le programme machine dans sa fenêtre (`ui.program_window`) : montrée, devant, à jour, toujours dans sa
-        colonne à elle, pour toute machine (demande du 01/12 : `Columns.place_program`). Détachée par l'utilisateur, la
-        première fois sans place à elle (pas remise par la session, ou hors de l'écran) : posée sur la moitié droite du
-        dessin. `refresh` faux : pas réécrit d'office (la fenêtre montrée suit « en direct », avec ses garde-fous)."""
+    def show_program(self, refresh: bool = True, origin=None, side: str | None = None) -> None:
+        """Le programme machine dans sa fenêtre (`ui.program_window`) : montrée, devant, à jour. Cachée, elle paraît
+        sans déplacer aucun autre panneau (demande du 07/12) : dans sa dernière colonne, sauf si c'est celle du panneau
+        d'où on la demande (`origin` : un widget de ce panneau, le bouton « Programme » du panneau FAO), sinon en face de
+        ce panneau, en onglet (`Columns.program_column`, `place_program`) ; `side` : dans cette colonne (l'œil d'une
+        colonne). Déjà montrée : devant, sans déplacement. Détachée par l'utilisateur, la première fois sans place à
+        elle (pas remise par la session, ou hors de l'écran) : posée sur la moitié droite du dessin. `refresh` faux :
+        pas réécrit d'office (la fenêtre montrée suit « en direct », avec ses garde-fous)."""
         d = self.dock_program
         first, self._program_shown = not getattr(self, '_program_shown', False), True
         cols = getattr(self, 'columns', None)
-        if cols is not None and d.isFloating():
-            cols.place_program()                         # détachée d'office : dans sa colonne à elle (01/12)
+        if cols is not None and (d.isFloating() or d.isHidden()):
+            cols.place_program(origin=origin, side=side)   # sa colonne, en onglet ; rien d'autre ne bouge (07/12)
         d.setVisible(True)
         scr = self.screen().availableGeometry() if self.screen() is not None else None
         kept = getattr(self, '_panels_restored', False) and scr is not None and scr.contains(d.frameGeometry())
@@ -6817,8 +6897,6 @@ class MainWindow(QMainWindow):
             w = max(420, min(760, st.width() // 2))
             d.setGeometry(tl.x() + st.width() - w, tl.y(), w, max(360, st.height()))
         d.raise_()
-        if cols is not None:
-            cols.place_program()                         # encore en onglet ou dans une pile : sortie dans sa colonne
         self.program_panel.place_viewer()                # des parties montrées : le texte dans sa colonne
         self.program_panel.text_follow()
         if refresh:
@@ -6833,7 +6911,7 @@ class MainWindow(QMainWindow):
         """Le programme machine au centre, à la place du dessin (▣, demande du 15/11, 20 h 55) : retiré — demande du
         06/12 (« une ancienne instruction à oublier que j'avais donné qui était de l'afficher à la place du canva ») :
         le dessin reste au centre, les panneaux dans leurs colonnes. Demandé encore (le bouton SimPL d'un plugin ; `on`
-        vrai ou None) : la fenêtre Programme montrée dans sa colonne à elle, comme par « Programme machine »
+        vrai ou None) : la fenêtre Programme montrée dans sa colonne, comme par « Programme machine »
         (`show_program`) ; `on` faux : rien. Rend toujours faux (jamais au centre)."""
         if on is None or on:
             self.show_program()
@@ -8095,6 +8173,8 @@ class MainWindow(QMainWindow):
         self.apply_cam_opacity()
         self._snap_status()
         self._apply_ribbon_options()
+        from .mail_watch import sync as mail_watch_sync
+        mail_watch_sync(self)                            # F10 › BAT : .eml téléchargés proposés (09/12), éteint
         if (getattr(self, '_agent_server', None) is not None
                 or self.settings.value('agent/serveur', False) in (True, 'true', 1, '1')):
             self.agent_sync()                            # le serveur MCP local, s'il est demandé (rien d'importé sinon)
@@ -8788,6 +8868,8 @@ class MainWindow(QMainWindow):
             cur = Qt.CursorShape.ArrowCursor if key == 'select' else Qt.CursorShape.CrossCursor
         self.canvas.setCursor(cur)
         self.canvas.update()
+        if 'node' in (key, prev) and getattr(self, 'dims', None) is not None:
+            self.dims.refresh()                          # F2 : les points choisis en Mode Point, la forme en sortant
         if 'text' in (key, prev):                        # le formulaire du texte : l'onglet Mise en forme
             self._text_context(raise_tab=key == 'text')
         palette = getattr(self, 'color_panel', None)
@@ -9364,7 +9446,8 @@ class MainWindow(QMainWindow):
         doc.plate = _copy.deepcopy(src.plate)
         doc.extra = _copy.deepcopy(src.extra) if isinstance(src.extra, dict) else src.extra
         if isinstance(doc.extra, dict):
-            for k in ('vnd_source', 'vnd_signature', 'ia_credits'):   # plus le VND lu ; ses dépenses d'IA restent
+            for k in ('vnd_source', 'vnd_signature', 'ia_credits',
+                      'ia_conversations'):   # plus le VND lu ; ses dépenses d'IA restent
                 doc.extra.pop(k, None)
             from ..io import model3d
             src3d = model3d.source_of(src)
@@ -9719,6 +9802,8 @@ class MainWindow(QMainWindow):
             self.canvas.arrow_step = float(step) if isinstance(step, (int, float)) and step > 0 else None
         if st:
             self._apply_view_state(st)
+        if self.panel3d is not None and not quiet and not (st and st.get('cam3d')):
+            self.panel3d.apply_state(None)               # onglet neuf : les éléments de la vue 3D d'office
         self.layers_panel.refresh()
         self.cam_panel.toolpaths = list(t.toolpaths)     # ses parcours avant la liste : ceux des opérations de plugin
         self.cam_panel.refresh()                         # s'y placent (pas dans ceux de l'autre dessin)
@@ -9751,6 +9836,7 @@ class MainWindow(QMainWindow):
         if v is not None:
             st['cam3d'] = {k: getattr(v, k) for k in self.VIEW_3D}
             st['cam3d']['pan'] = (v.pan.x(), v.pan.y(), v.pan.z())
+            st['cam3d']['elements'] = self.panel3d.elements_state()      # éléments montrés ou masqués (07/12)
         return st
 
     def _apply_view_state(self, st: dict) -> None:
@@ -9775,6 +9861,7 @@ class MainWindow(QMainWindow):
                 if k in cam:
                     setattr(v, k, cam[k])
             v.pan = QVector3D(*cam.get('pan', (0, 0, 0)))
+            self.panel3d.apply_state(cam.get('elements'))     # ses éléments (None : d'office), la barre comme la vue
             v.update()
         mode = st.get('mode', '2d')
         if mode != self.view_mode():
@@ -11149,6 +11236,16 @@ class MainWindow(QMainWindow):
             return
         self.write_proof(path, info)
 
+    def bat_from_mail(self, path=None, *, params: dict | None = None, exec_dialog: bool = True):
+        """BAT depuis un mail… (08/12) : un .eml relu avant de créer le brouillon (`ui/mail_bat_dialog.py`)."""
+        from .mail_bat_dialog import bat_from_mail
+        return bat_from_mail(self, path, params=params, exec_dialog=exec_dialog)
+
+    def _mail_dropped(self, got) -> None:
+        """Un message glissé depuis Outlook ou Thunderbird sans fichier (09/12) : `ui/mail_drop.py`."""
+        from .mail_bat_dialog import bat_from_drop
+        bat_from_drop(self, got)
+
     def write_proof(self, path, info, *, ask=None) -> str | None:
         """Écrit le BAT ; un fichier pris (ouvert dans le lecteur PDF) ou
         qu'on ne veut pas écraser : proposé sous un autre nom (« (2) »).
@@ -11161,7 +11258,10 @@ class MainWindow(QMainWindow):
             try:                                         # dans le fil de calcul : un gros dessin ne fige plus
                 got = run(self, tr('BAT : {0}').format(p.name), proof.write, self.canvas.doc, p, info,
                           items=list(self.canvas.selection))
-                if getattr(info, 'quote_page', False) and isinstance(got, dict) and not got.get('devis'):
+                if getattr(info, 'quote_page', False) and isinstance(got, dict) and got.get('erreur'):
+                    self.statusBar().showMessage(tr('BAT écrit sans la page du devis : {0}').format(got['erreur']),
+                                                 15000)             # 08/12 : boîte noire du devis inutilisable
+                elif getattr(info, 'quote_page', False) and isinstance(got, dict) and not got.get('devis'):
                     self.statusBar().showMessage(tr('BAT écrit sans la page du devis (aucun devis disponible) : '
                                                     '{0}').format(p), 10000)
                 else:
@@ -13069,6 +13169,9 @@ class MainWindow(QMainWindow):
             return self.tool_points_dialog(tool)
         if self.canvas.rot_mode and self.canvas.selection and tool is None:
             return self._rotate_numeric(self.canvas.selection_bbox())
+        if getattr(self, 'dims', None) is not None and self.dims.points():
+            self.focus_dimensions()                      # Mode Point, des points choisis : leur position (09/12)
+            return None
         item = self._selected_form()
         if item is not None:
             return self.edit_form(item)
@@ -13725,13 +13828,16 @@ class MainWindow(QMainWindow):
             dock.show()                                  # détaché et fermé : sa fenêtre revient
         if hasattr(dock, 'raise_'):                      # en onglet derrière le panneau FAO : montré
             dock.raise_()
+        group = cols.group_of(dock) if cols is not None and isinstance(dock, QDockWidget) else None
+        if group is not None:                            # dans un onglet groupe (03/12) : le groupe devant — F2 le
+            cols.group_follow(group, front=True)         # laissait derrière l'onglet d'un voisin (09/12)
         from PySide6.QtWidgets import QScrollArea
         area = self.dims.parentWidget()                  # sa zone qui défile (`narrow`, 29/11) : le champ y est montré
         while area is not None and not isinstance(area, QScrollArea) and area is not dock:
             area = area.parentWidget()
 
         def field():
-            f = self.dims.fields['w']
+            f = self.dims.fields['x' if self.dims.points() else 'w']     # Mode Point : sa position
             f.setFocus()
             f.selectAll()
             if isinstance(area, QScrollArea):
@@ -16030,6 +16136,9 @@ class MainWindow(QMainWindow):
         return False
 
     def _file_dropped(self, path: str, x: float, y: float) -> None:
+        if pathlib.Path(path).suffix.lower() in ('.eml', '.msg'):     # un mail glissé : BAT depuis un mail (08/12)
+            self.bat_from_mail(path)
+            return
         if path.lower().endswith('.smb') or self._from_library(path):
             self.insert_symbol(path, (x, y))             # de la bibliothèque : posé là où on le lâche
             return
@@ -16515,7 +16624,6 @@ class MainWindow(QMainWindow):
             self.canvas.chamfer_size = size
         if type(tool).__name__ == 'NodeTool' and tool.shape() is not None and tool.sel:
             sh = tool.shape()
-            self.push_undo()
             cs = list(sh.path.contours)
             for ci in {c for c, _ in tool.sel}:
                 only = set()
@@ -16523,6 +16631,9 @@ class MainWindow(QMainWindow):
                 for _, k in (x for x in tool.sel if x[0] == ci):
                     only.add(k if c.closed else k - 1)
                 cs[ci] = G.corner_contour(c, size, kind, only)
+            if G.Path(cs) == sh.path:
+                return                                   # aucun coin à traiter : pas de pas d'annulation vide
+            self.push_undo()
             sh.path = G.Path(cs)
             tool.sel.clear()
             self.canvas.invalidate([sh])
@@ -16579,8 +16690,13 @@ class MainWindow(QMainWindow):
             self._fit_selection(tr('Simplifier'), lambda path: fitcurve.approximate(path, precision, corner, True))
             return True
         before = one.path.segment_count()
+        new = P(list(fitcurve.approximate(one.path, precision, corner, True).contours))
+        if new == one.path:                              # rien à simplifier : pas de pas d'annulation vide
+            msg = tr('{0} : {1} segment(s) → {2}').format(tr('Simplifier'), before, before)
+            self.statusBar().showMessage(msg, 6000)
+            return True
         self.push_undo()
-        one.path = P(list(fitcurve.approximate(one.path, precision, corner, True).contours))
+        one.path = new
         tool.sel.clear()
         tool.hsel.clear()
         tool.mark = None
@@ -16652,10 +16768,12 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, tr('Couper'), tr('En Mode Point, sélectionnez un ou plusieurs points.'))
             return
         sh = tool.shape()
-        self.push_undo()
         cs = list(sh.path.contours)
         for ci in sorted({ci for ci, _k in tool.sel}, reverse=True):      # du dernier au premier : les indices restent bons
             cs[ci:ci + 1] = N.break_many(cs[ci], [k for i, k in tool.sel if i == ci])
+        if P(cs) == sh.path:
+            return                                       # le bout d'un contour ouvert : rien à couper, pas de pas vide
+        self.push_undo()
         sh.path = P(cs)
         tool.sel.clear()
         self.canvas.invalidate([sh])
@@ -16683,6 +16801,7 @@ class MainWindow(QMainWindow):
         c = sh.path.contours[ci]
         tool.sel.clear()
         tool.sel.add((ci, N.node_count(c) - 1 if c.closed else 0))
+        tool.hsel.clear()                                # (les segments ont tourné : d'autres poignées)
 
     def set_contour_start(self, sh, ci: int, k: int) -> bool:
         """Le nœud `k` du contour `ci` de la forme devient son départ, et celui de l'usinage : contour fermé — même
@@ -16701,9 +16820,8 @@ class MainWindow(QMainWindow):
             if k not in (0, n - 1):
                 return False
             new = c.reversed() if k == n - 1 else c
-        self.push_undo()
+        was = sh.extra
         cs[ci] = new
-        sh.path = geom.Path(cs)
         if new.closed:
             pts = [s.start for s in new.segments]
             kept = [p for p in (sh.extra or {}).get('start_xy', []) if not any(math.dist(p[:2], q[:2]) < 1e-6 for q in pts)]
@@ -16714,6 +16832,11 @@ class MainWindow(QMainWindow):
                     if not {(round(p[0], 6), round(p[1], 6)), (round(p[2], 6), round(p[3], 6))}
                     == {(round(a[0], 6), round(a[1], 6)), (round(b[0], 6), round(b[1], 6))}]
             sh.extra = dict(sh.extra or {}, open_start=kept + [[a[0], a[1], b[0], b[1]]])
+        extra, sh.extra = sh.extra, was
+        if new == c and extra == (was or {}):
+            return True                                  # déjà le départ, déjà retenu : pas de pas d'annulation vide
+        self.push_undo()
+        sh.path, sh.extra = geom.Path(cs), extra
         self.canvas.invalidate([sh])
         self._on_doc_changed()
         return True

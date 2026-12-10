@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import math
+import threading
+from collections import OrderedDict
 
 from ..core.document import Image
 from .model import Move
@@ -1714,7 +1716,80 @@ __all__ = ['STRATEGIES', 'compensate', 'heightmap_from_triangles', 'tool_profile
 
 
 # --- gravure 2,5D en ligne médiane (intaille optimisée) ---------------------------------------
+#: axes médians déjà calculés (`medial_axis`) : {(empreinte de la région, pas, distance) : polylignes}, les plus
+#: anciens partent d'abord. Une gravure 2,5D liée refaite parce que l'opération d'avant a changé
+#: (`CamPanel._relink_after`) garde sa région et son outil : son axe — le diagramme de Voronoï, plus de la moitié de
+#: son calcul — n'est pas refait (09/12 : « les calculs liés … sont beaucoup plus long » ; en cascade, chaque
+#: opération liée d'après repartait de zéro)
+_AXIS_MEMO: OrderedDict = OrderedDict()
+AXIS_MEMO_MAX = 16
+#: points gardés au plus, tous axes confondus (≈ 110 octets par point : ≈ 45 Mo) ; un axe plus grand à lui seul n'est
+#: pas gardé
+AXIS_MEMO_POINTS = 400_000
+_AXIS_LOCK = threading.Lock()                            # (la finition calcule ses axes sur plusieurs fils)
+
+
 def medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[tuple[float, float]]]:
+    """L'axe médian de `_medial_axis`, gardé pour la même région au même pas (`_AXIS_MEMO`) : le même résultat, des
+    listes neuves à chaque appel."""
+    import hashlib
+    import shapely
+    try:
+        key = (hashlib.blake2b(shapely.to_wkb(reg), digest_size=20).digest(), float(step),
+               None if min_dist is None else float(min_dist))
+    except Exception:                                    # région illisible en WKB : calculé sans mémoire
+        return _medial_axis(reg, step, min_dist)
+    with _AXIS_LOCK:
+        hit = _AXIS_MEMO.get(key)
+        if hit is not None:
+            _AXIS_MEMO.move_to_end(key)
+    if hit is None:
+        hit = _medial_axis(reg, step, min_dist)
+        if sum(len(c) for c in hit) > AXIS_MEMO_POINTS:  # trop grand pour la mémoire : rendu sans être gardé
+            return hit
+        with _AXIS_LOCK:
+            _AXIS_MEMO[key] = hit
+            while len(_AXIS_MEMO) > AXIS_MEMO_MAX or \
+                    sum(len(c) for v in _AXIS_MEMO.values() for c in v) > AXIS_MEMO_POINTS:
+                _AXIS_MEMO.popitem(last=False)
+    return [list(c) for c in hit]
+
+
+def _voronoi_edges(pts):
+    """Les arêtes finies du diagramme de Voronoï des points `pts` (tableau (N, 2), sans doublons) : (a, b), deux
+    tableaux (K, 2) de leurs bouts. Le dual de la triangulation de Delaunay : une arête entre les centres des cercles
+    circonscrits de deux triangles voisins, dans l'ordre des points triés (le même d'un calcul à l'autre). Les mêmes
+    arêtes que `shapely.voronoi_polygons(…, only_edges=True)` là où l'axe médian les lit (dans la région : les
+    demi-droites de l'enveloppe convexe n'y sont jamais), sans le recoupement de toutes les arêtes par GEOS : de 6 à
+    38 fois plus vite sur les formes d'essai (09/12 : ce recoupement prenait plus de la moitié du calcul d'une gravure
+    2,5D fine)."""
+    import numpy as np
+    import shapely
+    none = np.empty((0, 2)), np.empty((0, 2))
+    tris = shapely.get_parts(shapely.delaunay_triangles(shapely.multipoints(pts)))
+    if len(tris) == 0:                                   # points alignés : aucune arête finie
+        return none
+    xy = shapely.get_coordinates(tris).reshape(-1, 4, 2)[:, :3]         # (T, 3, 2) : l'anneau fermé sans son 4e point
+    _u, site = np.unique(xy[:, :, 0] + 1j * xy[:, :, 1], return_inverse=True)   # rang de chaque sommet (x puis y)
+    site = site.reshape(-1, 3).astype(np.int64)
+    b, c = xy[:, 1] - xy[:, 0], xy[:, 2] - xy[:, 0]      # centres des cercles, depuis le premier sommet (précision)
+    d = 2.0 * (b[:, 0] * c[:, 1] - b[:, 1] * c[:, 0])
+    bb, cc = (b * b).sum(axis=1), (c * c).sum(axis=1)
+    with np.errstate(divide='ignore', invalid='ignore'):                # triangle plat : centre à l'infini, écarté
+        ctr = xy[:, 0] + np.column_stack(((c[:, 1] * bb - b[:, 1] * cc) / d, (b[:, 0] * cc - c[:, 0] * bb) / d))
+    # chaque côté (deux rangs de sommets) et son triangle ; un côté partagé par deux triangles : une arête de Voronoï
+    lo = np.minimum(site, site[:, (1, 2, 0)]).ravel()
+    hi = np.maximum(site, site[:, (1, 2, 0)]).ravel()
+    tri = np.repeat(np.arange(len(site)), 3)
+    order = np.lexsort((hi, lo))
+    lo, hi, tri = lo[order], hi[order], tri[order]
+    same = np.nonzero((lo[1:] == lo[:-1]) & (hi[1:] == hi[:-1]))[0]
+    a_xy, b_xy = ctr[tri[same]], ctr[tri[same + 1]]
+    ok = np.isfinite(a_xy).all(axis=1) & np.isfinite(b_xy).all(axis=1)
+    return a_xy[ok], b_xy[ok]
+
+
+def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[tuple[float, float]]]:
     """Axe médian approché d'une région (polylignes) : arêtes du diagramme de
     Voronoï des points du bord (rééchantillonné tous les `step` mm) qui
     restent dans la région et à plus de `min_dist` du bord (sinon ce sont des
@@ -1731,14 +1806,11 @@ def medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[tu
     pts = np.unique(np.round(np.concatenate(pts), 9), axis=0) if pts else np.empty((0, 2))
     if len(pts) < 3:                                       # (sans doublons : GEOS refuse sinon le Voronoï)
         return []
-    edges = shapely.get_parts(shapely.voronoi_polygons(shapely.multipoints(pts), only_edges=True))
-    edges = edges[shapely.get_num_points(edges) >= 2]
-    if len(edges) == 0:
+    a_xy, b_xy = _voronoi_edges(pts)
+    if len(a_xy) == 0:
         return []
     # tests sur tableaux (shapely vectorisé) : extrémités dans la région et loin du bord —
     # distance au bord par un arbre de ses segments (au lieu du bord entier, point par point)
-    a_xy = shapely.get_coordinates(shapely.get_point(edges, 0))
-    b_xy = shapely.get_coordinates(shapely.get_point(edges, -1))
     shapely.prepare(reg)
     ok = shapely.contains_xy(reg, a_xy[:, 0], a_xy[:, 1]) & shapely.contains_xy(reg, b_xy[:, 0], b_xy[:, 1])
     segs = []

@@ -88,16 +88,23 @@ class Base(unittest.TestCase):
         self.c = self.w.columns
 
     def open(self, key):
-        self.w.cam_panel.set_post(key)
-        pump()
+        self.w.settings.setValue(PREFIX + 'programme_derniere', 'gauche')   # (07/12 : seule dans la colonne de
+        self.w.cam_panel.set_post(key)                                      # gauche, vide — en onglet avec d'autres,
+        pump()                                                              # rien de retenu à sa fermeture)
         self.w.show_program(refresh=False)
         pump()
         return self.w.dock_program
 
-    def near(self, *mine):
-        """Le panneau de devant de la colonne d'à côté (Dimensions, Calques…)."""
-        return next(m for s in ('droite', 'gauche') for b in self.c.blocks(s)   # (05/12 : passée dans l'autre
-                    if not any(x in b for x in mine) for m in b if self.c.in_front(m))   # colonne)
+    def near(self):
+        """La voisine de sa colonne : Calques posé à côté de la fenêtre Programme seule dans la colonne de gauche,
+        une colonne à part, comme reposé à la souris (07/12 : rien ne passe plus en face, et nos fonctions le
+        mettraient en onglet avec elle)."""
+        from vectordrive.ui.columns import AREAS
+        w = self.w
+        layers = w.findChild(type(w.dock_program), 'layers')
+        self.c._quiet(lambda: (w.addDockWidget(AREAS['gauche'], layers, Qt.Orientation.Horizontal), layers.show()))
+        pump()
+        return layers
 
     def by_hand(self, change):
         """`change` pendant qu'un séparateur de colonnes est tiré : le bouton appuyé sur la fenêtre elle-même."""
@@ -117,7 +124,7 @@ class ByHand(Base):
         """Fermée, la voisine réglée à la souris : rouverte, rien n'est imposé (Qt fait sa place)."""
         w = self.w
         dp = self.open('robocut')
-        near = self.near(dp)
+        near = self.near()
         self.c.close(dp)
         pump()
         self.assertIsNotNone(dp._vd_room)                                       # retenue à la fermeture
@@ -135,7 +142,7 @@ class ByHand(Base):
         w = self.w
         dp = self.open('essai_col')
         text = w.dock_program_text
-        near = self.near(dp, text)
+        near = self.near()
         self.c.close(dp)
         pump()
         self.assertTrue(text.isHidden())

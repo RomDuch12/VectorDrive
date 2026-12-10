@@ -309,13 +309,13 @@ class Datron(Base):
         self.c.move(w.dock_program, 'droite')
         w.show_program(refresh=False)
         pump()
-        self.assertFalse(w.dock_program_text.isHidden())
+        self.assertTrue(w.dock_program_text.isHidden())  # (07/12 : en onglet avec Calques… : le texte sous ses parties)
         self.show_right('historique', 'polices')
         self.choose('historique', 'au_dessous_de', 'layers')
         self.choose('polices', 'au_dessus_de', 'layers')
         pump()
-        singles = [b[0].objectName() for b in self.c.blocks('gauche') if len(b) == 1]   # (Calques et sa pile
-        #                                                                         passés à gauche, 05/12)
+        singles = [b[0].objectName() for b in self.c.blocks('droite') if len(b) == 1]   # (07/12 : Calques et sa
+        #                                                                         pile restent à droite)
         self.assertIn('polices', singles, BEFORE_DATRON)
         at = singles.index('polices')
         self.assertEqual(singles[at:at + 3], ['polices', 'layers', 'historique'], f'{BEFORE_DATRON} — {singles}')

@@ -6,8 +6,9 @@ La matière est simulée (carte des hauteurs, comme `cam.simulate`) avec les
 parcours d'avant, puis les mouvements de coupe de l'opération sont rejoués
 un à un, par morceaux d'au plus `PIECE` mm : un morceau qui n'enlève rien
 (moins de `TOL_Z`) est retiré. Les morceaux gardés sont reliés au fond quand
-la liaison ne touche aucune matière (contrôlée sur la carte), sinon par une
-remontée au dégagement."""
+la liaison ne touche aucune matière (contrôlée sur la carte) et n'enlève rien
+que le parcours entier laisserait (carte « but », `LINK_TOL` : jamais la
+matière que la gravure garde), sinon par une remontée au dégagement."""
 from __future__ import annotations
 
 import copy
@@ -27,8 +28,30 @@ LINK_MAX = 5.0
 TILE = 256
 #: cellules de toutes les tuiles au plus (simple précision : 4 octets chacune) ; au-delà, le pas grandit
 MAX_TILE_CELLS = 24_000_000
-#: pas de la carte au-delà duquel le parcours est gardé en entier (mm ; au plus trois fois le pas voulu)
+#: pas de la carte au-delà duquel le parcours est gardé en entier (mm ; au plus trois fois le pas d'avant,
+#: pointe en 3)
 COARSE_MAX = 0.1
+#: liaison au fond : ce qu'elle peut enlever au plus sous ce que laisserait le parcours entier (mm ; l'arrondi du calcul
+#: seulement) — jamais la matière que la gravure garde. Avant (09/12), seule la carte du moment comptait, à `TOL_Z`
+#: près : une liaison à moins de 0,01 mm de profondeur (un morceau qui finit où l'axe du cône remonte vers un bout de
+#: trait ou un angle) passait partout, à travers la matière gardée entre deux traits et hors des lettres
+LINK_TOL = 1e-4
+#: pas de la carte : la pointe en `RES_DIV` pas (au plus 0,05 mm, au moins `RES_MIN`). Sur le flanc d'un cône à 30°,
+#: un demi-pas d'écart en XY vaut 3,7 fois plus en Z : au pas d'avant (pointe en 3), des morceaux qui enlevaient encore
+#: un peu de matière étaient retirés (09/12 : restes non repris)
+RES_DIV = 8
+#: RES_MIN ≥ 0,003 : la marge des tuiles (2 pas) doit couvrir la fenêtre de l'outil (`reach` : + un pas + r/1024),
+#: sinon des tuiles manquent et le tri numpy garde tout
+RES_MIN = 0.005
+#: un morceau qui semble ne rien enlever et monte ou descend de plus de `DZ_STEP` (mm) est rejugé par tronçons d'au
+#: plus `DZ_STEP` de montée (`_steep_gain`) : l'impression d'un segment met la pointe à la cote du point le plus proche
+#: de chaque nœud, sous-estimée sur un segment raide (la remontée de l'axe vers un angle, une plongée : jusqu'à
+#: 0,034 mm enlevés jugés « rien », le morceau retiré). Imprimé en entier, la carte garde un peu plus de matière : dans
+#: le doute, un morceau de plus est gardé
+DZ_STEP = 0.005
+#: avancement du tri sans le moteur natif (`stamp_native.NATIVE` absent : une douzaine de fois plus lent) : dit dans
+#: la fenêtre d'avancement, pour qu'un poste sans moteur natif se reconnaisse
+SLOW_TEXT = 'Lier au parcours précédent (calcul lent, sans moteur natif) : morceau {0} sur {1}'
 
 
 def _shifted(tp, dz: float):
@@ -127,6 +150,14 @@ class _Tiles:
             self._native = NS.NATIVE.TileMap(self.block, list(self.tiles), self.x0, self.y0, self.res, TILE * self.res)
         return self._native
 
+    def copy(self) -> _Tiles:
+        """Une copie de la carte (mêmes tuiles, même pas, même ordre) : la carte « but » de `remaining_only`."""
+        out = copy.copy(self)
+        out.block = self.block.copy()
+        out.tiles = {k: out.block[n] for n, k in enumerate(self.tiles)}
+        out._native = None
+        return out
+
     @staticmethod
     def _keys(box, r: float, x0: float, y0: float, res: float) -> set:
         import numpy as np
@@ -223,14 +254,16 @@ def remaining_only(tp, previous, setup, op):
     if not pieces:
         return tp
     r_tip = tool0.radius_at(0.0) if tool0.kind == 'conique' else tool0.diameter / 2
-    res = min(0.05, max(0.01, r_tip / 3))
+    res0 = min(0.05, max(0.01, r_tip / 3))               # pas d'avant : la borne du repli ci-dessous ne change pas
+    res = min(res0, max(RES_MIN, r_tip / RES_DIV))
     H = _Tiles(pieces, tool0, res)
-    if H.coarse and H.res > min(COARSE_MAX, 3 * res):
+    if H.coarse and H.res > min(COARSE_MAX, 3 * res0):
         # trop grand pour suivre la matière assez finement : des morceaux qui enlèvent encore un peu seraient retirés
         tp.warnings.append(f'lier au parcours précédent : surface trop grande pour suivre la matière finement (pas de '
                            f'{H.res:.3f} mm) — parcours gardé en entier')
         return tp
-    x0, y0, res, coarse = H.x0, H.y0, H.res, H.coarse
+    x0, y0, res = H.x0, H.y0, H.res
+    coarse = H.coarse and res > res0 + 1e-12             # « tri approché » : plus grossier qu'avant seulement
     nat = H.native()
     # matière laissée par les parcours d'avant (même impression que la simulation)
     for tp_prev in prev:
@@ -241,7 +274,9 @@ def remaining_only(tp, previous, setup, op):
             _stamp_native(nat, tp_prev, tool, reach, res)
             continue
         p0 = None
-        for m in tp_prev.moves:
+        for i, m in enumerate(tp_prev.moves):
+            if i % 500 == 0:                                 # (sans moteur natif : long, annulable)
+                progress.step(i, len(tp_prev.moves), SLOW_TEXT)
             here = (m.x, m.y, m.z)
             if p0 is not None and m.kind != 'rapid' and min(p0[2], m.z) < 0:
                 pts = [p0] + (list(arc_points(p0, m, res / 2)) if m.is_arc else [here])
@@ -252,33 +287,44 @@ def remaining_only(tp, previous, setup, op):
     tool = SIM.sim_tool(setup, tp, res)
     r = max(tool.body_diameter() / 2, res / 2)
     reach = SIM.cut_radius_of(tool, r, res)
-    # morceaux rejoués dans l'ordre : chacun jugé (et sa liaison contrôlée) sur la matière de ce moment
     import numpy as np
     if nat is not None:
         from . import stamp_native as NS
         nt = NS.tool_of(tool)
+    goal = _goal(H, pieces, tool, reach, nt if nat is not None else None)
+    # morceaux rejoués dans l'ordre : chacun jugé (et sa liaison contrôlée) sur la matière de ce moment
     moves: list = []
     pos = None
     n = 0
     for k, (a, b, kind) in enumerate(pieces):
         if k % 500 == 0:
-            progress.step(k, len(pieces), 'Lier au parcours précédent : morceau {0} sur {1}')
+            progress.step(k, len(pieces), 'Lier au parcours précédent : morceau {0} sur {1}' if nat is not None
+                          else SLOW_TEXT)
         rc = reach(-min(a[2], b[2]))
         if nat is not None:                                  # moteur natif : le même tri, au bit près
-            if nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)[0] <= TOL_Z:
+            if nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)[0] <= TOL_Z and \
+                    _steep_gain(a, b, reach, lambda p, q, rp: nat.gain(*p, *q, rp, nt)[0]) <= TOL_Z:
                 continue
         else:
             surfs = H.surfaces(a, b, tool, rc)
-            if max((_gain(s) for s in surfs), default=0.0) <= TOL_Z:
+            if max((_gain(s) for s in surfs), default=0.0) <= TOL_Z and \
+                    _steep_gain(a, b, reach, lambda p, q, rp: _gain_on(H, p, q, tool, rp, x0, y0, res)) <= TOL_Z:
                 continue
+        down = False
         if pos is None or math.dist(pos, a) > 1e-6:
-            _join(moves, pos, a, op, tool, H, x0, y0, res, reach)
+            # une plongée du parcours entier (elle enlève ce que l'outil enlève à son point bas : il ne s'élargit
+            # qu'en montant) : rejointe par le fond s'il se peut, sans remonter à son départ au-dessus de la pièce
+            down = kind.startswith('plunge') and b[2] < a[2] - 1e-9 and \
+                _join(moves, pos, b, op, tool, H, x0, y0, res, reach, goal, retract=False)
+            if not down:
+                _join(moves, pos, a, op, tool, H, x0, y0, res, reach, goal)
         if nat is not None:
             nat.apply(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)
         else:
             for surf in surfs:                               # la carte suit l'outil
                 np.minimum(surf[0], surf[1], out=surf[0])
-        moves.append(Move('plunge' if kind.startswith('plunge') else 'feed', *b, fin=kind.endswith('+')))
+        if not down:                                         # (rejointe par le fond : l'outil y est déjà)
+            moves.append(Move('plunge' if kind.startswith('plunge') else 'feed', *b, fin=kind.endswith('+')))
         pos = b
         n += 1
     if pos is not None and pos[2] < op.safe_z:
@@ -299,6 +345,46 @@ def remaining_only(tp, previous, setup, op):
 
 #: segments des parcours d'avant passés d'un coup au moteur natif
 NATIVE_CHUNK = 65536
+
+
+def _steep_gain(a, b, reach, gain) -> float:
+    """Un morceau qui monte ou descend de plus de `DZ_STEP`, jugé tronçon par tronçon (`gain(p, q, rayon)`) : le
+    plus grand gain ; 0 pour un morceau à plat (déjà jugé en entier)."""
+    n = int(math.ceil(abs(b[2] - a[2]) / DZ_STEP - 1e-9))
+    if n <= 1:
+        return 0.0
+    z = min(a[2], b[2])                                  # le morceau à plat à sa cote basse enlève plus que lui
+    low = gain((a[0], a[1], z), (b[0], b[1], z), reach(-z))
+    if low <= TOL_Z:
+        return low
+    pts = [tuple(a[c] + (b[c] - a[c]) * i / n for c in range(3)) for i in range(n + 1)]
+    radii = reach.many([-min(p[2], q[2]) for p, q in zip(pts, pts[1:])]).tolist()
+    best = 0.0
+    for p, q, rp in zip(pts, pts[1:], radii):
+        best = max(best, gain(p, q, rp))
+        if best > TOL_Z:
+            break
+    return best
+
+
+def _goal(H, pieces, tool, reach, nt=None):
+    """La carte « but » : la matière après les parcours d'avant (`H`, déjà imprimée) et le parcours entier, tous ses
+    morceaux imprimés comme par la simulation (`_Tiles.stamp`, d'un coup par le moteur natif). Une liaison au fond
+    n'enlève rien sous elle (`_join`). `nt` : l'outil du moteur natif (None : numpy). Une seconde carte : la mémoire
+    du tri double (au plus 2 × `MAX_TILE_CELLS` cellules en float32)."""
+    from ..core import progress
+    goal = H.copy()
+    if nt is not None:
+        import numpy as np
+        S = np.array([(a[0], a[1], a[2], b[0], b[1], b[2], 0.0) for a, b, _k in pieces], dtype=float)
+        S[:, 6] = reach.many(-np.minimum(S[:, 2], S[:, 5]))
+        goal.native().stamp(S, nt)
+        return goal
+    for k, (a, b, _kind) in enumerate(pieces):
+        if k % 500 == 0:
+            progress.step(k, len(pieces), 'Lier au parcours précédent : morceau {0} sur {1}')
+        goal.stamp(a, b, tool, reach(-min(a[2], b[2])))
+    return goal
 
 
 def _stamp_native(nat, tp, tool, reach, res: float) -> None:
@@ -333,19 +419,26 @@ def _stamp_native(nat, tp, tool, reach, res: float) -> None:
         flush()
 
 
-def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach) -> None:
+def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach, goal=None, retract: bool = True) -> bool:
     """Rejoindre le départ `a` d'un morceau gardé : au fond si la liaison ne
-    touche aucune matière (carte de ce moment), sinon par le dégagement."""
+    touche aucune matière (carte de ce moment) et, avec la carte « but » `goal`
+    (`_goal`), n'enlève rien que le parcours entier laisserait (`LINK_TOL`) ;
+    sinon par le dégagement. Rend vrai pour une liaison au fond ; `retract`
+    faux : la liaison au fond ou rien (aucun mouvement ajouté)."""
     if pos is not None and pos[2] < 0 and math.hypot(a[0] - pos[0], a[1] - pos[1]) <= LINK_MAX:
         zl = max(pos[2], a[2])
         p1, p2 = (pos[0], pos[1], zl), (a[0], a[1], zl)
-        if _gain_on(H, p1, p2, tool, reach(-zl), x0, y0, res) <= TOL_Z:
+        rc = reach(-zl)
+        if _gain_on(H, p1, p2, tool, rc, x0, y0, res) <= TOL_Z and \
+                (goal is None or _gain_on(goal, p1, p2, tool, rc, x0, y0, res) <= LINK_TOL):
             if zl > pos[2] + 1e-9:
                 moves.append(Move('feed', *p1))              # remontée : sûre
             moves.append(Move('feed', *p2))
             if a[2] < zl - 1e-9:
                 moves.append(Move('plunge', *a))
-            return
+            return True
+    if not retract:
+        return False
     safe, clear = op.safe_z, op.clear_z
     if pos is not None and pos[2] < safe:
         moves.append(Move('rapid', pos[0], pos[1], safe))
@@ -353,6 +446,7 @@ def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach) -> None:
     moves.append(Move('rapid', a[0], a[1], clear))
     if a[2] < clear - 1e-9:
         moves.append(Move('plunge', *a))
+    return False
 
 
 def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8):

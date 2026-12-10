@@ -1264,15 +1264,23 @@ def merge_settings(values: dict, settings, label: str, tag: str = '') -> tuple[i
         except OSError as ex:
             return 0, [f'{mine} : {ex.strerror or ex}'], [], 0
     kept = 0
-    for k, v in values.items():
-        if k in here and not (k in FILL_EMPTY and _blank(settings.value(k)) and not _blank(v)):
-            merged = _union(k, settings.value(k), v)
-            if merged is None:
-                if str(settings.value(k)) != str(v):
-                    kept += 1
-                continue
-            v = merged
-        settings.setValue(k, v)
+    from .io import params
+    box = params.local_snapshot(settings)                # 08/12 : la boîte noire du devis d'ici, jamais touchée ;
+    values = {k: v for k, v in values.items()            # sans boîte ici : celle de l'ancienne, sous sa forme exacte
+              if not params.local_key(k) or (not box and params.canonical_local(k))}
+    try:
+        for k, v in values.items():
+            if k in here and not (k in FILL_EMPTY and _blank(settings.value(k)) and not _blank(v)):
+                merged = _union(k, settings.value(k), v)
+                if merged is None:
+                    if str(settings.value(k)) != str(v):
+                        kept += 1
+                    continue
+                v = merged
+            settings.setValue(k, v)
+    finally:
+        if box:
+            params.local_restore(settings, box)          # rétablie à l'identique (toute autre forme retirée)
     settings.sync()
     settings.setValue(ADOPTED_KEY, label)
     if tag:

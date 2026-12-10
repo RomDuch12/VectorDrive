@@ -1,7 +1,8 @@
 """Round rfen (correctif du round 1254, vérification finale des rounds 1235-1271) : le bouton « Rapides » du pied de
 la fenêtre Programme n'impose plus son libellé entier comme largeur minimale — élidé (« Rap… », au moins « R… »)
 quand le pied est serré, entier quand la place revient. Une fenêtre de 1700 px (écran de 1920 px), la colonne Datron
-à gauche avec la palette FAO, le texte du programme en colonne à part : le dessin garde `DATRON_DRAWING_MIN`.
+seule à gauche (la palette FAO passée en face : depuis le 07/12, elle y prendrait son onglet avec elle), le texte du
+programme en colonne à part : le dessin garde `DATRON_DRAWING_MIN`, le plan replié d'office (round rcolfix).
 
 Les menus ne sont jamais ouverts (`QMenu.exec`) ; la disposition est lue telle que Qt la fait."""
 import os
@@ -39,6 +40,9 @@ class Squeezed(r1204.Base):
         self.addCleanup(self.forget_plan)
 
     def squeeze(self, width=1700):
+        self.fao(True)
+        self.c.show_in(self.dock('fao'), 'droite', True)   # la colonne de gauche libérée (la palette FAO en
+        pump()                                           # face, comme avant le 07/12) : la colonne Datron seule
         self.opened('gauche')
         self.w.resize(width, 1000)
         self.wait()

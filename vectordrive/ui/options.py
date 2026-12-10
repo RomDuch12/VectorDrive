@@ -324,6 +324,15 @@ SPEC: list[tuple[str, list[Opt]]] = [
         F('fao/vitesse_rapide', 'Temps estimé : vitesse des rapides', 15000.0, 100, 200000, ' mm/min', 0),
         F('fao/acceleration', 'Temps estimé : accélération', 1000.0, 10, 100000, ' mm/s²', 0),
         F('fao/changement_outil', 'Temps estimé : changement d\'outil', 10.0, 0, 600, ' s', 1),
+        B('fao/reglages_libelles', 'Réglages FAO : libellés sous les icônes', True,
+          tip='Sans : les icônes seules, le nom du réglage dans sa bulle d’aide. La fenêtre Réglages FAO (bouton '
+              '« Réglage… » du panneau FAO) a la même case'),
+        F('fao/liens_marge', 'Ensembles liés : marge autour du passage des opérations', 5.0, 0, 1000, ' mm', 1,
+          tip='Une opération liée est rattachée aux opérations qu’elle utilise là où elles passent : objets usinés, '
+              'multicopie, deux diamètres du plus gros outil, surépaisseurs, entrées et sorties, plus cette marge'),
+        B('fao/liens_partout', 'Ensembles liés : lier sans tenir compte de la place', False,
+          tip='Coché : une opération liée est rattachée à toutes les opérations qu’elle utilise, où qu’elles '
+              'usinent (deux pièces de la même plaque ne basculent plus à part)'),
         B('fao/outils_inconnus', 'Programme lu : proposer ses outils inconnus (les créer ou choisir des outils '
           'existants)', True,
           tip='À la lecture d’un programme (SimPL, ISO…), une fenêtre propose ses outils absents des bibliothèques'),
@@ -357,6 +366,11 @@ SPEC: list[tuple[str, list[Opt]]] = [
         Opt('bat/clients', 'Carnet de clients : dossier', 'folder', '',
             tip='Noms et logos des clients du BAT (les logos y sont copiés). Vide : dans les données de VectorDrive ; '
                 'un dossier partagé sert à tous les postes'),
+        B('bat/mail_suivi', 'Proposer un BAT pour chaque .eml téléchargé (webmail)', False,
+          tip='Un message enregistré par « Télécharger (.eml) » du webmail arrive dans le dossier suivi : la barre '
+              'd’état propose « BAT depuis ce mail ? », rien n’est créé sans votre accord'),
+        Opt('bat/mail_dossier', 'Dossier suivi pour les .eml', 'folder', '',
+            tip='Vide : le dossier Téléchargements de Windows'),
         B('bat/mono', 'Noir et blanc', False),
         C('bat/fill_mode', 'Coloriage', 'contour', [('contour', 'Couleur des contours (pleins et vides alternés)'),
                                                     ('noir', 'Logo en noir (contours fermés : pleins et vides alternés)'),
@@ -496,6 +510,9 @@ SPEC: list[tuple[str, list[Opt]]] = [
         B('assistant/outils_selon_demande', 'Seulement les outils utiles à la demande', True,
           tip='FAO, STEP, dossiers, scripts, copies : envoyés seulement quand la demande en parle (moins de jetons à '
               'chaque tour) ; une demande sans intention reconnue les garde tous'),
+        B('assistant/conversations_document', 'Enregistrer les conversations dans le document', True,
+          tip='Chaque demande et sa réponse, datées, avec le modèle, les jetons et le coût, gardées dans le .vdz du '
+              'dessin (jamais la clé d’API) : relues à l’ouverture, résumées dans le panneau'),
         Opt('assistant/devise', 'Crédits : devise des prix', 'text', '$',
             tip='Celle du tableau des prix des modèles (plus bas)'),
         F('assistant/plafond_session', 'Crédits : plafond des dépenses par session', 0.0, 0.0, 100000.0, '', 2,
@@ -726,6 +743,9 @@ class OptionsDialog(QDialog):
                 b.setToolTip(tr('Choisir, onglet par onglet, les commandes du ruban que le mode simple montre'))
                 b.clicked.connect(lambda _=False: parent.simple_mode_dialog())
                 form.addRow(b)
+            if title == 'Général':                     # « Relancer l’accueil » des plugins (07/12)
+                from . import welcome
+                welcome.options_buttons(self, form, parent)
             if title == 'Général' and hasattr(parent, 'agent_dialog'):
                 from PySide6.QtWidgets import QPushButton
                 b = self.agent_button = QPushButton(tr('Assistant (serveur MCP)…'))

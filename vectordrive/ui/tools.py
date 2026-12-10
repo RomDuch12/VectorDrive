@@ -1998,11 +1998,59 @@ class NodeTool(Tool):
         sélection, ou celle dont on a cliqué un point)."""
         shapes = self.shapes()
         if not shapes:
+            self._drop_points()                          # plus de forme (Défaire, Refaire…) : plus de points choisis
             return None
         active = getattr(self, 'active', None)
         if active is None or all(active is not s for s in shapes):
             self.active = shapes[0]
+        self._check_points()
         return self.active
+
+    def _drop_points(self) -> None:
+        """Plus aucun point choisi, ni point rouge ; le prochain tracé vu sera pris tel quel."""
+        self.sel.clear()
+        self.hsel.clear()
+        self.first_node = self.mark = None
+        self._seen = None
+
+    def _known(self) -> None:
+        """Le tracé de la forme active vient d'être écrit par l'outil lui-même : les points choisis valent pour lui."""
+        self._seen = (self.active, self.active.path)
+
+    def _check_points(self) -> None:
+        """Les points choisis sont des indices : ils ne valent que pour la forme et le tracé où ils ont été choisis
+        (un tracé n'est jamais modifié en place : un autre objet, c'est un autre tracé). Une autre forme active
+        (Inverser le sens, Joindre, une forme re-choisie…), ou un tracé dont les points ne sont plus les mêmes
+        (Ouvrir, Fermer, Transformer en segment, Couper, Affiner, congé…) : plus aucun point choisi. Avant, les
+        indices restaient : ils désignaient d'autres points (Suppr retirait un point jamais choisi) ou sortaient des
+        bornes (IndexError de « En droite », « Lisser », « Couper », Maj + flèche). Mêmes points, déplacés ou
+        dont les segments ont changé de nature (aligner, lisser, En droite, En courbe, Point de départ) : les nœuds
+        restent choisis ; une poignée reste si son segment a gardé sa nature."""
+        sh = self.active
+        seen = getattr(self, '_seen', None)
+        if seen is not None and seen[0] is sh and seen[1] is sh.path:
+            return
+        self._seen = (sh, sh.path)
+        if seen is None or seen[1] is sh.path or (seen[0] is not sh and seen[1] == sh.path):
+            return                                       # (une copie de la forme — Maj : garder l'original — a les
+                                                         # mêmes points : ils restent choisis)
+        cs = sh.path.contours
+        old = seen[1].contours if seen[0] is sh else None
+        if old is None or [(c.closed, len(c.segments)) for c in old] != [(c.closed, len(c.segments)) for c in cs]:
+            self._drop_points()
+            self._seen = (sh, sh.path)
+            return
+        self.sel.difference_update([(ci, k) for ci, k in self.sel
+                                    if not (0 <= ci < len(cs) and 0 <= k < nodes.node_count(cs[ci]))])
+
+        def kept(ci, si, w) -> bool:
+            if not (0 <= ci < len(cs) and 0 <= si < len(cs[ci].segments)):
+                return False
+            s = cs[ci].segments[si]
+            if type(s) is not type(old[ci].segments[si]) or isinstance(s, Line):
+                return False
+            return w in (1, 2) if isinstance(s, Cubic) else w == 1
+        self.hsel.difference_update([h for h in self.hsel if not kept(*h)])
 
     def _switch_to(self, sp: QPointF) -> bool:
         """Un point d'une autre forme choisie sous le curseur : elle devient active."""
@@ -2056,6 +2104,7 @@ class NodeTool(Tool):
         cs = list(sh.path.contours)
         cs[ci] = c
         sh.path = Path(cs)
+        self._known()                                    # (un point ajouté : `_insert` choisit le sien ensuite)
         self.mark = None
         self.c.invalidate([sh])
         self.c.documentChanged.emit()
@@ -2151,9 +2200,8 @@ class NodeTool(Tool):
                 self.hsel ^= {key}
             elif key not in self.hsel:
                 self.sel, self.hsel = set(), {key}
-        if self.c.undo_push:
-            self.c.undo_push()
         self.drag = (h, dp)
+        self.drag_step = False                           # le pas d'annulation : au premier déplacement, pas au clic
         self.c.overlay_update()
 
     def move(self, sp, dp, ev):
@@ -2170,6 +2218,12 @@ class NodeTool(Tool):
         sh = self.shape()
         if sh is None:
             return
+        if not getattr(self, 'drag_step', True):         # un clic qui choisit un point ne pose pas de pas vide (et ne
+            if tuple(dp) == tuple(start):                # vide pas Refaire) : le pas vient avec le premier déplacement
+                return
+            self.drag_step = True
+            if self.c.undo_push:
+                self.c.undo_push()
         if h[0] == 'handle' and not self.sel and self.hsel <= {(h[1], h[2], h[3])}:
             _, ci, si, which = h                         # un seul point hors courbe : suit le curseur (accroché)
             self._set_contour(ci, nodes.move_handle(sh.path.contours[ci], si, which, dp))
@@ -2179,17 +2233,33 @@ class NodeTool(Tool):
             self.drag = (h, dp)
         self.c.overlay_update()
 
+    def selected_points(self) -> list:
+        """Les points choisis de la forme active, en mm du dessin : en courbe, puis hors courbe (poignées de tangente,
+        contrôles de conique) ; ceux qui n'existent plus (tracé changé depuis le choix) sont ignorés. F2 dit leur
+        position en Mode Point (demande du 09/12)."""
+        sh = self.shape()
+        if sh is None:
+            return []
+        cs = sh.path.contours
+        pts = [nodes.node_point(cs[ci], k) for ci, k in sorted(self.sel)
+               if ci < len(cs) and k < nodes.node_count(cs[ci])]
+        live: dict[int, dict] = {}                       # par contour, une fois : {(segment, 1|2) : position}
+        for ci, si, w in sorted(self.hsel):
+            if ci < len(cs):
+                ok = live.get(ci)
+                if ok is None:
+                    ok = live[ci] = {(s, ww): h for s, ww, h in nodes.handles(cs[ci])}
+                if (si, w) in ok:
+                    pts.append(ok[si, w])
+        return pts
+
     def _extent_step(self, horizontal: bool) -> float | None:
         """Pas proposé par Ctrl+flèche : étendue des points sélectionnés
         dans ce sens plus l'écart des options ; None si elle est nulle."""
         sh = self.shape()
         if sh is None:
             return None
-        cs = sh.path.contours
-        pts = [nodes.node_point(cs[ci], k) for ci, k in self.sel
-               if ci < len(cs) and k < nodes.node_count(cs[ci])]
-        pts += [nodes.handle_point(cs[ci], si, w) for ci, si, w in self.hsel
-                if ci < len(cs) and si < len(cs[ci].segments)]
+        pts = self.selected_points()
         if len(pts) < 2:
             return None
         i = 0 if horizontal else 1
@@ -2214,6 +2284,7 @@ class NodeTool(Tool):
                 p = nodes.node_point(cs[ci], k)
                 cs[ci] = nodes.move_node(cs[ci], k, (p[0] + dx, p[1] + dy))
         sh.path = Path(cs)
+        self._known()                                    # les mêmes points, déplacés
         self.c.invalidate([sh])
         self.c.documentChanged.emit()
 
@@ -2252,7 +2323,7 @@ class NodeTool(Tool):
         c = nodes.insert_node(sh.path.contours[ci], si, t)
         self._set_contour(ci, c)
         k = si if c.closed else si + 1
-        self.sel = {(ci, k)}
+        self.sel, self.hsel = {(ci, k)}, set()          # (segments renumérotés : d'autres poignées)
         self.c.overlay_update()
 
     def add_marked(self) -> bool:
@@ -2268,16 +2339,46 @@ class NodeTool(Tool):
         return True
 
     def delete_selected(self):
+        """Suppr (ou Supprimer point) : les points choisis, en un pas d'annulation. Un point en courbe emporte ses
+        points hors courbe voisins (`nodes.delete_nodes` (par séries), demande du 09/12) ; un point hors courbe
+        seul : son segment perd cette poignée (`nodes.remove_handles`). Un contour qui garderait moins de deux points
+        en courbe s'en va ; si la forme n'en aurait plus aucun, rien n'est supprimé (ni point ni poignée) et un
+        message le dit."""
         sh = self.shape()
         if sh is None or not (self.sel or self.hsel):
             return
+        from ..i18n import tr
+        cs = list(sh.path.contours)
+        by: dict[int, set[int]] = {}                     # nœuds choisis, par contour
+        for ci, k in self.sel:
+            if ci < len(cs) and k < nodes.node_count(cs[ci]):
+                by.setdefault(ci, set()).add(k)
+        gone = {ci for ci, ks in by.items() if nodes.node_count(cs[ci]) - len(ks) < 2}
+        if gone and gone >= {ci for ci, c in enumerate(cs) if c.segments}:
+            self.c.measured.emit(tr('Mode Point : un contour garde au moins deux points en courbe — pour l’effacer, '
+                                    'supprimez l’objet hors du Mode Point'))
+            return                                       # la forme n'aurait plus de contour : rien n'est supprimé
+
+        def goes(ci, si, w) -> bool:
+            """Une poignée qui part de toute façon avec un nœud supprimé : la retirer d'abord changerait une
+            cubique en conique, dont `_bridge` enlèverait aussi le contrôle (la poignée du nœud voisin)."""
+            ks = by.get(ci)
+            if not ks or ci in gone:
+                return ci in gone
+            k = nodes.handle_node(cs[ci], si, w)
+            return k in ks if k is not None else bool(set(nodes.segment_nodes(cs[ci], si)) & ks)
+        hs = {(ci, si, w) for ci, si, w in self.hsel if ci < len(cs) and si < len(cs[ci].segments)}
+        hs = {h for h in hs if not goes(*h)}
+        if not (by or hs):
+            return
         if self.c.undo_push:
             self.c.undo_push()
-        cs = list(sh.path.contours)
-        for ci in {ci for ci, _s, _w in self.hsel}:      # points hors courbe d'abord (les nœuds décalent tout)
-            cs[ci] = nodes.remove_handles(cs[ci], [(s, w) for c2, s, w in self.hsel if c2 == ci])
-        for ci, k in sorted(self.sel, reverse=True):
-            cs[ci] = nodes.delete_node(cs[ci], k)
+        for ci in {ci for ci, _s, _w in hs}:             # points hors courbe d'abord (les nœuds décalent tout)
+            cs[ci] = nodes.remove_handles(cs[ci], [(s, w) for c2, s, w in hs if c2 == ci])
+        for ci, ks in by.items():
+            # réduit à un seul point : le contour s'en va ; sinon par séries de nœuds consécutifs (pas un par un :
+            # une poignée d'un nœud qui reste se perdrait selon l'ordre)
+            cs[ci] = Contour([], cs[ci].closed) if ci in gone else nodes.delete_nodes(cs[ci], ks)
         sh.path = Path([c for c in cs if c.segments])
         self.sel.clear()
         self.hsel.clear()
@@ -2317,6 +2418,7 @@ class NodeTool(Tool):
             cur = (cur + (1 if k == Qt.Key.Key_Right else -1)) % n
             self.sel = {(ci, cur)}
             self.c.overlay_update()
+            self.c.selectionChanged.emit()               # F2 dit la position du point choisi
             return True
         moves = {Qt.Key.Key_Left: (-1, 0), Qt.Key.Key_Right: (1, 0),
                  Qt.Key.Key_Up: (0, 1), Qt.Key.Key_Down: (0, -1)}

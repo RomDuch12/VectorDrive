@@ -8,7 +8,9 @@ relatifs au départ de l'arc, plan XY G17 écrit après G90, moins d'un tour par
 une courbe de Bézier, aplatie au calcul, sort ainsi en arcs), contours haut et bas (U V à chaque point),
 enfilage et coupe du fil entre les contours, arrêt programmé avant la coupe d'une attache, compensation et
 dépouille annulées et guide haut ramené droit après chaque contour et avant la fin (G40 G50, U0 V0), fin M02. Les
-registres D sont numérotés sur tout le programme (un par valeur de décalage).
+registres D sont numérotés sur tout le programme (un par valeur de décalage). Le programme écrit est relu d'après les
+règles d'écriture du manuel de la Robocut (`cam.fanuc_u01.review`, avertissements jamais bloquants) ; décimales au
+plus 4 (résolution de la commande : 0,0001 mm).
 
 Ce qui peut casser le fil ou la pièce bloque l'écriture : rien n'est écrit et l'avertissement commence par
 « BLOQUANT » (reconnu par `cam.preflight`) — avertissement bloquant du calcul (`cam.wire_edm`), orientation de
@@ -71,7 +73,7 @@ def options_of(setup) -> dict:
         for k, v in got.items():
             if k in o and isinstance(v, type(o[k])) or (k in o and isinstance(o[k], float) and isinstance(v, int)):
                 o[k] = v
-    o['decimales'] = max(0, min(6, int(o['decimales'])))
+    o['decimales'] = max(0, min(4, int(o['decimales'])))     # résolution de la commande : 0,0001 mm
     return o
 
 
@@ -528,6 +530,13 @@ def write(toolpaths, setup, *, title: str = '', machine=None, stem: str = 'progr
         w2.emit('%')
         files.append((stem + '_attaches' + o['extension'], '\n'.join(w2.lines) + '\n'))
         warnings.append('attaches coupées dans un programme à part : ' + files[-1][0])
+    from ..fanuc_u01 import review                       # relu d'après le manuel de la Robocut (rfanuc3)
+    warnings += review(text, 'Fanuc Robocut') + (review(files[1][1], 'Fanuc Robocut (attaches)') if apart else [])
+    if four:
+        warnings.append("Fanuc Robocut : contours haut et bas — U V écrits en écart de la tête du haut sur la distance "
+                        "entre guides ; le manuel de la Robocut compte les U V d'un programme sur l'épaisseur de la "
+                        "pièce (mode de dépouille 11) : le programme U01 l'écrit ainsi (réglage « U V des contours "
+                        "haut et bas »), à confirmer sur la machine")
     tight = w.tight + (w2.tight if apart else [])
     if tight:
         r, x, y, off, d = tight[0]
