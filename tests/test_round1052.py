@@ -109,7 +109,7 @@ class SimpleModeList(unittest.TestCase):
         dlg = self.dialog()
         tabs = [dlg.tree.topLevelItem(i).text(0) for i in range(dlg.tree.topLevelItemCount())]
         self.assertEqual(len(tabs), len(set(tabs)), tabs)                    # « CAD (2D) », « CAD (3D) » : distingués
-        self.assertTrue(any(t.endswith('(2D)') for t in tabs) and any(t.endswith('(3D)') for t in tabs), tabs)
+        self.assertTrue('CAD' in tabs and 'CAO 3D' in tabs, tabs)           # 12/12 : CAO 3D, titre à part
 
     def test_a_whole_tab_at_once_and_the_same_command_elsewhere(self):
         dlg = self.dialog()

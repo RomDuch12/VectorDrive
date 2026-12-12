@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.176.0
+# Guide des commandes — VectorDrive 1.194.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 
@@ -31,6 +31,9 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Imprimer la sélection… |  | Imprimer les objets sélectionnés seuls : à l'échelle 1:1, ou ajustés à une feuille A4 avec des marges de 15 mm |
 | Brut de l'ensemble… |  | Le morceau de matière de l'objet ou du groupe sélectionné, dessiné et coté à part sur le BAT : ni gravé, ni usiné, ni exporté. Plusieurs objets sélectionnés : ils sont groupés |
 | BAT depuis un mail… |  | Un message enregistré en .eml ou .msg (ou glissé sur le plan de travail, aussi depuis Outlook ou Thunderbird) : client, quantité, dimensions, matière, délai et pièces jointes relevés, relus avant de créer le brouillon du BAT et du devis ; rien n’est exécuté, aucune connexion |
+| Demande depuis MailCraft… |  | Une boîte MailCraft (ou .mbox) : ses messages listés et lus en aperçu, celui choisi importé comme « BAT depuis un mail… » (formulaire prérempli, à compléter ou corriger) ; aucune connexion |
+| Répondre par mail… |  | Le mail de réponse au client : texte prérempli depuis le formulaire, BAT et devis en pièces jointes, écrit en .eml ou déposé en brouillon dans MailCraft ; jamais envoyé |
+| Journal des demandes traitées… |  | Toutes les demandes importées depuis un mail, de tous les postes (fichier partagé, réglé dans F10 › BAT) : date, technicien, client, réf(s) ; filtre par mots |
 | Traitement par lots… |  | Convertir d'un coup des dessins ou des dossiers entiers (VND en DXF, PDF, SVG…), BAT au choix |
 | Exporter en STL… |  | Les reliefs choisis (sur un socle) et les formes fermées choisies (extrudées) en STL : impression 3D, autre logiciel de FAO |
 
@@ -154,12 +157,6 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Repérage polaire | Shift+F12 | Repérage polaire (Maj+F12) : depuis le dernier point cliqué, le curseur s'accroche aux angles multiples du pas (15° par défaut ; clic droit sur le bouton : changer le pas) |
 
 ## Vue
-
-### Mode
-
-| Commande | Raccourci | Rôle |
-|---|---|---|
-| Animation |  | Les corps de la pièce 3D en mouvement ; liaisons, course, sens et collisions dans sa fenêtre |
 
 ### Zoom
 
@@ -420,7 +417,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Courbe par équation |  | Une courbe tirée de formules : x(t) et y(t), y = f(x) ou polaire ; rose, cœur, spirale… tout prêts |
 | Guilloché |  | Motif de traits entrelacés, comme sur un billet ou un cadran : rosette, bande, spirographe |
 
-## CAD
+## CAO 3D
 
 ### Vues 3D
 
@@ -431,6 +428,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Vue YZ | Ctrl+2, Ctrl+É | Pièce en 3D vue de côté (plan YZ), sans perspective inclinée |
 | Vue ZX | Ctrl+3, Ctrl+" | Pièce en 3D vue de face (plan ZX), sans perspective inclinée |
 | Éclairage |  | Régler la direction de la lumière dans la vue 3D |
+| Animation |  | Les corps de la pièce 3D en mouvement ; liaisons, course, sens et collisions dans sa fenêtre |
 
 ### Création
 
@@ -445,6 +443,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Balayage entre deux chemins |  | Profil tendu entre deux chemins (premier chemin, second, profil ; un second profil : passage de l'un à l'autre) |
 | Mode prismatique |  | Des lettres ou des objets à Z constant, le profil sur leur bord. Sélectionnez le texte ou l’objet, puis le profil (une courbe ouverte) |
 | Grille de déformation |  | Le relief déformé entre quatre courbes qui se touchent, ou dans un contour fermé, pour un décor en bandeau ou en arc. Sélectionnez le relief et les courbes |
+| Faces → calques 2D |  | Les faces choisies deviennent des calques du dessin, en un clic : un par plan, contour et trous à plat dans le repère de la face (vrais arcs et cercles), à dessiner, graver, découper |
 
 ### Combinaison
 
@@ -934,7 +933,6 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Effacer les parcours |  |  |
 | Enroulement cylindrique |  | Enrouler le parcours de l'opération choisie sur une pièce cylindrique couchée (machine 3 axes : Z suit la surface) |
 | Enroulement conique |  | Enrouler le parcours de l'opération choisie sur une pièce conique couchée (machine 3 axes : Z suit la surface) |
-| Projection parallèle |  | Projeter le parcours de l'opération choisie sur la surface d'une pièce STEP (machine 3 axes : Z suit la surface) |
 | Fusionner les parcours |  | Les opérations du même outil que celle choisie viennent à sa suite : moins de changements d'outil |
 
 ### Découpe
@@ -967,6 +965,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Contours fermés |  | Un clic dans la vue 3D choisit le contour fermé le plus proche (Ctrl ou Maj : plusieurs) |
 | Points et cotes |  | Un clic dans la vue 3D montre le point visé et ses cotes |
 | Effacer la sélection |  | Plus aucune face ni aucun contour choisis (Échap dans la vue 3D) |
+| Mesurer une distance (3D) |  | Dans la vue 3D : survoler puis cliquer deux éléments (point, ligne, courbe, face) — distance, ΔX, ΔY, ΔZ, angle ou parallélisme ; Échap ou clic droit pour quitter |
 
 ### Usinage 3D
 
@@ -980,6 +979,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Trous → perçages |  | Trous cylindriques verticaux de la pièce : un cercle par trou dans le dessin et un perçage par diamètre, à la profondeur du trou |
 | Contours dans le dessin |  | Les contours fermés de la sélection deviennent des formes du dessin, à usiner en 2D |
 | Zone d'un usinage |  | La sélection devient la zone d'un usinage 3D, ou la zone d'un usinage devient la sélection |
+| Projection parallèle |  | Projeter le parcours de l'opération choisie sur la surface d'une pièce STEP (machine 3 axes : Z suit la surface) |
 
 ### Usinages
 

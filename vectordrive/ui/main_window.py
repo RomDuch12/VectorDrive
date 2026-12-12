@@ -1041,6 +1041,15 @@ class MainWindow(QMainWindow):
           tip=tr('Un message enregistré en .eml ou .msg (ou glissé sur le plan de travail, aussi depuis Outlook ou '
                  'Thunderbird) : client, quantité, dimensions, matière, délai et pièces jointes relevés, relus avant '
                  'de créer le brouillon du BAT et du devis ; rien n’est exécuté, aucune connexion'))
+        a('mailcraft_import', tr('Demande depuis MailCraft…'), lambda _=False: self.mailcraft_import(), None, 'import',
+          tip=tr('Une boîte MailCraft (ou .mbox) : ses messages listés et lus en aperçu, celui choisi importé comme '
+                 '« BAT depuis un mail… » (formulaire prérempli, à compléter ou corriger) ; aucune connexion'))
+        a('mail_reply', tr('Répondre par mail…'), lambda _=False: self.mail_reply(), None, 'export',
+          tip=tr('Le mail de réponse au client : texte prérempli depuis le formulaire, BAT et devis en pièces jointes, '
+                 'écrit en .eml ou déposé en brouillon dans MailCraft ; jamais envoyé'))
+        a('bat_mail_log', tr('Journal des demandes traitées…'), lambda _=False: self.mail_journal(), None, 'import',
+          tip=tr('Toutes les demandes importées depuis un mail, de tous les postes (fichier partagé, réglé dans F10 › '
+                 'BAT) : date, technicien, client, réf(s) ; filtre par mots'))
         a('bat_brut', tr('Brut de l\'ensemble…'), lambda _=False: self.set_brut(), None, 'bounding',
           tip=tr('Le morceau de matière de l\'objet ou du groupe sélectionné, dessiné et coté à part sur le BAT : ni '
                  'gravé, ni usiné, ni exporté. Plusieurs objets sélectionnés : ils sont groupés'))
@@ -2686,6 +2695,9 @@ class MainWindow(QMainWindow):
         g.add(A['print_selection'], big=False)
         g.add(A['bat_brut'], big=False)
         g.add(A['bat_mail'], big=False)
+        g.add(A['mailcraft_import'], big=False)
+        g.add(A['mail_reply'], big=False)
+        g.add(A['bat_mail_log'], big=False)
         g.add(A['batch'], big=False)
         g.add(A['export_stl'], big=False)               # aussi pour la 3D : une seule fois, ici
         g = t.group(tr('Comparer'))
@@ -2736,8 +2748,7 @@ class MainWindow(QMainWindow):
                   'snap_nearest', 'snap_grid', 'snap_tracking', 'snap_polar'):
             g.add(A[k], big=False)
         t = r.add_tab(tr('Vue'))
-        g = t.group(tr('Mode'))
-        g.add(A['anim_3d'])
+        # (Animation, commande 3D : CAO 3D › Vues 3D, 12/12)
         r.set_view_button(A['view_toggle'])               # le va-et-vient 2D / 3D : dans la rangée des onglets seulement
         r.set_mode_button(A['ui_mode'])                   # et celui des modes simple et expert, à côté
         r.set_column_buttons(A['col_left'], A['col_right'])   # puis les deux colonnes de panneaux
@@ -2793,7 +2804,7 @@ class MainWindow(QMainWindow):
         g = t.group(tr('Parcours'))
         for k in ('cam_typeedit', 'cam_clear'):
             g.add(A[k])
-        for k in ('cam_wrap_cylinder', 'cam_wrap_cone', 'cam_project', 'cam_merge'):
+        for k in ('cam_wrap_cylinder', 'cam_wrap_cone', 'cam_merge'):   # (projection parallèle : FAO 3D, 12/12)
             g.add(A[k], big=False)
         g = t.group(tr('Découpe'))
         for k in ('cercles', 'octogones', 'portions', 'rectangles', 'triangles', 'rondelle'):
@@ -2806,12 +2817,14 @@ class MainWindow(QMainWindow):
         for k in ('cam3d_stock', 'cam3d_clamping', 'cam3d_to_volumes'):
             g.add(A[k], big=False)
         g = t.group(tr('Clic dans la vue'))
-        for k in ('cam3d_pick_faces', 'cam3d_pick_contours', 'cam3d_pick_off', 'cam3d_clear'):
+        for k in ('cam3d_pick_faces', 'cam3d_pick_contours', 'cam3d_pick_off', 'cam3d_clear', 'cam3d_measure'):
             g.add(A[k], big=False)
         g = t.group(tr('Usinage 3D'))
         for k in ('cam3d_auto', 'cam3d_rough', 'cam3d_sweep'):
             g.add(A[k])
-        for k in ('cam3d_levels', 'cam3d_pocket', 'cam3d_holes', 'cam3d_contours', 'cam3d_zone'):
+        # (projection parallèle : de FAO 2D, 12/12 ; la locale reste en FAO 2D, sa courbe guide est la sélection 2D,
+        # et Usinage 3D garde deux colonnes de petits boutons au lieu de trois)
+        for k in ('cam3d_levels', 'cam3d_pocket', 'cam3d_holes', 'cam3d_contours', 'cam3d_zone', 'cam_project'):
             g.add(A[k], big=False)
         g = t.group(tr('Usinages'))                      # ceux créés : la liste à droite de la vue 3D
         g.add(A['cam3d_ops_list'])
@@ -3061,10 +3074,10 @@ class MainWindow(QMainWindow):
         for k in ('perimeter', 'area', 'cad_massprop', 'smart_dims', 'quick_dims'):   # dimensions : Edition
             g.add(A[k], big=False)
         # CAD en 3D (l'ancien onglet 3D, l'ancien TypeArt : reliefs, cartes de hauteurs, vues 3D), à côté de celle de la 2D
-        t = r.insert_tab(next(i for i in range(r.count()) if r.page(i) is cad2d) + 1, tr('CAD'))
+        t = r.insert_tab(next(i for i in range(r.count()) if r.page(i) is cad2d) + 1, tr('CAO 3D'))
         t.setProperty('vd_cad', '3d')
         g = t.group(tr('Vues 3D'))                       # 3D : onglet Vue ; pièce placée, parcours : FAO 3D
-        for k in ('view_engraver', 'view_iso', 'view_yz', 'view_zx', 'view_light'):
+        for k in ('view_engraver', 'view_iso', 'view_yz', 'view_zx', 'view_light', 'anim_3d'):
             g.add(A[k], big=False)
         g = t.group(tr('Création'))
         g.add(A['galbe'])
@@ -3072,6 +3085,7 @@ class MainWindow(QMainWindow):
         for k in ('typeart_dome', 'typeart_extrude', 'typeart_revolution', 'typeart_plane', 'typeart_sweep_two',
                   'relief_prism', 'relief_warp'):
             g.add(A[k], big=False)
+        g.add(A['cam3d_faces2d'], big=False)            # faces → calques 2D (`ui.face2d_cmd`)
         g = t.group(tr('Combinaison'))
         from ..core.galbe import MODES as _GM2
         for mk, _l in _GM2:
@@ -3105,6 +3119,7 @@ class MainWindow(QMainWindow):
             if k in A:
                 g.add(A[k], big=False)
         t = r.add_tab(tr('Design 3D'))                   # volumes (maillages), rangés comme SolidCraft
+        t.setProperty('vd_3d', True)                     # en 3D seulement, comme CAO 3D (`_cad_tabs`, 12/12)
         for title, big, small in self.DESIGN3D_GROUPS:
             g = t.group(tr(title))
             for k in big:
@@ -3112,6 +3127,7 @@ class MainWindow(QMainWindow):
             for k in small:
                 g.add(A[k], big=False)
         t = r.add_tab(tr('Design STEP'))                 # pièces STEP en vraies faces (core.stepgen)
+        t.setProperty('vd_3d', True)
         g = t.group(tr('Générateurs'))
         g.add(A['stepgen'])
         for k in ('visserie', 'transmission', 'brut', 'moule', 'bridage'):
@@ -4423,6 +4439,27 @@ class MainWindow(QMainWindow):
         self.panel3d.show_part()
         return getattr(self.panel3d, what)(*args)
 
+    def _measure3d(self, on: bool):
+        """Commande « Mesurer une distance (3D) » : la vue 3D montrée, puis son mode de mesure ; décochée : le
+        mode quitté. Rend le mode ou None."""
+        if on:
+            self.set_view_mode('3d')
+        return self.panel3d.measure_distance(on) if self.panel3d is not None else None
+
+    def _origin3d(self, on: bool) -> None:
+        """Commande « Origine (3D) » : l'origine du programme montrée (la vue 3D aussi) ou masquée dans la vue 3D —
+        son élément « Origine »."""
+        if on:
+            self.set_view_mode('3d')
+        if self.panel3d is not None:
+            self.panel3d.set_element('origine', on)
+
+    def _faces2d(self, by_plane: bool = True) -> list:
+        """Ruban CAO 3D : faces choisies → calques 2D (`ui.face2d_cmd`), la vue 3D gardée ; rend les calques."""
+        from .face2d_cmd import faces_to_layers
+        self.set_view_mode('3d')
+        return faces_to_layers(self, by_plane=by_plane)
+
     def _ops3d(self, what: str, *args):
         """Commande du groupe « Usinages » du ruban FAO 3D : la vue 3D
         montrée, puis la commande de sa liste des usinages ; rend son résultat."""
@@ -4847,6 +4884,16 @@ class MainWindow(QMainWindow):
         group = QActionGroup(self)
         for k in ('cam3d_pick_faces', 'cam3d_pick_contours', 'cam3d_pick_off'):
             group.addAction(self.A[k])
+        a('cam3d_measure', tr('Mesurer une distance (3D)'), lambda on: self._measure3d(on), None, 'measure',
+          checkable=True, tip=tr('Dans la vue 3D : survoler puis cliquer deux éléments (point, ligne, courbe, face) — '
+                                 'distance, ΔX, ΔY, ΔZ, angle ou parallélisme ; Échap ou clic droit pour quitter'))
+        self.A['cam3d_measure'].setIconText(tr('Mesurer (3D)'))      # bouton court : l'onglet FAO 3D tient en 1920
+        self.A['cam3d_measure'].setProperty('ribbon_text', tr('Mesurer (3D)'))
+        a('v3d_origin', tr('Origine (3D)'), lambda on: self._origin3d(on), None, 'v3d_origin', checkable=True,
+          tip=tr('Dans la vue 3D : l’origine du programme (X0 Y0 Z0) — un rond, une croix et ses axes X, Y, Z'))
+        self.A['v3d_origin'].blockSignals(True)          # montrée d'office, comme l'élément « Origine » de la vue
+        self.A['v3d_origin'].setChecked(True)
+        self.A['v3d_origin'].blockSignals(False)
         a('cam3d_clear', tr('Effacer la sélection'), lambda: c('clear_pick'), None, 'remove_contours',
           tip=tr('Plus aucune face ni aucun contour choisis (Échap dans la vue 3D)'))
         a('cam3d_auto', tr('Automatisme…'), lambda: c('with_part', 'auto3d'), None, 'cam_compute',
@@ -4878,6 +4925,9 @@ class MainWindow(QMainWindow):
         a('cam3d_surface2d', tr('Surface 2D'), lambda: c('surface_to_layer'), None, 'layer_tabs',
           tip=tr('La face choisie, tournée vers l\'outil, devient un sous-onglet du dessin avec son contour en '
                  'guide : ce qu\'on y dessine s\'usine dans cette prise'))
+        a('cam3d_faces2d', tr('Faces → calques 2D'), lambda: self._faces2d(), None, 'layer_tabs',
+          tip=tr('Les faces choisies deviennent des calques du dessin, en un clic : un par plan, contour et trous '
+                 'à plat dans le repère de la face (vrais arcs et cercles), à dessiner, graver, découper'))
         a('cam3d_bodies', tr('Corps'), lambda: self._popup_action_menu('cam3d_bodies'), None, 'group',
           tip=tr('Corps de la pièce : les montrer ou les masquer'))
         a('cam3d_show_bodies', tr('Tout montrer'), lambda: c('with_part', 'show_all_bodies'), None, 'show_all',
@@ -5103,32 +5153,65 @@ class MainWindow(QMainWindow):
             r.setCurrentIndex(here)
         r.setTabVisible(there, False)
 
+    #: réglage : « CAD » masqué d'avant le 12/12 reporté sur CAO 3D (`_cao3d_hidden_once`)
+    CAO3D_DONE = 'ruban/cao3d_repris'
+
+    def _cao3d_hidden_once(self) -> None:
+        """Avant le 12/12, la page 3D de CAD portait le même titre : « CAD » masqué (éditeur du ruban) les masquait
+        toutes deux. Devenue « CAO 3D », elle reste masquée : reporté une seule fois (`CAO3D_DONE`), ensuite la case
+        de CAO 3D décide seule."""
+        from .ribbon_editor import HIDDEN, set_hidden
+        st = self.settings
+        if str(st.value(self.CAO3D_DONE, '')).lower() in ('true', '1'):
+            return
+        st.setValue(self.CAO3D_DONE, True)
+        titles = [t for t in str(st.value(HIDDEN, '') or '').split(';') if t]
+        if tr('CAD') in titles and tr('CAO 3D') not in titles:
+            set_hidden(st, titles + [tr('CAO 3D')])
+
     def _cad_tabs(self, mode: str | None = None) -> None:
-        """L'onglet CAD suit le plan de travail : la page du dessin 2D en 2D, celle de la création 3D en 3D, sous le même
-        titre (propriété `vd_cad` de la page). S'il était choisi, il le reste. Les pages de l'autre disposition
-        (VectorDrive, TypeEdit 13), ou masquées par l'utilisateur, le restent."""
+        """L'onglet CAD suit le plan de travail : la page du dessin 2D en 2D, celle de la création 3D (CAO 3D) en 3D,
+        à la même place (propriété `vd_cad` de la page) ; Design 3D et Design STEP (`vd_3d`) en 3D seulement (12/12 :
+        « ruban dédié … qui se masquent en mode 2d »). L'un d'eux choisi : CAD, ou CAO 3D, le remplace. Les pages de
+        l'autre disposition (VectorDrive, TypeEdit 13), ou masquées par l'utilisateur, le restent."""
         from .ribbon_editor import hidden
         r = getattr(self, 'ribbon', None)
         if r is None:
             return
         mode = mode or self.view_mode()
         te = getattr(self, 'layout_active', False)
+        self._cao3d_hidden_once()
         hid = set(hidden(self.settings))
         show, hide = [], []
         for i in range(r.count()):
             pg = r.page(i)
             side = pg.property('vd_cad') if pg is not None else None
             if side not in ('2d', '3d'):
-                continue
+                if pg is None or not pg.property('vd_3d'):
+                    continue
+                side = '3d'
             in_te = bool(r.widget(i).property('te_layout'))
             ok = in_te if te else (not in_te and r.tabText(i) not in hid)
             (show if ok and side == mode else hide).append(i)
         for i in show:
             r.setTabVisible(i, True)
         if r.currentIndex() in hide and show:            # CAD choisi : il le reste, dans le nouveau mode
-            r.setCurrentIndex(show[0])
+            r.setCurrentIndex(next((i for i in show if r.page(i).property('vd_cad')), show[0]))
         for i in hide:
             r.setTabVisible(i, False)
+
+    def tab_for_mode(self, i: int) -> str | None:
+        """'3d' (ou '2d') si l'onglet `i` n'est caché que par le plan de travail (CAO 3D, FAO 3D, Design 3D, Design
+        STEP en 2D ; CAD et FAO 2D en 3D) ; None sinon (montré, masqué par l'utilisateur, autre disposition, …)."""
+        from .ribbon_editor import hidden
+        r = getattr(self, 'ribbon', None)
+        pg = r.page(i) if r is not None and 0 <= i < r.count() else None
+        if pg is None or r.isTabVisible(i) or r.tabText(i) in set(hidden(self.settings)) or \
+                bool(r.widget(i).property('te_layout')) != bool(getattr(self, 'layout_active', False)):
+            return None
+        side = pg.property('vd_cad') or ('3d' if pg.property('vd_3d') else None) or \
+            {tr('FAO 3D'): '3d', tr('FAO 2D'): '2d'}.get(r.tabText(i))
+        return str(side) if side in ('2d', '3d') and side != self.view_mode() else None
 
     def toggle_view_mode(self) -> None:
         """Le bouton va-et-vient : de la 2D à la 3D, et retour."""
@@ -6953,6 +7036,9 @@ class MainWindow(QMainWindow):
         p = getattr(self, 'program_panel', None)
         if p is not None:
             p.notify()
+        v3 = getattr(getattr(self, 'panel3d', None), 'view', None)
+        if v3 is not None and getattr(v3, 'show_origin', False):
+            v3.update()                                  # zéro du programme changé : le repère de l'origine suit
 
     def cam_full_height(self) -> None:
         """Panneau des opérations FAO sur toute la hauteur de la fenêtre : le
@@ -7076,7 +7162,11 @@ class MainWindow(QMainWindow):
         order += [i for i in range(r.count()) if i not in order]
         for i in order:
             page = r.page(i)
-            tab = r.tabText(i) if r.isTabVisible(i) or r.widget(i).property('te_context')                 else tr('{0} (onglet masqué)').format(r.tabText(i))
+            side = None if r.isTabVisible(i) or r.widget(i).property('te_context') else self.tab_for_mode(i)
+            tab = r.tabText(i) if r.isTabVisible(i) or r.widget(i).property('te_context') \
+                else tr('{0} (en 3D)').format(r.tabText(i)) if side == '3d' \
+                else tr('{0} (en 2D)').format(r.tabText(i)) if side == '2d' \
+                else tr('{0} (onglet masqué)').format(r.tabText(i))      # 3D seulement : dit (12/12)
             for g in page.groups() if page is not None else ():
                 for b, _big in g._entries:
                     acts = [getattr(b, 'defaultAction', lambda: None)()]
@@ -10863,9 +10953,11 @@ class MainWindow(QMainWindow):
                     self.path = None
                     self.modified = True
                     self._title()
-                f.unlink(missing_ok=True)
-            else:
-                f.rename(f.with_name(f.name + '.ignore'))  # gardé, mais plus proposé
+                    f.unlink(missing_ok=True)
+                else:                                      # illisible ici : gardé aussi (il était supprimé)
+                    f.replace(f.with_name(f.name + '.ignore'))
+            else:                                          # (`replace` : un .ignore du même numéro, laissé par une
+                f.replace(f.with_name(f.name + '.ignore'))  # autre fois, arrêtait le démarrage — FileExistsError)
             (d / f'{f.stem}.json').unlink(missing_ok=True)
             lock.unlock()
             (d / f'{f.stem}.lock').unlink(missing_ok=True)
@@ -11241,10 +11333,25 @@ class MainWindow(QMainWindow):
         from .mail_bat_dialog import bat_from_mail
         return bat_from_mail(self, path, params=params, exec_dialog=exec_dialog)
 
+    def mailcraft_import(self, *, params: dict | None = None, exec_dialog: bool = True):
+        """Demande depuis MailCraft… (12/12) : `ui/mailcraft_dialog.py`."""
+        from .mailcraft_dialog import import_from_mailcraft
+        return import_from_mailcraft(self, params=params, exec_dialog=exec_dialog)
+
+    def mail_reply(self, *, params: dict | None = None, exec_dialog: bool = True):
+        """Répondre par mail… (12/12) : .eml ou brouillon MailCraft, `ui/mailcraft_dialog.py`."""
+        from .mailcraft_dialog import reply_by_mail
+        return reply_by_mail(self, params=params, exec_dialog=exec_dialog)
+
     def _mail_dropped(self, got) -> None:
         """Un message glissé depuis Outlook ou Thunderbird sans fichier (09/12) : `ui/mail_drop.py`."""
         from .mail_bat_dialog import bat_from_drop
         bat_from_drop(self, got)
+
+    def mail_journal(self, *, exec_dialog: bool = True):
+        """Journal des demandes traitées… (12/12) : le fichier partagé, consultable (`ui/mail_import.py`)."""
+        from .mail_import import show_journal
+        return show_journal(self, self.settings, exec_dialog=exec_dialog)
 
     def write_proof(self, path, info, *, ask=None) -> str | None:
         """Écrit le BAT ; un fichier pris (ouvert dans le lecteur PDF) ou
@@ -11846,7 +11953,7 @@ class MainWindow(QMainWindow):
             return False
         from . import session
         try:
-            return session.restore_window(self, self.session_dir)
+            return self._restore_quiet(lambda: session.restore_window(self, self.session_dir))
         except Exception:
             return False
         finally:
@@ -11858,11 +11965,17 @@ class MainWindow(QMainWindow):
             return False
         from . import session
         try:
-            return session.restore_window(self, self.session_dir, geometry=False)
+            return self._restore_quiet(lambda: session.restore_window(self, self.session_dir, geometry=False))
         except Exception:
             return False
         finally:
             self._columns_restored()
+
+    def _restore_quiet(self, fn) -> bool:
+        """`fn` : la disposition de la session remise au lancement — par les colonnes (`Columns.restored`, 10/12) : la
+        palette FAO cachée avec sa colonne à la dernière session ne ferme plus la FAO."""
+        cols = getattr(self, 'columns', None)
+        return bool(cols.restored(fn) if cols is not None else fn())
 
     def _columns_restored(self) -> None:
         """Les panneaux viennent d'être remis comme à la dernière session (sans signal) : les boutons de colonne et

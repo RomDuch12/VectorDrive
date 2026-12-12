@@ -6,6 +6,8 @@
 //! 3 curveTo (x1, y1, x2, y2, x, y), 4 closePath.
 //!
 //! Aussi : l'empreinte de l'outil dans la carte des hauteurs de la simulation (module `stamp`).
+//! Et le lissage en arcs des programmes machine (module `arcfit`), les distances de points à des segments du
+//! contrôle du programme relu (module `segdist`).
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -13,7 +15,10 @@ use vectorcraft_geom::kurbo::{BezPath, Cap, Join, PathEl, Point};
 use vectorcraft_geom::{FillRule, PathData};
 use vectorcraft_pathops as po;
 
+mod arcfit;
+mod segdist;
 mod stamp;
+mod mesh3d;
 
 type Op = (u8, Vec<f64>);
 
@@ -142,6 +147,9 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(outline_stroke, m)?)?;
     m.add_function(wrap_pyfunction!(normalize, m)?)?;
     m.add_function(wrap_pyfunction!(area, m)?)?;
+    arcfit::register(m)?;
+    segdist::register(m)?;
     stamp::register(m)?;
+    mesh3d::register(m)?;
     Ok(())
 }

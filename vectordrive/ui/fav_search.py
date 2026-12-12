@@ -101,7 +101,9 @@ def ribbon_index(win) -> dict:
         tab = _text(r.tabText(i))
         if not r.isTabVisible(i) and not (allowed is not None and w.property('ribbon_vacant')):   # (vidé par le
             ctx = w.property('te_context') or r.tabText(i) == getattr(win, 'text_tab_title', None)   # mode simple :
-            tab = (tr('{0} (onglet contextuel)') if ctx else tr('{0} (onglet masqué)')).format(tab)   # ses boutons
+            side = win.tab_for_mode(i) if hasattr(win, 'tab_for_mode') else None   # caché par le plan de travail
+            tab = (tr('{0} (onglet contextuel)') if ctx else tr('{0} (en 3D)') if side == '3d' else tr('{0} (en 2D)')
+                   if side == '2d' else tr('{0} (onglet masqué)')).format(tab)                     # ses boutons
         for g in page.groups():                                                                      # le disent)
             where = tab + SEP + _text(g.title.text())
             for b in g.buttons():

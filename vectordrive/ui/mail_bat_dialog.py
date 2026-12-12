@@ -42,7 +42,7 @@ class MailBatDialog(QDialog):
     """La demande relue avant toute création : rien n'est écrit tant qu'elle n'est pas validée."""
 
     def __init__(self, parent, req: MR.MailRequest, hints: MR.Hints, clients: list, client: str, folder: str,
-                 suggestion: str = ''):
+                 suggestion: str = '', seen=(), journal: str = ''):
         super().__init__(parent)
         self.setWindowTitle(tr('BAT depuis un mail'))
         self.req = req
@@ -55,6 +55,20 @@ class MailBatDialog(QDialog):
             q.setTextFormat(Qt.TextFormat.PlainText)     # un texte du message : jamais lu comme du HTML
             q.setWordWrap(True)
             f.addRow(label, q)
+        self.body = QPlainTextEdit(req.text)             # le corps du message (12/12) : du texte, jamais du HTML
+        self.body.setReadOnly(True)
+        self.body.setMaximumHeight(120)                  # la fenêtre tient en Full HD
+        self.body.setPlaceholderText(tr('(message sans texte)'))
+        f.addRow(tr('Texte'), self.body)
+        self.seen = None
+        if seen:                                         # déjà au journal des demandes traitées
+            last = seen[-1]
+            self.seen = QLabel(tr('Déjà traitée le {0} par {1} (inscrite {2} fois au journal)').format(
+                last.get('traite') or '?', last.get('technicien') or '?', len(seen)))
+            self.seen.setTextFormat(Qt.TextFormat.PlainText)
+            self.seen.setStyleSheet('color: #c0392b; font-weight: bold')
+            self.seen.setWordWrap(True)
+            f.addRow('', self.seen)
         lay.addWidget(g)
         g = QGroupBox(tr('Brouillon (à relire : indices relevés par des règles simples)'))
         f = QFormLayout(g)
@@ -81,6 +95,10 @@ class MailBatDialog(QDialog):
         self.designation = QLineEdit(MR.clean_subject(req.subject))
         self.material = QLineEdit(hints.material)
         f.addRow(tr('Référence'), self.reference)
+        self.products = QLineEdit(', '.join(getattr(hints, 'products', None) or []))
+        self.products.setToolTip(tr('Réf(s) produit relevées dans le message, séparées par des virgules ; vide : '
+                                    'aucune trouvée'))
+        f.addRow(tr('Réf(s) produit'), self.products)
         f.addRow(tr('Désignation'), self.designation)
         f.addRow(tr('Matière'), self.material)
         self.quantity = QSpinBox()
@@ -104,6 +122,10 @@ class MailBatDialog(QDialog):
         self.comments = QPlainTextEdit(MR.summary(req, hints))
         self.comments.setFixedHeight(90)
         f.addRow(tr('Commentaires'), self.comments)
+        self.others = QPlainTextEdit(getattr(hints, 'others', '') or '')
+        self.others.setFixedHeight(56)
+        self.others.setPlaceholderText(tr('Téléphone, couleur, finition, fixation, police… (vide : rien trouvé)'))
+        f.addRow(tr('Autres infos'), self.others)
         lay.addWidget(g)
         g = QGroupBox(tr('Pièces jointes (jamais ouvertes ni exécutées)'))
         v = QVBoxLayout(g)
@@ -149,6 +171,26 @@ class MailBatDialog(QDialog):
         self.open_bat.setChecked(True)
         for b in (self.new_tab, self.plate, self.open_bat):
             lay.addWidget(b)
+        from .mail_import import ARTICLES                # l'import = un article d'office (12/12)
+        row = QHBoxLayout()
+        row.addWidget(QLabel(tr('Dessins importés')))
+        self.articles = QComboBox()
+        for key, label in ARTICLES:
+            self.articles.addItem(tr(label), key)
+        self.articles.setToolTip(tr('Chaque article est une gravure du BAT et du devis. D’office, tout l’import en '
+                                    'fait un : Dégrouper ou Grouper ensuite selon la demande'))
+        row.addWidget(self.articles, 1)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        self.journal = QCheckBox(tr('Inscrire au journal des demandes traitées'))
+        self.journal.setChecked(True)
+        self.journal.setToolTip(journal)
+        row.addWidget(self.journal, 1)
+        see = QPushButton(tr('Journal…'))
+        see.setToolTip(tr('Toutes les demandes traitées, de tous les postes (fichier partagé)'))
+        see.clicked.connect(lambda _=False: self._show_journal())
+        row.addWidget(see)
+        lay.addLayout(row)
         note = QLabel(tr('Rien n’est créé ni écrit avant « Créer le brouillon ».'))
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -172,6 +214,10 @@ class MailBatDialog(QDialog):
         if d:
             self.folder.setText(d)
 
+    def _show_journal(self) -> None:
+        from .mail_import import show_journal
+        show_journal(self, self.parent().settings)
+
     def _checked(self, col: int) -> list:
         out = []
         for i in range(self.pieces.topLevelItemCount()):
@@ -191,7 +237,9 @@ class MailBatDialog(QDialog):
                 'commentaires': self.comments.toPlainText(), 'dossier': self.folder.text().strip(),
                 'extraire': extract, 'importer': [n for n in self._checked(COL_IMPORT) if n in extract],
                 'nouvel_onglet': self.new_tab.isChecked(), 'plaque': self.plate.isChecked(),
-                'ouvrir_bat': self.open_bat.isChecked()}
+                'ouvrir_bat': self.open_bat.isChecked(), 'references': MR.split_refs(self.products.text()),
+                'autres': self.others.toPlainText().strip(), 'articles': self.articles.currentData() or 'un',
+                'journal': self.journal.isChecked()}
 
 
 def _say(win, text: str, exec_dialog: bool) -> None:
@@ -217,10 +265,12 @@ def bat_from_drop(win, got, *, params: dict | None = None, exec_dialog: bool = T
     if got.count > 1:
         win.statusBar().showMessage(tr('BAT depuis un mail : {0} messages glissés, seul le premier est lu').format(
             got.count), 12000)
-    return bat_from_mail(win, data=(got.name, got.data), params=params, exec_dialog=exec_dialog)
+    return bat_from_mail(win, data=(got.name, got.data), params=params, exec_dialog=exec_dialog,
+                         origin=tr('Glissé depuis la messagerie'))
 
 
-def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bool = True, data=None):
+def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bool = True, data=None,
+                  origin: str = ''):
     """Le message `path` (sinon `params['chemin']`, sinon choisi dans une fenêtre) relu dans `MailBatDialog`, puis le
     brouillon créé (`apply_draft`). `params` : valeurs qui remplacent celles de la fenêtre (essais) ; `exec_dialog`
     faux : la fenêtre n'est pas montrée ; `data` (nom, octets) : un message reçu en mémoire (`bat_from_drop`). Rend
@@ -231,10 +281,14 @@ def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bo
         if not exec_dialog:
             return None
         path, _ = QFileDialog.getOpenFileName(win, tr('BAT depuis un mail'), win._last_dir('mail'),
-                                              tr('Message enregistré (*.eml *.msg)'))
+                                              tr('Message enregistré (*.eml *.msg)') + ';;' +
+                                              tr('Boîte aux lettres MailCraft ou mbox (*.mailcraft *.mbox *.mbx)'))
         if not path:
             return None
         win._remember_dir('mail', path)
+    if path and pathlib.PurePath(str(path)).suffix.lower() in ('.mailcraft', '.mbox', '.mbx'):
+        from .mailcraft_dialog import import_from_mailcraft  # une boîte : ses messages listés (12/12)
+        return import_from_mailcraft(win, params=dict(params, boite=str(path)), exec_dialog=exec_dialog)
     try:
         req = MR.read_data(data[0], bytes(data[1])) if data is not None else MR.read_eml(path)
     except (OSError, ValueError, RecursionError) as ex:  # .msg (MsgNotRead), trop gros, trop imbriqué, illisible
@@ -243,17 +297,20 @@ def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bo
     except Exception as ex:                              # noqa: BLE001 — message abîmé : dit, jamais une exception
         _say(win, tr('message illisible ({0})').format(type(ex).__name__), exec_dialog)
         return None
-    hints = MR.hints(req.subject + '\n' + req.text)
+    hints = MR.hints(req.subject + '\n' + req.text, MR.atelier(win.settings))   # jamais l'atelier (12/12)
     try:
         from ..io import clients as CL
         clients = CL.load(CL.folder(win.settings))
     except Exception:                                    # noqa: BLE001 — carnet hors d'atteinte : sans client
         clients = []
     name, sure = MR.client_guess(req.sender, req.sender_name, clients)
+    from ..io import mail_log as MLG                     # déjà traitée ? (journal partagé, 12/12)
+    journal = MLG.path_for(win.settings)
+    seen = MLG.find(MLG.read(journal), MR.identity(req))
     p = pathlib.Path(path) if path else pathlib.Path(win._last_dir('mail')) / req.name    # en mémoire : dernier dossier
     dlg = MailBatDialog(win, req, hints, clients, name if sure else '',
                         str(p.parent / folder_name(p.stem + ' - ' + tr('pièces jointes'))),
-                        suggestion='' if sure else name)
+                        suggestion='' if sure else name, seen=seen, journal=journal)
     try:
         if exec_dialog and dlg.exec() != QDialog.DialogCode.Accepted:
             return None
@@ -261,6 +318,7 @@ def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bo
     finally:
         dlg.deleteLater()
     values.update(params)
+    values.setdefault('origine', origin or (tr('Fichier') if path else tr('En mémoire')))
     return apply_draft(win, req, values, clients)
 
 
@@ -288,6 +346,7 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
             out['erreurs'] += errors
         except OSError as ex:
             out['erreurs'].append(f'{folder} : {ex.strerror or ex}')
+    per_file = []                                        # [(pièce, objets importés)] : les articles (12/12)
     for name in values.get('importer') or []:
         path = out['ecrits'].get(name)
         if not path or pathlib.Path(path).suffix.lower() not in MR.IMPORTABLE:
@@ -302,7 +361,14 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
             out['erreurs'].append(f'{name} : {ex}')
             continue
         win._import_undo_step()
-        out['importes'] += win._adopt_layers(other)
+        got = win._adopt_layers(other)
+        out['importes'] += got
+        per_file.append((name, got))
+    from .mail_import import group_articles              # d'office tout l'import = un article (avant : un .ai donnait
+    mode = str(values.get('articles') or 'un')           # une gravure par contour fermé) ; dans le pas de l'import
+    out['articles'] = group_articles(doc, per_file, mode, str(values.get('designation') or '').strip())
+    out['article'] = next((t for t in out['articles'] if not any(t is i for i in out['importes'])), None) \
+        if mode == 'un' else None
     win.push_undo(tr('BAT depuis un mail'), keys=(proof.DOC_KEY, quote_page.DOC_KEY, MR.DOC_KEY, 'info'))
     w, h = float(values.get('largeur') or 0.0), float(values.get('hauteur') or 0.0)
     plate = getattr(doc, 'plate', None)
@@ -318,6 +384,9 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
         if values.get('matiere'):
             plate.material = str(values['matiere'])
     client, ref = str(values.get('client') or '').strip(), str(values.get('reference') or '').strip()
+    refs = [str(r).strip() for r in values.get('references') or [] if str(r).strip()]
+    if not ref and refs:                                 # sans référence : les réf(s) produit (12/12)
+        ref = ', '.join(refs)[:120]
     logo = ''
     entry = next((c for c in clients if MR.fold(c.get('nom')) == MR.fold(client)), None) if client else None
     if entry is not None:
@@ -340,12 +409,14 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
     quote_page.keep_doc_fields(doc, dict(kept, client=client or kept['client'], reference=ref or kept['reference']))
     hints = MR.Hints(quantity=int(values.get('quantite') or 0), dims=[(w, h)] if w > 0 and h > 0 else [],
                      thickness=float(values.get('epaisseur') or 0.0), material=str(values.get('matiere') or ''),
-                     delay=str(values.get('delai') or ''), reference=ref)
+                     delay=str(values.get('delai') or ''), reference=ref, products=refs,
+                     others=str(values.get('autres') or '').strip())
     doc.extra[MR.DOC_KEY] = MR.record(req, hints, sorted(out['ecrits']))
     info = dict(doc.extra.get('info') or {})             # informations : complétées ; commentaires ajoutés à la suite
     info.update({k: v for k, v in (('title', str(values.get('designation') or '')), ('client', client),
                                    ('reference', ref)) if v.strip()})
-    note = str(values.get('commentaires') or '').strip()
+    note = '\n'.join(x for x in (str(values.get('commentaires') or '').strip(),
+                                 str(values.get('autres') or '').strip()) if x)
     if note and note not in str(info.get('comments') or ''):
         info['comments'] = (str(info.get('comments') or '').rstrip() + '\n\n' + note).strip()
     if info:
@@ -354,10 +425,19 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
     win._title()
     win.canvas.invalidate()
     if out['importes']:
-        win.canvas.select(out['importes'])
+        win.canvas.select(out.get('articles') or out['importes'])
     win._on_doc_changed()
+    out['journal'], out['journal_attente'] = '', False
+    if values.get('journal', True):                      # le journal partagé des demandes traitées (12/12)
+        from .mail_import import log_request
+        out['journal'] = log_request(win, req, values, out)
     msg = tr('Brouillon créé depuis le mail : {0} pièce(s) extraite(s), {1} objet(s) importé(s)').format(
         len(out['ecrits']), len(out['importes']))
+    if out.get('article') is not None:
+        msg += ' — ' + tr('dessins importés en un article (Dégrouper pour les séparer)')
+    if out['journal_attente']:                           # dans le même compte rendu, pas à sa place
+        msg += ' — ' + tr('journal des demandes occupé ou hors d’atteinte : inscription mise en attente, refaite '
+                          'plus tard')
     if out['erreurs']:
         msg += ' — ' + ' ; '.join(out['erreurs'])
     win.statusBar().showMessage(msg, 15000)

@@ -1175,6 +1175,18 @@ def _v3d_triad(p):
     _noeud(p, 30, 38, 'ink', 4.5, rond=True, fill='gold')
 
 
+def _v3d_origin(p):
+    """L'origine du programme : un rond barré d'une croix d'où partent X (rouge), Y (vert) et Z (bleu)."""
+    _fleche(p, 24, 40, 60, 40, 'red', 4.0, 10)
+    _fleche(p, 24, 40, 24, 4, 'blue', 4.0, 10)
+    _fleche(p, 24, 40, 50, 16, 'green', 4.0, 10)
+    _st(p, 'paper', 'ink', 3.0)
+    _o(p, 24, 40, 13)
+    _plume(p, 'ink', 2.6)
+    _l(p, 13, 40, 35, 40)
+    _l(p, 24, 29, 24, 51)
+
+
 def _v3d_dims(p):
     """Les cotes de la pièce : le bloc et ses deux cotes."""
     _st(p, 'paper')
@@ -1236,6 +1248,7 @@ ICONS.update({'v3d_top': _v3d_face('top'), 'v3d_front': _v3d_face('front'), 'v3d
               'v3d_ortho': _v3d_ortho, 'v3d_wire': _v3d_wire, 'v3d_shaded': _v3d_shaded, 'v3d_edges': _v3d_edges,
               'v3d_xray': _v3d_xray, 'v3d_matter': _v3d_matter, 'v3d_stock': _v3d_stock, 'v3d_paths': _v3d_paths,
               'v3d_rapids': _v3d_rapids, 'v3d_tool': _v3d_tool, 'v3d_triad': _v3d_triad, 'v3d_dims': _v3d_dims,
+              'v3d_origin': _v3d_origin,
               'v3d_elements': _v3d_elements, 'v3d_image': _v3d_image, 'v3d_play': _v3d_media('play'),
               'v3d_pause': _v3d_media('pause'), 'v3d_first': _v3d_media('first'), 'v3d_prev': _v3d_media('prev'),
               'v3d_next': _v3d_media('next'), 'v3d_last': _v3d_media('last')})
@@ -3652,6 +3665,7 @@ VARIANTES = {
     'cam3d_pick_contours': ('lasso', 'C', 'accent', 'br'),
     # layer_tabs (gardée par layer_tabs)
     'cam3d_surface2d': ('layer_tabs', 'S', 'accent', 'tr'),
+    'cam3d_faces2d': ('layer_tabs', '2D', 'blue', 'bl'),
     # line (gardée par tool_line)
     'tangents': ('line', 'T', 'accent', 'br'), 'open_contour': ('line', 'O', 'blue', 'br'),
     # marker (gardée par tool_marker)
@@ -3661,7 +3675,7 @@ VARIANTES = {
     'perimeter': ('measure', 'P', 'green', 'tr'), 'smart_dims': ('measure', 'C', 'ink', 'tr'),
     'quick_dims': ('measure', 'Co', 'accent', 'tl'), 'solid_massprop': ('measure', 'Pr', 'blue', 'tl'),
     'solid_clearance': ('measure', 'J', 'green', 'tl'), 'step_measure': ('measure', 'M', 'ink', 'tl'),
-    'cam3d_pick_off': ('measure', 'Po', 'accent', 'br'),
+    'cam3d_pick_off': ('measure', 'Po', 'accent', 'br'), 'cam3d_measure': ('measure', '3D', 'blue', 'br'),
     # mirror_v (gardée par mirror_v)
     'solid_mirror_z': ('mirror_v', 'S', 'accent', 'br'),
     # nesting (gardée par nesting)

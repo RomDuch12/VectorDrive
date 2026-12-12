@@ -742,6 +742,31 @@ class Columns(QObject):
     def busy(self) -> bool:
         return self._busy
 
+    def restored(self, fn):
+        """`fn` remet la disposition de la dernière session (au lancement, `restoreState`) ; rend ce que rend `fn`.
+        La FAO ouverte, sa palette cachée avec sa colonne ou rangée par l'onglet CAD à la dernière session : remise
+        sans que « Panneau FAO » réagisse (`_quiet`) — la palette recachée par la disposition fermait la FAO au tour
+        suivant (« Opérations » masqué, le réglage retenu faux, la palette ne revenait plus avec sa colonne ; 10/12).
+        Sinon comme avant : la palette fermée dans la session ferme la FAO. Le réglage retenu contredit la session
+        (la case des Options changée depuis, un plantage) : la session l'emporte — « FAO : opérations » montré par
+        elle : la FAO ouverte ; masqué sans être retenu avec sa colonne : fermée ; le réglage et la commande suivent,
+        jamais la FAO à moitié ouverte (relecture du 10/12)."""
+        kept = set(getattr(self, '_cad_names', []))
+        for side in SIDES:
+            kept.update(self._memory(side)[0])
+        w = self.win
+        cam, paths = getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)
+        if cam is None or paths is None or cam.objectName() not in kept:
+            return fn()
+        out = []
+        self._quiet(lambda: out.append(fn()))
+        on = not paths.isHidden()                        # (masqué et retenu avec sa colonne : le réglage décide)
+        if (on or paths.objectName() not in kept) and on != (w.settings.value('vue/panneau_fao', 'false')
+                                                             in (True, 'true')):
+            w.settings.setValue('vue/panneau_fao', on)
+            w.dock_actions_follow()                      # « Panneau FAO » le dit, sans rien déclencher
+        return out[0] if out else None
+
     # --- d'une colonne à l'autre ---------------------------------------------------------------------------------
     def move(self, dock, side: str, remember: bool = True, show: bool = True) -> None:
         """Le panneau ancré dans la colonne `side`, en onglet avec ceux qui y sont déjà (le groupe le plus fourni,
@@ -2932,6 +2957,10 @@ class Columns(QObject):
         w = self.win
         if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)):
             act = getattr(w, 'A', {}).get('cam_panel')
+            if act is not None and not act.isChecked() and not getattr(self, '_started', True):
+                # au lancement, la commande pas encore cochée (elle suit à la première fois montrée) : ce qui est
+                # retenu — le panneau FAO d'un onglet groupe refait revenait caché, la FAO ouverte (10/12)
+                return w.settings.value('vue/panneau_fao', 'false') in (True, 'true')
             return act is None or act.isChecked()
         if dock.objectName().startswith('plugin_'):
             return self._plugin_ok(dock)

@@ -41,7 +41,7 @@ class TestDesign3D(unittest.TestCase):
         titles = [r.tabText(i) for i in range(r.count())]
         cad3d = next(i for i in range(r.count()) if r.page(i) is not None and r.page(i).property('vd_cad') == '3d'
                      and not r.widget(i).property('te_layout'))
-        self.assertEqual(titles[cad3d], 'CAD')                           # round 903 : l'ancien onglet « 3D »
+        self.assertEqual(titles[cad3d], 'CAO 3D')                        # round 903, puis 12/12 : CAO 3D
         self.assertLess(cad3d, titles.index('Design 3D'))
         self.assertLess(titles.index('Design 3D'), titles.index('Design STEP'))
         page = r.page(tab_index(r, 'Design 3D'))

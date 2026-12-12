@@ -68,7 +68,7 @@ class TestRibbon(unittest.TestCase):
         w._build_custom_tab()
         self.assertEqual(r.count(), n)
         self.assertTrue(all(r.isTabVisible(i) for i in range(r.count())     # onglet contextuel : selon la sélection ;
-                            if r.tabText(i) not in (w.text_tab_title, 'FAO 3D')   # FAO 3D : en 3D seulement
+                            if r.tabText(i) not in (w.text_tab_title, 'FAO 3D', 'Design 3D', 'Design STEP')   # en 3D
                             and not (r.page(i) is not None and r.page(i).property('vd_cad') == '3d')))   # CAD 3D : de même
 
     def test_editor(self):

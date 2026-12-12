@@ -3682,6 +3682,137 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
         tp.warnings.append(f'reste matière : {left:.2f} mm² hors de portée de cet outil (coins à son rayon)')
 
 
+class _Crowd:
+    """Découpe 3D extérieure de plusieurs pièces. Le décalage d'une pièce seule ignore ses voisines : à moins de
+    deux rayons du cône (à la cote de la passe), l'outil qui tournait autour de l'une entamait l'autre (deux carrés
+    à 0,6 mm, cône de 60° à 1 mm de profondeur — 0,18 mm au fond et 0,75 mm en surface dans la voisine). Là, le
+    décalage est celui de toute la région : les pièces trop proches sont contournées ensemble, comme au détourage,
+    une seule fois. Aux cotes où le cône passe entre elles, et pour une pièce isolée, rien ne change.
+    Ordre : un contour commun n'est usiné qu'après toutes les passes plus hautes de chacune des pièces qu'il
+    entoure (celles de la voisine comprises, qui n'a pas encore été prise) — sinon il serait fait à pleine matière
+    autour d'elle, d'un coup à sa cote (outil fin cassé)."""
+
+    def __init__(self, reg, comps: list, levels: list, tol: float):
+        import shapely
+        self.reg, self.comps, self.tol = reg, comps, tol
+        self.levels = levels                             # [(cote, rayon du cône à cette cote)], de haut en bas
+        self.rank = {id(c): i for i, c in enumerate(comps)}
+        self.index = {z: k for k, (z, _r) in enumerate(levels)}
+        self.tree = shapely.STRtree(comps)
+        self.gaps: dict = {}                             # rang de la pièce → distance à sa plus proche voisine
+        self.blobs: dict = {}                            # rang de cote → (parties du décalage de la région,
+        #                                                  pièces de chaque partie, parties de chaque pièce)
+        self.done: set = set()                           # (rang de cote, rang de la partie) déjà contournées
+        self.reached = [0] * len(comps)                  # par pièce : nombre de cotes faites, depuis le haut
+        self.merged: set = set()                         # pièces contournées avec une voisine à une cote au moins
+
+    def gap(self, ci: int) -> float:
+        """Distance de la pièce `ci` à sa plus proche voisine."""
+        if ci not in self.gaps:
+            _i, dist = self.tree.query_nearest(self.comps[ci], exclusive=True, return_distance=True,
+                                               all_matches=False)
+            self.gaps[ci] = float(dist[0]) if len(dist) else math.inf
+        return self.gaps[ci]
+
+    def take(self, comp, z: float):
+        """La passe de `comp` à la cote `z`. None : aucune voisine dans le passage du cône, pas encore faite — le
+        calcul d'une pièce seule, à l'identique. Sinon les contours [(forme décalée, cote)] à usiner, dans cet
+        ordre : les passes plus hautes des voisines, puis le contour commun (liste vide : déjà fait)."""
+        ci, k = self.rank[id(comp)], self.index[z]
+        if self.reached[ci] > k:
+            return []
+        out: list = []
+        if self.gap(ci) >= 2 * self.levels[k][1]:
+            out = None
+        else:
+            self._join(ci, k, out)
+        self.reached[ci] = k + 1
+        return out
+
+    def _upto(self, ci: int, k: int, out: list) -> None:
+        """Ajoute à `out` les passes que la pièce `ci` attend encore au-dessus de la cote de rang `k`."""
+        while self.reached[ci] < k:
+            j = self.reached[ci]
+            z, r = self.levels[j]
+            if self.gap(ci) >= 2 * r:
+                out.append((buffer_checked(self.comps[ci], r, _quad_segs(max(r, self.tol), self.tol)), z))
+            else:
+                self._join(ci, j, out)
+            self.reached[ci] = j + 1
+
+    def _join(self, ci: int, k: int, out: list) -> None:
+        """Ajoute à `out` le contour commun de la pièce `ci` et de ses voisines à la cote de rang `k`, précédé de
+        ce que ses voisines attendent encore au-dessus ; rien s'il est déjà fait."""
+        z, r = self.levels[k]
+        if k not in self.blobs:
+            whole = buffer_checked(self.reg, r, _quad_segs(max(r, self.tol), self.tol))
+            parts = [p for p in getattr(whole, 'geoms', [whole]) if not p.is_empty]
+            # les pièces de chaque partie, relevées une fois (avant : chaque pièce cherchait sa partie, et un
+            # contour commun géant était parcouru en entier à chaque pièce et à chaque cote)
+            inside = [[int(m) for m in self.tree.query(p, predicate='intersects')] for p in parts]
+            owner: list = [[] for _c in self.comps]
+            for i, ms in enumerate(inside):
+                for m in ms:
+                    owner[m].append(i)
+            self.blobs[k] = (parts, inside, owner)
+        parts, inside, owner = self.blobs[k]
+        for i in owner[ci]:
+            if (k, i) in self.done:
+                continue
+            self.done.add((k, i))
+            for m in inside[i]:
+                self.merged.add(m)
+                if m != ci:
+                    self._upto(m, k, out)
+            out.append((parts[i], z))
+
+
+class _PullGuard:
+    """Découpe 3D : un tiré d'angle reste-t-il dans la chute ? La pointe d'un angle aigu est loin de son sommet
+    (rayon / sin(θ / 2)) : au-delà d'une autre paroi ou d'une pièce voisine, le tiré l'entamait à la cote la plus
+    basse (09/12 : le contre-poinçon d'un A en découpe intérieure, tiré au pied à 2,5 mm de son sommet, 0,5 mm hors
+    de la lettre). Contrôle continu : entre deux jalons de la course (centre, rayon du cône en surface), tout ce que
+    le cône balaie — l'enveloppe convexe des deux disques, le rayon variant en ligne droite de l'un à l'autre.
+    Dehors : rien de balayé ne touche une pièce ; dedans : tout reste dans la forme vidée. Un tiré juste est tangent
+    aux deux parois de son angle : `margin` de jeu."""
+
+    def __init__(self, comps: list, exterior: bool, tol: float):
+        import shapely
+        self.tree = shapely.STRtree(comps) if exterior else None
+        self.margin = 2.0 * tol
+        self.skipped = 0
+        self.short = 0                                   # … dont ceux d'un cône plus court que la profondeur
+
+    def free(self, comp, discs) -> bool:
+        """`discs` : les jalons [(x, y, rayon)] de la course, dans l'ordre (deux au moins)."""
+        import shapely
+        xs, ys, rs = zip(*discs)                         # (un rayon sous le jeu : un point, pas un disque vide)
+        rs = [max(r - self.margin, 1e-6) for r in rs]
+        n = len(rs) - 1
+        if n > 1 and all(abs(v[i] - (v[0] + (v[n] - v[0]) * i / n)) <= 1e-9
+                         for v in (xs, ys, rs) for i in range(1, n)):
+            # centres et rayons en ligne droite (cône entier) : l'enveloppe des deux disques des bouts est
+            # exactement ce que balaient tous les jalons — deux suffisent
+            xs, ys, rs = (xs[0], xs[n]), (ys[0], ys[n]), [rs[0], rs[n]]
+        if self.tree is not None and not len(self.tree.query(shapely.LineString(list(zip(xs, ys))),
+                                                             predicate='dwithin', distance=max(rs))):
+            return True                                  # aucune pièce à portée de la course : rien à construire
+        ds = shapely.buffer(shapely.points(xs, ys), rs, quad_segs=32)
+        if len(ds) == 2:                                 # une seule enveloppe : celle des sommets des deux disques
+            swept = shapely.convex_hull(shapely.geometrycollections(ds))
+            hit = len(self.tree.query(swept, predicate='intersects')) > 0 if self.tree is not None else \
+                not comp.covers(swept)
+            self.skipped += hit
+            return not hit
+        swept = shapely.union_all(shapely.convex_hull(shapely.union(ds[:-1], ds[1:])))
+        if self.tree is not None:
+            hit = len(self.tree.query(swept, predicate='intersects')) > 0
+        else:
+            hit = not comp.covers(swept)
+        self.skipped += hit
+        return not hit
+
+
 def _decoupe3d(doc, setup, op, tool, tp, em, here) -> None:
     """Découpe 3D : à chaque passe, décalage du rayon du cône à cette
     profondeur — le bord du dessus suit le contour, le flanc prend l'angle
@@ -3704,6 +3835,10 @@ def _decoupe3d(doc, setup, op, tool, tp, em, here) -> None:
     comps = [g for g in getattr(reg, 'geoms', [reg]) if not g.is_empty]
     pos = here
     picker = NearestPicker(comps)
+    crowd = _Crowd(reg, comps, [(z, tool.radius_at(-z) + op.stock) for z in zs], tol) \
+        if op.side == 'exterieur' and len(comps) > 1 else None                          # pièces voisines (09/12)
+    guard = _PullGuard(comps, op.side == 'exterieur', tol) \
+        if getattr(op, 'corner_pull', False) or getattr(op, 'foot_pull', False) else None
     for ci in range(len(comps)):
         if ci % 16 == 0:
             progress.step(ci, len(comps))
@@ -3711,6 +3846,14 @@ def _decoupe3d(doc, setup, op, tool, tp, em, here) -> None:
         prev_r = None
         for z in zs:
             r = tool.radius_at(-z) + op.stock
+            ahead = crowd.take(comp, z) if crowd is not None else None
+            if ahead is not None:                        # une voisine dans le passage du cône à cette cote : le
+                for gj, zj in ahead:                     # décalage de toute la région, une fois, après les passes
+                    for pts in [p for p, _c in order_chains(     # plus hautes des voisines ; ou cote déjà faite
+                            [(p, True) for p in rings_of(gj.simplify(tol / 2), region_right)], em.pos or pos)]:
+                        cut_chain(em, pts, True, [zj], ramp=op.ramp, ramp_angle=ramp_angle_of(op))
+                prev_r = None
+                continue
             g = buffer_checked(comp, r if op.side == 'exterieur' else -r, _quad_segs(max(r, tol), tol))
             if g.is_empty:
                 tp.warnings.append(f'découpe 3D : forme trop petite à {-z:.2f} mm de profondeur')
@@ -3736,6 +3879,12 @@ def _decoupe3d(doc, setup, op, tool, tp, em, here) -> None:
                 r_low = tool.radius_at(-z_low) + op.stock
                 d0, d1 = r_low / s2, (tool.tip / 2 + op.stock) / s2
                 if d0 - d1 < 1e-3:
+                    continue
+                if not guard.free(comp, [(v[0] + b[0] * d, v[1] + b[1] * d,     # (rayon réel du cône en surface,
+                                          tool.radius_at(-z_low * (d - d1) / (d0 - d1)) + op.stock)   # à la cote de
+                                         for d in (d0 + (d1 - d0) * k / 16 for k in range(17))]):   # ce point du tiré)
+                    # (à mi-course, un cône plus court que la profondeur est plus large que la pente du tiré)
+                    guard.short += tool.radius_at(-z_low / 2) + op.stock > (d0 + d1) / 2 * s2 + 1e-6
                     continue
                 em.travel(v[0] + b[0] * d0, v[1] + b[1] * d0)
                 em.plunge(z_low)
@@ -3763,6 +3912,8 @@ def _decoupe3d(doc, setup, op, tool, tp, em, here) -> None:
                 d0, d1 = r_low, r_low / s2
                 if d1 - d0 < 1e-3:
                     continue
+                if not guard.free(comp, [(v[0] + b[0] * d, v[1] + b[1] * d, r_low) for d in (d0, d1)]):
+                    continue
                 em.travel(v[0] + b[0] * d0, v[1] + b[1] * d0)
                 em.plunge(z_low)
                 em.feed(v[0] + b[0] * d1, v[1] + b[1] * d1, z_low)
@@ -3773,6 +3924,15 @@ def _decoupe3d(doc, setup, op, tool, tp, em, here) -> None:
                 tp.warnings.append(f'découpe 3D : {n_foot} tiré(s) d\'angle au pied')
         if em.pos is not None:
             pos = em.pos
+    if crowd is not None and crowd.merged:
+        tp.warnings.append(f'découpe 3D : {len(crowd.merged)} pièce(s) trop proche(s) de leur voisine — contournées '
+                           'ensemble là où le cône ne passe pas entre elles')
+    if guard is not None and guard.skipped > guard.short:
+        tp.warnings.append(f'découpe 3D : {guard.skipped - guard.short} tiré(s) d\'angle non usiné(s) : le cône y '
+                           'sortirait de la chute (autre paroi ou pièce voisine trop proche)')
+    if guard is not None and guard.short:
+        tp.warnings.append(f'découpe 3D : {guard.short} tiré(s) d\'angle non usiné(s) : le cône est plus court que '
+                           'la profondeur, son corps mordrait les parois de l\'angle')
 
 
 def corner_pulls(comp, exterior: bool, max_angle: float, min_seg: float = 0.05, min_angle: float = 0.0,

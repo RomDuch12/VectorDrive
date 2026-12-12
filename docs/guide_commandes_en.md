@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.176.0
+# Command guide — VectorDrive 1.194.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 
@@ -31,6 +31,9 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Print the selection… |  | Print the selected objects alone: at 1:1 scale, or fitted to an A4 sheet with 15 mm margins |
 | Assembly stock… |  | The piece of material of the selected object or group, drawn and dimensioned separately on the proof: neither engraved, machined nor exported. Several objects selected: they are grouped |
 | Proof from an email… |  | A message saved as .eml or .msg (or dropped on the workspace, also straight from Outlook or Thunderbird): customer, quantity, dimensions, material, lead time and attachments picked up, reviewed before creating the draft proof and quote; nothing is run, no connection |
+| Request from MailCraft… |  | A MailCraft (or .mbox) mailbox: its messages listed and previewed, the chosen one imported like “Proof from a mail…” (prefilled form, to complete or correct); no connection |
+| Reply by mail… |  | The reply mail to the customer: text prefilled from the form, proof and quote attached, written as .eml or put as a draft in MailCraft; never sent |
+| Log of handled requests… |  | Every request imported from an e-mail, from every workstation (shared file, set in F10 › Proof): date, technician, customer, ref(s); filter by words |
 | Batch processing… |  | Convert drawings or whole folders at once (VND to DXF, PDF, SVG…), proofs optional |
 | Export as STL… |  | The chosen reliefs (on a base) and the chosen closed shapes (extruded) as STL: 3D printing, other CAM software |
 
@@ -154,12 +157,6 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Polar tracking | Shift+F12 | Polar tracking (Shift+F12): from the last clicked point, the cursor snaps to angles that are multiples of the step (15° by default; right-click the button: change the step) |
 
 ## View
-
-### Mode
-
-| Command | Shortcut | Purpose |
-|---|---|---|
-| Animation |  | The bodies of the 3D part in motion; joints, travel, direction and collisions in its window |
 
 ### Zoom
 
@@ -420,7 +417,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Equation curve |  | A curve drawn from formulas: x(t) and y(t), y = f(x) or polar; rose, heart, spiral… ready to use |
 | Guilloche |  | Pattern of interlaced lines, as on a banknote or a dial: rosette, band, spirograph |
 
-## CAD
+## CAD 3D
 
 ### 3D views
 
@@ -431,6 +428,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | YZ view | Ctrl+2, Ctrl+É | Part in 3D seen from the side (YZ plane), no tilted perspective |
 | ZX view | Ctrl+3, Ctrl+" | Part in 3D seen from the front (ZX plane), no tilted perspective |
 | Lighting |  | Set the direction of the light in the 3D view |
+| Animation |  | The bodies of the 3D part in motion; joints, travel, direction and collisions in its window |
 
 ### Create
 
@@ -445,6 +443,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Sweep between two paths |  | Profile stretched between two paths (first path, second, profile; a second profile: transition from one to the other) |
 | Prismatic mode |  | Letters or objects at constant Z, with the profile on their edge. Select the text or object, then the profile (an open curve) |
 | Warp grid |  | The relief warped between four touching curves, or inside a closed contour, for a band or arc decoration. Select the relief and the curves |
+| Faces → 2D layers |  | The chosen faces become drawing layers in one click: one per plane, outline and holes laid flat in the face’s own frame (true arcs and circles), ready to draw, engrave, cut |
 
 ### Combination
 
@@ -934,7 +933,6 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Clear toolpaths |  |  |
 | Cylindrical wrap |  | Wrap the selected operation's toolpath onto a cylindrical part lying down (3-axis machine: Z follows the surface) |
 | Conical wrap |  | Wrap the selected operation's toolpath onto a conical part lying down (3-axis machine: Z follows the surface) |
-| Parallel projection |  | Project the selected operation's toolpath onto the surface of a STEP part (3-axis machine: Z follows the surface) |
 | Merge toolpaths |  | The operations using the same tool as the chosen one follow it: fewer tool changes |
 
 ### Cutting
@@ -967,6 +965,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Closed contours |  | A click in the 3D view chooses the nearest closed contour (Ctrl or Shift: several) |
 | Points and dimensions |  | A click in the 3D view shows the point under the cursor and its coordinates |
 | Clear the selection |  | No face or contour chosen any more (Esc in the 3D view) |
+| Measure a distance (3D) |  | In the 3D view: hover then click two items (point, line, curve, face) — distance, ΔX, ΔY, ΔZ, angle or parallelism; Esc or right click to leave |
 
 ### 3D machining
 
@@ -980,6 +979,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Holes → drilling |  | Vertical cylindrical holes of the part: one circle per hole in the drawing and one drilling per diameter, at the depth of the hole |
 | Contours into the drawing |  | The closed contours of the selection become shapes of the drawing, to machine in 2D |
 | Zone of an operation |  | The selection becomes the zone of a 3D operation, or the zone of an operation becomes the selection |
+| Parallel projection |  | Project the selected operation's toolpath onto the surface of a STEP part (3-axis machine: Z follows the surface) |
 
 ### Machining
 

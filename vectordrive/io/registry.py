@@ -110,6 +110,19 @@ class UnreadableFile(ValueError):
                          + f'\n({type(cause).__name__} : {str(cause)[:200]})')
 
 
+#: débuts des messages des conversions de Python (float('abc'), int('x')…) : une valeur abîmée dans le fichier
+_BUILTIN = ('could not convert string to float', 'invalid literal for int()', 'cannot convert float',
+            'math domain error', 'not enough values to unpack', 'too many values to unpack')
+
+
+def _library_error(ex: ValueError) -> bool:
+    """L'erreur vient d'une bibliothèque ou d'une conversion de Python (JSON abîmé, mauvais encodage, nombre
+    illisible), pas d'un lecteur qui dit en clair ce qu'il refuse : montrée comme un fichier abîmé."""
+    import json
+    return isinstance(ex, (UnicodeError, json.JSONDecodeError)) or \
+        (type(ex) is ValueError and str(ex).startswith(_BUILTIN))
+
+
 def read_for_open(path: str):
     """Document lu pour l'ouverture, ou l'exception rencontrée (rendue, pas
     levée : une lecture de plusieurs fichiers en processus continue)."""
@@ -125,8 +138,12 @@ def open_document(path) -> Document:
         raise ValueError(f'format non pris en charge en lecture : {pathlib.Path(path).suffix}')
     try:
         doc = f.reader(str(path))
-    except (OSError, ValueError, MemoryError):
+    except (OSError, MemoryError):
         raise
+    except ValueError as ex:
+        if not _library_error(ex):                # le lecteur dit lui-même ce qu'il refuse
+            raise
+        raise UnreadableFile(path, f.label, ex) from ex
     except Exception as ex:                       # fichier abîmé : erreur interne d'une bibliothèque de lecture
         raise UnreadableFile(path, f.label, ex) from ex
     doc.source_path = str(path)
@@ -142,6 +159,124 @@ def writer_for(path) -> Format | None:
     return next((f for f in all_formats() if ext in f.extensions and f.writer is not None), None)
 
 
+#: formats écrits à côté puis mis à leur place (`_write_safely`) : ceux dont l'écrivain du cœur écrit un seul fichier,
+#: droit dans le fichier demandé (les autres — VND, IGES, STEP, 3D XML, DWG — le font déjà eux-mêmes)
+SAFE_WRITE = frozenset(('vdz', 'dxf', 'svg', 'pdf', 'ai', 'eps', 'hpgl', 'smb'))
+#: chemin provisoire le plus long (caractères) : au-delà, écriture directe (limite de Windows à 260)
+_PATH_MAX = 250
+
+
+class InterruptedSave(OSError):
+    """L'écriture de repli s'est arrêtée en route : le fichier demandé est entamé, le dessin complet est gardé dans
+    le fichier provisoire que le message nomme."""
+
+
+def _explain(ex: OSError, path, tmp=None) -> None:
+    """L'erreur d'écriture dite en clair, dans l'erreur même (sa classe et son numéro gardés) : disque plein, fichier
+    en lecture seule ou ouvert ailleurs, dossier ou lecteur absent, nom refusé. Seulement si l'erreur concerne le
+    fichier écrit (`path`, ou son provisoire `tmp`, alors remplacé par le fichier demandé) ou ne nomme aucun fichier :
+    une erreur sur un autre fichier (police, image, modèle lus par l'écrivain) reste telle quelle."""
+    import errno
+    import os
+    from ..i18n import tr
+    ours = {os.path.normcase(str(p)) for p in (path, tmp, tmp and os.path.dirname(str(tmp))) if p is not None}
+    named = [os.path.normcase(str(n)) for n in (ex.filename, ex.filename2) if n is not None]
+    if isinstance(ex, InterruptedSave) or any(n not in ours for n in named):
+        return
+    code, win = ex.errno, getattr(ex, 'winerror', None)
+    if code == errno.ENOSPC or win in (39, 112):
+        why = tr('disque plein')
+    elif code in (errno.EACCES, errno.EPERM, errno.EROFS) or win in (5, 19, 32, 33):
+        why = tr('écriture refusée (fichier en lecture seule, ouvert dans un autre programme, ou dossier protégé)')
+    elif code in (errno.ENOENT, errno.ENOTDIR) or win in (3, 15, 21, 53, 67):
+        why = tr('dossier introuvable (lecteur ou partage réseau absent ?)')
+    elif code in (errno.ENAMETOOLONG, errno.EINVAL) or win in (123, 206):
+        why = tr('nom de fichier refusé (trop long, ou caractères interdits : \\ / : * ? " < > |)')
+    else:
+        return
+    ex.strerror = why
+    if named:                                            # (une erreur sans nom de fichier reste sans nom)
+        ex.filename = str(path)
+        del ex.filename2                                 # (mis à None, il s'écrirait « -> None » dans le message)
+
+
+def _stamp(path):
+    """(taille, date) du fichier, ou None s'il n'existe pas : pour savoir si une écriture l'a entamé."""
+    import os
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def _put_in_place(tmp, path) -> None:
+    """Met le fichier complet `tmp` à la place de `path` : `os.replace`, réessayé deux fois après une courte attente
+    (antivirus ou indexeur qui tient un instant le fichier neuf, sous Windows) ; toujours refusé (fichier tenu ouvert
+    par un programme qui laisse écrire dedans mais pas le remplacer) : copié dedans, comme avant. Si cette copie
+    s'arrête en route, `InterruptedSave` : `tmp` est alors la seule copie complète, à garder."""
+    import os
+    import shutil
+    import time
+    for wait in (0.1, 0.3, None):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if wait is None:
+                break
+            time.sleep(wait)
+    before = _stamp(path)
+    try:
+        shutil.copyfile(tmp, path)
+    except OSError as ex:
+        if _stamp(path) == before:                       # refusé dès l'ouverture (lecture seule) : rien d'entamé
+            raise
+        from ..i18n import tr
+        raise InterruptedSave(ex.errno, tr('enregistrement interrompu ({0}) : le fichier demandé est incomplet, le '
+                                           'dessin complet est gardé dans {1}').format(ex.strerror or ex, tmp)) from ex
+
+
+def _write_safely(f: Format, doc: Document, path) -> None:
+    """L'écrivain écrit à côté — dans un dossier provisoire du même dossier, où le fichier porte déjà son vrai nom
+    (titre d'un PDF, d'un EPS) — puis le fichier est mis à sa place d'un coup (`_put_in_place`). Un arrêt en pleine
+    écriture (disque plein, réseau coupé, objet que l'écrivain refuse) laisse le fichier d'avant intact : avant,
+    l'écrivain ouvrait le fichier demandé, vidé dès l'ouverture. Formats de `SAFE_WRITE` seulement ; écriture
+    directe si le dossier provisoire ne peut pas être créé (droits) ou si son chemin serait trop long."""
+    import secrets
+    import shutil
+    given = path if isinstance(path, str) else str(pathlib.Path(path))     # écrivain direct : le chemin demandé
+    path = pathlib.Path(path)
+    work = path.parent / f'.~vd{secrets.token_hex(4)}'
+    tmp = work / path.name
+    direct = f.key not in SAFE_WRITE or len(str(tmp)) > _PATH_MAX
+    keep = False                                         # le provisoire est la seule copie complète : pas supprimé
+    try:
+        if not direct:
+            try:
+                work.mkdir()
+            except FileNotFoundError:                    # le dossier demandé n'existe pas : l'erreur, en clair
+                raise
+            except OSError:
+                direct = True
+        if direct:
+            f.writer(doc, given)
+            return
+        try:
+            f.writer(doc, str(tmp))
+            try:
+                _put_in_place(tmp, path)
+            except InterruptedSave:
+                keep = True
+                raise
+        finally:
+            if not keep:
+                shutil.rmtree(work, ignore_errors=True)
+    except OSError as ex:
+        _explain(ex, path, None if direct else tmp)
+        raise
+
+
 def save_document(doc: Document, path) -> None:
     f = writer_for(path)
     if f is None or f.writer is None:
@@ -151,7 +286,7 @@ def save_document(doc: Document, path) -> None:
     if f.key != 'vdz':                               # une plaque de reprise posée : un repère de VectorDrive, écrit
         from ..cam.fixture import without_plates     # dans le VDZ seulement (réponse du 15/11 à la question 35) ;
         doc = without_plates(doc)                    # le compagnon la garde (`companion.reasons`)
-    f.writer(doc, str(path))
+    _write_safely(f, doc, path)
 
 
 def save_formats() -> list:

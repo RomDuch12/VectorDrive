@@ -545,7 +545,8 @@ def _rewrap(b: QToolButton) -> None:
 def style_button(b: QToolButton, big: bool, labels: bool) -> None:
     """Taille d'icône et libellé d'un bouton du ruban."""
     a = b.defaultAction()
-    text = a.text() if a is not None else b.text().replace('\n', ' ')
+    # libellé court donné à l'action pour ses boutons du ruban (propriété « ribbon_text »), sinon son nom
+    text = (a.property('ribbon_text') or a.text()) if a is not None else b.text().replace('\n', ' ')
     if big:
         b.setIconSize(QSize(BIG_ICON, BIG_ICON))
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon if labels
@@ -558,8 +559,8 @@ def style_button(b: QToolButton, big: bool, labels: bool) -> None:
     else:
         b.setIconSize(QSize(SMALL_ICON, SMALL_ICON))
         b.setMinimumWidth(0)                              # un grand bouton rendu petit (groupe compact)
-        if a is not None and b.text() != a.text():
-            b.setText(a.text())                           # une ligne : le libellé à côté de l'icône
+        if a is not None and b.text() != text:
+            b.setText(text)                               # une ligne : le libellé à côté de l'icône
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if labels
                              else Qt.ToolButtonStyle.ToolButtonIconOnly)
 

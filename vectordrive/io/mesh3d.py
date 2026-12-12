@@ -118,6 +118,11 @@ def _matrix(text: str):
     return m
 
 
+#: taille décompressée la plus grande lue d'un membre d'un 3D XML (octets) : au-delà, le fichier est refusé avant
+#: d'être décompressé (archive piégée)
+MEMBER_MAX = 1 << 30
+
+
 def read_3dxml(path):
     """Triangles (n, 3, 3) d'un fichier 3D XML : représentations polygonales
     placées selon la structure produit (instances, matrices)."""
@@ -127,6 +132,10 @@ def read_3dxml(path):
         files = {}
         for name in names:
             if name.lower().endswith(('.3drep', '.3dxml', '.xml')):
+                if z.getinfo(name).file_size > MEMBER_MAX:
+                    from ..i18n import tr
+                    raise ValueError(tr('fichier refusé : {0} ferait {1} Mo une fois décompressé (limite : {2} Mo)')
+                                     .format(name, z.getinfo(name).file_size >> 20, MEMBER_MAX >> 20))
                 try:
                     files[name] = ET.fromstring(z.read(name))
                 except ET.ParseError:

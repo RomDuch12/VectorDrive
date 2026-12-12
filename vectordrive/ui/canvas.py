@@ -309,6 +309,7 @@ class Canvas(QWidget):
         self._cmp_q: dict = {}
         self.show_rapids = True
         self._tp_cache: dict = {}
+        self._tp_old: dict = {}        # tracés mis de côté par `set_toolpaths`, repris s'ils valent encore
         #: id(tracé) → (tracé, QPainterPath, rectangle). Les tracés ne sont
         #: jamais modifiés en place (un objet modifié reçoit un nouveau
         #: tracé) : l'entrée vaut tant que le tracé existe, et sert aussi aux
@@ -996,6 +997,11 @@ class Canvas(QWidget):
     def set_toolpaths(self, items) -> None:
         """Parcours à afficher : [(Toolpath, couleur)]."""
         self.toolpaths = list(items)
+        # les tracés déjà faits des parcours encore montrés sont mis de côté : `_toolpath_bands` les reprend s'ils
+        # valent encore, au lieu de les refaire tous (10/12 : un œil cliqué refaisait les tracés de tous les autres
+        # parcours — 600 000 mouvements, 0,6 s par clic)
+        shown = {id(tp) for tp, _c in self.toolpaths}
+        self._tp_old = {k: e for k, e in {**self._tp_old, **self._tp_cache}.items() if k in shown}
         self._tp_cache = {}
         self.invalidate()
 
@@ -1007,10 +1013,20 @@ class Canvas(QWidget):
         (une teinte par tranche, de la surface au fond), rapides à part."""
         key = id(tp)
         if key not in self._tp_cache:
+            tol = max(0.005, 0.5 / max(self.scale, 1e-6))
+            moves = getattr(tp, 'moves', None)
+            count = len(moves) if moves is not None else -1
+            e = self._tp_old.pop(key, None)
+            # mis de côté par `set_toolpaths` : repris si c'est le même parcours, la même liste de mouvements (un
+            # calcul, une reprise, des liaisons refaites la remplacent : `tp.moves = …`), de même longueur, et la même
+            # finesse des arcs — le tracé refait serait le même
+            if e is not None and e[0] is tp and e[3] is moves and e[4] == count and e[5] == tol:
+                self._tp_cache[key] = e
+                return e[1:3]
             n = self.DEPTH_BANDS
             bands = [QPainterPath() for _ in range(n)]
             rapid = QPainterPath()
-            lines = tp.polylines(max(0.005, 0.5 / max(self.scale, 1e-6)))
+            lines = tp.polylines(tol)
             deep = min((z for kind, pts in lines if kind != 'rapid' for _x, _y, z in pts), default=0.0)
             span = -deep if deep < -1e-9 else 0.0
             for kind, pts in lines:
@@ -1028,8 +1044,8 @@ class Canvas(QWidget):
                         cur = b
                     bands[b].lineTo(x, y)
                     px, py = x, y
-            self._tp_cache[key] = (tp, bands, rapid)
-        return self._tp_cache[key][1:]
+            self._tp_cache[key] = (tp, bands, rapid, moves, count, tol)
+        return self._tp_cache[key][1:3]
 
     def _toolpath_paths(self, tp):
         """(avances, rapides) en deux chemins (compte des segments, essais)."""

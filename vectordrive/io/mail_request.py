@@ -25,6 +25,7 @@ Sûreté :
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import pathlib
 import re
@@ -108,6 +109,8 @@ class MailRequest:
     attachments: list = field(default_factory=list)
     skipped: int = 0                                     # pièces au-delà de `MAX_PARTS`, non relevées
     name: str = ''                                       # nom du message (nettoyé), même sans fichier (`read_data`)
+    message_id: str = ''                                 # en-tête Message-ID (vide : absent, .msg)
+    digest: str = ''                                     # empreinte du contenu (`read_data`) : identité sans Message-ID
 
 
 @dataclass
@@ -123,6 +126,8 @@ class Hints:
     #: dimensions douteuses (« 2 x 100 x 50 » lu quantité × dimensions, plusieurs tailles citées) : proposées, la
     #: plaque n'est pas cochée d'office
     doubtful: bool = False
+    products: list = field(default_factory=list)         # réf(s) produit citées (12/12), dans l'ordre du texte
+    others: str = ''                                     # autres infos (12/12) : « Libellé : valeur », une par ligne
 
 
 # --- noms de fichiers -------------------------------------------------------------------------------------------
@@ -282,8 +287,11 @@ def read_eml(path) -> MailRequest:
     return read_data(p.name, p.read_bytes(), str(p))
 
 
-def _named(req: MailRequest, name: str, path: str) -> MailRequest:
+def _named(req: MailRequest, name: str, path: str, raw: bytes = b'') -> MailRequest:
     req.path, req.name = str(path or ''), clean_name(str(name or '') or 'message.eml')
+    if raw:                                              # l'identité d'un message sans Message-ID (`identity`) :
+        norm = raw.replace(b'\r\n', b'\n').rstrip(b'\n')   # mêmes octets en CRLF (fichier) ou LF (glissé)
+        req.digest = hashlib.sha256(norm).hexdigest()[:24]
     return req
 
 
@@ -295,12 +303,12 @@ def read_data(name: str, raw: bytes, path: str = '') -> MailRequest:
             round(len(raw) / 1048576), MAX_FILE // 1048576))
     if raw.startswith(OLE_MAGIC):                        # .msg d'Outlook classique, même renommé
         from .msg_file import read_msg
-        return _named(read_msg(raw), name, path)
+        return _named(read_msg(raw), name, path, raw)
     if pathlib.PurePath(str(name or '')).suffix.lower() == '.msg':
         raise MsgNotRead(tr('Ce fichier .msg n’est pas un message Outlook : non lu ; l’enregistrer à nouveau, ou au '
                             'format .eml'))
     try:                                                 # analyse et parcours récursifs (bibliothèque standard) :
-        return _named(_read(raw), name, path)            # un message imbriqué sur des centaines de niveaux les
+        return _named(_read(raw), name, path, raw)       # un message imbriqué sur des centaines de niveaux les
     except RecursionError:                               # épuise
         raise ValueError(tr('Message trop imbriqué : illisible')) from None
 
@@ -321,7 +329,8 @@ def _read(raw: bytes) -> MailRequest:
     msg = BytesParser(policy=policy.default).parsebytes(raw)
     name, addr = parseaddr(_header(msg, 'from'))
     req = MailRequest(subject=re.sub(r'\s+', ' ', _header(msg, 'subject')).strip()[:300],
-                      sender_name=name.strip()[:120], sender=addr.strip().lower()[:200])
+                      sender_name=name.strip()[:120], sender=addr.strip().lower()[:200],
+                      message_id=_header(msg, 'message-id').strip()[:300])
     try:                                                 # à l'heure du poste (le fuseau de l'expéditeur : non)
         req.date = parsedate_to_datetime(_header(msg, 'date')).astimezone().strftime('%d/%m/%Y %H:%M')
     except (TypeError, ValueError, IndexError, OverflowError, OSError):
@@ -433,7 +442,7 @@ def strip_quoted(text: str) -> str:
     return (text or '')[:m.start()] if m else (text or '')
 
 
-def _scan(text: str) -> Hints:
+def _scan(text: str, ignore=()) -> Hints:
     h = Hints()
     dims_qty = 0                                         # « 2 x 100 x 50 mm » : 2 pièces de 100 × 50 ?
     for m in _DIMS.finditer(text):
@@ -480,24 +489,225 @@ def _scan(text: str) -> Hints:
             break
     for m in _REF.finditer(text):
         v = m.group(1).rstrip('./-')
-        if any(c.isdigit() for c in v) and len(v) >= 3 and not (v.isdigit() and len(v) < 4):   # « commande 50 » : non
+        if _ref_ok(v):                                   # ni « commande 50 », ni « réf. 2026 », ni une date (12/12)
             h.reference = v
             break
     found = [(m.start(), -len(m.group(0)), n) for n, rx in _MATS for m in [rx.search(text)] if m]
     h.material = min(found)[2] if found else ''
+    h.products = products(plain(text, ignore, signature=False))      # ni signature ni pied de page légal
+    h.others = other_infos(plain(text, ignore), h.reference)
     return h
 
 
-def hints(text: str) -> Hints:
+def hints(text: str, ignore=()) -> Hints:
     """Indices de la demande, par règles simples : d'abord dans le texte propre au message (avant toute citation),
-    puis, pour ce qui manque, dans le message entier (un mail transféré porte la demande dans sa citation)."""
-    own, full = _scan(strip_quoted(text)), _scan(text or '')
-    for k in ('quantity', 'diameter', 'thickness', 'material', 'delay', 'reference'):
+    puis, pour ce qui manque, dans le message entier s'il est transféré (« TR: », « Message transféré » : il porte la
+    demande dans sa citation). Une réponse : jamais dans sa citation (lignes « > », « Le … a écrit : », « De : …
+    Envoyé : »), qui porte le mail d'avant, souvent celui de l'atelier (12/12). `ignore` : les coordonnées de
+    l'atelier (`atelier`), jamais relevées."""
+    own = _scan(strip_quoted(text), ignore)
+    if not forwarded(text):
+        return own
+    full = _scan(unquoted(text), ignore)
+    for k in ('quantity', 'diameter', 'thickness', 'material', 'delay', 'reference', 'products', 'others'):
         if not getattr(own, k):
             setattr(own, k, getattr(full, k))
     if not own.dims:
         own.dims, own.doubtful = full.dims, full.doubtful
     return own
+
+
+# --- réf(s) produit, autres infos, identité, formulaire prérempli (12/12) ----------------------------------------
+#: un message transféré : objet « TR: » / « Fwd: » (le texte passé à `hints` commence par l'objet), ou la marque du
+#: transfert dans le texte
+_FWD = re.compile(r'^\s*(?:(?:re|aw)\s*:\s*)*(?:tr|fw|fwd|wg)\s*:|message transf[ée]r[ée]|forwarded message|'
+                  r'courriel transf[ée]r[ée]', re.I)
+#: une ligne de mentions légales (pied de page) : jamais une réf. produit ni une autre info
+_LEGAL = re.compile(r'(?<![a-zà-ÿ])(?:siret|siren|rcs|ape|naf|iban|bic|swift|tva intra\w*|n°[ \t]*(?:de[ \t]*)?tva|'
+                    r'capital (?:social )?de|code (?:de commerce|de la consommation|civil|g[ée]n[ée]ral)|'
+                    r'p[ée]nalit[ée]s? de retard|indemnit[ée] forfaitaire|conditions g[ée]n[ée]rales|'
+                    r'mentions l[ée]gales|loi n°|art(?:icle|\.)[ \t]*[LRD]\.?[ \t]?\d)(?![a-zà-ÿ])', re.I)
+_SIG = re.compile(r'^--[ \t]*$', re.M)                   # début d'une signature
+#: le mot qui annonce une réf. produit (pas « commande » : le n° de la demande, relevé à part dans `reference` ;
+#: « article » seulement suivi de « n° », « : » ou « # » ; jamais « art. » : un article de loi)
+_PROD = re.compile(r'(?<![a-zà-ÿ])(?:r[ée]f(?:[ée]rence)?s?\.?|articles?(?=[ \t]*(?:n[°ºo]|[:#]))|'
+                   r'code[ \t]+(?:article|produit)|mod[èe]les?|produits?)[ \t]*(?:(?:produits?|clients?)[ \t]*)?'
+                   r'(?:n[°ºo]\.?[ \t]*)?[:#]?[ \t]*', re.I)
+_PTOK = re.compile(r'[A-Za-z0-9][A-Za-z0-9_/.-]{1,30}')
+_PSEP = re.compile(r'[ \t]*(?:[,;+&]|(?<![a-zà-ÿ])et(?![a-zà-ÿ]))[ \t]*', re.I)
+#: pas une réf. : des dimensions (« 100x50 », « 30mm »), une date, une année seule, un article de code (« L.441-10 »)
+_NOT_REF = re.compile(r'^\d+(?:[.,]\d+)?(?:[x×*]\d|mm|cm)|^\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?$|^(?:19|20)\d\d$|'
+                      r'^[LRD]\.\d|^L\d{3}-\d', re.I)
+_LAW = re.compile(r'[ \t]+(?:du|de la|des)[ \t]+(?:code|loi|cgi|d[ée]cret)', re.I)   # « 1234-5 du code civil »
+MAX_PRODUCTS = 12
+_PHONE = re.compile(r'(?<![\d+])(?:\+33[ .]?(?:\(0\)[ .]?)?|0)[1-9](?:[ .-]?\d{2}){4}(?!\d)')
+_COLORS = (r'(?:noire?s?|blanc(?:he)?s?|rouges?|bleue?s?|verte?s?|jaunes?|gris(?:es?)?|dor[ée]e?s?|argent[ée]?e?s?|'
+           r'or|marron|orange|violet(?:te)?s?|roses?|beiges?|bordeaux|anthracite|cuivr[ée]e?s?|RAL[ \t]*\d{4}|'
+           r'pantone[ \t]*[\w-]+)')
+#: une couleur : après « Couleur : » (libellé), ou un nom de couleur reconnu juste après le mot
+_COLOR = re.compile(rf'(?<![a-zà-ÿ])(?:couleurs?|teintes?|coloris)(?:[ \t]*:[ \t]*([^\n.;,]{{2,40}})|'
+                    rf'[ \t]+(?:en[ \t]+)?({_COLORS})(?![a-zà-ÿ]))', re.I)
+_FINISH_LABEL = re.compile(r'(?<![a-zà-ÿ])(?:finitions?|aspect)[ \t]*:[ \t]*([^\n.;,]{2,40})', re.I)
+#: une finition sans libellé : des mots sans autre sens (« mat » seulement après « finition » ou « aspect »)
+_FINISH = re.compile(r'(?<![a-zà-ÿ])(bross[ée]e?s?|polie?s?|satin[ée]e?s?|anodis[ée]e?s?|vernie?s?|laqu[ée]e?s?|'
+                     r'miroir|(?<=finition )mate?s?|(?<=aspect )mate?s?)(?![a-zà-ÿ-])', re.I)
+_FIX_LABEL = re.compile(r'(?<![a-zà-ÿ])fixations?[ \t]*:[ \t]*([^\n.;,]{2,40})', re.I)
+#: une fixation sans libellé (« vis » : pas dans « vis-à-vis »)
+_FIX = re.compile(r'(?<![a-zà-ÿ])(adh[ée]sif|double[- ]face|entretoises?|(?<![àa] )(?<![àa]-)vis'
+                  r'(?![ \t-]*[àa][ \t-]*vis)|per[çc]ages?|trous? de fixation|aimant[ée]?e?s?|rivets?|'
+                  r'pattes? de fixation)(?![a-zà-ÿ-])', re.I)
+#: une police : après « Police : », ou un nom qui commence par une majuscule (« police Arial », pas « police
+#: d'assurance »)
+_FONT = re.compile(r'(?<![A-Za-zÀ-ÿ])(?:[Pp]olice|[Tt]ypo(?:graphie)?)(?:[ \t]*:[ \t]*([^\n.;,]{2,40})|'
+                   r'[ \t]+(?:de caract[èe]res[ \t]+)?([A-Z][^\n.;,]{1,39}))')
+_ORDER = re.compile(r'(?<![a-zà-ÿ])(?:n°[ \t]*de[ \t]*commande|bon de commande|commande|cde)[ \t]*'
+                    r'(?:n[°ºo]\.?[ \t]*)?[:#]?[ \t]*([A-Za-z0-9][A-Za-z0-9_/.-]{2,30})', re.I)
+
+
+def forwarded(text: str) -> bool:
+    """Un message transféré (sa citation porte la demande), pas une réponse."""
+    return bool(_FWD.search(text or ''))
+
+
+def unquoted(text: str) -> str:
+    """Le texte sans ses lignes citées « > »."""
+    return '\n'.join(ln for ln in (text or '').split('\n') if not ln.lstrip().startswith('>'))
+
+
+def _digits(s: str) -> str:
+    return re.sub(r'\D', '', s)[-9:]                     # « +33 (0)5 … » et « 05 … » : les mêmes 9 chiffres
+
+
+def plain(text: str, ignore=(), signature: bool = True) -> str:
+    """Le texte sans ses lignes de mentions légales (SIRET, IBAN, pénalités de retard…), sans les lignes qui portent
+    les coordonnées de l'atelier (`ignore` : un de ses numéros de téléphone, une de ses lignes entière) ; sans la
+    signature (après « -- ») si `signature` est faux."""
+    t = text or ''
+    if not signature:
+        m = _SIG.search(t)
+        t = t[:m.start()] if m else t
+    phones = {_digits(m.group(0)) for s in ignore or () for m in _PHONE.finditer(str(s or ''))}
+    lines = {fold(x) for s in ignore or () for x in str(s or '').splitlines() if len(fold(x)) >= 6}
+    keep = []
+    for ln in t.split('\n'):
+        if _LEGAL.search(ln) or (lines and fold(ln) in lines):
+            continue
+        if phones and any(_digits(m.group(0)) in phones for m in _PHONE.finditer(ln)):
+            continue
+        keep.append(ln)
+    return '\n'.join(keep)
+
+
+def atelier(settings=None) -> list:
+    """Les coordonnées de l'atelier, jamais relevées dans une demande (12/12) : F10 › BAT (en-tête : entreprise,
+    établi par) et l'en-tête de la page du devis."""
+    if settings is None:
+        return []
+    out = [str(settings.value(k, '') or '') for k in ('bat/company', 'bat/author')]
+    try:
+        from . import quote_page
+        out.append(str(quote_page.saved_layout(settings).company or ''))
+    except Exception:                                    # noqa: BLE001 — réglages illisibles : sans
+        pass
+    return [x for x in out if x.strip()]
+
+
+def _ref_ok(v: str) -> bool:
+    return any(c.isdigit() for c in v) and len(v) >= 3 and not (v.isdigit() and len(v) < 4) \
+        and not _NOT_REF.match(v)
+
+
+def products(text: str) -> list:
+    """Les réf(s) produit citées (« Réf. PL-1001 », « article n° 4521-B, 4522-B et 4523-B », « code produit :
+    X12 ») : une suite de codes après le mot qui les annonce, sur la même ligne ; au plus `MAX_PRODUCTS`, sans
+    doublon ; ni une année seule, ni un article de code ou de loi (« L.441-10 », « 1234-5 du code civil »)."""
+    t, out = text or '', []
+    for m in _PROD.finditer(t):
+        pos = m.end()
+        while len(out) < MAX_PRODUCTS:
+            k = _PTOK.match(t, pos)
+            if not k:
+                break
+            v = k.group(0).rstrip('./-')
+            if not _ref_ok(v) or _LAW.match(t, k.end()):
+                break
+            if v not in out:
+                out.append(v)
+            sep = _PSEP.match(t, k.end())
+            if not sep:
+                break
+            pos = sep.end()
+    return out
+
+
+def _uniq(values) -> list:
+    out = []
+    for v in values:
+        v = re.sub(r'\s+', ' ', v).strip().lower()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def other_infos(text: str, reference: str = '') -> str:
+    """Les autres infos relevées, « Libellé : valeur » une par ligne (téléphone, couleur, finition, fixation,
+    police, n° de commande s'il n'est pas déjà la référence) ; '' si rien n'est trouvé. À relire : jamais sûr."""
+    t, lines = text or '', []
+    m = _PHONE.search(t)
+    if m:
+        lines.append(tr('Téléphone : {0}').format(m.group(0).strip()))
+    m = _COLOR.search(t)
+    if m and (m.group(1) or m.group(2) or '').strip():
+        lines.append(tr('Couleur : {0}').format((m.group(1) or m.group(2)).strip()))
+    m = _FINISH_LABEL.search(t)
+    fin = [m.group(1).strip()] if m and m.group(1).strip() else _uniq(x.group(1) for x in _FINISH.finditer(t))
+    if fin:
+        lines.append(tr('Finition : {0}').format(', '.join(fin[:3])))
+    m = _FIX_LABEL.search(t)
+    fix = [m.group(1).strip()] if m and m.group(1).strip() else _uniq(x.group(1) for x in _FIX.finditer(t))
+    if fix:
+        lines.append(tr('Fixation : {0}').format(', '.join(fix[:4])))
+    m = _FONT.search(t)
+    if m and (m.group(1) or m.group(2) or '').strip():
+        lines.append(tr('Police : {0}').format((m.group(1) or m.group(2)).strip()))
+    m = _ORDER.search(t)
+    if m:
+        v = m.group(1).rstrip('./-')
+        if any(c.isdigit() for c in v) and v != reference:
+            lines.append(tr('N° de commande : {0}').format(v))
+    return '\n'.join(lines)
+
+
+def split_refs(text: str) -> list:
+    """Les réf(s) d'un champ tapé (« A1, A2 ; A3 ») : sans vide ni doublon."""
+    out = []
+    for v in re.split(r'[,;\n]+', str(text or '')):
+        v = v.strip()
+        if v and v not in out:
+            out.append(v)
+    return out
+
+
+def identity(req: MailRequest) -> str:
+    """L'identité du message pour le journal des demandes (`io.mail_log`) : son Message-ID (le même, qu'il vienne
+    d'un .eml, d'un glisser ou d'une boîte MailCraft), sinon l'empreinte de son contenu ; '' sans l'un ni l'autre."""
+    mid = str(req.message_id or '').strip().strip('<>').strip().lower()
+    if mid:
+        return 'mid:' + mid
+    return 'sha:' + req.digest if req.digest else ''
+
+
+def prefill(req: MailRequest, clients=(), ignore=()) -> dict:
+    """Le formulaire prérempli d'une demande, sans fenêtre (le même que celui de « BAT depuis un mail… ») : chaque
+    champ vide (`''`, 0, []) si rien n'est trouvé ; `client` seulement s'il est sûr (sinon `suggestion`) ; `ignore` :
+    les coordonnées de l'atelier (`atelier(settings)`), jamais relevées."""
+    h = hints(req.subject + '\n' + req.text, ignore)
+    name, sure = client_guess(req.sender, req.sender_name, [c for c in clients or () if isinstance(c, dict)])
+    w, ht = h.dims[0] if h.dims else (h.diameter, h.diameter)
+    return {'client': name if sure else '', 'suggestion': '' if sure else name, 'references': list(h.products),
+            'reference': h.reference, 'designation': clean_subject(req.subject), 'matiere': h.material,
+            'quantite': h.quantity, 'largeur': w, 'hauteur': ht, 'epaisseur': h.thickness, 'delai': h.delay,
+            'autres': h.others, 'corps': req.text, 'empreinte': identity(req)}
 
 
 # --- client du carnet -------------------------------------------------------------------------------------------
@@ -596,6 +806,8 @@ def summary(req: MailRequest, h: Hints) -> str:
         lines.append(tr('Matière : {0}').format(h.material))
     if h.delay:
         lines.append(tr('Délai demandé : {0}').format(h.delay))
+    if h.products:
+        lines.append(tr('Réf(s) produit : {0}').format(', '.join(h.products)))
     names = [a.name for a in req.attachments]
     if names:
         lines.append(tr('Pièces jointes : {0}').format(', '.join(names)))
@@ -610,4 +822,5 @@ def record(req: MailRequest, h: Hints, files=()) -> dict:
             'adresse': req.sender, 'date': req.date, 'quantite': h.quantity,
             'dimensions': [[w, ht] for w, ht in h.dims], 'diametre': h.diameter, 'epaisseur': h.thickness,
             'matiere': h.material, 'delai': h.delay, 'reference': h.reference,
-            'pieces': [a.name for a in req.attachments], 'extraites': list(files)}
+            'pieces': [a.name for a in req.attachments], 'extraites': list(files),
+            'references': list(h.products), 'autres': h.others, 'empreinte': identity(req)}

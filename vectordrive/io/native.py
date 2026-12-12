@@ -11,10 +11,13 @@ import zipfile
 
 import base64
 
-from ..core.document import Document, Group, Image, Layer, Plate, Shape, Text, Tool
+from ..core.document import Document, Group, Image, Layer, Plate, Shape, Text, Tool, new_id
 from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path
 
 FORMAT_VERSION = 1
+#: taille décompressée la plus grande lue d'un membre du .vdz (octets) : au-delà, le fichier est refusé avant d'être
+#: décompressé (une archive piégée de quelques ko en donnait des Go en mémoire)
+MEMBER_MAX = 1 << 30
 
 
 def _seg_out(s) -> list:
@@ -52,15 +55,32 @@ def _path_in(d) -> Path | None:
                  for c in d])
 
 
-def _jsonable(v):
-    """Données `extra` : on ne garde que ce qui passe en JSON."""
+def _jsonable(v, depth: int = 0):
+    """Données `extra` : on ne garde que ce qui passe en JSON. Ce qui n'y passe pas tel quel est converti quand c'est
+    sans perte (nombre ou tableau numpy → nombre ou liste, tuple et ensemble → liste, clé qui n'est ni un texte ni un
+    nombre → son texte) ; le reste (octets, objets) est retiré : la valeur seule, pas la liste ni le dictionnaire qui
+    la porte (avant, une liste entière devenait `null` pour un seul élément, et une clé en tuple arrêtait
+    l'enregistrement)."""
     try:
         json.dumps(v)
         return v
-    except TypeError:
-        if isinstance(v, dict):
-            return {k: _jsonable(x) for k, x in v.items() if not isinstance(x, (bytes, bytearray))}
+    except (TypeError, ValueError):
+        pass
+    if depth > 32 or isinstance(v, (bytes, bytearray)):  # (32 niveaux : une donnée qui se contient elle-même)
         return None
+    if isinstance(v, dict):
+        return {(k if k is None or isinstance(k, (str, int, float)) else str(k)): _jsonable(x, depth + 1)
+                for k, x in v.items() if not isinstance(x, (bytes, bytearray))}
+    if isinstance(v, (set, frozenset)):
+        try:
+            v = sorted(v)                                # même fichier d'un enregistrement à l'autre
+        except TypeError:
+            v = list(v)
+    if isinstance(v, (list, tuple)):
+        return [_jsonable(x, depth + 1) for x in v]
+    if hasattr(v, 'tolist'):                             # nombre ou tableau numpy
+        return _jsonable(v.tolist(), depth + 1)
+    return None
 
 
 def _item_out(it) -> dict:
@@ -83,12 +103,12 @@ def _item_out(it) -> dict:
 
 
 def _item_in(d: dict):
-    common = dict(id=d['id'], name=d.get('name', ''), tool=d.get('tool', 0),
+    common = dict(id=d.get('id') or new_id(), name=d.get('name', ''), tool=d.get('tool', 0),
                   visible=d.get('visible', True), locked=d.get('locked', False),
-                  extra=d.get('extra', {}))
+                  extra=d.get('extra') or {})
     k = d.get('kind')
     if k == 'shape':
-        return Shape(path=_path_in(d['path']) or Path(), filled=d.get('filled', False), **common)
+        return Shape(path=_path_in(d.get('path')) or Path(), filled=d.get('filled', False), **common)
     if k == 'text':
         return Text(text=d.get('text', ''), font=d.get('font', 'Arial'),
                     size=d.get('size', 10.0), matrix=Affine(*d.get('matrix', (1, 0, 0, 1, 0, 0))),
@@ -97,7 +117,7 @@ def _item_in(d: dict):
                     width_ratio=d.get('width_ratio', 1.0),
                     outline=_path_in(d.get('outline')), **common)
     if k == 'group':
-        return Group(children=[_item_in(c) for c in d.get('children', [])], **common)
+        return Group(children=[_item_in(c) for c in d.get('children') or []], **common)
     if k == 'image':
         return Image(data=base64.b64decode(d.get('data', '')), fmt=d.get('fmt', 'dib'),
                      matrix=Affine(*d.get('matrix', (1, 0, 0, 1, 0, 0))), **common)
@@ -136,24 +156,24 @@ def _doc_extra(doc) -> dict:
 
 
 def from_dict(d: dict) -> Document:
-    if d.get('format') != 'VectorDrive':
+    if not isinstance(d, dict) or d.get('format') != 'VectorDrive':
         raise ValueError('ce n\'est pas un document VectorDrive')
     doc = Document(layers=[])
     if d.get('plate'):
         from dataclasses import fields as _fields
         names = {f.name for f in _fields(Plate)}             # champs d'une autre version ignorés
         doc.plate = Plate(**{k: v for k, v in d['plate'].items() if k in names})
-    if d.get('tools'):
-        doc.tools = [Tool(**t) for t in d['tools']]
-    for L in d.get('layers', []):
+    if d.get('tools'):                                       # (outil sans rang ni couleur : fichier d'avant)
+        doc.tools = [Tool(**{'index': n, 'color': '#000000', **t}) for n, t in enumerate(d['tools'])]
+    for L in d.get('layers') or []:
         doc.layers.append(Layer(name=L.get('name', ''), visible=L.get('visible', True),
                                 locked=L.get('locked', False), id=L.get('id') or Layer().id,
                                 tool=L.get('tool', 0), extra=dict(L.get('extra') or {}),
-                                items=[_item_in(i) for i in L.get('items', [])]))
+                                items=[_item_in(i) for i in L.get('items') or []]))
         if 'tool' not in L:
             doc.layers[-1].tool = next((it.tool for it in doc.layers[-1].items), 0)
     doc.active = d.get('active', '')
-    doc.extra = d.get('extra', {})
+    doc.extra = d['extra'] if isinstance(d.get('extra'), dict) else {}
     return doc
 
 
@@ -251,10 +271,21 @@ def write_atomic(doc: Document, path, *, level: int | None = None) -> None:
             os.remove(tmp)
 
 
+def _member(z, name: str) -> bytes:
+    """Le membre de l'archive, s'il ne dépasse pas `MEMBER_MAX` une fois décompressé (taille annoncée par l'archive :
+    `zipfile` ne lit pas au-delà)."""
+    size = z.getinfo(name).file_size
+    if size > MEMBER_MAX:
+        from ..i18n import tr
+        raise ValueError(tr('fichier refusé : {0} ferait {1} Mo une fois décompressé (limite : {2} Mo)').format(
+            name, size >> 20, MEMBER_MAX >> 20))
+    return z.read(name)
+
+
 def read(path) -> Document:
     with zipfile.ZipFile(path) as z:
-        d = json.loads(z.read('document.json').decode('utf-8'))
-        src = z.read(SOURCE_MEMBER) if SOURCE_MEMBER in z.namelist() else None
+        d = json.loads(_member(z, 'document.json').decode('utf-8'))
+        src = _member(z, SOURCE_MEMBER) if SOURCE_MEMBER in z.namelist() else None
     doc = from_dict(d)
     if src:
         attach_source(doc, src)

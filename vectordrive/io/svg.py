@@ -357,6 +357,13 @@ def repair(raw: bytes) -> tuple[bytes, list[str]]:
     return text.encode('utf-8'), list(dict.fromkeys(notes))
 
 
+#: copies `<use>` imbriquées (un `<use>` dans ce qu'un autre cite) suivies au plus à la lecture d'un fichier ; les
+#: copies à plat dans le dessin ne comptent pas. Des `<use>` qui se citent l'un l'autre plusieurs fois
+#: en demandent un nombre exponentiel : la lecture ne finissait pas et la mémoire montait (2 Go en une minute). Au-delà,
+#: les copies restantes ne sont pas lues, et c'est dit ; un `<use>` qui se cite lui-même n'est pas suivi.
+USE_MAX = 500_000
+
+
 def read_data(raw: bytes, source: str = '') -> Document:
     """SVG en mémoire (presse-papiers, glisser-déposer…)."""
     notes: list[str] = []
@@ -427,11 +434,18 @@ def read_data(raw: bytes, source: str = '') -> Document:
             return
         if tag == 'use':
             ref = ids.get((el.get(XLINK) or el.get('href') or '').lstrip('#'))
-            if ref is not None:
+            if ref is not None and (id(ref) in using or (using and uses[0] >= USE_MAX)):
+                uses[1] += 1                             # se cite lui-même, ou trop de copies imbriquées : pas suivi
+            elif ref is not None:
+                uses[0] += bool(using)                   # (une copie à plat dans le dessin ne compte pas)
+                using.add(id(ref))
                 t = Affine.translation(float(el.get('x') or 0), float(el.get('y') or 0))
                 inner: list = []
-                for ch in (ref if ref.tag.endswith(('symbol', 'g')) else [ref]):
-                    walk(ch, mm @ t, layer_name, inner, depth + 1, paint)
+                try:
+                    for ch in (ref if ref.tag.endswith(('symbol', 'g')) else [ref]):
+                        walk(ch, mm @ t, layer_name, inner, depth + 1, paint)
+                finally:
+                    using.discard(id(ref))
                 out.extend(inner)
             return
         if tag == 'text':
@@ -450,7 +464,12 @@ def read_data(raw: bytes, source: str = '') -> Document:
             out.append(Shape(path=p, name=el.get('id') or '', tool=colors.tool(color)))
 
     texts, font_notes = [0], set()
+    uses, using = [0, 0], set()                          # copies suivies et laissées ; `<use>` en cours de lecture
     walk(root, top, 'Calque 1', [])
+    if uses[1]:
+        from ..i18n import tr
+        doc.report.insert(0, tr('SVG : {0} copie(s) <use> non lue(s) (copies qui se citent elles-mêmes, ou plus de '
+                                '{1} copies imbriquées) — dessin partiel').format(uses[1], USE_MAX))
     if texts[0]:
         doc.report.append(f'{texts[0]} texte(s) SVG repris en textes vivants')
         doc.report.extend(sorted(font_notes))

@@ -83,9 +83,25 @@ fermée.
   - `vectordrive/core/varstroke.py` : les profils tout faits (`PRESETS`) — d'après
     `crates/doc/src/appearance.rs` (`WidthProfile::PRESETS`) ; ici lissés entre les points,
     avec une largeur en mm et les deux côtés réglés à part.
+  - `vectordrive/core/nav3d.py` (souris de la vue 3D : glisser du bouton
+    droit pour tourner, pas de 15° avec Maj, Échap qui rend la vue d'avant
+    le geste, repère de l'origine) — d'après
+    `crates/ui-egui/src/dialogs/revolve_gizmo.rs` (`wrap`, `snap_height`,
+    `Mode::Orbit`, Échap pendant le geste, repère du centre de rotation) et
+    `crates/three-d/src/lib.rs` (`Revolve::view_axes`), réécrit en Python ;
+    angles de la caméra de la vue au lieu des angles d'Euler de l'effet,
+    axes projetés par la caméra de la vue.
 - **CADCraft** (storytold/cadcraft, © 2026 ArtCraft Team and the CADCraft
   contributors) — MIT OR Apache-2.0, utilisé sous **MIT** (licence :
   `licences/cadcraft-LICENSE-MIT.txt`). Portages en Python :
+  - `natif/vdpathops/src/segdist.rs` (en Rust : moteur natif du contrôle
+    du programme relu) — d'après `crates/geom/src/curve.rs`
+    (`Line::param_of`, `Line::closest`, `Line::dist`),
+    `crates/geom/src/vec.rs` (`Vec2::lerp`) et `crates/geom/src/region.rs`
+    (`key`). Modifications : distance en carrés pour dire si un segment
+    est à portée d'un point, cases rangées en tableaux, recherche par
+    anneaux autour du point, partage entre les cœurs ; l'écart 3D suit le
+    calcul numpy de `vectordrive/cam/postcheck.py`.
   - `vectordrive/core/linetypes.py` — d'après `crates/doc/src/library.rs`
     (`standard_linetypes` : valeurs en pouces, converties en mm),
     `crates/render/src/linetype.rs` (`ranges`) et
@@ -213,6 +229,14 @@ fermée.
 - **SolidCraft** (tangency-labs/solidcraft, © 2026 SolidCraft
   contributors) — MIT OR Apache-2.0, utilisé sous **MIT** (licence :
   `licences/solidcraft-LICENSE-MIT.txt`). Portages en Python :
+  - `vectordrive/core/measure3d.py` (`fit_circle` ; mesure entre deux
+    éléments choisis, ordre du choix à la souris) — d'après
+    `crates/engine/src/cmd/measure_sel.rs` (`fit_circle`,
+    `closest_on_triangle`, distance minimale et angle de deux éléments) et
+    `crates/ui-egui/src/view_pick.rs` (`near_edges` : sommet, arête, face,
+    ce qui est caché n'est pas visé). Modifications : réécrit en numpy,
+    vectorisé ; distances exactes entre segments et triangles par boîtes
+    et blocs ; lignes, courbes, parallélisme et écart en plus.
   - `vectordrive/core/solids.py` (`coil`, `_helix`, `_thread_groove`,
     `ISO_COARSE`, `parse_metric`, `metric_for`, `format_metric`) — d'après
     `crates/doc/src/eval.rs` (Coil, `thread_groove`, `ISO_COARSE`,
@@ -285,6 +309,19 @@ fermée.
     échantillons, écarts). Modifications : régions par booléens des
     maillages au lieu d'une intégration le long de lignes, recherche par
     paquets de points voisins au lieu d'un arbre de triangles.
+  - Portage en Rust, dans le module natif : `natif/vdpathops/src/mesh3d.rs`,
+    et son jumeau numpy `vectordrive/core/mesh_native.py` (lancer de rayon
+    sur des triangles, distances entre point, segments et triangles) —
+    d'après `crates/geom/src/bvh.rs` (`Bvh::new`, `Bvh::visit_pairs`),
+    `crates/geom/src/mesh_distance.rs` (`TriangleSet::closest`, `box_gap`,
+    `closest_on_segments`, `segment_through`, `triangle_distance`) et
+    `crates/geom/src/mesh.rs` (`RayFrame`). Modifications : tableaux de
+    flottants au lieu des types de la crate, carrés des distances, boîte de
+    chaque élément essayée avant le calcul exact, segments contre segments
+    et contre triangles sur le même arbre, plus proche point d'un triangle
+    réécrit (pied de la perpendiculaire, sinon les côtés) pour les
+    triangles effilés, triangle aplati traité comme son plus long côté,
+    gros ensembles partagés entre les cœurs, rayon accepté dès t = 0.
 
 ## Formats Gravotech
 

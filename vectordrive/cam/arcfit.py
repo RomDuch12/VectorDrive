@@ -19,6 +19,7 @@ import math
 
 import numpy as np
 
+from . import arcfit_native as _AN
 from .model import Move
 
 #: un arc remplace au moins ce nombre de segments
@@ -76,6 +77,10 @@ def fit_points(P: np.ndarray, tol: float) -> list:
     ou (j, (cx, cy, horaire)) arc jusqu'au point j], du point 0 au dernier.
     Arc le plus long possible depuis chaque point (allongement par doublement
     puis dichotomie : chaque arc gardé est vérifié)."""
+    if _AN.NATIVE is not None:                           # moteur natif : la même découpe, au bit près
+        out = _AN.fit_points(P, tol)
+        if out is not None:
+            return out
     n = len(P)
     out = []
     i = 0

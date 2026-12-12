@@ -88,7 +88,8 @@ DISPLAY = {'aretes': 'Ombré et arêtes', 'ombre': 'Ombré', 'filaire': 'Filaire
 #: éléments qu'on montre ou masque sans rien recharger (boutons de la barre, liste Éléments ; demande du 07/12) :
 #: clé → drapeau de la vue qui le dit (None : dans `View3D.hidden`)
 ELEMENT_FLAGS = {'matiere': None, 'plaque': 'show_plate', 'parcours': 'show_paths', 'rapides': 'show_rapids',
-                 'outil': None, 'grille': 'grid', 'triedre': 'triad', 'cotes': 'overlay'}
+                 'outil': None, 'grille': 'grid', 'triedre': 'triad', 'cotes': 'overlay',
+                 'origine': 'show_origin'}
 #: réglage : la liste Éléments montrée à gauche de la vue
 LIST_KEY = 'vue3d/elements'
 #: taille des icônes de la barre de la vue 3D (px), F10 › taille des icônes du ruban « normales » (au prorata sinon)
@@ -518,6 +519,8 @@ class View3D(QOpenGLWidget):
     #: faces ou contours choisis au clic (modèle 3D)
     selectionChanged = Signal()
     orthoChanged = Signal(bool)             # projection orthogonale ou non (bouton, touches O et 5)
+    #: le mode « Mesurer une distance (3D) » en cours (`ui.measure3d_mode.Measure3D`) ; None hors du mode
+    measure3d = None
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -542,6 +545,7 @@ class View3D(QOpenGLWidget):
         self.display = 'filaire'            # DISPLAY (filaire par défaut)
         self.clip = None                    # coupe : rien au-dessus de ce Z (None : pas de coupe)
         self.triad = True                   # trièdre des axes dans le coin
+        self.show_origin = True             # l'origine du programme (X0 Y0 Z0) : rond, croix, axes (demande du 12/12)
         self.grid = True                    # grille au sol sous la pièce
         self.overlay = True                 # cotes de la pièce et légende des parcours
         self.hidden: set = set()            # éléments masqués sans drapeau à eux : 'matiere', 'outil' (ELEMENT_FLAGS)
@@ -570,6 +574,10 @@ class View3D(QOpenGLWidget):
         self._stats: dict = {}              # parcours → (durée s, longueur en avance mm)
         self._pick_pts = None               # sommets des trajectoires montrées (pour le clic)
         self._press = None
+        self._grab = None                   # à l'appui : (azimut, hauteur, décalage, usage) ; Échap les remet
+        self._orbit_raw = None              # angles du geste sans pas de 15° (core.nav3d.orbit)
+        self._far = 0.0                     # le plus grand écart à l'appui pendant le geste (pixels)
+        self._origin_cache = None           # (clé, (X0, Y0)) du zéro du programme (program_xy)
         self.playhead = 1e12                # lecture : mouvements après ce numéro estompés
         self._tool_arr = None               # silhouette de l'outil (lecture)
         self.ok = None                      # OpenGL utilisable (après initializeGL)
@@ -591,6 +599,8 @@ class View3D(QOpenGLWidget):
         self.picks, self._pick_pts = [], None
         self._dirty = True
         self.update()
+        if self.measure3d is not None:                   # autre relief : la mesure en cours est oubliée
+            self.measure3d.changed()
 
     def set_model(self, model) -> None:
         """Affiche un modèle 3D (`io.model3d.Model3D`) : faces ombrées des
@@ -607,6 +617,8 @@ class View3D(QOpenGLWidget):
         self.picks, self._pick_pts = [], None
         self._dirty = True
         self.update()
+        if self.measure3d is not None:                   # autre pièce : la mesure en cours est oubliée
+            self.measure3d.changed()
 
     def bounds(self) -> tuple:
         """(x0, y0, z0, x1, y1, z1) de ce qui est affiché."""
@@ -856,6 +868,8 @@ class View3D(QOpenGLWidget):
     def hideEvent(self, ev) -> None:                    # noqa: N802 (API Qt)
         # vue masquée (panneau fermé, onglet 2D) : la mémoire graphique revient aux autres programmes
         self.release_gpu()
+        if self.measure3d is not None:                   # vue masquée ou fermée : la mesure est quittée
+            self.measure3d.quit()
         super().hideEvent(ev)
 
     def paintGL(self) -> None:
@@ -924,12 +938,16 @@ class View3D(QOpenGLWidget):
             buf.release()
             buf.destroy()
         self.prog.release()
-        if self.triad or self.overlay:
+        if self.triad or self.overlay or self.show_origin or self.measure3d is not None:
             p = QPainter(self)
+            if self.show_origin:
+                self.paint_origin(p)
             if self.triad:
                 self.paint_triad(p)
             if self.overlay:
                 self.paint_overlay(p)
+            if self.measure3d is not None:             # éléments survolé et choisis, trait de la mesure
+                self.measure3d.paint(p)
             p.end()
 
     def triad_axes(self) -> list:
@@ -960,6 +978,76 @@ class View3D(QOpenGLWidget):
             p.setPen(QPen(cols[name], 2.2))
             p.drawLine(o, e)
             p.drawText(QPointF(e.x() + dx * 7 - 4, e.y() + dy * 7 + 4), name)
+
+    def origin_xyz(self) -> tuple:
+        """L'origine du programme (X0 Y0 Z0 de la FAO) dans le repère affiché : X0 Y0 du panneau FAO
+        (`program_xy`) ; pièce 3D, Z0 en haut de la pièce (`model_dz`) ; relief, Z0 à la surface."""
+        x, y = self.program_xy()
+        return x, y, float(self.model_dz) if self.model is not None else 0.0
+
+    def program_xy(self) -> tuple:
+        """X0 Y0 du programme en mm du dessin : `cam_panel.program_origin()` (zéro de la plaque, celui du post ou de
+        la machine, origine du dessin), (0, 0) sans FAO ; recalculé quand le réglage FAO, l'origine du dessin, la
+        plaque ou le post des Options changent, gardé sinon (le tracé de chaque image n'y repasse pas)."""
+        win = getattr(self._panel(), 'win', None)
+        cp = getattr(win, 'cam_panel', None)
+        doc = getattr(cp, 'doc', None)
+        if doc is None or not hasattr(cp, 'program_origin'):
+            return 0.0, 0.0
+        ex = doc.extra if isinstance(getattr(doc, 'extra', None), dict) else {}
+        pl = getattr(doc, 'plate', None)
+        st = getattr(win, 'settings', None)
+        key = (id(doc), repr(ex.get('fao')), repr(ex.get('origine')),
+               None if pl is None else (pl.x, pl.y, pl.width, pl.height),
+               str(st.value('fao/post', '') or '') if st is not None else '')
+        if self._origin_cache is not None and self._origin_cache[0] == key:
+            return self._origin_cache[1]
+        o = cp.program_origin()
+        xy = (float(o[0]), float(o[1])) if o else (0.0, 0.0)
+        self._origin_cache = (key, xy)
+        return xy
+
+    def origin_marker(self):
+        """Le repère de l'origine à l'écran (`core.nav3d.origin_marker`), ou None (vue vide)."""
+        if (self.relief is None and self.model is None) or self.width() <= 0 or self.height() <= 0:
+            return None
+        from ..core.nav3d import origin_marker
+        x0, y0, z0, x1, y1, z1 = self.bounds()
+        size = max(x1 - x0, y1 - y0, z1 - z0, 1e-3)
+        return origin_marker(list(self.camera().data()), self.width(), self.height(), self.origin_xyz(),
+                             size * 0.15)
+
+    def paint_origin(self, p: QPainter) -> None:
+        """L'origine dans la vue (d'après le repère de VectorCraft) : ses axes X rouge, Y vert, Z bleu, un rond et
+        une croix ; hors de la vue, un rond épinglé au bord."""
+        from PySide6.QtGui import QPen
+        mk = self.origin_marker()
+        if mk is None:
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        dark = self._background().lightness() < 128
+        ink = QColor('#e9ecef') if dark else QColor('#343a40')
+        cols = {'X': QColor('#e03131'), 'Y': QColor('#2f9e44'), 'Z': QColor('#1971c2')}
+        if not mk['inside']:
+            c = QPointF(*mk['pin'])
+            p.setPen(QPen(ink, 1.5))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(c, 5.0, 5.0)
+            p.drawText(QPointF(c.x() + 8, c.y() + 4), '0')
+            return
+        c = QPointF(*mk['center'])
+        for name, x, y in mk['axes']:
+            p.setPen(QPen(cols[name], 2.0))
+            p.drawLine(c, QPointF(x, y))
+            ux, uy = x - c.x(), y - c.y()
+            n = math.hypot(ux, uy) or 1.0
+            p.drawText(QPointF(x + ux / n * 8 - 4, y + uy / n * 8 + 4), name)
+        p.setPen(QPen(ink, 1.5))
+        p.setBrush(self._background())
+        p.drawEllipse(c, 6.0, 6.0)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawLine(QPointF(c.x() - 4, c.y()), QPointF(c.x() + 4, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - 4), QPointF(c.x(), c.y() + 4))
 
     def overlay_lines(self) -> list:
         """Textes de la surimpression : cotes de la pièce, pas de la grille,
@@ -1175,6 +1263,10 @@ class View3D(QOpenGLWidget):
             p.drawImage(QPointF((self.width() - img.width()) / 2, 24), img)
         p.setPen(QColor('#ffffff'))
         p.drawText(8, 16, tr('OpenGL indisponible : vue de dessus ombrée'))
+        if self.show_origin and self.model is not None:  # filaire projeté par la caméra : l'origine aussi
+            self.paint_origin(p)
+        if self.measure3d is not None:
+            self.measure3d.paint(p)
         p.end()
 
     def _paint_wireframe(self, p: QPainter) -> None:
@@ -1193,38 +1285,135 @@ class View3D(QOpenGLWidget):
         p.drawLines([QLineF(x[i], y[i], x[i + 1], y[i + 1]) for i in range(0, len(x) - 1, 2)])
 
     # --- souris -------------------------------------------------------------------------
+    # Commandes de VectorCraft (demande du 12/12, `core/nav3d.py`) : clic gauche = choisir, glisser droit = tourner
+    # (Maj : pas de 15°), clic droit = menu de la vue, milieu ou Ctrl + droit = déplacer, Échap pendant le geste = la
+    # vue d'avant ; F10 › « Vue 3D : boutons de la souris » › classique : l'usage d'avant.
+    def _panel(self):
+        """Le panneau de la vue (`Panel3D`), en remontant les parents (la vue est dans un QSplitter), ou None."""
+        w = self.parent()
+        while w is not None and not hasattr(w, 'elem_buttons'):
+            w = w.parent()
+        return w
+
+    def mouse_scheme(self) -> str:
+        """L'usage des boutons de la souris (réglage `vue3d/souris`) : 'vectorcraft' ou 'classique' — les réglages
+        de la fenêtre (panneau 3D, ou fenêtre d'analyse posée sur la fenêtre principale)."""
+        from ..core.nav3d import scheme_of
+        w, st = self.parent(), None
+        while w is not None and st is None:
+            cand = getattr(getattr(w, 'win', None), 'settings', None) or getattr(w, 'settings', None)
+            st = cand if hasattr(cand, 'value') and hasattr(cand, 'contains') else None   # un QSettings
+            w = w.parent()
+        if st is None:
+            return scheme_of(None)
+        from .options import value
+        return scheme_of(value(st, 'vue3d/souris'))
+
+    @staticmethod
+    def _button_name(b):
+        """'gauche', 'droit', 'milieu' (le premier tenu, dans cet ordre) ou None."""
+        for flag, name in ((Qt.MouseButton.LeftButton, 'gauche'), (Qt.MouseButton.RightButton, 'droit'),
+                           (Qt.MouseButton.MiddleButton, 'milieu')):
+            if b & flag:
+                return name
+        return None
+
     def mousePressEvent(self, ev) -> None:
         self._last = ev.position()
         self._press = ev.position()
+        self._grab = (self.yaw, self.pitch, QVector3D(self.pan), self.mouse_scheme())   # Échap : la vue d'avant
+        self._orbit_raw = (self.yaw, self.pitch)        # angles sans pas (Maj : montrés au pas de 15°)
+        self._far = 0.0                                  # le plus grand écart à l'appui pendant le geste
 
     def mouseMoveEvent(self, ev) -> None:
         if self._last is None:
+            if self.measure3d is not None:               # mode de mesure : l'élément sous la souris surligné
+                self.measure3d.hover(ev.position())
             return
+        from ..core import nav3d as NV
         d = ev.position() - self._last
         self._last = ev.position()
-        if ev.buttons() & Qt.MouseButton.LeftButton:
+        if self._press is not None:                      # un aller-retour reste un glisser, pas un clic
+            self._far = max(self._far, (ev.position() - self._press).manhattanLength())
+        mods = ev.modifiers()
+        scheme = self._grab[3] if self._grab is not None else NV.DEFAULT_SCHEME
+        act = NV.drag_action(scheme, self._button_name(ev.buttons()),
+                             ctrl=bool(mods & Qt.KeyboardModifier.ControlModifier))
+        if act == 'tourner' and scheme == 'classique':  # comme avant
             self.yaw = (self.yaw - d.x() * 0.4) % 360
             self.pitch = max(-89.9, min(89.9, self.pitch + d.y() * 0.3))     # par-dessous aussi
-        elif ev.buttons() & (Qt.MouseButton.RightButton | Qt.MouseButton.MiddleButton):
-            x0, y0, z0, x1, y1, z1 = self.bounds()
-            k = max(x1 - x0, y1 - y0, z1 - z0, 1e-3) / max(1, self.height()) / self.zoom * 1.2
-            yaw = math.radians(self.yaw)
-            right = QVector3D(math.cos(yaw), math.sin(yaw), 0)
-            fwd = QVector3D(-math.sin(yaw), math.cos(yaw), 0)
-            self.pan += right * (-d.x() * k) + fwd * (d.y() * k)
+        elif act == 'tourner':
+            self._orbit_raw = NV.orbit(*(self._orbit_raw or (self.yaw, self.pitch)), d.x(), d.y())
+            self.yaw, self.pitch = NV.snapped(*self._orbit_raw, snap=bool(mods & Qt.KeyboardModifier.ShiftModifier))
+        elif act == 'deplacer':
+            self._pan_by(d)
         self.update()
 
+    def _pan_by(self, d) -> None:
+        """La vue déplacée d'un glisser de `d` pixels (dans le plan du sol, comme avant)."""
+        x0, y0, z0, x1, y1, z1 = self.bounds()
+        k = max(x1 - x0, y1 - y0, z1 - z0, 1e-3) / max(1, self.height()) / self.zoom * 1.2
+        yaw = math.radians(self.yaw)
+        right = QVector3D(math.cos(yaw), math.sin(yaw), 0)
+        fwd = QVector3D(-math.sin(yaw), math.cos(yaw), 0)
+        self.pan += right * (-d.x() * k) + fwd * (d.y() * k)
+
     def mouseReleaseEvent(self, ev) -> None:
+        from ..core import nav3d as NV
         self._last = None
         p0, self._press = self._press, None
-        if p0 is not None and ev.button() == Qt.MouseButton.LeftButton \
-                and (ev.position() - p0).manhattanLength() < 4:
+        grab, self._grab = self._grab, None
+        moved = max(self._far, (ev.position() - p0).manhattanLength()) if p0 is not None else None
+        act = NV.click_action(grab[3] if grab is not None else NV.DEFAULT_SCHEME, self._button_name(ev.button()),
+                              moved, measuring=self.measure3d is not None)
+        if self.measure3d is not None:                   # mode de mesure : clic gauche = élément, clic droit = quitter
+            if act == 'mesure':
+                self.measure3d.released(ev.position(), ev.button())
+            return
+        if act == 'choisir':
             if self.select_mode != 'off' and self.model is not None:
                 mods = ev.modifiers()
                 add = bool(mods & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier))
                 self.select_at(ev.position(), add=add)
             else:
                 self.pick_at(ev.position())
+        elif act == 'menu':
+            self.context_menu(ev.position())
+
+    def context_menu(self, pos=None, exec_menu: bool = True):
+        """Le menu du clic droit (sans glisser) : origine, vues, tout voir, projection, sélection effacée. Montré
+        sans bloquer (`popup`) ; `exec_menu=False` : construit seulement (essais). Rend le menu."""
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        a = m.addAction(tr('Origine'))
+        a.setCheckable(True)
+        a.setChecked(bool(self.show_origin))
+        a.toggled.connect(lambda on: self.set_origin_shown(on))
+        m.addSeparator()
+        for key, label in (('dessus', tr('Dessus')), ('face', tr('Face')), ('cote', tr('Côté')),
+                           ('iso', tr('Perspective'))):
+            m.addAction(label).triggered.connect(lambda _=False, k=key: self.set_view(k))
+        m.addAction(tr('Tout voir')).triggered.connect(lambda _=False: self.fit())
+        o = m.addAction(tr('Orthogonale'))
+        o.setCheckable(True)
+        o.setChecked(bool(self.ortho))
+        o.toggled.connect(lambda on: self.set_ortho(on))
+        if self.sel_faces or self.sel_loops:
+            m.addSeparator()
+            m.addAction(tr('Effacer la sélection')).triggered.connect(lambda _=False: self.clear_selection())
+        if exec_menu and pos is not None:
+            m.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)   # fermé : détruit (pas un menu de plus par clic)
+            self._menu = m                               # gardé le temps qu'il est montré
+            m.popup(self.mapToGlobal(pos.toPoint()))
+        return m
+
+    def set_origin_shown(self, on: bool) -> None:
+        """L'origine montrée ou masquée comme par l'élément « Origine » (son bouton, la commande du ruban)."""
+        set_element = getattr(self._panel(), 'set_element', None)
+        if callable(set_element):
+            set_element('origine', bool(on))
+        else:
+            self.set_shown('origine', bool(on))
 
     # --- sélection de faces et de contours (modèle 3D) -----------------------------------
     def ray_at(self, pos):
@@ -1556,10 +1745,21 @@ class View3D(QOpenGLWidget):
         return out
 
     def mouseDoubleClickEvent(self, ev) -> None:
+        if self.measure3d is not None:                   # deux clics rapprochés : deux éléments, la vue reste
+            self.mousePressEvent(ev)
+            return
         self.set_view('iso')
 
     def keyPressEvent(self, ev) -> None:
         k = ev.key()
+        if k == Qt.Key.Key_Escape and self._grab is not None and self._press is not None \
+                and self._grab[3] != 'classique' and self.measure3d is None:    # la mesure garde Échap
+            self.yaw, self.pitch, self.pan = self._grab[0], self._grab[1], QVector3D(self._grab[2])
+            self._grab = self._last = self._press = None   # le geste arrêté, la vue d'avant (VectorCraft)
+            self.update()
+            return
+        if self.measure3d is not None and self.measure3d.key(ev):    # Échap : la mesure quittée
+            return
         keypad = bool(ev.modifiers() & Qt.KeyboardModifier.KeypadModifier)
         views = {Qt.Key.Key_1: 'face', Qt.Key.Key_3: 'cote', Qt.Key.Key_7: 'dessus', Qt.Key.Key_0: 'iso'}
         if k in (Qt.Key.Key_F, Qt.Key.Key_Home):        # tout voir
@@ -1942,6 +2142,7 @@ class Panel3D(QWidget):
                                   'plusieurs, un second clic retire) pour l\'usiner ou modifier un usinage ; '
                                   'Échap efface la sélection'))
         self.select.currentIndexChanged.connect(lambda _i: self._select_mode())
+        self.select.activated.connect(lambda _i: self.measure_distance(False, restore=False))
         for w in (self.select,):                        # mode de clic : ruban FAO 3D (« Clic dans la vue »)
             w.setParent(self)
             w.setVisible(False)
@@ -1997,6 +2198,9 @@ class Panel3D(QWidget):
                 ('outil', 'v3d_tool', tr('Outil'), tr('L’outil à sa place pendant la lecture des parcours')),
                 ('grille', 'grid', tr('Grille'), tr('Grille au sol sous la pièce (pas affiché en haut à gauche)')),
                 ('triedre', 'v3d_triad', tr('Trièdre'), tr('Trièdre des axes X, Y, Z en bas à gauche')),
+                ('origine', 'v3d_origin', tr('Origine'),
+                 tr('L’origine du programme (X0 Y0 Z0) dans la vue : un rond, une croix et ses axes X, Y, Z ; pièce '
+                    '3D : Z0 en haut de la pièce')),
                 ('cotes', 'v3d_dims', tr('Cotes'),
                  tr('Cotes de la pièce (X × Y × Z) et légende des parcours, en surimpression'))):
             b = self._ibtn(name, label, '', tip, checkable=True)
@@ -2004,6 +2208,7 @@ class Panel3D(QWidget):
             b.toggled.connect(lambda on, k=key: self._element_toggled(k, on))
             bar.addWidget(b)
             self.elem_buttons[key] = b
+        del self.icon_buttons['v3d_origin']              # à part des boutons d'avant (liste gardée) : voir `restyle`
         E = self.elem_buttons                            # leurs noms d'avant (cases à cocher)
         self.paths, self.rapids, self.plate, self.grid, self.overlay = (E['parcours'], E['rapides'], E['plaque'],
                                                                          E['grille'], E['cotes'])
@@ -2023,6 +2228,12 @@ class Panel3D(QWidget):
         b = self._ibtn('v3d_image', tr('Image…'), '', tr('Enregistrer la vue 3D en image (PNG, JPEG)'))
         b.clicked.connect(lambda _=False: self.export_image())
         bar.addWidget(b)
+        self.measure_btn = self._ibtn('cam3d_measure', tr('Mesurer'), '',
+                                      tr('Mesurer une distance (3D) : survoler puis cliquer deux éléments (point, '
+                                         'ligne, courbe, face) ; Échap ou clic droit pour quitter'), checkable=True)
+        del self.icon_buttons['cam3d_measure']           # à part des boutons d'avant (liste gardée) : voir `restyle`
+        self.measure_btn.toggled.connect(lambda on: self.measure_distance(on))
+        bar.addWidget(self.measure_btn)
         bar.addWidget(self._sep())
         bar2.addWidget(QLabel(tr('Relief ×')))
         self.exag = QDoubleSpinBox()
@@ -2069,6 +2280,9 @@ class Panel3D(QWidget):
         self.info.setContentsMargins(6, 0, 6, 2)
         lay.addWidget(self.bar)
         lay.addWidget(self.info)
+        from .measure3d_mode import MeasureBar
+        self.measure_bar = MeasureBar(self)              # volet de « Mesurer une distance (3D) », masqué hors du mode
+        lay.addWidget(self.measure_bar)
         self.parts = self._parts_bar()
         lay.addWidget(self.parts)
         self.player = Player(self)
@@ -2136,7 +2350,8 @@ class Panel3D(QWidget):
             labels = bool(value(st, 'vue/ruban_libelles'))
             big = ICON_SIZES.get(value(st, 'vue/ruban_icones'), ICON_SIZES['normales'])[0]
             px = round(ICON_PX * big / ICON_SIZES['normales'][0])
-        for name, b in self.icon_buttons.items():
+        for name, b in list(self.icon_buttons.items()) + [('cam3d_measure', self.measure_btn),
+                                                         ('v3d_origin', self.elem_buttons['origine'])]:
             b.setIcon(icon(b.property('vd_icon') or name))
             b.setIconSize(QSize(px, px))
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon if labels
@@ -2162,6 +2377,16 @@ class Panel3D(QWidget):
         self.elements.setVisible(on)
         self.restyle()
         self.elements.fill()
+        self._sync_origin_action()                       # décochée avant que la vue existe : elle suit la vue
+
+    def _sync_origin_action(self) -> None:
+        """La commande « Origine (3D) » cochée comme la vue montre l'origine (sans rien déclencher)."""
+        a = (getattr(self.win, 'A', None) or {}).get('v3d_origin')
+        on = bool(getattr(getattr(self, 'view', None), 'show_origin', True))
+        if a is not None and a.isChecked() != on:
+            a.blockSignals(True)
+            a.setChecked(on)
+            a.blockSignals(False)
 
     def _toggle_list(self, on: bool) -> None:
         self.elements.setVisible(bool(on))
@@ -2178,6 +2403,8 @@ class Panel3D(QWidget):
         if view is None:
             return
         view.set_shown(key, on)
+        if key == 'origine':                             # la commande « Origine (3D) » suit
+            self._sync_origin_action()
         if key == 'parcours':
             c = getattr(self.win, 'canvas', None)
             if c is not None and bool(getattr(c, 'toolpaths_visible', on)) != bool(on) and \
@@ -2216,6 +2443,7 @@ class Panel3D(QWidget):
             self.display.blockSignals(False)
         self._sync_display()
         self._sync_ortho()
+        self._sync_origin_action()
 
     def _sync_ortho(self) -> None:
         """Le bouton Orthogonale comme la vue (sans la toucher)."""
@@ -2346,7 +2574,7 @@ class Panel3D(QWidget):
         """Boutons cochables du ruban FAO 3D comme la vue : mode de clic,
         couleur par corps."""
         A = getattr(self.win, 'A', None) or {}
-        mode = self.select.currentData() or 'off'
+        mode = None if self.view.measure3d is not None else (self.select.currentData() or 'off')
         for key, on in (('cam3d_pick_faces', mode == 'faces'), ('cam3d_pick_contours', mode == 'contours'),
                         ('cam3d_pick_off', mode == 'off'),
                         ('cam3d_body_colors', bool(getattr(self.view, 'body_colors', False)))):
@@ -2360,6 +2588,7 @@ class Panel3D(QWidget):
 
     def set_pick(self, mode: str) -> None:
         """Clic dans la vue : 'faces', 'contours' ou 'off' (points et cotes)."""
+        self.measure_distance(False, restore=False)      # un autre mode de clic : la mesure est quittée
         i = self.select.findData(mode)
         if i >= 0:
             self.select.setCurrentIndex(i)
@@ -2367,6 +2596,15 @@ class Panel3D(QWidget):
 
     def clear_pick(self) -> None:
         self.view.clear_selection()
+
+    def measure_distance(self, on: bool = True, restore: bool = True):
+        """Mode « Mesurer une distance (3D) » (demande du 12/12) : survol, deux clics sur un point, une ligne, une
+        courbe ou une face de ce que la vue montre, la distance tracée et écrite ; `on` faux : quitté. Un mode de
+        clic comme « Faces » et « Contours fermés », jamais deux à la fois : `restore` faux, le mode de clic mis de
+        côté en entrant n'est pas rendu (un autre vient d'être choisi). Rend le mode
+        (`ui.measure3d_mode.Measure3D`) ou None."""
+        from .measure3d_mode import set_mode
+        return set_mode(self, on, restore)
 
     def set_body_colors(self, on: bool) -> None:
         self._set_view_flag('body_colors', on)
@@ -2489,6 +2727,7 @@ class Panel3D(QWidget):
         self._fill_bodies_menu(m)
 
     def _select_mode(self) -> None:
+        self.measure_distance(False, restore=False)      # un autre mode de clic : la mesure est quittée
         self._sync_actions()
         self.view.select_mode = self.select.currentData() or 'off'
         if self.view.select_mode == 'off':
@@ -2956,6 +3195,7 @@ class Panel3D(QWidget):
 
     def show_zone(self, op) -> None:
         """La zone d'une opération 3D devient la sélection de la vue."""
+        self.measure_distance(False, restore=False)      # un autre mode de clic : la mesure est quittée
         mode = 'contours' if op.contours3d and not op.faces3d else 'faces'
         i = self.select.findData(mode)
         self.select.blockSignals(True)

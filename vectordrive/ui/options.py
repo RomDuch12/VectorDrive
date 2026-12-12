@@ -371,6 +371,14 @@ SPEC: list[tuple[str, list[Opt]]] = [
               'd’état propose « BAT depuis ce mail ? », rien n’est créé sans votre accord'),
         Opt('bat/mail_dossier', 'Dossier suivi pour les .eml', 'folder', '',
             tip='Vide : le dossier Téléchargements de Windows'),
+        Opt('bat/mailcraft_cli', 'MailCraft : programme mailcraft-cli', 'file', '',
+            tip='Pour « Demande depuis MailCraft… » et les brouillons de « Répondre par mail… ». Vide : cherché là où '
+                'MailCraft s’installe ; aucun envoi, aucune connexion',
+            extra={'open': True, 'filter': 'Programme (*.exe);;Tous les fichiers (*)'}),
+        Opt('bat/mail_journal', 'Journal des demandes traitées : dossier', 'folder', '',
+            tip='Une ligne par demande importée depuis un mail (date, technicien, client, réf(s)), dans le fichier '
+                'demandes_mail.jsonl de ce dossier ; un dossier partagé sert à tous les postes. Vide : le dossier '
+                'du carnet de clients'),
         B('bat/mono', 'Noir et blanc', False),
         C('bat/fill_mode', 'Coloriage', 'contour', [('contour', 'Couleur des contours (pleins et vides alternés)'),
                                                     ('noir', 'Logo en noir (contours fermés : pleins et vides alternés)'),
@@ -454,6 +462,11 @@ SPEC: list[tuple[str, list[Opt]]] = [
           [('0', 'Aucun (le plus rapide)'), ('2', '2 ×'), ('4', '4 ×'), ('8', '8 × (le plus lisse)')], restart=True,
           tip='Lissage des traits et des arêtes de la vue 3D ; moins sollicite moins la carte graphique '
               '(aucun en rendu logiciel)'),
+        C('vue3d/souris', 'Vue 3D : boutons de la souris', 'vectorcraft',
+          [('vectorcraft', 'Clic gauche : choisir ; glisser droit : tourner ; clic droit : menu'),
+           ('classique', 'Comme avant : glisser gauche tourne, droit déplace')],
+          tip='Dans les deux cas : glisser gauche tourne, glisser du milieu déplace, la molette zoome. VectorCraft : '
+              'Ctrl + glisser droit déplace, Maj tourne par pas de 15°, Échap rend la vue d’avant le geste'),
     ]),
     ('Assistant', [                                       # demande du 19/11 ; la suite : ui/assistant_options.py
         C('assistant/mode', 'Mode de l’assistant', 'debutant',

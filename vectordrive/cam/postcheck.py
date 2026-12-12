@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+from . import segdist_native as _SN
 from .model import arc_points
 
 #: écart toléré entre le programme relu et les parcours (mm) : arcs ajustés (0,01), arrondis des cotes
@@ -45,6 +46,10 @@ def samples(A: np.ndarray, B: np.ndarray, step: float = STEP) -> np.ndarray:
     """Points tous les `step` mm le long des segments (bouts compris)."""
     if not len(A):
         return np.zeros((0, 3))
+    if _SN.NATIVE is not None:                           # moteur natif : les mêmes points, au bit près
+        P = _SN.samples(A, B, step, MAX_POINTS)
+        if P is not None:
+            return P
     L = np.linalg.norm(B - A, axis=1)
     n = np.maximum(1, np.ceil(L / step).astype(int))
     idx = np.repeat(np.arange(len(A)), n + 1)
@@ -63,6 +68,10 @@ def deviation(P: np.ndarray, A: np.ndarray, B: np.ndarray, r: float) -> tuple[fl
         return 0.0, None
     if not len(A):
         return math.inf, P[0]
+    if _SN.NATIVE is not None:                           # moteur natif : mêmes écarts, par une grille de cases
+        out = _SN.deviation(P, A, B, r)
+        if out is not None:
+            return out
     tree = shapely.STRtree(shapely.linestrings(np.stack([A[:, :2], B[:, :2]], axis=1)))
     pi, si = tree.query(shapely.points(P[:, :2]), predicate='dwithin', distance=r)
     best = np.full(len(P), math.inf)

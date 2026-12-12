@@ -76,6 +76,8 @@ class Modes(unittest.TestCase):
         self.assertIsNotNone(getattr(w.ribbon, 'mode_button', None))        # le va-et-vient, à côté du 2D / 3D
         corner = w.ribbon._corner_layout
         self.assertEqual(corner.indexOf(w.ribbon.mode_button), corner.indexOf(w.ribbon.view_button) + 1)
+        w.set_view_mode('3d')                                               # Design 3D : en 3D (12/12)
+        self.addCleanup(w.set_view_mode, '2d')
         before = self.tabs()
         self.assertIn('Design 3D', before)
         w.A['ui_mode'].trigger()
@@ -85,7 +87,7 @@ class Modes(unittest.TestCase):
         self.assertFalse(any(b.isHidden() for b in self.buttons('cam_post')))
         self.assertTrue(w.A['tool_spiral'].isVisible())                     # la commande reste : raccourcis, recherche
         self.assertNotIn('Design 3D', self.tabs())                          # un onglet sans bouton à montrer : caché
-        self.assertIn('FAO 2D', self.tabs())
+        self.assertIn('FAO 3D', self.tabs())                                # (en 3D : FAO 3D)
         w.A['ui_mode'].trigger()
         self.assertEqual(w.ui_mode(), 'expert')
         self.assertFalse(any(b.isHidden() for b in self.buttons('tool_spiral')))

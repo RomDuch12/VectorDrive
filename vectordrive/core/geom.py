@@ -29,6 +29,10 @@ Point = tuple[float, float]
 TOLERANCE = 0.01
 #: En deçà, deux points sont confondus.
 EPS = 1e-9
+# écart admis (relatif à max(1, rayon)) entre une conique et le cercle qu'elle est censée être : les arcs relus des
+# fichiers ont un poids arrondi ; un arc d'ellipse s'en écarte de bien plus
+ARC_SHAPE_TOL = 1e-5
+ARC_SHAPE_MAX = 1e-3                                   # plafond absolu (mm) : arcs plats de grand rayon
 
 
 # --- transformations affines -------------------------------------------------
@@ -587,7 +591,14 @@ class Conic(Segment):
 
     def circle_params(self, tol: float = 1e-7) -> tuple[Point, float, float, float] | None:
         """Si le segment est un arc de cercle : (centre, rayon, angle de
-        départ en degrés, balayage signé en degrés). Sinon None."""
+        départ en degrés, balayage signé en degrés). Sinon None.
+
+        Le triangle de contrôle isocèle ne suffit pas : un arc d'ellipse
+        symétrique (cercle étiré le long de son axe) l'est aussi. Arc exact :
+        le cercle déduit du poids passe par le point milieu de la conique.
+        Poids arrondi (fichiers relus, poids saisi) : le cercle est tiré de la
+        courbe, par p0, le point milieu et p2, et la conique doit rester dessus
+        à t = 0,25 et 0,75 (ARC_SHAPE_TOL, au plus ARC_SHAPE_MAX), ses bouts à tol."""
         if not 0 < self.w < 1:
             return None
         p0, p1, p2 = self.p0, self.p1, self.p2
@@ -597,23 +608,40 @@ class Conic(Segment):
         chord = dist(p0, p2)
         if chord < EPS:
             return None
+        cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
+        sign = 1 if cross > 0 else -1
+        q = self.point(0.5)
+        mx, my = (p0[0] + p2[0]) / 2, (p0[1] + p2[1]) / 2
         half = math.acos(max(-1.0, min(1.0, self.w)))      # θ/2
         r = chord / 2 / math.sin(half)
         # centre : le long de la bissectrice, du côté opposé au contrôle
-        mx, my = (p0[0] + p2[0]) / 2, (p0[1] + p2[1]) / 2
         vx, vy = mx - p1[0], my - p1[1]
         nv = math.hypot(vx, vy)
         if nv < EPS:
             return None
         h = r * math.cos(half)
         c = (mx + vx / nv * h, my + vy / nv * h)
-        if abs(dist(c, p0) - r) > tol * max(1.0, r) or \
-                abs(dist(c, p2) - r) > tol * max(1.0, r):
+        lim = tol * max(1.0, r)
+        if abs(dist(c, p0) - r) <= lim and abs(dist(c, p2) - r) <= lim and abs(dist(c, q) - r) <= lim:
+            a0 = math.degrees(math.atan2(p0[1] - c[1], p0[0] - c[0]))
+            return c, r, a0, math.degrees(2 * half) * sign
+        # poids arrondi : le cercle par p0, le milieu (sur la bissectrice) et
+        # p2 ; du milieu de la conique vers celui de la corde : vers le centre
+        a = chord / 2
+        ux, uy = mx - q[0], my - q[1]
+        f = math.hypot(ux, uy)                              # flèche
+        if f < EPS:
+            return None
+        r = (a * a + f * f) / (2 * f)
+        c = (q[0] + ux / f * r, q[1] + uy / f * r)
+        lim = tol * max(1.0, r)                             # bouts : comme un arc exact
+        if abs(dist(c, p0) - r) > lim or abs(dist(c, p2) - r) > lim:
+            return None
+        lim = max(lim, min(ARC_SHAPE_TOL * max(1.0, r), ARC_SHAPE_MAX))
+        if abs(dist(c, self.point(0.25)) - r) > lim or abs(dist(c, self.point(0.75)) - r) > lim:
             return None
         a0 = math.degrees(math.atan2(p0[1] - c[1], p0[0] - c[0]))
-        cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0])
-        sweep = math.degrees(2 * half) * (1 if cross > 0 else -1)
-        return c, r, a0, sweep
+        return c, r, a0, math.degrees(2 * math.atan2(a, r - f)) * sign
 
 
 def through_points(pts, closed: bool = False, tension: float = 0.5) -> 'Contour':

@@ -485,6 +485,13 @@ def _entity_color(e, d, layer: str, block_color: str | None) -> str | None:
     return hex_of(*aci2rgb(aci))
 
 
+#: blocs imbriqués (INSERT dans un bloc) éclatés au plus à la lecture d'un fichier ; les blocs posés à plat dans le
+#: dessin ne comptent pas (un tableau de 60 000 répétitions est lu en entier). Des blocs qui s'insèrent l'un l'autre
+#: plusieurs fois en demandent un nombre exponentiel (4 insertions sur 17 niveaux : 17 milliards) : la lecture ne
+#: finissait pas. Au-delà, les blocs restants ne sont pas éclatés, et c'est dit.
+INSERT_MAX = 500_000
+
+
 def read(path) -> Document:
     try:
         d = ezdxf.readfile(str(path))
@@ -530,8 +537,10 @@ def read(path) -> Document:
                 lay = layer_override
             color = _entity_color(e, d, lay, block_color)
             if t == 'INSERT':
-                if depth > 16:
+                if depth > 16 or (depth and inserts[0] >= INSERT_MAX):
+                    inserts[1] += depth <= 16
                     continue
+                inserts[0] += depth > 0                  # (un bloc posé à plat dans le dessin ne compte pas)
                 try:
                     walk(e.virtual_entities(), lay, depth + 1, color)
                 except Exception as ex:
@@ -604,7 +613,12 @@ def read(path) -> Document:
             add(e, lay, color)
 
     texts, font_notes, xlines, frames, meshes, faces3d = [0], set(), [], [0], [], {}
+    inserts = [0, 0]                                     # blocs éclatés, blocs laissés (`INSERT_MAX`)
     walk(d.modelspace())
+    if inserts[1]:
+        from ..i18n import tr
+        doc.report.insert(0, tr('DXF : plus de {0} blocs à éclater (blocs imbriqués les uns dans les autres) — les '
+                                'suivants ne sont pas lus, dessin partiel').format(INSERT_MAX))
     if texts[0]:
         doc.report.append(f'{texts[0]} texte(s) DXF repris en textes vivants')
         doc.report.extend(sorted(font_notes))

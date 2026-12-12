@@ -125,7 +125,7 @@ class TestWindow(unittest.TestCase):
         for cmd in ('ID_TART_GALBEONMARKER', 'ID_TART_EXTRUSION', 'ID_TART_REVOLUTION', 'ID_COMBI3'):
             self.assertIn(SC.TE_ACTIONS[cmd], self.w.A)
         r = self.w.ribbon
-        self.assertEqual([r.tabText(i) for i in range(r.count())].count('CAD'), 2)   # round 903 : le 3D (l'ancien
+        self.assertEqual([r.tabText(i) for i in range(r.count())].count('CAO 3D'), 1)   # 12/12 ; 903 : le 3D (l'ancien
         #                                                                           Relief, round 412) est le CAD de la 3D
 
     def test_revolution_from_line_axis(self):

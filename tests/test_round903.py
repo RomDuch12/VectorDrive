@@ -103,7 +103,7 @@ class Cad(Base):
         c = self.cad()
         self.assertEqual(set(c), {'2d', '3d'})
         self.assertEqual(c['3d'], c['2d'] + 1)                           # côte à côte : l'onglet ne saute pas
-        self.assertEqual((r.tabText(c['2d']), r.tabText(c['3d'])), ('CAD', 'CAD'))
+        self.assertEqual((r.tabText(c['2d']), r.tabText(c['3d'])), ('CAD', 'CAO 3D'))   # 12/12
         self.assertTrue(r.isTabVisible(c['2d']))
         self.assertFalse(r.isTabVisible(c['3d']))
         A = self.w.A

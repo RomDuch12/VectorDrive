@@ -177,18 +177,22 @@ def ray_hit(tris: np.ndarray, origin, direction) -> tuple[int, float]:
     return i, float(dist[i])
 
 
-def boundary_loops(tris: np.ndarray, which=None) -> list[np.ndarray]:
+def boundary_loops(tris: np.ndarray, which=None, exact: bool = False) -> list[np.ndarray]:
     """Contours fermés (polylignes (k, 3), premier point répété à la fin)
     qui bordent les triangles `which` (indices ; tous si None) : arêtes
     qu'un seul de ces triangles emploie, chaînées. Une arête en trop
     (maillage non manifold) interrompt la chaîne : seules les boucles
-    fermées sont rendues."""
+    fermées sont rendues. `exact` : les sommets tels que lus, pas ramenés
+    au pas de `MERGE` (faces → calques 2D : rayons et centres justes)."""
     t = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3)
     if which is not None:
         t = t[np.asarray(which, dtype=np.int64)]
     if not len(t):
         return []
     verts, idx = merged_vertices(t)
+    if exact:                                          # un des sommets confondus, tel que lu
+        verts = np.empty_like(verts)
+        verts[idx.ravel()] = t.reshape(-1, 3)
     e = np.concatenate([idx[:, [0, 1]], idx[:, [1, 2]], idx[:, [2, 0]]])
     key = np.sort(e, axis=1)
     _u, inv, counts = np.unique(key, axis=0, return_inverse=True, return_counts=True)
