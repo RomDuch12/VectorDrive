@@ -368,7 +368,14 @@ def external_reader(path) -> bool:
     une par fichier d'un dossier lancerait ce logiciel autant de fois. Ouvert, il est lu comme les autres."""
     from ..io import registry
     f = registry.by_extension(path)
-    return f is not None and f.key in ('inkscape', 'catia', 'dwg')
+    return f is not None and f.key in ('inkscape', 'catia', 'dwg', 'solidcraft')
+
+
+def too_big_mesh(path) -> bool:
+    """3MF ou OBJ trop gros pour une vignette ou une fiche d'office (le fichier, ou ce que le 3MF annonce une fois
+    décompressé) : ouvert, il est lu."""
+    from ..io import mesh_exchange
+    return pathlib.Path(path).suffix.lower() in mesh_exchange.EXTENSIONS and mesh_exchange.too_big_for_preview(path)
 
 
 def describe_file(path) -> str:
@@ -377,6 +384,8 @@ def describe_file(path) -> str:
     from . import nc_preview
     if nc_preview.is_program(p):                         # programme machine : sa fiche
         return nc_preview.describe(p)
+    if too_big_mesh(p):                                  # 3MF, OBJ : gros, lu seulement une fois ouvert
+        return f'{p.name}\n{tr("trop gros pour un aperçu : vu une fois ouvert")}'
     if external_reader(p):
         from ..io import registry
         hint = tr('lu par un autre logiciel : aperçu une fois ouvert')
@@ -437,7 +446,7 @@ def preview_image(path, size: int = THUMB):
         return nc_preview.preview_image(path, size)
     if pathlib.Path(path).suffix.lower() == '.dwg':      # l'aperçu de son en-tête, sans ODA File Converter
         return dwg_preview_image(path, size)
-    if external_reader(path):
+    if external_reader(path) or too_big_mesh(path):
         return None
     try:
         leaves, doc = _leaves_of(path)

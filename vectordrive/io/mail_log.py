@@ -214,6 +214,89 @@ def dropped(spool: str | None = None) -> list:
     return read(dropped_path(spool))
 
 
+def _mark(entry: dict) -> tuple:
+    """Ce qui reconnaît une demande déjà inscrite : son message, l'heure de son traitement, son poste."""
+    return (entry.get('id'), entry.get('traite'), entry.get('poste'))
+
+
+def _raw_lines(path) -> tuple:
+    """Le fichier `path` tel quel (octets) et ses lignes brutes non vides ; absent : (b'', [])."""
+    try:
+        raw = pathlib.Path(path).read_bytes()
+    except OSError:
+        return b'', []
+    return raw, [ln for ln in raw.removeprefix(b'\xef\xbb\xbf').split(b'\n') if ln.strip()]
+
+
+def _entry_of(line: bytes) -> dict | None:
+    """La demande portée par une ligne du fichier des mises de côté, ou None (ligne coupée, illisible)."""
+    try:
+        e = json.loads(line.decode('utf-8'))
+    except (ValueError, UnicodeDecodeError):
+        return None
+    entry = e.get('entree') if isinstance(e, dict) else None
+    return entry if isinstance(entry, dict) else None
+
+
+def dropped_counts(spool: str | None = None) -> tuple:
+    """Les lignes mises de côté : (demandes lisibles, lignes illisibles — coupées par une panne, sans demande)."""
+    _raw, lines = _raw_lines(dropped_path(spool))
+    ok = sum(1 for ln in lines if _entry_of(ln) is not None)
+    return ok, len(lines) - ok
+
+
+def replay_dropped(current, spool: str | None = None, wait: float = WAIT) -> tuple:
+    """Les lignes mises de côté (`DROPPED`) réinscrites, dans leur ordre, à la suite du journal `current` (celui
+    des réglages : le technicien le demande dans la fenêtre du journal) ; au premier refus (journal occupé, hors
+    d'atteinte), les suivantes attendent avec elle. Une demande déjà dans le journal (`_mark`) n'y est pas écrite
+    deux fois (passage coupé entre l'écriture et la réécriture du fichier des mises de côté). Ce fichier est
+    réécrit avec ce qui reste, octet pour octet : une ligne illisible (coupée par une panne) y est gardée telle
+    quelle, à reprendre à la main ; les lignes que `retry` y a ajoutées pendant le rejeu sont gardées aussi (relu
+    juste avant ; fichier remplacé par un autre entre-temps : pas réécrit). Sous le verrou des passages de `retry` :
+    un passage en cours, rien n'est fait. Rend (inscrites, en attente, illisibles)."""
+    sp = spool or spool_path()
+    dp = pathlib.Path(dropped_path(sp))
+    turn = _lock(sp + RETRY, 0)
+    if turn is None:
+        return (0,) + dropped_counts(sp)
+    try:
+        raw, lines = _raw_lines(dp)
+        if not lines:
+            return 0, 0, 0
+        seen = {_mark(e) for e in read(current)}
+        written, waiting, bad, keep = 0, 0, 0, []
+        for ln in lines:
+            entry = _entry_of(ln)
+            if entry is None:                            # illisible : gardée telle quelle
+                bad += 1
+                keep.append(ln)
+            elif waiting:                                # après un refus : dans l'ordre, au passage suivant
+                waiting += 1
+                keep.append(ln)
+            elif _mark(entry) in seen or append(current, entry, wait=wait):
+                written += 1
+                seen.add(_mark(entry))
+            else:
+                waiting += 1
+                keep.append(ln)
+        if written:                                      # rien d'inscrit : le fichier n'est pas touché
+            try:
+                now = dp.read_bytes()
+                if now.startswith(raw):                  # ce que `retry` a ajouté depuis la lecture : gardé
+                    rest = b''.join(ln + b'\n' for ln in keep) + now[len(raw):]
+                    if rest.strip():
+                        t = dp.with_suffix(dp.suffix + '.tmp')
+                        t.write_bytes(rest)
+                        t.replace(dp)
+                    else:
+                        dp.unlink(missing_ok=True)
+            except OSError:                              # réécriture refusée : les inscrites sont reconnues (_mark)
+                pass
+        return written, waiting, bad
+    finally:
+        _release(turn)
+
+
 def _done(sp: str) -> set:
     try:
         return set(pathlib.Path(sp + DONE).read_text('utf-8').split())

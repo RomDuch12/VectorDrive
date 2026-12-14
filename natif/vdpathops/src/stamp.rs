@@ -18,6 +18,8 @@ use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
+use crate::gil;
+
 /// Version des fonctions d'empreinte (lue par `cam/stamp_native.py` : un moteur plus ancien n'est pas employé).
 pub const STAMP_API: i32 = 1;
 
@@ -28,8 +30,10 @@ const BATCH: u8 = 1;
 /// Morceau de `linkprev` (`_surface`) : bornes de Python, segment de longueur nulle à la cote de son départ.
 const SURFACE: u8 = 2;
 
-/// Au-delà, le calcul se fait sans le verrou de Python.
-const FREE_GIL_CELLS: i64 = 50_000;
+/// Au-delà, le calcul se fait sans le verrou de Python (module `gil` : ≈ 3 ns par cellule pour une fraise droite,
+/// 500 000 cellules ≈ 1,5 ms ; en dessous, rendre le verrou coûterait plus que le calcul quand un autre fil Python
+/// travaille).
+const FREE_GIL_CELLS: i64 = 500_000;
 
 // --- comparaisons de numpy ----------------------------------------------------------------------------------------
 
@@ -501,6 +505,19 @@ fn cells(w: &[i64; 4]) -> i64 {
     (w[1] - w[0] + 1).saturating_mul(w[3] - w[2] + 1)
 }
 
+/// Cellules à peu près couvertes par les fenêtres des segments, avant tout calcul (verrou rendu ou gardé).
+fn rough_cells(segs: &[Seg], res: f64) -> f64 {
+    let side = |d: f64, r: f64| (d.abs() + 2.0 * r) / res + 2.0;
+    segs.iter()
+        .map(|s| side(s.ax - s.bx, s.r) * side(s.ay - s.by, s.r))
+        .map(|c| if c >= 0.0 { c } else { 0.0 })                // NaN : segment ignoré par le calcul
+        .sum()
+}
+
+fn big(segs: &[Seg], res: f64) -> bool {
+    rough_cells(segs, res) >= FREE_GIL_CELLS as f64
+}
+
 fn above(s: &Seg, top: Option<f64>) -> bool {
     matches!(top, Some(t) if s.az >= t && s.bz >= t)
 }
@@ -616,7 +633,7 @@ fn stamp_segment(py: Python<'_>, h: &Bound<'_, PyAny>, ax: f64, ay: f64, az: f64
     Ok(())
 }
 
-/// Les segments `segs` (float64 (K, 7)) dans la carte `h`, sans le verrou de Python ; `mode` 1 : comme
+/// Les segments `segs` (float64 (K, 7)) dans la carte `h`, sans le verrou de Python (gros paquet) ; `mode` 1 : comme
 /// `_stamp_batch` (valeurs non finies ignorées), 0 : comme `_stamp_segment` l'un après l'autre.
 #[pyfunction]
 #[pyo3(signature = (h, segs, tool, x0, y0, res, top=None, mode=1))]
@@ -626,14 +643,15 @@ fn stamp_many(py: Python<'_>, h: &Bound<'_, PyAny>, segs: &Bound<'_, PyAny>, too
     let sv = segments(segs)?;
     let t = tool.get();
     let buf = acquire(h, 2)?;
+    let free = big(&sv, res);
     let out = match &buf {
         Buf::F64(b) => {
             let g = grid_of(b, None);
-            py.allow_threads(|| cut_all(&g, &sv, t, x0, y0, res, top, mode))
+            gil::run(py, free, || cut_all(&g, &sv, t, x0, y0, res, top, mode))
         }
         Buf::F32(b) => {
             let g = grid_of(b, None);
-            py.allow_threads(|| cut_all(&g, &sv, t, x0, y0, res, top, mode))
+            gil::run(py, free, || cut_all(&g, &sv, t, x0, y0, res, top, mode))
         }
     };
     out.map_err(IntErr::to_py)
@@ -799,12 +817,12 @@ impl TileMap {
     }
 
     /// Les segments (K, 7) imprimés dans les tuiles qu'ils recouvrent, l'un après l'autre (`_Tiles.stamp` →
-    /// `simulate._stamp_segment`, `top` : rien au-dessus), sans le verrou de Python.
+    /// `simulate._stamp_segment`, `top` : rien au-dessus), sans le verrou de Python (gros paquet).
     #[pyo3(signature = (segs, tool, top=0.0))]
     fn stamp(&self, py: Python<'_>, segs: &Bound<'_, PyAny>, tool: &Bound<'_, StampTool>, top: f64) -> PyResult<()> {
         let sv = segments(segs)?;
         let t = tool.get();
-        py.allow_threads(|| self.stamp_all(&sv, t, top)).map_err(IntErr::to_py)
+        gil::run(py, big(&sv, self.res), || self.stamp_all(&sv, t, top)).map_err(IntErr::to_py)
     }
 
     /// Plus grande épaisseur de matière que le morceau a → b enlève (`_gain` sur `_Tiles.surfaces`), et une

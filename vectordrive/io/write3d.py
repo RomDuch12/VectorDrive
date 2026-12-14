@@ -28,6 +28,8 @@ from .step_solids import _axis, _line_edge, _oe
 DEFAULT_THICKNESS = 3.0          # mm : plaque sans épaisseur
 BASE = 2.0                       # mm : socle sous un relief
 MAX_CELLS = 1_000_000            # points d'un relief en STL
+#: en-tête du STEP : son haut est Z (relu sans redressement : `neostep.step3d.repere_z_declare`)
+STEP_TITLE = 'VectorDrive - Z vers le haut'
 MAX_CELLS_XML = 250_000          # … en 3D XML (du texte : dix fois plus lourd)
 MAX_FACETS = 100_000             # facettes d'un STEP : au-delà, aucun logiciel de CAO ne l'ouvre en un temps raisonnable
 GREY = (0.62, 0.64, 0.68)
@@ -517,7 +519,7 @@ def step_text(doc, name: str = 'piece') -> str:
                for k, (outer, holes, color) in enumerate(flat)]
         out += [(s.name or f'Volume {k + 1}', facet_faces(st, s), tuple(s.color)[:3]) for k, s in enumerate(vols)]
         return out
-    text = SS.step_text([], name, title='VectorDrive', extra=extra)
+    text = SS.step_text([], name, title=STEP_TITLE, extra=extra)
     _note(doc, len(vols), 0, bool(flat))
     return text
 

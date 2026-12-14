@@ -141,9 +141,18 @@ Un dictionnaire au niveau du module, lu à l’import :
 | `api` | version d’API demandée ; doit valoir `vectordrive.plugins.API_VERSION` | `API_VERSION` |
 | `licence` (ou `license`) | licence montrée | `''` |
 | `description` | une ligne | `''` |
+| `requiert` | version minimale du cœur : `{'vectordrive': '>=1.140'}` (ou le texte seul, `'>=1.140'`) ; plus ancien : plugin refusé, avec le message « demande VectorDrive >=1.140, version … présente » | aucune |
+| `depend` | plugins dont celui-ci a besoin, chargés **avant** lui : `{'autre_plugin': '>=2.0'}` (nom du module → condition de version, `''` : toute version) ou une liste de noms ; l’un absent, désactivé, en erreur ou d’une version qui ne convient pas : ce plugin n’est pas chargé, et la raison est dite dans F10 › Plugins | aucune |
+
+Conditions de version (`requiert`, `depend`) : `>=`, `>`, `<=`, `<`, `==`, `!=`, plusieurs séparées par des virgules
+(`'>=2.0,<3'`) ; un numéro seul vaut `>=` ; les zéros de fin ne comptent pas (`1.140` = `1.140.0`) ; seuls les
+nombres du début comptent : une préversion vaut sa version (`2.0rc1`, `2.0b1`, `2.0.dev0` valent `2.0`, donc
+`>=2.0`) ; une autre écriture (`=>`, `=`, `~=`, `^`) est illisible et refusée (`vectordrive.plugins.version_ok`). Un plugin sans `requiert` ni `depend` se charge exactement comme avant. Un cœur
+plus ancien que ces deux champs les ignore : le plugin y est chargé sans ce contrôle, dans l’ordre de la recherche.
 
 Ces valeurs sont recopiées dans un `vectordrive.plugins.PluginInfo`, disponible pendant `register` par
-`api.info` (`api.info.module`, `api.info.name`, `api.info.version`, `api.info.path`, `api.info.error`).
+`api.info` (`api.info.module`, `api.info.name`, `api.info.version`, `api.info.path`, `api.info.error`,
+`api.info.depends` : les modules de `depend`).
 `api.version` donne la version d’API du cœur.
 
 ### 3.3 Compatibilité entre versions du cœur
@@ -162,6 +171,9 @@ def register(api):
 ```
 
 Ne testez pas le numéro de version du cœur (`vectordrive.__version__`) : testez la fonction dont vous avez besoin.
+Quand un plugin ne peut vraiment pas marcher sans un ajout récent, déclarez-le dans le manifeste
+(`'requiert': {'vectordrive': '>=1.140'}`) : sur un cœur plus ancien, il est refusé avec un message clair au lieu
+d’échouer plus tard.
 
 ---
 
@@ -174,9 +186,15 @@ flowchart TD
     B -->|non| C["search_dirs : dossiers de plugins dans l'ordre"]
     C --> D["_lib de chaque dossier ajouté à la fin de sys.path"]
     D --> E["import du paquet, lecture de PLUGIN"]
-    E --> F{"api == API_VERSION ?"}
+    C --> P{"décoché dans F10 › Plugins ?"}
+    P -->|oui| Y["PluginInfo.disabled : pas importé"]
+    P -->|non| E
+    E --> F{"api == API_VERSION et requiert ?"}
     F -->|non| X["PluginInfo.error : non chargé"]
-    F -->|oui| G["register(api) : déclarations dans REGISTRY"]
+    F -->|oui| Q{"depend : dépendances chargées ?"}
+    Q -->|"pas encore vues"| W["attend : chargé juste après elles"]
+    Q -->|"absente, en erreur, désactivée"| X
+    Q -->|oui| G["register(api) : déclarations dans REGISTRY"]
     G -->|exception| X
     G --> H{"Fenêtre principale ?"}
     H -->|"non : calcul, vignettes, conversion"| I["formats, lecteurs, posts seuls"]
@@ -204,7 +222,11 @@ est ignoré.
 ### 4.2 Chargement
 
 Pour chaque plugin : le dossier est mis en tête de `sys.path`, le paquet est importé, `PLUGIN` est lu, la version
-d’API est contrôlée, puis `register(api)` est appelée **une fois par processus**. Toute exception (à l’import ou
+d’API et `requiert` sont contrôlés, puis `register(api)` est appelée **une fois par processus**. Un plugin qui
+déclare `depend` attend que ses dépendances soient chargées : celles qui viennent plus loin dans la recherche passent
+avant lui ; il est chargé juste après elles. Une dépendance absente (à la fin de la recherche), désactivée, en erreur
+ou d’une version qui ne convient pas, ou une dépendance circulaire : il n’est pas chargé, la raison est dans
+`PluginInfo.error`. Sans `depend`, l’ordre est celui de la recherche (§ 4.1). Toute exception (à l’import ou
 dans `register`) est rattrapée : le texte va dans `PluginInfo.error`, montré dans Aide › À propos et dans F10 ›
 Plugins.
 
@@ -246,7 +268,12 @@ journal des erreurs de VectorDrive (`erreurs.txt` du dossier des données) et di
 
 - `VECTORDRIVE_NO_PLUGINS=1` : aucun plugin n’est chargé (diagnostic, essais).
 - Retirer le dossier ou l’archive du plugin du dossier des plugins, puis redémarrer.
-- Il n’y a pas aujourd’hui de case « désactiver ce plugin » dans F10 (voir [§ 10](#10-proposé-pas-encore-disponible)).
+- **Une case par plugin dans F10 › Plugins** : décochée, le plugin n’est plus chargé au démarrage suivant — pas même
+  importé — et reste listé (« désactivé ») pour être recoché. Le réglage `plugins/desactives`
+  (`vectordrive.plugins.OFF_KEY`) garde les noms de module, séparés par `;`. Il est lu une fois au démarrage : les
+  processus de calcul de la séance reprennent la même liste, un changement vaut partout au démarrage suivant. Un
+  plugin qui dépend (`depend`) d’un plugin désactivé n’est pas chargé non plus. « Ajouter un plugin… » d’un plugin
+  décoché le réactive.
 
 ### 4.5 Installation et mise à jour
 
@@ -698,6 +725,38 @@ def register(api):
 Pour les essais du plugin, donnez à la fonction de la fenêtre un moyen de ne pas l’exécuter (`exec_dialog=False`,
 `params=`) : une fenêtre modale réelle bloque un essai.
 
+### 5.12 Points d’extension entre plugins
+
+Un plugin offre à un autre un objet (une fonction, une classe, une table…) **sans import direct** de l’un dans
+l’autre : celui qui l’offre le déclare par `api.provide(nom, objet)`, celui qui l’emploie le prend par
+`api.require(nom)` et déclare le premier dans `depend`, pour qu’il soit chargé avant lui.
+
+```python
+# plugin « demo_cnc » : offre ses machines
+PLUGIN = {'nom': 'Démo CNC', 'version': '1.2.0', 'api': 1}
+
+
+def register(api):
+    api.provide('demo_cnc.machines', {'demo_fraiseuse': {'course_x': 400}})
+
+
+# plugin « demo_atelier » (un autre paquet) : s'en sert
+PLUGIN = {'nom': 'Démo atelier', 'version': '1.0.0', 'api': 1,
+          'requiert': {'vectordrive': '>=1.140'}, 'depend': {'demo_cnc': '>=1.2'}}
+
+
+def register(api):
+    machines = api.require('demo_cnc.machines')                 # chargé avant : ses déclarations sont là
+    api.set_defaults('demo_atelier', {'course_x': machines['demo_fraiseuse']['course_x']})
+```
+
+- Nommez le point d’extension du nom de votre module (`demo_cnc.…`) : les noms sont globaux. Un nom déjà offert
+  par un autre plugin est refusé (`ValueError`) ; un second `provide` du même plugin remplace le premier.
+- `api.require(nom)` d’un nom absent lève `LookupError` (le plugin est alors en erreur, s’il ne la rattrape pas) ;
+  `api.require(nom, None)` rend `None` à la place, pour un emploi facultatif (sans `depend`, l’ordre de chargement
+  n’est pas garanti : appelez-le plutôt dans une commande ou un `on_window`).
+- L’objet est partagé tel quel : ce n’est pas un bac à sable (§ 8).
+
 ---
 
 ## 6. Agir sur le dessin et la fenêtre depuis une commande
@@ -776,7 +835,7 @@ def register(api):
 
 | Niveau | Contenu | Promesse |
 |---|---|---|
-| **API publique** | `PLUGIN`, `register(api)`, chaque méthode de `vectordrive.plugins.Api` et les signatures des fonctions qu’on lui donne (posts, lecteurs, fournisseurs…), `vectordrive.plugins.API_VERSION`, `vectordrive.plugins.default` | un changement incompatible fait monter `API_VERSION` |
+| **API publique** | `PLUGIN` (dont `requiert` et `depend`), `register(api)`, chaque méthode de `vectordrive.plugins.Api` et les signatures des fonctions qu’on lui donne (posts, lecteurs, fournisseurs…), `vectordrive.plugins.API_VERSION`, `vectordrive.plugins.default`, `vectordrive.plugins.version_ok` | un changement incompatible fait monter `API_VERSION` |
 | **Modèle de données** | `vectordrive.core.document` (`Document`, `Layer`, `Shape`, `Group`, `Text`), `vectordrive.core.geom` (`Path`, `Contour`, `Line`…), `vectordrive.cam.model` (`Toolpath`, `Move`, `CamTool`, `CamSetup`), `vectordrive.cam.post.PostResult`, `vectordrive.cam.catalog.Entry`, `vectordrive.i18n.tr`, `vectordrive.portable.settings` / `vectordrive.portable.data_dir`, `vectordrive.ui.workdirs.start_folder`, `vectordrive.cam.blank_tapping.register_writer`, l’accueil du premier lancement : `vectordrive.ui.welcome.apply_choices`, `vectordrive.ui.welcome.snapshot`, `vectordrive.ui.welcome.restore`, `vectordrive.ui.welcome.DONE` / `vectordrive.ui.welcome.LATER` / `vectordrive.ui.welcome.NEVER` (§ 5.11) | changements additifs ; un champ retiré est annoncé dans le CHANGELOG |
 | **Fenêtre (toléré)** | les attributs de la fenêtre du [§ 6](#6-agir-sur-le-dessin-et-la-fenêtre-depuis-une-commande) (stylet compris, § 6.1), `window.add_workspace`, `window.plugin_docks` | utilisable ; peut changer d’une version à l’autre |
 | **Interne** | tout nom qui commence par `_`, les tables de module (`vectordrive.ui.columns`, `vectordrive.ui.shortcuts`…), `REGISTRY` lu ou écrit directement, les classes de l’interface (`OptionsDialog`, `CamPanel`…) | aucune ; à ne pas employer |
@@ -799,7 +858,8 @@ programme, modifier le cœur en mémoire. **N’installez que des plugins dont v
 Ce que le cœur garantit déjà :
 
 - un plugin ne casse ni le démarrage ni la construction de la fenêtre (exceptions rattrapées et affichées) ;
-- version d’API contrôlée avant `register` ;
+- version d’API, version du cœur demandée (`requiert`) et dépendances (`depend`) contrôlées avant `register` ;
+- un plugin peut être désactivé dans F10 › Plugins sans être retiré (§ 4.4) ;
 - archive contrôlée à l’ajout : pas de paquet nommé `vectordrive`, pas de chemin qui sorte du dossier des plugins,
   pas de paquet racine qui ne soit pas un plugin ;
 - les bibliothèques d’un plugin (`_lib`) passent **après** celles du cœur dans `sys.path` : une bibliothèque
@@ -882,8 +942,7 @@ pas.
 Les points suivants sont des **propositions** pour encadrer les plugins ; aucun n’existe encore dans le cœur. Ne
 les employez pas avant qu’ils passent dans les parties précédentes de ce document.
 
-- **Manifeste étendu** : `'requiert': {'vectordrive': '>=1.140'}` (version minimale du cœur),
-  `'depend': {'autre_plugin': '>=2.0'}` (plugins dont celui-ci dépend, chargés avant lui),
+- **Permissions dans le manifeste** (`requiert` et `depend` sont disponibles, § 3.2) :
   `'permissions': ['fichiers:donnees', 'reseau', 'processus', 'registre']` (ressources demandées, montrées dans F10
   › Plugins et à l’ajout d’une archive).
 - **Façade de ressources** : `api.settings()` (réglages déjà préfixés par le nom du plugin), `api.data_dir()`
@@ -891,7 +950,5 @@ les employez pas avant qu’ils passent dans les parties précédentes de ce doc
 - **Pages d’options** : `api.add_options_page(titre, fabrique)` — un onglet du plugin dans F10.
 - **Interface sans attributs de la fenêtre** : `api.add_workspace_command(key, label, fabrique)`,
   `api.on_document_changed(fn)`, `api.on_selection_changed(fn)`, `api.add_icon(nom, chemin_svg)`.
-- **Points d’extension entre plugins** : `api.provide(nom, objet)` pour qu’un plugin expose un point d’extension,
-  `api.require(nom)` pour qu’un autre l’emploie — sans import direct de l’un dans l’autre.
-- **Désactivation par plugin** : une case par plugin dans F10 › Plugins (réglage `plugins/desactives`), et la mise
-  à l’écart automatique d’un plugin dont la commande échoue à répétition, avec un message.
+- **Mise à l’écart automatique** d’un plugin dont la commande échoue à répétition, avec un message (la case par
+  plugin de F10 › Plugins est disponible, § 4.4 ; les points d’extension entre plugins aussi, § 5.12).

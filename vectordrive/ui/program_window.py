@@ -84,6 +84,9 @@ RULES = (
     ('line', r'^\s*N\d+'),
     ('keyword', r'\b(?:module|endmodule|program|endprogram|export|import|using|end|if|else|endif|for|endfor|while|'
                 r'endwhile|return|Tool|Spindle|Rpm|SpraySystem|Absolute|Relative)\b'),
+    # les mots du SimPL (Datron), seulement dans un programme .simpl (14/12)
+    ('simpl', r'\b(?:sequence|endsequence|Rapid|Line|Arc|Feed|Plunge|Drill|Thread|Call|Submacro|Dwell|Circle|'
+              r'Helix|CW|CCW|On|Off|skipRestoring)\b'),
     ('string', r'"[^"\n]*"'),
     ('comment', r'\([^)\n]*\)|(?:^|(?<=\s))#(?!\d).*$|//.*$|^%.*$|@[^@\n]*@'),
     ('semicolon', r';.*$'),                              # commentaire après « ; » — sauf en HPGL
@@ -93,9 +96,10 @@ COLORS = {
     'number': ('#0b7285', '#66d9e8'), 'axis': ('#1864ab', '#74c0fc'), 'feed': ('#a61e4d', '#faa2c1'),
     'tool': ('#d9480f', '#ffa94d'), 'g': ('#5f3dc4', '#b197fc'), 'm': ('#c2255c', '#f783ac'),
     'line': ('#868e96', '#868e96'), 'keyword': ('#5f3dc4', '#b197fc'), 'string': ('#862e9c', '#e599f7'),
+    'simpl': ('#1864ab', '#74c0fc'),
     'comment': ('#2b8a3e', '#8ce99a'), 'semicolon': ('#2b8a3e', '#8ce99a'),
 }
-BOLD = ('g', 'm', 'tool', 'keyword')
+BOLD = ('g', 'm', 'tool', 'keyword', 'simpl')
 ITALIC = ('comment', 'semicolon')
 
 
@@ -131,13 +135,14 @@ class Highlighter(QSyntaxHighlighter):
     def __init__(self, document, dark: bool = False):
         super().__init__(document)
         self.dark, self.hpgl = bool(dark), False
+        self.simpl = False                               # les mots du SimPL colorés (programme .simpl)
         self.rules = []
         self._build()
 
     def _build(self) -> None:
         self.rules = []
         for role, pattern in RULES:
-            if role == 'semicolon' and self.hpgl:
+            if (role == 'semicolon' and self.hpgl) or (role == 'simpl' and not self.simpl):
                 continue
             fmt = QTextCharFormat()
             fmt.setForeground(QColor(COLORS[role][1 if self.dark else 0]))
@@ -155,8 +160,9 @@ class Highlighter(QSyntaxHighlighter):
     def set_kind(self, extension: str) -> None:
         """Le genre du programme, d'après l'extension de son fichier."""
         hpgl = str(extension or '').lower() in HPGL_EXT
-        if hpgl != self.hpgl:
-            self.hpgl = hpgl
+        simpl = str(extension or '').lower() == '.simpl'
+        if hpgl != self.hpgl or simpl != getattr(self, 'simpl', False):
+            self.hpgl, self.simpl = hpgl, simpl
             self._build()
 
     def roles(self, text: str) -> list:
@@ -176,6 +182,129 @@ class Highlighter(QSyntaxHighlighter):
         for _role, rx, fmt in self.rules:
             for m in rx.finditer(text):
                 self.setFormat(m.start(), m.end() - m.start(), fmt)
+
+
+def _drawn(paint, size: int = 32) -> QIcon:
+    """Une icône dessinée ici (sur 32 × 32, mise à l'échelle), couleurs fixes lisibles en clair et en sombre."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.scale(size / 32.0, size / 32.0)
+    paint(p)
+    p.end()
+    return QIcon(pm)
+
+
+def refresh_icon(size: int = 32) -> QIcon:
+    """« Actualiser » : deux flèches en cercle, bleues."""
+    def paint(p) -> None:
+        pen = QPen(QColor('#1c7ed6'), 3.2)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawArc(QRectF(6, 6, 20, 20), 30 * 16, 150 * 16)        # l'arc du haut
+        p.drawArc(QRectF(6, 6, 20, 20), 210 * 16, 150 * 16)       # l'arc du bas
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor('#1c7ed6'))
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QPolygonF
+        p.drawPolygon(QPolygonF([QPointF(26.5, 4.5), QPointF(27.5, 13.5), QPointF(19.0, 10.5)]))
+        p.drawPolygon(QPolygonF([QPointF(5.5, 27.5), QPointF(4.5, 18.5), QPointF(13.0, 21.5)]))
+    return _drawn(paint, size)
+
+
+def window_icon(size: int = 32) -> QIcon:
+    """« Détacher » : une fenêtre (barre bleue) devant une autre, et sa flèche de sortie."""
+    def paint(p) -> None:
+        p.setPen(QPen(QColor('#868e96'), 2.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(QRectF(3, 11, 18, 17), 2, 2)          # la place d'origine
+        p.setPen(QPen(QColor('#1c7ed6'), 2.0))
+        p.setBrush(QColor('#ffffff'))
+        p.drawRoundedRect(QRectF(11, 4, 18, 15), 2, 2)          # la fenêtre à part
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor('#1c7ed6'))
+        p.drawRect(QRectF(11, 4, 18, 4.5))                       # sa barre de titre
+        pen = QPen(QColor('#f76707'), 2.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(7, 24, 15, 16)                                # la flèche : de la colonne vers la fenêtre
+        p.drawLine(15, 16, 10, 16)
+        p.drawLine(15, 16, 15, 21)
+    return _drawn(paint, size)
+
+
+def edit_icon(size: int = 32) -> QIcon:
+    """« Retoucher » : un crayon orange sur une ligne de texte."""
+    def paint(p) -> None:
+        p.setPen(QPen(QColor('#868e96'), 2.0))
+        p.drawLine(4, 28, 28, 28)                                # la ligne
+        p.translate(17, 15)
+        p.rotate(45)
+        p.setPen(QPen(QColor('#a34e00'), 1.2))
+        p.setBrush(QColor('#f76707'))
+        p.drawRect(QRectF(-3.5, -13, 7, 19))                     # le corps
+        p.setBrush(QColor('#ffd8a8'))
+        from PySide6.QtCore import QPointF
+        from PySide6.QtGui import QPolygonF
+        p.drawPolygon(QPolygonF([QPointF(-3.5, 6), QPointF(3.5, 6), QPointF(0, 12)]))   # la pointe
+    return _drawn(paint, size)
+
+
+#: « Enregistrer… » gros, vert et visible (demande du 14/12) ; repris par le plugin du Datron pour sa fenêtre SimPL
+SAVE_STYLE = ('QPushButton { background: #2b8a3e; color: #ffffff; font-weight: bold; '
+              'padding: 5px 6px; border: 1px solid #1e6b2f; border-radius: 4px; } '
+              'QPushButton:hover { background: #37a24b; } QPushButton:pressed { background: #1e6b2f; } '
+              'QPushButton:disabled { background: #8fbf99; color: #eef6f0; }')
+
+
+def style_save(button) -> None:
+    """Le bouton « Enregistrer » gros, vert, avec l'icône d'enregistrement : il se voit dans la rangée."""
+    button.setStyleSheet(SAVE_STYLE)
+    try:
+        from . import icons
+        button.setIcon(icons.icon('save'))
+    except Exception:                                    # noqa: BLE001 — icônes indisponibles : le style suffit
+        pass
+    button.setIconSize(QSize(20, 20))
+    button.setMinimumHeight(32)
+
+
+class ProgramText(CodeView):
+    """Le texte du programme : Ctrl+C, Ctrl+A, Ctrl+X, Ctrl+V (Maj+Inser, Ctrl+Maj+V), Ctrl+Z, Ctrl+Y, Suppr et
+    Retour arrière vont au texte quand il a le focus, attaché ou détaché — jamais à la commande du dessin du même
+    raccourci (14/12 : « le copier coller doit pouvoir fonctionner ») ; en lecture seule, ceux qui modifient sont
+    sans effet. Le menu du clic droit de Qt (Copier, Coller, Tout sélectionner) reste."""
+    KEYS = ('Copy', 'SelectAll')
+    EDIT_KEYS = ('Cut', 'Paste', 'Undo', 'Redo', 'Delete')
+
+    @staticmethod
+    def _is(ev, names) -> bool:
+        from PySide6.QtGui import QKeySequence
+        return any(ev.matches(getattr(QKeySequence.StandardKey, n)) for n in names)
+
+    def owns(self, ev) -> bool:
+        """La touche `ev` est-elle pour le texte plutôt que pour une commande de la fenêtre ?"""
+        M = Qt.KeyboardModifier
+        mod = ev.modifiers() & (M.ControlModifier | M.AltModifier | M.ShiftModifier)
+        if ev.key() == Qt.Key.Key_Backspace and mod == M.NoModifier:
+            return True
+        if ev.key() == Qt.Key.Key_V and mod == (M.ControlModifier | M.ShiftModifier):
+            return True                                  # (« Coller au point » du dessin)
+        return self._is(ev, self.KEYS + self.EDIT_KEYS)
+
+    def event(self, ev):                                 # noqa: A003 (API Qt)
+        if ev.type() == QEvent.Type.ShortcutOverride and self.owns(ev):
+            ev.accept()                                  # pour le texte, pas pour la commande du même raccourci
+            return True
+        return super().event(ev)
+
+    def keyPressEvent(self, ev) -> None:                 # noqa: N802 (API Qt)
+        if self.isReadOnly() and self.owns(ev) and not self._is(ev, self.KEYS):
+            ev.accept()                                  # lecture seule : sans effet, et rien ne remonte au dessin
+            return
+        super().keyPressEvent(ev)
 
 
 def _text_width(fm, text: str) -> int:
@@ -261,6 +390,15 @@ class ProgramPanel(QWidget):
         self.note = ''
         self._loading = False
         self._folded: dict = {}                         # fichier → ses lignes sans casse ni accents (`follow_op`)
+        self.retouched: dict = {}                       # rang du fichier → son texte retouché à la main (14/12)
+        self._retouch_key = ''                          # … le post pour lequel il a été écrit
+        self._retouch_sig = None                        # … l'état qui l'a produit (`cam_panel.program_signature`)
+        self._retouch_atts: list = []                   # … les fichiers joints de chaque fichier (noms)
+        self._retouch_count = 0                         # … le nombre de fichiers du programme
+        self._retouch_doc = None                        # le dessin dont la retouche est chargée
+        self._stash: dict = {}                          # id(dessin) → (dessin, sa retouche) : gardée par dessin
+        self._shown_key, self._shown_sig, self._shown_atts = '', None, []   # le programme montré : son état
+        self._setting_text = False                      # le texte posé par le programme (pas une retouche)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(2, 2, 2, 2)
         from .flow import RowFlow
@@ -281,7 +419,7 @@ class ProgramPanel(QWidget):
         self.buttons = {}
         for key, text, tip, slot in (
                 ('update', tr('Mettre à jour'), tr('Refaire les parcours si le dessin a changé, et réécrire le programme'),
-                 lambda: self.refresh(recompute=True)),
+                 lambda: self.actualise()),
                 ('all', tr('Tout en marche'), tr('Des opérations actives ont tous leurs parcours à l’arrêt, donc '
                                                  'hors du programme : les remettre en marche'), self.show_all),
                 ('copy', tr('Copier'), tr('Copier le programme montré'), self.copy),
@@ -294,6 +432,8 @@ class ProgramPanel(QWidget):
             b.clicked.connect(lambda _=False, s=slot: s())
             row.addWidget(b)
         self.buttons['all'].hide()
+        self.buttons['update'].setIcon(refresh_icon())  # Actualiser : son icône (14/12)
+        style_save(self.buttons['save'])                 # Enregistrer : gros, vert, visible (14/12)
         lay.addLayout(row)
         from PySide6.QtWidgets import QSplitter as _Split
         #: les parties des plugins (`host_panel`) : clé → (cadre, en-tête, contenu, titre) — NeoDrive, opérations…
@@ -326,9 +466,28 @@ class ProgramPanel(QWidget):
         self.file.setToolTip(tr('Le programme tient en plusieurs fichiers : celui qui est montré'))
         self.file.currentIndexChanged.connect(self._show_file)
         self.file.hide()
-        vlay.addWidget(self.file)
-        self.text = CodeView()                           # numéros de ligne, blocs repliables, plages surlignées
-        self.text.setReadOnly(True)
+        head = QHBoxLayout()                             # le fichier montré, puis Retoucher et Détacher (14/12)
+        head.setContentsMargins(0, 0, 0, 0)
+        head.addWidget(self.file, 1)
+        head.addStretch(0)
+        from PySide6.QtWidgets import QToolButton        # (importé plus bas dans cette fonction aussi)
+        for key, sign, icon in (('edit', '✎', edit_icon), ('window', '⧉', window_icon)):
+            b = self.buttons[key] = QToolButton()
+            b.setText(sign)
+            b.setIcon(icon())
+            b.setAutoRaise(True)
+            head.addWidget(b)
+        b = self.buttons['edit']                         # ✎ : le programme retouché à la main
+        b.setCheckable(True)
+        b.setToolTip(tr('Retoucher le programme à la main (le programme entier, tel qu’il sera écrit) : retouché, il '
+                        'n’est plus réécrit d’après les parcours, « Enregistrer » l’écrit tel quel, « Actualiser » le '
+                        'réécrit'))
+        b.clicked.connect(lambda on=False: self.set_editing(bool(on)))
+        self.buttons['window'].clicked.connect(lambda _=False: self.detach())   # ⧉ : sa fenêtre à part, ou retour
+        vlay.addLayout(head)
+        self.text = ProgramText()                        # numéros de ligne, blocs repliables, plages surlignées
+        self.text.setReadOnly(True)                      # « Retoucher » le rend modifiable (14/12)
+        self.text.textChanged.connect(lambda: self._text_edited())
         self.text.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         f = QFont('Consolas')
         f.setStyleHint(QFont.StyleHint.Monospace)
@@ -368,6 +527,12 @@ class ProgramPanel(QWidget):
         self.split.setStretchFactor(1, 1)
         self.split.setSizes([190, 600])
         self.split.splitterMoved.connect(lambda *_a: self._outline_moved())
+        self.stale_bar = QLabel('')                      # « retouche périmée » : bien visible (14/12)
+        self.stale_bar.setWordWrap(True)
+        self.stale_bar.setStyleSheet('QLabel { background: #fff3bf; color: #7a3e00; border: 1px solid #f08c00; '
+                                     'border-radius: 3px; padding: 4px; font-weight: bold; }')
+        self.stale_bar.hide()
+        vlay.addWidget(self.stale_bar)
         vlay.addWidget(self.split, 1)
         self.status = QLabel('')
         self.status.setWordWrap(True)
@@ -397,9 +562,11 @@ class ProgramPanel(QWidget):
         foot.addWidget(b)
         b = self.buttons['update_here'] = QToolButton()  # ⟳ : le texte dans sa colonne se met à jour lui aussi
         b.setText('⟳')
+        b.setIcon(refresh_icon())                        # un vrai bouton-icône « Actualiser » (14/12)
         b.setAutoRaise(True)
-        b.setToolTip(tr('Refaire les parcours si le dessin a changé, et réécrire le programme'))
-        b.clicked.connect(lambda _=False: self.refresh(recompute=True))
+        b.setToolTip(tr('Actualiser : refaire les parcours si le dessin a changé, et réécrire le programme '
+                        '(une retouche à la main est oubliée)'))
+        b.clicked.connect(lambda _=False: self.actualise())
         b.hide()
         foot.addWidget(b)
         b = self.buttons['outline'] = QToolButton()      # ☰ : le plan déplié ou replié en bande (retenu)
@@ -418,6 +585,7 @@ class ProgramPanel(QWidget):
             b.clicked.connect(lambda _=False, v=on: self.fold_paths(v))
             foot.addWidget(b)
         vlay.addLayout(foot)
+        self._window_tip()                               # (le texte et son panneau connus)
         self.status.setMinimumWidth(40)                  # le pied compact (29/11) : la ligne d'état passe à la ligne,
         for i in range(foot.count()):                    # les boutons serrés sur leur signe (426 px avant)
             b = foot.itemAt(i).widget()
@@ -770,6 +938,14 @@ class ProgramPanel(QWidget):
     def _machine_chosen(self, i: int) -> None:
         if self._loading or i < 0:
             return
+        if self.retouched and str(self.machine.itemData(i) or '') != self._retouch_key \
+                and not self._drop_retouch_for_machine():
+            self._loading = True                         # la retouche gardée : sa machine reste choisie
+            back = self.machine.findData(self._retouch_key)
+            if back >= 0:
+                self.machine.setCurrentIndex(back)
+            self._loading = False
+            return
         src = self.win.cam_panel.post
         j = src.findData(self.machine.itemData(i))       # par sa clé : les deux listes peuvent différer
         if j >= 0 and src.currentIndex() != j:
@@ -784,7 +960,10 @@ class ProgramPanel(QWidget):
 
     def notify(self) -> None:
         """Le panneau FAO ou le dessin a changé : en direct, le programme est réécrit sous peu (les changements à la
-        suite n'en font qu'un) ; caché, il attend d'être montré."""
+        suite n'en font qu'un) ; caché, il attend d'être montré. Retouché à la main : l'avis « retouche périmée »
+        suit (14/12)."""
+        if self.retouched:
+            self._update_stale()
         if self.live.isChecked() and self._seen():
             self.timer.start()
 
@@ -809,6 +988,9 @@ class ProgramPanel(QWidget):
     def _live_refresh(self) -> None:
         """La mise à jour en direct : pas pendant un calcul, pas pour un très long programme (« Mettre à jour »)."""
         cp = self.win.cam_panel
+        if self.editing() or self.retouched:            # en retouche : le texte n'est pas réécrit sous les doigts
+            self.timer.stop()
+            return
         if getattr(cp, '_computing', False) or getattr(self, '_rapid_busy', False):
             self.timer.start()                           # après le calcul (parcours, vérification des rapides)
             return
@@ -819,14 +1001,26 @@ class ProgramPanel(QWidget):
             return
         self.refresh()
 
-    def refresh(self, recompute: bool = False) -> str:
-        """Le programme réécrit d'après les parcours montrés (`recompute` : refaits d'abord si le dessin a changé) ;
-        rend le texte montré."""
+    def refresh(self, recompute: bool = False, full: bool = False) -> str:
+        """Le programme réécrit d'après les parcours montrés (`recompute` : refaits d'abord si le dessin a changé ;
+        `full`, et toujours en retouche : le programme entier, tel qu'il sera écrit — gravures calculées) ; rend le
+        texte montré. Retouché à la main (14/12) : rien n'est réécrit (« Actualiser » oublie la retouche), l'avis
+        « retouche périmée » suit ; un autre dessin : sa retouche à lui (gardée par dessin), ou son programme."""
         dark = self._dark()
         if dark != self.highlighter.dark:
             self.highlighter.set_dark(dark)
+        switched = self._sync_doc()
+        if self.retouched and not switched:
+            self._retouch_note()
+            self._update_stale()
+            return self.text.toPlainText()
         cp = self.win.cam_panel
-        data = cp.program_preview(recompute=recompute)
+        full = full or self.editing() or bool(self.retouched)
+        data = cp.program_preview(recompute=recompute, **({'full': True} if full else {}))
+        self._shown_key = str(data.get('key') or '')     # l'état du programme montré : celui d'une retouche
+        sig = getattr(cp, 'program_signature', None)
+        self._shown_sig = sig() if callable(sig) else None
+        self._shown_atts = [list(a) for a in data.get('attachments') or []]
         self.sync_machines(data.get('key') or None)
         self.files, self.warnings, self.note = list(data['files']), list(data['warnings']), data.get('note', '')
         self.given = [d for d in data.get('sections') or () if isinstance(d, dict)]
@@ -846,12 +1040,14 @@ class ProgramPanel(QWidget):
         self._show_file(self.file.currentIndex())
         self.follow_op(scroll=False)
         self.timer.stop()                                # ce qu'il a lui-même déclenché ne le relance pas
+        self._update_stale()
         return self.text.toPlainText()
 
     def _show_file(self, i: int) -> None:
         if self._loading:
             return
         text = self.files[i][1] if 0 <= i < len(self.files) else ''
+        text = self.retouched.get(i, text)               # retouché à la main : son texte retouché (14/12)
         self.text.setExtraSelections([])
         if text != self.text.toPlainText():
             bar = self.text.verticalScrollBar()
@@ -861,7 +1057,11 @@ class ProgramPanel(QWidget):
             want = None if plain or not getattr(self, 'colored', True) else self.text.document()
             if self.highlighter.document() is not want:
                 self.highlighter.setDocument(want)
-            self.text.set_program(text, self.fold_ranges(i))
+            self._setting_text = True
+            try:
+                self.text.set_program(text, self.fold_ranges(i))
+            finally:
+                self._setting_text = False
             bar.setValue(min(at, bar.maximum()))
         self._fill_outline(i)
         parts = []
@@ -884,6 +1084,8 @@ class ProgramPanel(QWidget):
             parts.append(tr('rapides non vérifiés : « Rapides »'))
         if self.note:
             parts.append(self.note)
+        if self.retouched:
+            parts.append('✎ ' + tr('retouché à la main'))
         self.status.setText(' ; '.join(parts))
         self.status.setToolTip('\n'.join('• ' + str(w) for w in self.warnings[:30]))
         self.buttons['all'].setVisible(bool(stopped))
@@ -1399,9 +1601,198 @@ class ProgramPanel(QWidget):
         return out
 
     def save(self) -> None:
-        """Le programme écrit dans un fichier : le post-traitement du panneau FAO (contrôles, journal, dossier)."""
+        """Le programme écrit dans un fichier : le post-traitement du panneau FAO (contrôles, journal, dossier, fichiers
+        joints) ; une retouche à la main y est prise (`retouch_state`, `cam_panel._retouch_plan`, 14/12)."""
         self.win.cam_panel.post_process()
         self.refresh()
+
+    # --- retoucher, actualiser, détacher (demande du 14/12) -----------------------------------------------------------
+    def editing(self) -> bool:
+        """Le texte est-il modifiable (« Retoucher ») ?"""
+        return not self.text.isReadOnly()
+
+    def set_editing(self, on: bool) -> bool:
+        """« Retoucher » : le texte modifiable — le programme entier d'abord réécrit tel qu'il sera écrit (gravures
+        calculées), tous ses blocs dépliés —, ou de nouveau en lecture seule (la retouche reste, jusqu'à
+        « Actualiser »). Un programme que le post refuse d'écrire (fautes) : pas de retouche, la raison dite. Rend
+        l'état obtenu."""
+        on = bool(on)
+        if on and not self.editing() and not self.retouched:
+            self.text.setReadOnly(False)                 # (avant : `refresh` le sait, le programme entier)
+            self.refresh(full=True)
+            if not any(str(t).strip() for _n, t in self.files):
+                self.text.setReadOnly(True)              # rien d'écrit : rien à retoucher (jamais un texte vide)
+                why = '; '.join(str(w) for w in self.warnings[-3:]) or self.note
+                self.refresh()
+                self.buttons['edit'].setChecked(False)
+                self.status.setText('⚠ ' + tr('Pas de retouche : le post n’écrit pas ce programme ({0}). Corriger les '
+                                              'opérations, puis « Actualiser »').format(why))
+                return False
+        self.text.setReadOnly(not on)
+        if on:
+            self.text.fold_all(False)                    # rien de caché sous un bloc replié pendant la retouche
+            self.text.setFocus()
+        b = self.buttons['edit']
+        b.blockSignals(True)
+        b.setChecked(on)
+        b.blockSignals(False)
+        if on or self.retouched:
+            self._retouch_note()
+        elif self.files:
+            self._show_file(self.file.currentIndex())    # la ligne d'état ordinaire rendue
+        return on
+
+    def _text_edited(self) -> None:
+        """Une frappe dans le texte en retouche : le texte du fichier montré retenu (le même que celui du post :
+        plus retouché). La première retouche retient l'état du programme montré : son post, son empreinte, ses
+        fichiers joints."""
+        if self._setting_text or self.text.isReadOnly() or self._loading:
+            return
+        i = self.file.currentIndex()
+        if not 0 <= i < len(self.files):
+            return
+        text = self.text.toPlainText()
+        if text == self.files[i][1]:
+            self.retouched.pop(i, None)
+        else:
+            if not self.retouched:
+                self._retouch_key, self._retouch_sig = self._shown_key, self._shown_sig
+                self._retouch_atts, self._retouch_count = list(self._shown_atts), len(self.files)
+                self._retouch_doc = getattr(self.win.canvas, 'doc', None)
+            self.retouched[i] = text
+        if not self.retouched:
+            self.stale_bar.hide()
+        self._retouch_note()
+
+    def _retouch_note(self) -> None:
+        """La ligne d'état dit la retouche (ce qui est retouché, ce que font « Enregistrer » et « Actualiser »)."""
+        if self.retouched:
+            names = ', '.join(self.files[i][0] for i in sorted(self.retouched) if 0 <= i < len(self.files))
+            self.status.setText('✎ ' + tr('Programme retouché à la main ({0}) : il n’est plus réécrit d’après les '
+                                          'parcours ; « Enregistrer » l’écrit tel quel, « Actualiser » le réécrit '
+                                          '(la retouche est perdue)').format(names))
+        elif self.editing():
+            self.status.setText('✎ ' + tr('Retouche : le programme entier, tel qu’il sera écrit, se modifie ici '
+                                          '(Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z)'))
+
+    _PACK = ('retouched', '_retouch_key', '_retouch_sig', '_retouch_atts', '_retouch_count')
+
+    def _sync_doc(self) -> bool:
+        """Le dessin affiché a changé (autre onglet) : la retouche de l'autre est gardée pour lui, celle de celui-ci
+        (s'il en a une) reprise. Rend vrai si le dessin a changé."""
+        doc = getattr(getattr(self.win, 'canvas', None), 'doc', None)
+        if self._retouch_doc is doc:
+            return False
+        old = self._retouch_doc
+        if old is not None and self.retouched:
+            self._stash[id(old)] = (old, {k: getattr(self, k) for k in self._PACK})
+        got = self._stash.pop(id(doc), None)
+        state = got[1] if got is not None and got[0] is doc else None
+        self.forget_retouch(refresh=False)
+        if state:
+            for k, v in state.items():
+                setattr(self, k, v)
+        self._retouch_doc = doc
+        return True
+
+    def forget_retouch(self, refresh: bool = False) -> None:
+        """La retouche à la main oubliée (le programme de nouveau écrit d'après les parcours) ; `refresh` : réécrit."""
+        self.retouched = {}
+        self._retouch_key, self._retouch_sig, self._retouch_atts, self._retouch_count = '', None, [], 0
+        self.stale_bar.hide()
+        if refresh:
+            self.refresh()
+
+    def retouch_state(self) -> dict | None:
+        """La retouche du dessin affiché, pour le post-traitement : {'files' : {rang : texte}, 'key' : son post,
+        'now' : le post du dessin, 'stale' : l'état du programme a changé depuis, 'count' : nombre de fichiers,
+        'atts' : noms des fichiers joints par rang} ; None sans retouche."""
+        self._sync_doc()
+        if not self.retouched:
+            return None
+        sig = getattr(self.win.cam_panel, 'program_signature', None)
+        now = sig() if callable(sig) else None
+        return {'files': dict(self.retouched), 'key': self._retouch_key, 'now': now[0] if now else '',
+                'stale': now != self._retouch_sig, 'count': self._retouch_count, 'atts': list(self._retouch_atts)}
+
+    def _update_stale(self) -> None:
+        """L'avis « retouche périmée » au-dessus du texte : machine changée, ou parcours, opérations, réglages
+        changés depuis la retouche."""
+        st = self.retouch_state() if self.retouched else None
+        if not st or not st['stale']:
+            self.stale_bar.hide()
+            return
+        if st['now'] != st['key']:
+            text = tr('Retouche périmée : faite pour la machine « {0} », le dessin est maintenant pour « {1} ». Elle '
+                      'ne sera jamais écrite pour cette machine ; « Actualiser » réécrit le programme').format(
+                          st['key'], st['now'])
+        else:
+            text = tr('Retouche périmée : les parcours, les opérations ou les réglages ont changé depuis la '
+                      'retouche. « Enregistrer » demandera quoi écrire ; « Actualiser » réécrit le programme '
+                      '(la retouche est perdue)')
+        self.stale_bar.setText('⚠ ' + text)
+        self.stale_bar.show()
+
+    def _drop_retouch_for_machine(self) -> bool:
+        """Une autre machine choisie pendant une retouche : l'abandonner (demandé) ? Rend vrai si elle l'est."""
+        from PySide6.QtWidgets import QMessageBox
+        if QMessageBox.question(self, tr('Programme machine'), tr(
+                'La retouche à la main est le programme de la machine « {0} » : elle ne s’écrit jamais pour une autre '
+                'machine. Changer de machine et abandonner la retouche ?').format(self._retouch_key)
+        ) != QMessageBox.StandardButton.Yes:
+            return False
+        self.forget_retouch()
+        return True
+
+    def actualise(self, confirm: bool = True):
+        """« Actualiser » : les parcours refaits si le dessin a changé, le programme réécrit ; retouché à la main,
+        la retouche oubliée — demandé d'abord (`confirm` faux : sans question). Rend le texte montré ; None :
+        abandonné (la retouche reste)."""
+        self._sync_doc()
+        if self.retouched:
+            if confirm:
+                from PySide6.QtWidgets import QMessageBox
+                if QMessageBox.question(self, tr('Programme machine'), tr(
+                        'Oublier la retouche à la main et réécrire le programme d’après les parcours ?')
+                ) != QMessageBox.StandardButton.Yes:
+                    return None
+            self.forget_retouch()
+        return self.refresh(recompute=True)
+
+    def _text_holder(self):
+        """Le panneau qui porte le texte : sa colonne à part, sinon la fenêtre Programme (None : aucun)."""
+        d = self.text_dock()
+        if d is not None and d.widget() is self.viewer:
+            return d
+        return getattr(self.win, 'dock_program', None)
+
+    def detach(self):
+        """« Détacher » : le texte du programme dans sa fenêtre à part (le panneau qui le porte détaché, à une taille
+        de lecture), ou de retour dans sa colonne. Rend vrai s'il est détaché ; None : rien pour le porter."""
+        dock = self._text_holder()
+        if dock is None:
+            return None
+        cols = getattr(self.win, 'columns', None)
+        if cols is not None and hasattr(cols, 'toggle_floating'):
+            on = bool(cols.toggle_floating(dock))
+        else:
+            on = not dock.isFloating()
+            dock.setFloating(on)
+        if on and dock.isFloating():
+            dock.show()
+            if dock.width() < 600 or dock.height() < 400:
+                dock.resize(max(dock.width(), 900), max(dock.height(), 680))
+            dock.raise_()
+            dock.activateWindow()
+        self._window_tip()
+        return bool(dock.isFloating())
+
+    def _window_tip(self) -> None:
+        dock = self._text_holder()
+        out = dock is not None and dock.isFloating()
+        self.buttons['window'].setToolTip(
+            tr('Remettre le programme dans sa colonne') if out else
+            tr('Détacher le programme dans sa fenêtre à part (redimensionnable, sur un autre écran…)'))
 
     def sizeHint(self) -> QSize:                         # noqa: N802 (API Qt)
         lay = self.layout()                              # au moins la rangée du haut d'une ligne (29/11, `RowFlow`)

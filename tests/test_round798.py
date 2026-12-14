@@ -5,6 +5,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+from tests._source import window_patch  # la fenêtre : main_window.py et mainwin/*.py
 from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -402,7 +403,7 @@ class Rebuild(Base):
                 self.setUp()
                 it = self.block()
                 self.win.canvas.select([it])
-                with mock.patch('vectordrive.ui.main_window.QMessageBox'):
+                with window_patch('QMessageBox'):
                     out = getattr(self.win, name)(params=params)
                 sols = [o for o in out if SO.is_solid(o) and HI.has_history(o)] if isinstance(out, list) else []
                 if not sols:

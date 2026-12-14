@@ -119,6 +119,7 @@ class BatchDialog(QDialog):
         """Programmes en série (`cam.series`) : le modèle choisi appliqué à chaque dessin, son programme écrit ;
         compte rendu dans la fenêtre. Rend le `SeriesResult` (None : rien fait)."""
         from ..cam import series
+        from .options import value
         from .progress import Cancelled, run
         sources = [self.list.item(i).text() for i in range(self.list.count())]
         files = batch.collect(sources)
@@ -140,7 +141,8 @@ class BatchDialog(QDialog):
             res = run(self, tr('Programmes en série'), series.programs, files, out, tpl, self.post.currentData() or '',
                       replace=self.replace.isChecked(), overwrite=self.overwrite.isChecked(), keep_tree_from=root,
                       machines_dir=self.machines_dir, default_post=str(st.value('fao/post', '') or ''),
-                      dates=st.value('fao/dates', 'true') in (True, 'true'))
+                      dates=st.value('fao/dates', 'true') in (True, 'true'),
+                      linked={'margin': value(st, 'fao/liens_marge'), 'anywhere': value(st, 'fao/liens_partout')})
         except Cancelled:
             self.report.setPlainText(tr('Traitement annulé : les programmes des dessins déjà traités sont écrits.'))
             return None

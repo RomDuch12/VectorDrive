@@ -143,10 +143,12 @@ class Framing(unittest.TestCase):
         self.assertIn('0,2 mm', a['constraints'])
         cut = FR.tools_without(a, ('memory',))
         self.assertNotIn('cam', cut)
-        self.assertTrue({'memory', 'step', 'folders', 'scripts', 'copies'} <= set(cut))
+        self.assertTrue({'memory', 'step', 'folders', 'scripts'} <= set(cut))
+        self.assertNotIn('copies', cut)                 # la FAO garde les copies : le programme écrit (ragentpost)
         b = FR.analyse('Agrandis le logo de 10 %')
         self.assertEqual(b['intents'], ['edit'])
         self.assertIn('cam', FR.tools_without(b))
+        self.assertIn('copies', FR.tools_without(b))    # hors FAO : les copies restent retirées (ragentpost)
         self.assertEqual(FR.tools_without(FR.analyse('bonjour'), ('scripts',)), ('scripts',))
         self.assertTrue(FR.analyse('Combien de cercles ?')['question'])
 

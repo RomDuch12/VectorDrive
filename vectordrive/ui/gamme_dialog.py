@@ -34,8 +34,9 @@ def tool_combo(doc_tools: list, library: dict, settings, current: str = '', none
     w = ToolCombo(library, doc_tools, settings, machine=machine)
     if none_label:
         w.addItem(none_label, '')
-    for t in doc_tools:
-        w.addItem(tool_icon(t), toollib.short_label(t), t.id)
+    num = toollib.shows_number(w.machine[0], settings)  # Datron, Tau… : sans « T127 » (14/12)
+    for t, label in zip(doc_tools, toollib.list_labels(doc_tools, num)):    # homonymes départagés
+        w.addItem(tool_icon(t), label, t.id)
         w.setItemData(w.count() - 1, toollib.summary(t), Qt.ItemDataRole.ToolTipRole)
     w.finish()
     i = w.findData(current) if current or none_label else -1

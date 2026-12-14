@@ -526,6 +526,34 @@ def doc_operations(key: str, doc) -> int:
         return 0
 
 
+def doc_keys(key: str) -> tuple:
+    """Les données du dessin (`doc.extra`) dont le programme du post `key` dépend en plus des réglages FAO :
+    l'attribut `doc_keys` de sa fonction (les opérations NeoDrive du Datron…) ; () sans elles (14/12)."""
+    if not key:
+        return ()
+    try:
+        fn, _machine = _resolve(key)
+        return tuple(str(k) for k in (getattr(fn, 'doc_keys', None) or ()))
+    except Exception:                                  # noqa: BLE001 — un plugin en défaut : rien de plus
+        return ()
+
+
+def text_faults(key: str, text: str) -> list | None:
+    """Les fautes du programme `text` (retouché à la main) selon le post `key` : l'attribut `check_text(texte)` de
+    sa fonction (le contrôle du SimPL du Datron…) ; None : ce post ne sait pas relire un texte (14/12)."""
+    try:
+        fn, _machine = _resolve(key)
+    except Exception:                                  # noqa: BLE001
+        return None
+    check = getattr(fn, 'check_text', None)
+    if not callable(check):
+        return None
+    try:
+        return [str(f) for f in (check(text) or [])]
+    except Exception as ex:                            # noqa: BLE001 — un contrôle en défaut : dit comme une faute
+        return [f'contrôle impossible : {ex}']
+
+
 def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str = 'programme',
         box_mm=None, out_dir: str = '', origin=None, doc=None, preview: bool = False,
         attach: bool = False) -> PostResult:

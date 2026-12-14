@@ -198,7 +198,10 @@ class Palette(Base):
         with mock.patch.object(self.p, 'new_operation') as op:
             QTest.mouseClick(t.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
             QTest.mouseDClick(t.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
-            app.processEvents()
+            QTest.mouseRelease(t.viewport(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, pt)
+            app.processEvents()                          # relâché comme une vraie souris : sans lui, le bouton
+                                                         # restait appuyé pour Qt jusqu'à la fin du processus
+                                                         # (l'alarme FAO de 1122, qui l'attend, ne venait pas)
         self.assertTrue(top.isExpanded(), 'avant : déplié au clic, replié au second')
         op.assert_not_called()
 

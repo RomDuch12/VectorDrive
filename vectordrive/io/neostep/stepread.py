@@ -501,7 +501,8 @@ def lire(chemin, *, tolerance_mm: float = 0.02, units_mm: float = None,
     from . import step3d
     insts = step3d.instances(mod)
     faces_placees = step3d.toutes_les_faces(mod, insts)
-    axe = step3d.axe_haut_probable(mod, faces_placees)
+    axe = 'Z' if step3d.repere_z_declare(texte) else \
+        step3d.axe_haut_probable(mod, faces_placees)
     if axe != 'Z':
         import numpy as _np
         Rh = (step3d.ORIENTATIONS[axe], _np.zeros(3))

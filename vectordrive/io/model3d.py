@@ -17,7 +17,7 @@ import numpy as np
 from ..core import progress
 
 #: formats de document qui ont un modèle 3D
-FORMATS_3D = ('step', 'stl', '3dxml', 'mesh')
+FORMATS_3D = ('step', 'stl', '3dxml', 'mesh', '3mf', 'obj', 'solidcraft')
 
 #: couleur des pièces sans couleur (aluminium, comme NeoDrive)
 ALU = (0.70, 0.74, 0.80)
@@ -145,7 +145,8 @@ def from_step(path) -> Model3D:
     cols = np.asarray(m.couleurs, dtype=np.float32).reshape(-1, 3) if len(m.couleurs) == len(tris) \
         else np.tile(np.array(ALU, np.float32), (len(tris), 1))
     face_of = np.asarray(m.face_de, dtype=np.int64) if len(getattr(m, 'face_de', ())) == len(tris) else None
-    kinds = [{k: f.get(k) for k in ('genre', 'rayon', 'creux', 'axe', 'centre', 'normale') if k in f}
+    kinds = [{k: f.get(k) for k in ('genre', 'rayon', 'creux', 'axe', 'centre', 'normale', 'pente', 'rayon_centre',
+                                     'grand_rayon', 'petit_rayon') if k in f}         # cône, tore : mesure 3D
              for f in getattr(m, 'faces', [])] if face_of is not None else []
     body_of, names = None, list(getattr(m, 'corps', []) or [])
     if face_of is not None and names and kinds:
@@ -160,6 +161,9 @@ def from_step(path) -> Model3D:
 def from_mesh(path) -> Model3D:
     from . import mesh3d
     ext = pathlib.Path(path).suffix.lower()
+    if ext in _EXCHANGE:                            # 3MF, OBJ, SolidCraft : corps nommés et couleurs (io.mesh_exchange)
+        from . import mesh_exchange
+        return mesh_exchange.load_model(path)
     if ext in ('.igs', '.iges'):
         from . import iges
         raw = iges.triangles(path)
@@ -177,7 +181,9 @@ def from_mesh(path) -> Model3D:
 SOURCE_KEY = 'source3d'
 
 
-_EXTS_3D = ('.stp', '.step', '.stl', '.3dxml', '.igs', '.iges')
+_EXTS_3D = ('.stp', '.step', '.stl', '.3dxml', '.igs', '.iges', '.3mf', '.obj', '.sc', '.solidcraft', '.solvecraft')
+#: lus par `io.mesh_exchange` (3MF, OBJ) et `io.solidcraft` (conceptions SolidCraft)
+_EXCHANGE = ('.3mf', '.obj', '.sc', '.solidcraft', '.solvecraft')
 
 
 def _is_3d(path, fmt=None) -> bool:

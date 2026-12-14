@@ -29,7 +29,6 @@ casse ni accents, dans le nom, le groupe, la description, les outils et les opé
 les mêmes commandes, puis « Disposition › »."""
 from __future__ import annotations
 
-import copy
 import json
 import pathlib
 
@@ -985,12 +984,10 @@ class TemplatesPanel(QWidget):
             for k in keys if keys is not None else self.selected_keys():
                 if not k.startswith('m:') or k[2:] not in every:
                     continue
-                origin, tpl = every[k[2:]]
-                folder = _folder(tpl.get('dossier')) if origin == 'utilisateur' else ''
-                label = TPL.label_of(tpl) if origin == 'utilisateur' else k[2:].replace(' / ', ' - ')
-                name = self._free_name(folder, tr('{0} (copie)').format(label))
-                new = copy.deepcopy(tpl)
-                new['name'], new['dossier'] = name, folder
+                origin = every[k[2:]][0]
+                from .template_edit import copy_label
+                new = TPL.copy_of(k[2:], copy_label(k[2:]))   # la règle de la colonne (14/12)
+                name = new['name']
                 TPL.save_user(new)
                 self._insert_after(k if origin == 'utilisateur' else '', 'm:' + name)
                 out.append(name)
@@ -1000,6 +997,28 @@ class TemplatesPanel(QWidget):
             self._changed()
             self.select('m:' + out[-1])
         return out
+
+    def edit(self, key: str | None = None, index: int | None = None, **kw) -> str | None:
+        """« Modifier… » (14/12) : le modèle choisi dans son formulaire ou sa fenêtre « Modifier le modèle » ; sur une
+        ligne d'opération (affichage « Opérations de chaque modèle ») : le formulaire de cette opération ; un modèle
+        d'un plugin : sa copie (`template_edit.edit_template`). Rend le nom enregistré, choisi dans l'arbre."""
+        if key is None:
+            models = [k for k in self.selected_keys() if k.startswith('m:')]
+            if len(models) != 1:
+                return None
+            key = models[0]
+            cur = self.tree.currentItem()
+            if index is None and cur is not None and str(cur.data(0, ROLE_KEY) or '') == 'o:' + key[2:] \
+                    and cur.parent() is not None:
+                index = cur.parent().indexOfChild(cur)
+        if not key.startswith('m:'):
+            return None
+        from .template_edit import edit_template
+        new = edit_template(self.win, key[2:], index=index, **kw)
+        if new:
+            self.refresh()
+            self.select('m:' + new)
+        return new
 
     def delete(self, keys: list | None = None, confirm: bool = True) -> int:
         """Supprime vos modèles, process et groupes choisis (un groupe : avec ce qu'il contient de son côté — un
@@ -1168,6 +1187,10 @@ class TemplatesPanel(QWidget):
             m.addAction(tr('Nouveau modèle depuis les opérations…'), lambda: self.new_template())
             a = m.addAction(tr('Nouveau groupe…'), lambda: self.new_group())
             a.setEnabled(self.current_zone() != 'q')
+            one = models[0] if len(models) == 1 else ''
+            a = m.addAction(tr('Modifier une copie…') if one and self.origin(one) == 'plugin' else tr('Modifier…'),
+                            lambda: self.edit())
+            a.setEnabled(bool(one))
             a = m.addAction(tr('Renommer…'), lambda: self.rename())
             a.setShortcut(QKeySequence('F2'))
             a.setEnabled(len(user) == 1)

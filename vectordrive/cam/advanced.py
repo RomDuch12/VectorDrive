@@ -23,6 +23,7 @@ from collections import OrderedDict
 
 from ..core.document import Image
 from .model import Move
+from . import simplify_native as _SIMP
 from . import strategies as S
 from ..core import progress
 
@@ -545,6 +546,8 @@ def _gray(image: Image, nx: int, ny: int):
 #: boucles intérieures vidées au fond par la finition liée (05/12) : au-delà de cette surface (mm²), conseiller un
 #: évidement
 LOOP_SLOW_AREA = 4.0
+#: trait « jamais creusé à la cote » (`_shut_pockets`) : au moins cette aire laissée par les outils d'avant (mm²)
+SHUT_AREA = 1e-3
 #: … paliers quand l'outil n'a pas de passe réglée, et marge sous la profondeur où le cône touche les bords (mm)
 LOOP_STEP = 0.25
 LOOP_VEE_MARGIN = 0.02
@@ -624,19 +627,98 @@ def _linked_floor(doc, setup, op, tool, tp, em) -> None:
             tp.warnings.append(f'finition : fond des boucles intérieures vidé à la pointe ({loops.area:.1f} mm²)'
                                + (' — un évidement qui y entre irait plus vite' if loops.area > LOOP_SLOW_AREA
                                   else ''))
+    # traits trop étroits pour les outils d'avant qu'ils n'ont pas creusés jusqu'à la cote de la Finition (demande du
+    # 14/12 : cône 0,6 puis 0,2 lié ; une petite poche, chaque trait d'une lettre) : leur fond vidé à la pointe, là où
+    # le contour de la Finition fait tout autour (`finish._Bare` en « 3D uniquement ») ne l'a pas vidé — pas en
+    # « relief limité au passage »
+    small = [] if S.relief_band(op) else _shut_pockets(prev, setup, reg, todo, allowed, depth, tol, rt, qs)
+    shut = None
+    if small:
+        shut = union_all(small)
+        if jobs:
+            shut = shut.difference(union_all([b for b, _t, _f in jobs])).buffer(0)
+        if shut.is_empty:
+            shut = None
+        else:
+            tp.warnings.append(f'finition : fond de {len(small)} trait(s) ou petite(s) poche(s) où les outils d’avant '
+                               f'ne sont pas entrés, vidé à la pointe ({shut.area:.2f} mm²)')
     # boucles où la pointe au fond n'a pas sa place (rayon inscrit entre la demi-pointe et d_flat : la boucle d'un
     # petit ®) : creusées en V par le milieu, jusqu'où le cône y descend sans toucher les bords
     rest = union_all(lefts) if lefts else None
     thin = [p for p in S.inner_loops(op, reg) if p.intersects(rest) and allowed.intersection(p).is_empty] \
         if rest is not None else []
-    if not jobs and not thin:
+    if not jobs and not thin and shut is None:
         return
     em.retract()                                         # fin de la Finition : remontée, pas de liaison au fond
     for base, top, full in jobs:
         _floor_rings(op, tool, tp, em, base, top, full, depth, rt, tan_h, qs, tol)
+    if shut is not None:
+        _floor_rings(op, tool, tp, em, shut, 0.0, True, depth, rt, tan_h, qs, tol, shut=True)
     n_thin = sum(1 for p in thin if _vee_loop(op, tool, em, p, depth, rt, tan_h, qs, tol))
     if n_thin:
         tp.warnings.append(f'finition : {n_thin} boucle(s) intérieure(s) étroite(s) creusée(s) en V par le milieu')
+
+
+def _shut_pockets(prev, setup, reg, todo, allowed, depth: float, tol: float, rt: float, qs: int) -> list:
+    """Le fond (`allowed` : la pointe au fond) des parties de la région `reg` trop étroites pour les outils d'avant
+    (le plus fin, à son rayon en surface à `depth` : hors de l'ouverture de la partie par ce rayon) qu'ils n'ont pas
+    creusées jusqu'à `depth` (`todo`), prolongé de la pointe vers ce qu'ils ont creusé — trait par trait : une lettre
+    où l'outil d'avant descend à la cote en un point (une jonction) garde le fond de ses autres traits (avant : par
+    partie entière, tout ou rien) ; seulement s'il en reste à plus de la pointe du bord : le contour de la Finition,
+    fait tout autour à la cote, vide le reste — demande du 14/12."""
+    tools = [t for p in prev if (t := setup.tool(p.tool_id)) is not None and t.kind != 'laser']
+    radii = [r for t in tools if (r := t.radius_at(depth)) > 0]
+    if not radii:
+        return []
+    r_in = min(radii)
+    # (toute la région d'un coup, plus partie par partie : 90 lettres, 0,9 s de moins ; le fond d'une partie ne
+    # touche pas celui d'une autre, à plus de deux fois la pointe)
+    wide = S.erode(reg, r_in - 1e-6, 8)
+    narrow = reg if wide.is_empty else reg.difference(wide.buffer(r_in, quad_segs=8)).buffer(0)
+    left = [p for p in S._solid_parts(narrow.intersection(todo)) if p.area > SHUT_AREA]
+    if not left:
+        return []                                        # les outils d'avant y sont descendus, ou ils y entraient
+    # (en retrait de la tolérance : les passes concentriques, simplifiées à la tolérance, sortaient de 9 µm du
+    # passage de la pointe — l'empreinte du cône hors de la forme)
+    from shapely import union_all
+    floor = allowed.intersection(union_all(left).buffer(rt, quad_segs=qs)).buffer(-tol).buffer(0)
+    return [p for p in S._solid_parts(floor) if not S.erode(p, rt - tol / 2, qs).is_empty]
+
+
+def _shut_rings(op, em, base, zs: list, fs: float, depth: float, rt: float, tan_h: float, qs: int, tol: float,
+                ramp) -> None:
+    """Fond `base` des traits de `_shut_pockets`, le contour de la Finition déjà fait tout autour à la cote, sur son
+    bord : à chaque palier z, son flanc y a creusé jusqu'à d = (profondeur + z) × pente du bord, plus la pointe ; le
+    palier est sauté s'il ne reste rien au-delà, sinon le retrait de d en est le premier anneau, déjà fait (ses
+    anneaux suivants seulement) — avant : tous les paliers, tous les anneaux, le premier sur le contour : 6 à 33 mm
+    de coupe à vide par lettre. Chaque palier calculé sur toute la zone d'un coup, puis usiné trait par trait."""
+    import shapely
+    parts = S._nearest_first(S._solid_parts(base), em.pos[:2] if em.pos is not None else (0.0, 0.0))
+    if not parts:
+        return
+    tree = shapely.STRtree(parts)
+    by = [[[] for _p in parts] for _z in zs]             # anneaux par palier, par trait
+    for zi, z in enumerate(zs):
+        d = max(0.0, (depth + z) * tan_h)
+        # la matière à ce palier ; au-dessus du dernier, plus d'un demi-pas seulement : le cône du palier d'après
+        # prend le reste (les tirés d'angle, plus larges dans les jonctions que le contour seul, en ont pris)
+        left = S.erode(base, d + rt + (fs / 2 if zi + 1 < len(zs) else -tol / 2), qs)
+        if left.is_empty:
+            continue
+        # (près d'elle seulement : une jonction plus large ne fait pas repasser les traits déjà vidés à ce palier)
+        g = (S.erode(base, d, qs) if d > 0 else base).intersection(left.buffer(rt + fs / 2, quad_segs=qs)).buffer(0)
+        for ring in (_concentric_rings(op, g, fs, qs, tol, outer=False) if not g.is_empty else []):
+            by[zi][int(tree.nearest(shapely.Point(ring[0][:2])))].append(ring)
+    for i, part in enumerate(parts):
+        room = part.buffer(tol)
+        inside = S.within_test(room)
+        done = False
+        for zi in range(len(zs)):
+            if by[zi][i]:                                # (rampe depuis le palier d'avant, sauté ou non : au-dessus
+                S.mill_rings(em, by[zi][i], zs, room, ramp, inside=inside, only={zi})   # de la matière)
+                done = True
+        if done:
+            em.retract()
 
 
 def _vee_loop(op, tool, em, p, depth: float, rt: float, tan_h: float, qs: int, tol: float) -> bool:
@@ -670,10 +752,10 @@ def _vee_loop(op, tool, em, p, depth: float, rt: float, tan_h: float, qs: int, t
 
 
 def _floor_rings(op, tool, tp, em, base, top: float, full: bool, depth: float, rt: float, tan_h: float, qs: int,
-                 tol: float) -> None:
+                 tol: float, shut: bool = False) -> None:
     """Passes concentriques du fond repris de `_linked_floor` dans `base`, sous le fond d'avant `top` (mm sous la
     surface). `full` : boucles intérieures jamais vidées, dans la matière pleine — paliers d'une passe de l'outil
-    (pas trois), en rampe."""
+    (pas trois), en rampe. `shut` : traits de `_shut_pockets`, contour déjà fait (`_shut_rings`)."""
     from . import linkprev
     # en paliers sous le fond d'avant le plus haut : ceux de la gravure (« Gravure en paliers »), sinon d'au plus
     # 3 passes de l'outil (le seuil de `_check_depth`) — avant : toute la profondeur en une passe (3 mm sous un
@@ -687,24 +769,36 @@ def _floor_rings(op, tool, tp, em, base, top: float, full: bool, depth: float, r
     if vstep > 0:                                        # les paliers réglés ; ceux du calcul tiennent le seuil
         _check_depth(tp, tool, [z + top for z in zs], 'fond repris')
     ramp = S.ramp_angle_of(op) if op.ramp or full else None
+    if shut:
+        _shut_rings(op, em, base, zs, _floor_step(op, rt, tan_h), depth, rt, tan_h, qs, tol, ramp)
+        return
     for part in S._nearest_first(S._solid_parts(base), em.pos[:2] if em.pos is not None else (0.0, 0.0)):
         fs = _floor_step(op, rt, tan_h)
-        gs = [(float(k), g) for k, g in enumerate(S.concentric(part, fs, tol))]
-        n = len(gs)                                      # les retraits seuls (la liste grandit des passes à mi-pas)
-        for k in range(n):                               # le milieu de chaque bande plus étroite que le pas suivant :
-            half = S.erode(part, (k + 0.5) * fs, qs)     # une passe à mi-pas (avant : une crête jusqu'à
-            if half.is_empty:                            # (pas − pointe / 2) / tan, au milieu des bandes)
-                break
-            if k + 1 < n:
-                half = half.difference(gs[k + 1][1].buffer(fs / 2 + tol, quad_segs=qs)).buffer(0)
-            if not half.is_empty:
-                gs.append((k + 0.5, half))
-        rings = []
-        for _k, g in sorted(gs, key=lambda kg: -kg[0]):  # du centre vers le bord
-            rings += S.rings_of(g, not op.climb)
+        rings = _concentric_rings(op, part, fs, qs, tol)
         if rings:                                        # liaisons au fond dans cette zone seulement (avant : toute
             S.mill_rings(em, rings, zs, part.buffer(tol), ramp)   # la forme réduite, à travers la matière)
             em.retract()
+
+
+def _concentric_rings(op, part, fs: float, qs: int, tol: float, outer: bool = True) -> list:
+    """Anneaux du fond de `part` (`_floor_rings`), du centre vers le bord : ses retraits successifs de `fs`, et une
+    passe à mi-pas au milieu de chaque bande plus étroite que le pas suivant. `outer` False : sans son bord (déjà
+    fait)."""
+    gs = [(float(k), g) for k, g in enumerate(S.concentric(part, fs, tol))]
+    n = len(gs)                                          # les retraits seuls (la liste grandit des passes à mi-pas)
+    for k in range(n):                                   # le milieu de chaque bande plus étroite que le pas suivant :
+        half = S.erode(part, (k + 0.5) * fs, qs)         # une passe à mi-pas (avant : une crête jusqu'à
+        if half.is_empty:                                # (pas − pointe / 2) / tan, au milieu des bandes)
+            break
+        if k + 1 < n:
+            half = half.difference(gs[k + 1][1].buffer(fs / 2 + tol, quad_segs=qs)).buffer(0)
+        if not half.is_empty:
+            gs.append((k + 0.5, half))
+    rings = []
+    for k, g in sorted(gs, key=lambda kg: -kg[0]):       # du centre vers le bord
+        if outer or k > 0:
+            rings += S.rings_of(g, not op.climb)
+    return rings
 
 
 def _body(tool) -> float:
@@ -991,7 +1085,9 @@ def _raster_rows(em, setup, tool, T, x0: float, y0: float, res: float, levels) -
             y = float(y0 + row * res)
             zrow = np.maximum(T[row], zl)
             idx = range(nx) if forward else range(nx - 1, -1, -1)
-            pts = _simplify([(float(xs[i]), y, float(zrow[i])) for i in idx], setup.tolerance)
+            pts = _SIMP.row(xs, y, zrow, idx, setup.tolerance)      # moteur natif : mêmes points
+            if pts is None:
+                pts = _simplify([(float(xs[i]), y, float(zrow[i])) for i in idx], setup.tolerance)
             if j == 0:
                 em.travel(pts[0][0], pts[0][1])
                 em.plunge(pts[0][2])
@@ -1158,6 +1254,9 @@ def _simplify(pts: list, tol: float) -> list:
     """Points alignés (à tol près, en 3D) retirés."""
     if len(pts) <= 2:
         return pts
+    got = _SIMP.simplify(pts, tol)                     # moteur natif : les mêmes points, au bit près
+    if got is not None:
+        return got
     out = [pts[0]]
     for k in range(1, len(pts) - 1):
         a, b, c = out[-1], pts[k], pts[k + 1]

@@ -161,8 +161,10 @@ class RestPreviewDialog(QDialog):
     """`region` : shapely. `tools` : les outils proposés. `on_lay(outil, reste, rayon)` : poser le reste sur le dessin. `laid` : ce
     qu'elle a rendu."""
 
-    def __init__(self, parent, region, tools, *, tool=None, depth: float = 0.2, stock: float = 0.0, source: str = '', on_lay=None):
+    def __init__(self, parent, region, tools, *, tool=None, depth: float = 0.2, stock: float = 0.0, source: str = '',
+                 on_lay=None, numbers: bool = True):
         super().__init__(parent)
+        self.numbers = numbers                           # faux : la liste sans « T127 » (machine, F10 › FAO, 14/12)
         from .fit import release
         release(self)                                    # fermée : détruite, pas gardée par son parent
         self.setWindowTitle(tr('Aperçu du reste de matière'))
@@ -246,10 +248,13 @@ class RestPreviewDialog(QDialog):
         self.tool_list.blockSignals(True)
         self.tool_list.clear()
         row = 0
+        from ..cam import toollib                        # sans « T127 » : homonymes départagés (14/12)
+        labels = dict(zip((t.id for t in self.tools), toollib.list_labels(
+            self.tools, self.numbers, fmt=lambda t, n: (f'T{t.number} ' if n else '') + f'{t.name} (Ø{t.diameter:g})')))
         for t in self.tools:
             if kind and t.kind != kind:
                 continue
-            it = QListWidgetItem(f'T{t.number} {t.name} (Ø{t.diameter:g})')
+            it = QListWidgetItem(labels[t.id])
             it.setData(Qt.ItemDataRole.UserRole, t.id)
             self.tool_list.addItem(it)
             if was is not None and t.id == was.id:

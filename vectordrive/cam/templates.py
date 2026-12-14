@@ -376,6 +376,114 @@ def delete_imported(root: str) -> int:
     return n
 
 
+# --- modifier, dupliquer (demande du 14/12 : « Parcours_modele : click droit modifier, dupliquer ») ----------------
+def free_name(folder: str, label: str) -> str:
+    """Un nom libre pour `label` dans `folder` : ni celui d'un modèle (des vôtres ou d'un plugin), ni celui d'un
+    fichier pris (`_clash`) ; sinon suivi d'un numéro (« … (2) »)."""
+    folder = '/'.join(folder_parts(folder))
+    label = str(label or '').replace(' / ', ' - ').strip() or 'modele'
+    every = all_templates()
+
+    def make(lab: str) -> str:
+        return f'{folder} / {lab}' if folder else lab
+    name, n = make(label), 2
+    while name in every or _clash(name):
+        name = make(f'{label} ({n})')
+        n += 1
+    return name
+
+
+def copy_of(name: str, label: str) -> dict | None:
+    """Copie (non enregistrée) du modèle `name` sous le libellé `label` : le vôtre, dans son dossier ; celui d'un
+    plugin, à vous, hors dossier. Copie d'un modèle repris de TypeEdit : toujours dans son dossier, mais à vous (un
+    nouvel import n'efface que ce qu'il a lui-même importé, `delete_imported`). None : modèle inconnu."""
+    found = all_templates().get(name)
+    if found is None:
+        return None
+    origin, tpl = found
+    folder = '/'.join(folder_parts(tpl.get('dossier'))) if origin == 'utilisateur' else ''
+    new = copy.deepcopy(tpl)
+    new['name'], new['dossier'] = free_name(folder, label), folder
+    if new.get('origine') == 'typeedit':
+        new['origine'] = 'typeedit-copie'
+        if not isinstance(new.get('typeedit'), dict):    # toujours reconnu comme repris de TypeEdit (`imported`)
+            new['typeedit'] = {}
+    return new
+
+
+def duplicate(name: str, label: str) -> str | None:
+    """Copie enregistrée du modèle `name` (`copy_of`), juste après lui dans l'ordre du panneau « Modèles FAO » s'il
+    y a une place ; rend son nom (None : modèle inconnu). OSError : rien d'écrit."""
+    new = copy_of(name, label)
+    if new is None:
+        return None
+    save_user(new)
+    keys = order()
+    if ORDER_MODEL + name in keys:
+        keys.insert(keys.index(ORDER_MODEL + name) + 1, ORDER_MODEL + new['name'])
+        set_order(keys)
+    return str(new['name'])
+
+
+def reimport_erases(tpl: dict) -> bool:
+    """Le modèle `tpl` est-il refait (et ses changements perdus) par un nouvel import de TypeEdit ? Importé tel quel
+    et resté dans son dossier d'import (`delete_imported`) ; jamais une copie (`copy_of`)."""
+    return tpl.get('origine') == 'typeedit' and import_root(tpl) is not None
+
+
+def _used(ops) -> set:
+    return {d.get(k) for d in ops if isinstance(d, dict) for k in ('tool_id', 'ref_tool_id')} - {'', None}
+
+
+def _pruned(before: set, out: dict) -> dict:
+    """`out` sans les outils qu'employait une opération (`before`) et que plus aucune n'emploie ; un outil que rien
+    n'employait déjà reste (import TypeEdit hors gamme, modèle « aucun employé : tous »)."""
+    gone = before - _used(out.get('operations') or [])
+    out['tools'] = [t for t in out.get('tools') or [] if not (isinstance(t, dict) and t.get('id') in gone)]
+    return out
+
+
+def with_operation(tpl: dict, index: int, op: model.Operation, tools) -> dict:
+    """Le modèle `tpl` (copie) dont l'opération `index` devient `op` (« Modifier… », 14/12) — ses objets d'origine
+    gardés (un modèle n'en a pas), ses clés inconnues de cette version gardées, son outil et son outil d'ébauche
+    pris dans `tools` (les `CamTool` proposés au formulaire) — ; un outil que la modification laisse sans emploi est
+    retiré (`_pruned`) ; le reste (nom, dossier, description, ordre, machine…) inchangé."""
+    from ..core import surface2d
+    out = copy.deepcopy(tpl)
+    ops = out.get('operations') or []
+    before = _used(ops)
+    have = [t for t in out.get('tools') or [] if isinstance(t, dict)]
+    d = {**ops[index], **surface2d.strip(op.to_dict())}     # (clés d'une version plus récente, d'un plugin : gardées)
+    d['items'] = list(ops[index].get('items') or [])
+    d.pop('body3d_ref', None)                        # volume d'un dessin : sans objet ailleurs
+    ops[index] = d
+    by_id = {t.id: t for t in tools}
+    for tid in (op.tool_id, op.ref_tool_id):
+        t = by_id.get(tid) if tid else None
+        if t is None:
+            continue
+        td = t.to_dict()
+        td.pop('history', None)                      # historique des vitesses : propre au poste
+        at = next((i for i, x in enumerate(have) if x.get('id') == tid), None)
+        if at is None:
+            td['folder'] = ''
+            have.append(td)
+        else:
+            have[at] = {**have[at], **td}
+    out['operations'], out['tools'] = ops, have
+    return _pruned(before, out)
+
+
+def without_operation(tpl: dict, index: int) -> dict:
+    """Le modèle `tpl` (copie) sans son opération `index` ; l'outil qu'elle seule employait retiré."""
+    out = copy.deepcopy(tpl)
+    ops = out.get('operations') or []
+    before = _used(ops)
+    del ops[index]
+    out['operations'] = ops
+    return _pruned(before, out)
+
+
 # --- ordre manuel (panneau « Modèles FAO », demande du 07/12) ---------------------------------------
 #: clés de l'ordre : un modèle (son nom), un dossier (son chemin)
 ORDER_MODEL, ORDER_FOLDER = 'm:', 'g:'
@@ -528,6 +636,7 @@ def apply(setup: model.CamSetup, tpl: dict, *, sources: list | None = None,
         ids[t.id] = new.id
         report.append(f'outil ajouté : T{new.number} {new.name}')
     n = 0
+    groups: dict = {}                            # ensembles faits à la main du modèle : neufs à chaque application
     old = _version(tpl) < VERSION                # avant la version 2 : reprises de gamme non liées d'office
     for d in tpl.get('operations') or []:
         o = model.Operation.from_dict(d)
@@ -535,6 +644,8 @@ def apply(setup: model.CamSetup, tpl: dict, *, sources: list | None = None,
         o.tool_id = ids.get(o.tool_id, o.tool_id)
         o.ref_tool_id = ids.get(o.ref_tool_id, o.ref_tool_id) if o.ref_tool_id else ''
         o.items = list(items) if items else []
+        if o.link_group:                         # (14/12) : jamais réunis à ceux d'une autre application
+            o.link_group = groups.setdefault(o.link_group, model.new_id())
         o.body3d_ref = {}                        # volume d'un autre dessin : le numéro seul
         if o.kind == 'prismatique':              # une opération neuve : la règle du moment (1113 : le relief hors
             o.prism_rule = max(int(o.prism_rule or 0), model.Operation.prism_rule)    # des formes)

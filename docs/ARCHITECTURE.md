@@ -152,3 +152,9 @@ Le dépôt de développement contient aussi des documents de travail privés
 d'origine). `python outils/exporter_public.py DOSSIER` en tire le dépôt
 public : fichiers publiables seulement, contrôle qu'aucune donnée
 d'atelier ne s'y trouve, historique propre (un commit par export).
+
+## Maintenance
+
+Où chercher quoi, carte de tous les modules du paquet et essais à lancer
+pour un changement (`python outils/essais_cibles.py`) :
+[`maintenance.md`](maintenance.md).

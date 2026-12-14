@@ -128,13 +128,15 @@ class Window(unittest.TestCase):
         if box is not None:
             box.close()
 
-    def test_an_existing_attachment_is_asked_first(self):
+    def test_an_existing_attachment_follows_its_program(self):
+        # (14/12 : « pas de popup écrasement png, on l'écrase si le simpl est écrasé » — avant : demandé)
         from PySide6.QtWidgets import QFileDialog, QMessageBox
         self.w.canvas.doc.extra['essai1077'] = ['Perçage']
         asked = []
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, 'p.nc')
-            (pathlib.Path(tmp) / 'p.png').write_bytes(b'photo')               # une image à soi, du même nom
+            pathlib.Path(out).write_text('ancien', encoding='utf-8')          # le programme écrasé (confirmé)…
+            (pathlib.Path(tmp) / 'p.png').write_bytes(b'photo')               # … son image du même nom
             old = QFileDialog.getSaveFileName, QMessageBox.information, QMessageBox.warning, QMessageBox.question
             QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out, ''))
             QMessageBox.information = QMessageBox.warning = staticmethod(lambda *a, **k: None)
@@ -144,9 +146,9 @@ class Window(unittest.TestCase):
             finally:
                 (QFileDialog.getSaveFileName, QMessageBox.information, QMessageBox.warning,
                  QMessageBox.question) = old
-            self.assertTrue(asked and 'p.png' in asked[0], 'un fichier joint existant : demandé')
-            self.assertEqual((pathlib.Path(tmp) / 'p.png').read_bytes(), b'photo')     # Non : rien d'écrasé
-            self.assertFalse(pathlib.Path(out).exists())
+            self.assertEqual(asked, [], 'un fichier joint existant : jamais demandé')
+            self.assertEqual((pathlib.Path(tmp) / 'p.png').read_bytes(), PNG)          # écrasé avec son programme
+            self.assertNotEqual(pathlib.Path(out).read_text(encoding='utf-8'), 'ancien')
         box = getattr(self.p, 'done_box', None)
         if box is not None:
             box.close()

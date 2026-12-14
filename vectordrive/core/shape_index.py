@@ -67,7 +67,7 @@ INDEX_FILE = 'formes_index.json'
 #: formats proposés d'office (lus par le cœur sans autre logiciel) ; l'utilisateur en ajoute ou en retire
 DEFAULT_EXTS = ('.vdz', '.vnd', '.vnl', '.vnm', '.gvt', '.dxf', '.svg', '.smb', '.plt', '.hpgl')
 #: jamais indexés : lus par un autre logiciel (le lancer pour chaque fichier d'un dossier), ou des images
-NEVER_KEYS = ('dwg', 'inkscape', 'catia', 'metafile', 'image')
+NEVER_KEYS = ('dwg', 'inkscape', 'catia', 'metafile', 'image', 'solidcraft')
 #: les critères, dans l'ordre de la fenêtre (les cinq derniers : descripteurs de version 2, demande du 03/12)
 CRITERIA = ('contour', 'moments', 'aspect', 'count', 'holes', 'fill', 'size', 'position', 'spread', 'radial',
             'strokes', 'detail', 'words')

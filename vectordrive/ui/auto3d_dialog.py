@@ -68,6 +68,9 @@ class Auto3DDialog(QDialog):
         self.model_path, self.faces, self.loops, self.depth = model_path, list(faces), list(loops), float(depth)
         self.info = A.analyze(model3d, faces, loops if view_loops is None else view_loops)
         self.doc_tools = list(cp.setup().tools) if cp is not None else []
+        from ..cam import toollib                        # Datron, Tau… : les listes sans « T127 » (14/12)
+        self.numbers = toollib.shows_number(str(getattr(cp.setup(), 'post', '') or ''), getattr(
+            getattr(cp, 'win', None), 'settings', None)) if cp is not None else True
         self.edited_tools: set = set()                   # outils modifiés ici (copies) : leurs identifiants
         self.library = list(cp.library_tools()) if cp is not None else []
         self.seq = A.Sequence()
@@ -510,9 +513,11 @@ class Auto3DDialog(QDialog):
             prop = p.tool if p is not None else None
             suffix = {'document': '', 'bibliotheque': tr(' — de Mes outils'), 'nouveau': tr(' — nouvel outil')}
             if p is not None:
-                tool.addItem(tr('Proposé : {0}').format(_tool_text(prop)) + suffix.get(p.origin, ''), '')
-            for t in self._tools_for(st.tool_kind):
-                tool.addItem(_tool_text(t), t.id)
+                tool.addItem(tr('Proposé : {0}').format(_tool_text(prop, self.numbers)) + suffix.get(p.origin, ''), '')
+            from ..cam import toollib
+            shown = self._tools_for(st.tool_kind)
+            for t, label in zip(shown, toollib.list_labels(shown, self.numbers, fmt=_tool_text)):   # homonymes
+                tool.addItem(label, t.id)
             if st.rule == 'outil' and st.tool_id:
                 tool.setCurrentIndex(max(0, tool.findData(st.tool_id)))
             tool.setToolTip(tr('« Proposé » : choisi d\'après la pièce ({0}) ; sinon l\'outil choisi').format(
@@ -595,7 +600,7 @@ class Auto3DDialog(QDialog):
             if p.limited:
                 notes.append(tr('limitée à la longueur utile de l\'outil'))
             QTreeWidgetItem(under if under is not None else self.preview,
-                            [name, _tool_text(p.tool), depth, ', '.join(notes)])
+                            [name, _tool_text(p.tool, self.numbers), depth, ', '.join(notes)])
         for c in range(self.preview.columnCount()):
             self.preview.resizeColumnToContents(c)
         self.preview_btn.setText(tr('Aperçu des usinages ({0})').format(n))
@@ -835,10 +840,11 @@ def _params_text(params: dict) -> str:
     return tr('Réglages de l\'étape') + '\n' + '\n'.join(out)
 
 
-def _tool_text(t) -> str:
+def _tool_text(t, number: bool = True) -> str:
+    """« T12 nom (Ø3) » ; `number` faux : sans le numéro (machine cochée dans F10 › FAO, 14/12)."""
     if t is None:
         return ''
     d = f'{t.diameter:g}'.replace('.', ',')
-    num = f'T{t.number} ' if getattr(t, 'number', 0) else ''
+    num = f'T{t.number} ' if number and getattr(t, 'number', 0) else ''
     return f'{num}{t.name} (Ø{d})' if d not in (t.name or '') else f'{num}{t.name}'
 

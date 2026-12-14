@@ -142,6 +142,8 @@ class Ops3DList(QWidget):
             from .tool_filters import tool_icon
             s = cp.setup()
             done = {t.op_id for t in cp.toolpaths if t.op_id}
+            num = toollib.shows_number(s.post, getattr(self.win, 'settings', None))   # Datron… : sans « T127 »
+            labels = dict(zip((t.id for t in s.tools), toollib.list_labels(s.tools, num)))   # homonymes départagés
             for o in shown:
                 t = s.tool(o.tool_id)
                 kind = tr(model.op_kinds().get(o.kind, o.kind))
@@ -149,7 +151,7 @@ class Ops3DList(QWidget):
                     state = ''
                 else:
                     state = tr('calculé') if o.id in done else tr('à calculer') if o.enabled else tr('désactivé')
-                it = QTreeWidgetItem([o.name or kind, toollib.short_label(t) if t is not None else '—', state])
+                it = QTreeWidgetItem([o.name or kind, labels.get(t.id, '—') if t is not None else '—', state])
                 it.setData(0, Qt.ItemDataRole.UserRole, o.id)
                 it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 it.setCheckState(0, Qt.CheckState.Checked if o.enabled else Qt.CheckState.Unchecked)

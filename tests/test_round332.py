@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from tests._source import window_source  # la fenêtre : main_window.py et mainwin/*.py
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('VECTORDRIVE_SETTINGS', os.path.join(tempfile.mkdtemp(), 'vd_test.ini'))
@@ -58,7 +59,7 @@ class TestIcons(unittest.TestCase):
         import inspect
         import re
         from vectordrive.ui import icons, main_window
-        src = inspect.getsource(main_window)
+        src = window_source()
         found = re.findall(r"a\('([a-z_0-9]+)', tr\([^)]*\)(?:, [^,]+)?, (?:None|'[^']*'|\[[^\]]*\]), '([a-z_0-9]+)'", src)
         found += re.findall(r"\('([a-z_0-9]+)', tr\('[^']*'\), '([a-z_0-9]+)'\)", src)
         self.assertGreater(len(found), 100)

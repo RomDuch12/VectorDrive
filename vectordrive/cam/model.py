@@ -440,6 +440,11 @@ class Operation:
     link_previous: bool = False
     #: poche, seulement le reste (ébauche puis finition) : ce que les poches d'avant n'ont pas vidé, rien d'autre
     rest_previous: bool = False
+    #: ensemble lié fait à la main (demande du 14/12) : les opérations du même identifiant vont au programme ensemble
+    #: (`linked_sets.groups`) ; vide : aucun
+    link_group: str = ''
+    #: couleur du cadre de son ensemble lié ('#rrggbb', `linked_sets.colors`) ; vide : choisie d'office
+    link_color: str = ''
     #: reprise d'usinage (voir restart.py) : premier et dernier point, empreinte du parcours au moment du choix ; vide : aucune
     restart_from: int = 0
     restart_to: int = 0

@@ -570,6 +570,10 @@ FIXED_KEYS = (
     ('Texte en cours d’écriture', 'Ctrl + Entrée, Échap', 'Finir le texte'),
     ('Texte en cours d’écriture', 'Ctrl + V', 'Coller dans le texte'),
     ('Mode Point', '+', 'Ajouter un point au point rouge'),
+    ('Vue 3D', 'F6, F, Début', 'Tout voir (F6 comme dans SolidCraft)'),
+    ('Vue 3D', 'Flèches', 'Tourner la vue de 15°'),
+    ('Vue 3D', 'Maj + flèches', 'Tourner la vue d’un quart de tour (comme dans SolidCraft)'),
+    ('Vue 3D', 'Ctrl + flèche', 'Déplacer la vue d’un dixième de sa hauteur (comme dans SolidCraft)'),
     ('Mode Point', '−, Suppr, Retour arrière', 'Supprimer les points choisis'),
     ('Ruban', 'Maj + clic droit sur un bouton', 'Le menu du bouton (favoris, onglets à soi, mode simple), même pour '
                                                 'un outil qui a ses réglages au clic droit'),
@@ -592,6 +596,7 @@ VIEWS = (('all', 'Toutes les commandes'), ('set', 'Avec un raccourci'), ('none',
 #: les touches de FIXED_KEYS, telles que les écrit QKeySequence (portable) : une commande qui en prend une la prend
 #: au plan de travail (déplacer la sélection, Mode Point, finir un tracé…)
 FIXED_SEQS = {
+    'F6': 'F6, F, Début',                                # vue 3D : tout voir (SolidCraft)
     'Left': 'Flèches', 'Right': 'Flèches', 'Up': 'Flèches', 'Down': 'Flèches',
     'Shift+Left': 'Maj + flèches', 'Shift+Right': 'Maj + flèches', 'Shift+Up': 'Maj + flèches',
     'Shift+Down': 'Maj + flèches', 'Ctrl+Left': 'Ctrl + flèche', 'Ctrl+Right': 'Ctrl + flèche',

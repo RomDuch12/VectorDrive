@@ -1,7 +1,9 @@
 """Programmes en série (demande du 14/11 : « système d'automatisation de programmes (liste opés appliquée à un pattern
 dessin gravure + brut) ») : chaque dessin d'un lot reçoit un modèle d'usinage (ses opérations, couleur par couleur),
 ses parcours sont calculés et son programme machine est écrit — comme le post-traitement du panneau FAO (zéro du
-programme, orientation de sortie, programmes par groupe), sans fenêtre. Les dessins ne sont jamais réécrits. Sans Qt."""
+programme, orientation de sortie, programmes par groupe), sans fenêtre. Les dessins ne sont jamais réécrits. Sans Qt.
+Un dessin dont un ensemble lié est à moitié actif (une finition sans son ébauche, 08/12) est refusé
+(`preflight.half_notes`)."""
 from __future__ import annotations
 
 import pathlib
@@ -108,12 +110,13 @@ def program_one(src: str, out: str, tpl: dict | None = None, key: str = '', **kw
 
 def _program_one(src: str, out: str, tpl: dict | None = None, key: str = '', *, replace: bool = True,
                  overwrite: bool = False, machines_dir: str = '', default_post: str = '', dates: bool = True,
-                 taken: dict | None = None, sources=(), notes: list | None = None) -> tuple:
+                 taken: dict | None = None, sources=(), notes: list | None = None, linked=None) -> tuple:
     """Un dessin du lot : ('fait', source, [fichiers], avertissements) | ('ignoré' | 'erreur', source, raison, []).
     `out` : chemin du programme sans son extension (celle du post-processeur) ; `default_post` : le post-processeur
     des Options (dessin sans réglage) ; `dates` : |Date| et |Heure| à la date du moment (réglage « fao/dates ») ;
     `taken` : {fichier (casse ignorée) : dessin} des programmes déjà écrits par le lot (aucun n'en écrase un autre) ;
-    `sources` : les dessins du lot (jamais remplacés)."""
+    `sources` : les dessins du lot (jamais remplacés) ; `linked` : le réglage de la place des ensembles liés
+    (`linked_sets.groups` : marge, place ignorée), d'office celle de `linked_sets`."""
     from ..core import surface2d, variables
     from ..io import companion
     from ..plugins import REGISTRY
@@ -155,9 +158,10 @@ def _program_one(src: str, out: str, tpl: dict | None = None, key: str = '', *, 
         warnings = [w for _p, r in results for w in r.warnings]
         if not files:                                # export refusé (oscillation trop rapide…)
             return 'erreur', src, ' ; '.join(warnings[:3]) or 'aucun programme écrit', []
-        blocking = preflight.safety(doc, s, tps, warnings)   # comme le post-traitement, même vérification coupée
-        if blocking:
-            return 'erreur', src, ' ; '.join(blocking[:3]), []
+        half = preflight.half_notes(doc, s, tps, linked)    # ensemble lié à moitié actif : toujours nommé
+        blocking = preflight.safety(doc, s, tps, warnings, half=False)   # comme le post-traitement, même
+        if half or blocking:                         # vérification coupée
+            return 'erreur', src, ' ; '.join(half + blocking[:3]), []
         mine = {str(p.resolve()).lower() for p in [src_p, *map(pathlib.Path, sources)]}
         for f, _t, _e in files:
             if str(f.resolve()).lower() in mine or (f.exists() and _is_drawing(f)):
@@ -193,7 +197,7 @@ def _program_one(src: str, out: str, tpl: dict | None = None, key: str = '', *, 
 
 def programs(paths, out_dir='', tpl: dict | None = None, key: str = '', *, replace: bool = True,
              overwrite: bool = False, keep_tree_from=None, machines_dir: str = '', default_post: str = '',
-             dates: bool = True) -> SeriesResult:
+             dates: bool = True, linked=None) -> SeriesResult:
     """Le programme de chaque dessin de `paths`, l'un après l'autre (Annuler entre deux dessins) : dans `out_dir`
     (arborescence gardée sous `keep_tree_from` s'il est donné), sinon à côté de chaque dessin. Aucun programme du lot
     n'en remplace un autre, ni un dessin."""
@@ -223,7 +227,7 @@ def programs(paths, out_dir='', tpl: dict | None = None, key: str = '', *, repla
         with progress.span(i / len(jobs), (i + 1) / len(jobs)):   # les parcours de ce dessin : sa part de la barre
             kind, src, info, warnings = program_one(src, out, tpl, key, replace=replace, overwrite=overwrite,
                                                     machines_dir=machines_dir, default_post=default_post,
-                                                    dates=dates, taken=taken, sources=sources)
+                                                    dates=dates, taken=taken, sources=sources, linked=linked)
         {'fait': res.done, 'ignoré': res.skipped, 'erreur': res.errors}[kind].append((src, info))
         res.warnings += [(src, w) for w in warnings]
     return res

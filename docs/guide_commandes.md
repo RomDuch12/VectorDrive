@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.194.0
+# Guide des commandes — VectorDrive 1.224.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 
@@ -33,6 +33,10 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | BAT depuis un mail… |  | Un message enregistré en .eml ou .msg (ou glissé sur le plan de travail, aussi depuis Outlook ou Thunderbird) : client, quantité, dimensions, matière, délai et pièces jointes relevés, relus avant de créer le brouillon du BAT et du devis ; rien n’est exécuté, aucune connexion |
 | Demande depuis MailCraft… |  | Une boîte MailCraft (ou .mbox) : ses messages listés et lus en aperçu, celui choisi importé comme « BAT depuis un mail… » (formulaire prérempli, à compléter ou corriger) ; aucune connexion |
 | Répondre par mail… |  | Le mail de réponse au client : texte prérempli depuis le formulaire, BAT et devis en pièces jointes, écrit en .eml ou déposé en brouillon dans MailCraft ; jamais envoyé |
+| Ouvrir dans MailCraft… |  | Le mail standard du devis et du BAT (texte prérempli depuis le formulaire, devis et BAT en pièces jointes) ouvert comme nouveau message dans MailCraft, lancé avec « mailcraft --control 7991 » : à relire et à envoyer soi-même depuis MailCraft |
+| Demande depuis Thunderbird… |  | Les dossiers de courrier de Thunderbird (profils du poste) : messages listés et lus en aperçu, celui choisi importé comme « BAT depuis un mail… » ; rien n’est écrit dans Thunderbird, aucune connexion |
+| Ouvrir dans Thunderbird… |  | Le mail standard du devis et du BAT ouvert comme nouveau message dans Thunderbird (texte prérempli, devis et BAT joints) : à relire et à envoyer soi-même |
+| Ouvrir dans Outlook… |  | Le mail standard du devis et du BAT ouvert comme nouveau message dans Outlook (texte prérempli, devis et BAT joints) : à relire et à envoyer soi-même |
 | Journal des demandes traitées… |  | Toutes les demandes importées depuis un mail, de tous les postes (fichier partagé, réglé dans F10 › BAT) : date, technicien, client, réf(s) ; filtre par mots |
 | Traitement par lots… |  | Convertir d'un coup des dessins ou des dossiers entiers (VND en DXF, PDF, SVG…), BAT au choix |
 | Exporter en STL… |  | Les reliefs choisis (sur un socle) et les formes fermées choisies (extrudées) en STL : impression 3D, autre logiciel de FAO |
@@ -429,6 +433,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Vue ZX | Ctrl+3, Ctrl+" | Pièce en 3D vue de face (plan ZX), sans perspective inclinée |
 | Éclairage |  | Régler la direction de la lumière dans la vue 3D |
 | Animation |  | Les corps de la pièce 3D en mouvement ; liaisons, course, sens et collisions dans sa fenêtre |
+| Origine (3D) |  | Dans la vue 3D : l’origine du programme (X0 Y0 Z0) — un rond, une croix et ses axes X, Y, Z |
 
 ### Création
 
@@ -443,7 +448,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Balayage entre deux chemins |  | Profil tendu entre deux chemins (premier chemin, second, profil ; un second profil : passage de l'un à l'autre) |
 | Mode prismatique |  | Des lettres ou des objets à Z constant, le profil sur leur bord. Sélectionnez le texte ou l’objet, puis le profil (une courbe ouverte) |
 | Grille de déformation |  | Le relief déformé entre quatre courbes qui se touchent, ou dans un contour fermé, pour un décor en bandeau ou en arc. Sélectionnez le relief et les courbes |
-| Faces → calques 2D |  | Les faces choisies deviennent des calques du dessin, en un clic : un par plan, contour et trous à plat dans le repère de la face (vrais arcs et cercles), à dessiner, graver, découper |
+| Faces → calques 2D |  | Les faces choisies deviennent des calques du dessin, en un clic : un par plan (ou un par face : clic droit), contour et trous à plat dans le repère de la face (vrais arcs et cercles), à dessiner, graver, découper |
 
 ### Combinaison
 

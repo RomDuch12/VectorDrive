@@ -44,7 +44,7 @@ class TestOpMenu(unittest.TestCase):
         texts = [a.text() for a in m.actions() if not a.isSeparator()]
         self.assertEqual(texts, ['Mettre à jour avec le dessin sélectionné', 'Modifier…', 'Renommer', 'Dupliquer',
                                  'Supprimer',
-                                 'Lier au parcours précédent', 'Informations…', 'Compte rendu parcours outil…',
+                                 'Lier au parcours précédent', 'Ensemble lié', 'Informations…', 'Compte rendu parcours outil…',
                                  'Afficher ou cacher le parcours', 'Inverser le sens du parcours',
                                  'Retirer le parcours calculé',
                                  'Simuler en 2D', 'Simuler en 3D', 'Matière restante après cette opération…',

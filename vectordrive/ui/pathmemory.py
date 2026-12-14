@@ -45,7 +45,11 @@ def key_of(kind: str, caption: str, frame) -> str:
         where = '?'
     else:
         mod = (getattr(frame, 'f_globals', None) or {}).get('__name__') or pathlib.Path(code.co_filename).stem
-        where = f"{mod}.{getattr(code, 'co_qualname', code.co_name)}"
+        qual = getattr(code, 'co_qualname', code.co_name)
+        head, _sep, rest = qual.partition('.')
+        if mod.startswith('vectordrive.ui.mainwin.') and head.endswith('Mixin') and rest:
+            mod, qual = 'vectordrive.ui.main_window', 'MainWindow.' + rest     # méthode rangée à part : même clé
+        where = f"{mod}.{qual}"
     return hashlib.sha1(f'{where}|{kind}|{caption}'.encode('utf-8')).hexdigest()[:16]
 
 

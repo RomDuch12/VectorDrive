@@ -12,7 +12,9 @@ prerempli que user peut completer/corriger, export mail avec devis/BaT en pj et 
 MailCraft (MIT OR Apache-2.0) est un programme à part : il est appelé, aucun code n'en est repris. Sûreté :
 
 * seules les commandes de `ALLOWED` sont passées au programme (lecture et dépôt d'un brouillon) : jamais `sync`
-  (envoi/réception), `run`, `mcp`, `detect` (réseau), `import-pst` ; aucun envoi, aucune connexion ;
+  (envoi/réception), `run`, `mcp`, `detect` (réseau), `import-pst` ; aucun envoi, aucune connexion. Seule
+  exception, à part : « Ouvrir dans MailCraft » (`io.mailcraft_compose`) lance `mcp --connect 127.0.0.1:<port>`
+  vers MailCraft ouvert sur ce poste, pour `mail.new` / `compose.set` / `compose.attach` seulement, jamais d'envoi ;
 * `import` ne sert qu'à déposer un brouillon (`--folder drafts`) dans une boîte `.mailcraft` qui existe (jamais
   une boîte neuve créée par une faute de frappe) ;
 * les variables de MailCraft (`MAILCRAFT_*`) et toutes celles dont le nom dit un secret (`SECRET_WORDS`) sont
@@ -21,7 +23,14 @@ MailCraft (MIT OR Apache-2.0) est un programme à part : il est appelé, aucun c
 * le programme est lancé sans console, sans interpréteur de commandes (liste d'arguments), avec un délai
   (`TIMEOUT`), dans le fil de calcul (Annuler l'arrête) ; sa réponse est bornée (`MAX_OUT`) et un message tiré l'est
   comme un .eml (`mail_request.MAX_FILE`) ;
-* l'appel passe par `MailCraft.runner`, remplaçable : les essais n'exigent pas MailCraft (faux programme).
+* l'appel passe par `MailCraft.runner`, remplaçable : les essais n'exigent pas MailCraft (faux programme) ;
+* un programme arrêté en cours (Annuler, délai) lève `MailCraftUnsure` : un brouillon a pu être enregistré juste
+  avant l'arrêt, il est cherché dans la boîte (`find_draft`) avant de rien dire, jamais déposé deux fois.
+
+Ressemblance (round « rmail3 ») : la recherche passe telle quelle à MailCraft (mots, `from:`, `subject:`,
+`category:`, `hasattachments:yes`, `is:unread`, `is:flagged`) et `local_match` la suit pour une .mbox ; les
+filtres (`FILTERS`) sont ceux de « Filtrer le courrier » ; les catégories sont l'en-tête `Keywords` (MailCraft le
+lit à l'import et l'écrit à l'export) ; une conversation (fil) suit Message-ID, In-Reply-To et References.
 """
 from __future__ import annotations
 
@@ -61,12 +70,21 @@ MBOX = ('.mbox', '.mbx')
 SECRET_WORDS = ('TOKEN', 'SECRET', 'PASSWORD', 'KEY', 'CREDENTIAL')
 #: en-têtes d'un message de .mbox lus au plus pour la liste (octets)
 MAX_HEAD = 64 * 1024
+#: filtres de la liste, comme « Filtrer le courrier » de MailCraft : (clé, termes de recherche de mailcraft-cli)
+FILTERS = (('tous', ''), ('non_lus', 'is:unread'), ('suivis', 'is:flagged'), ('pieces', 'hasattachments:yes'))
+#: programmes lancés et pas encore arrêtés (`wait_idle`)
+_LIVE: set = set()
 #: noms du programme cherchés
 CLI_NAME = 'mailcraft-cli.exe' if sys.platform == 'win32' else 'mailcraft-cli'
 
 
 class MailCraftError(RuntimeError):
     """MailCraft absent, refusé, ou qui répond par une erreur : le texte est montré à l'utilisateur."""
+
+
+class MailCraftUnsure(MailCraftError):
+    """Le programme arrêté en cours (Annuler, délai) : ce qu'il faisait est peut-être fait (un brouillon enregistré
+    juste avant l'arrêt) ; à vérifier avant de recommencer."""
 
 
 # --- le programme ------------------------------------------------------------------------------------------------
@@ -112,24 +130,89 @@ def run_cli(cli: str, args: list, timeout: float = TIMEOUT) -> tuple:
     except OSError as ex:
         raise MailCraftError(tr('MailCraft ne se lance pas : {0}').format(ex.strerror or ex)) from None
     end = time.monotonic() + timeout
-    while True:
-        try:
-            out, err = p.communicate(timeout=0.1)        # rien n'est perdu d'un essai à l'autre
-            break
-        except subprocess.TimeoutExpired:
-            cancelled = False
+    _LIVE.add(p)
+    try:
+        while True:
             try:
-                check()
-            except Cancelled:
-                cancelled = True
-            if not cancelled and time.monotonic() <= end:
-                continue
-            p.kill()                                     # annulé ou trop long : le programme est arrêté
-            p.communicate()
-            if cancelled:
-                raise Cancelled() from None
-            raise MailCraftError(tr('MailCraft ne répond pas (plus de {0} s)').format(int(timeout))) from None
+                out, err = p.communicate(timeout=0.1)    # rien n'est perdu d'un essai à l'autre
+                break
+            except subprocess.TimeoutExpired:
+                cancelled = False
+                try:
+                    check()
+                except Cancelled:
+                    cancelled = True
+                if not cancelled and time.monotonic() <= end:
+                    continue
+                p.kill()                                 # annulé ou trop long : le programme est arrêté
+                p.communicate()
+                if cancelled:
+                    raise Cancelled() from None
+                raise MailCraftUnsure(tr('MailCraft ne répond pas (plus de {0} s)').format(int(timeout))) from None
+    finally:
+        _LIVE.discard(p)
     return p.returncode, out[:MAX_OUT].decode('utf-8', 'replace'), err[:65536].decode('utf-8', 'replace')
+
+
+def wait_idle(limit: float = 5.0) -> bool:
+    """Attend (au plus `limit` s) que les programmes arrêtés aient fini : un dépôt tué pendant qu'il enregistre la
+    boîte ne croise pas l'appel suivant ; vrai : plus aucun ne tourne."""
+    end = time.monotonic() + limit
+    while _LIVE and time.monotonic() < end:
+        time.sleep(0.05)
+    return not _LIVE
+
+
+def search_query(text: str = '', filtre: str = '', categorie: str = '') -> str:
+    """La recherche passée à mailcraft-cli (`list --query`) : le texte tapé (sa syntaxe : mots, `from:`,
+    `subject:`…), le filtre (`FILTERS`) et la catégorie choisie (`category:`), ces deux-là en tête : un guillemet
+    laissé ouvert dans le texte ne les avale pas."""
+    terms = [dict(FILTERS).get(filtre or '', '')]
+    cat = ' '.join(str(categorie or '').replace('"', '').split())
+    if cat:
+        terms.append(f'category:"{cat}"' if ' ' in cat else f'category:{cat}')
+    terms.append(str(text or '').strip())
+    return ' '.join(t for t in terms if t)
+
+
+_TERM = re.compile(r'(\w+):("[^"]*"|\S+)|("[^"]*"|\S+)')
+
+
+def local_match(m: dict, query: str) -> bool:
+    """Le message `m` (dict de `mbox_messages`) répond-il à la recherche `query`, lue comme MailCraft la lit : tous
+    les termes, sans casse ni accents ; `from:`, `subject:`, `category:`, `hasattachments:yes`, `is:unread`,
+    `is:read`, `is:flagged` ; un autre « mot:valeur » (une heure…) est un mot. Pour une .mbox, sans MailCraft."""
+    cats = [str(c) for c in m.get('categories') or ()]
+    for key, val, word in _TERM.findall(str(query or '')):
+        key = key.lower()
+        val = (val or word).strip('"')
+        if key in ('from', 'de'):
+            ok = MR.fold(val) in MR.fold(m.get('de'))
+        elif key in ('subject', 'objet'):
+            ok = MR.fold(val) in MR.fold(m.get('objet'))
+        elif key in ('category', 'categorie'):
+            ok = any(MR.fold(val) == MR.fold(c) for c in cats)
+        elif key == 'hasattachments':
+            ok = bool(m.get('joint') or m.get('pieces')) == (val.lower() in ('yes', 'oui', 'true', '1'))
+        elif key == 'is' and val.lower() in ('unread', 'read', 'flagged'):
+            ok = {'unread': not m.get('lu', True), 'read': bool(m.get('lu', True)),
+                  'flagged': bool(m.get('suivi'))}[val.lower()]
+        else:
+            ok = MR.fold((key + ':' if key else '') + val) in MR.fold(' '.join([str(m.get('objet') or ''),
+                                                                                str(m.get('de') or ''), *cats]))
+        if not ok:
+            return False
+    return True
+
+
+def keywords(value) -> list:
+    """Les catégories d'un en-tête `Keywords` (« Devis, Urgent »), sans doublon."""
+    out = []
+    for c in str(value or '').split(','):
+        c = ' '.join(c.split())[:60]
+        if c and c not in out:
+            out.append(c)
+    return out[:20]
 
 
 def local_date(iso: str) -> str:
@@ -142,7 +225,8 @@ def local_date(iso: str) -> str:
 
 def is_mbox(box) -> bool:
     """Une boîte .mbox (lue sans MailCraft) : son extension, ou, sans extension connue (boîte de Thunderbird,
-    « Inbox »), un fichier qui commence par « From »."""
+    « Inbox »), un fichier qui commence par « From », ou un dossier de Thunderbird encore vide (son index « .msf » à
+    côté, 14/12 : jamais passé à mailcraft-cli)."""
     suffix = pathlib.PurePath(str(box or '')).suffix.lower()
     if suffix in MBOX:
         return True
@@ -150,9 +234,11 @@ def is_mbox(box) -> bool:
         return False
     try:
         with open(str(box), 'rb') as f:
-            return f.read(5) == b'From '
+            if f.read(5) == b'From ':
+                return True
     except OSError:
         return False
+    return pathlib.Path(str(box)).with_name(pathlib.PurePath(str(box)).name + '.msf').is_file()
 
 
 class MailCraft:
@@ -226,8 +312,9 @@ class MailCraft:
         `de`, `objet`, `pieces`, `extrait`, `lu`."""
         n = max(1, min(int(limit), MAX_LIST))
         args = ['list', str(box), '--folder', str(folder or 'inbox'), '--limit', str(n)]
-        if query.strip():
-            args += ['--query', query.strip()]
+        if query.strip():                                # « -devis » : jamais lu comme une option
+            q = query.strip()
+            args += [f'--query={q}'] if q.startswith('-') else ['--query', q]
         got = self._json(*args)
         out = []
         for m in (got.get('messages') or []) if isinstance(got, dict) else []:
@@ -235,13 +322,37 @@ class MailCraft:
                 out.append({'id': m['id'], 'date': local_date(m.get('received') or m.get('date')),
                             'de': str(m.get('from') or ''), 'objet': str(m.get('subject') or ''),
                             'pieces': [str(a) for a in m.get('attachments') or []],
-                            'extrait': str(m.get('snippet') or ''), 'lu': bool(m.get('read'))})
+                            'extrait': str(m.get('snippet') or ''), 'lu': bool(m.get('read')),
+                            'quand': str(m.get('received') or m.get('date') or ''),
+                            'categories': [str(c) for c in m.get('categories') or [] if str(c).strip()],
+                            'suivi': str(m.get('flag') or 'none') not in ('none', ''),
+                            'joint': bool(m.get('attachments'))})
         return out
 
     def show(self, box, msg_id) -> dict:
         """Le message `msg_id` (texte `body`, `messageId`…) tel que MailCraft le montre."""
         got = self._json('show', str(box), str(int(msg_id)))
         return got if isinstance(got, dict) else {}
+
+    def find_draft(self, box, mid: str, recent: int = 5):
+        """Le n° du brouillon de Message-ID `mid` dans la boîte : après un dépôt arrêté en cours, il a peut-être été
+        enregistré ; le savoir avant de rien dire. Les `recent` brouillons les plus récents sont lus un à un (sans se
+        fier à l'objet, que MailCraft peut rendre autrement) : n° trouvé ; 0 : absent (moins de `recent` brouillons,
+        tous lus sans lui) ; None : on ne peut pas le savoir (programme arrêté qui tourne encore, un brouillon
+        illisible, ou `recent` brouillons sans lui : il peut être plus loin). MailCraftError si la liste échoue."""
+        if not wait_idle():
+            return None
+        mid, read = str(mid or '').strip().strip('<>'), 0
+        drafts = self.messages(box, 'drafts', limit=recent)[:recent]
+        for m in drafts:
+            try:
+                got = str(self.show(box, m['id']).get('messageId') or '').strip().strip('<>')
+            except MailCraftError:
+                continue
+            read += 1
+            if got == mid:
+                return int(m['id'])
+        return 0 if read == len(drafts) < recent else None
 
     def export_eml(self, box, msg_id) -> bytes:
         """Le message `msg_id` en .eml (octets), tiré dans un dossier temporaire aussitôt effacé."""
@@ -281,11 +392,14 @@ class MailCraft:
 
 # --- boîte .mbox, lue sans MailCraft ----------------------------------------------------------------------------
 def head_text(raw: bytes) -> str:
-    """Les en-têtes bruts d'un message en texte : UTF-8, sinon Latin-1 (en-têtes 8 bits non encodés)."""
-    try:
-        return raw.decode('utf-8')
-    except UnicodeDecodeError:
-        return raw.decode('latin-1')
+    """Les en-têtes bruts d'un message en texte : UTF-8, sinon CP1252 (Windows : ’, €), sinon Latin-1 (en-têtes 8
+    bits non encodés ; même ordre que `mail_request._header_8bit`)."""
+    for charset in ('utf-8', 'cp1252'):
+        try:
+            return raw.decode(charset)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode('latin-1')
 
 
 def _head(raw: bytes):
@@ -302,6 +416,7 @@ class MboxIndex:
         st = p.stat()
         self.path, self.stamp = str(p), (st.st_size, st.st_mtime_ns)
         self.spans = []                                  # [(début du message, après la ligne « From »), fin)]
+        self.threads = None                              # conversation de chaque message (`conversation`)
         if not st.st_size:
             return
         with open(p, 'rb') as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
@@ -339,6 +454,29 @@ class MboxIndex:
     def headers(self, key):
         return _head(self._read(key, MAX_HEAD))
 
+    def conversation(self, key) -> list:
+        """Les rangs des messages de la même conversation que `key` (Message-ID, In-Reply-To, References, comme
+        « Afficher en conversations » de MailCraft), dans l'ordre du fichier ; relevé une fois pour la boîte."""
+        if self.threads is None:
+            parent: dict = {}
+
+            def find(x):
+                while parent.setdefault(x, x) != x:
+                    parent[x] = parent[parent[x]]
+                    x = parent[x]
+                return x
+            own = []
+            for k in range(len(self)):
+                h = self.headers(k)
+                ids = re.findall(r'<([^<>\s]+)>', str(h.get('message-id', '') or ''))
+                own.append(ids[0] if ids else f'#{k}')
+                for r in re.findall(r'<([^<>\s]+)>', ' '.join(str(h.get(n, '') or '')
+                                                              for n in ('in-reply-to', 'references'))):
+                    parent[find(own[-1])] = find(r)
+            self.threads = [find(x) for x in own]
+        root = self.threads[int(key)]
+        return [k for k, r in enumerate(self.threads) if r == root]
+
 
 #: boîtes .mbox relevées : {chemin : MboxIndex}, refaites si le fichier change (taille, date)
 _MBOX: dict = {}
@@ -371,9 +509,18 @@ def mbox_messages(path, limit: int = MAX_LIST) -> list:
             when = parsedate_to_datetime(str(h.get('date', ''))).astimezone()
         except (TypeError, ValueError, IndexError, OverflowError, OSError):
             pass
+        status, moz = str(h.get('status', '') or ''), str(h.get('x-mozilla-status', '') or '').strip()
+        try:                                             # Thunderbird : 1 = lu, 4 = suivi
+            moz = int(moz, 16) if moz else None
+        except ValueError:
+            moz = None
         got.append((when.timestamp() if when else 0.0, {
             'id': key, 'date': when.strftime('%d/%m/%Y %H:%M') if when else '', 'de': str(h.get('from', '')),
-            'objet': str(h.get('subject', '')), 'pieces': [], 'extrait': '', 'lu': True}))
+            'objet': str(h.get('subject', '')), 'pieces': [], 'extrait': '',
+            'lu': ('R' in status or bool(moz is not None and moz & 1)) if (status or moz is not None) else True,
+            'quand': f'{when.timestamp():020.3f}' if when else '', 'categories': keywords(h.get('keywords', '')),
+            'suivi': 'F' in str(h.get('x-status', '') or '') or bool(moz and moz & 4),
+            'joint': 'multipart/mixed' in str(h.get('content-type', '') or '').lower()}))
     got.sort(key=lambda tm: -tm[0])                      # les plus récents d'abord (tri stable : ordre du fichier)
     return [m for _, m in got[:max(1, int(limit))]]
 
@@ -381,6 +528,16 @@ def mbox_messages(path, limit: int = MAX_LIST) -> list:
 def mbox_bytes(path, key) -> bytes:
     """Le message `key` de la boîte .mbox `path`, en octets (.eml), lu seul."""
     return mbox_index(path).message(key)
+
+
+def mbox_conversation(path, key) -> list:
+    """Les rangs des messages de la conversation du message `key` de la boîte .mbox `path`."""
+    return mbox_index(path).conversation(key)
+
+
+def message_categories(raw: bytes) -> list:
+    """Les catégories (étiquettes) d'un message : son en-tête `Keywords`, que MailCraft lit et écrit."""
+    return keywords(_head(bytes(raw)[:MAX_HEAD * 4]).get('keywords', ''))
 
 
 def message_refs(raw: bytes) -> tuple:
@@ -415,7 +572,8 @@ def reply_fields(extra: dict) -> dict:
             'matiere': str(bat.get('material') or ask.get('matiere') or ''),
             'quantite': int(ask.get('quantite') or 0), 'delai': str(ask.get('delai') or ''),
             'devis': str(quote.get('numero') or ''), 'message_id': str(ask.get('message_id') or ''),
-            'references': str(ask.get('references') or '')}
+            'references': str(ask.get('references') or ''),
+            'categories': [str(c) for c in ask.get('categories') or [] if str(c).strip()]}
 
 
 def readable_address(name: str, addr: str) -> str:
@@ -463,11 +621,11 @@ def reply_text(f: dict, files=(), signature: str = '') -> str:
 
 
 def build_eml(to: str, subject: str, text: str, files=(), *, sender: str = '', in_reply_to: str = '',
-              references: str = '', unsent: bool = True) -> bytes:
+              references: str = '', unsent: bool = True, categories=()) -> bytes:
     """Le mail (octets .eml) : texte, pièces jointes `files` (chemins), rattaché au message d'origine
     (`In-Reply-To` ; `References` : la chaîne d'origine puis son Message-ID) ; `unsent` : marqué à envoyer
     (`X-Unsent`, Outlook l'ouvre prêt à partir). Lève ValueError si les pièces dépassent `MAX_ATTACH` ou si l'une
-    manque."""
+    manque. `categories` : l'en-tête `Keywords`, lu par MailCraft comme les catégories du brouillon."""
     m = EmailMessage(policy=policy.SMTP)
     if sender:
         m['From'] = sender
@@ -481,6 +639,9 @@ def build_eml(to: str, subject: str, text: str, files=(), *, sender: str = '', i
         m['References'] = ' '.join(x for x in (' '.join(str(references or '').split()), f'<{in_reply_to}>') if x)
     if unsent:
         m['X-Unsent'] = '1'
+    cats = keywords(','.join(str(c).replace(',', ' ') for c in categories or ()))
+    if cats:
+        m['Keywords'] = ', '.join(cats)
     m.set_content(text)
     total = 0
     for p in files:

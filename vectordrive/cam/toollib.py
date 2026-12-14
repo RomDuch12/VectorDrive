@@ -828,9 +828,68 @@ def specs(t: CamTool) -> str:
     return ' '.join(parts)
 
 
-def short_label(t: CamTool) -> str:
-    """Libellé d'une ligne : « T12 Fraise 2 — Ø2 L4 Z2 »."""
-    return f'T{t.number} {t.name} — {specs(t)}'
+def short_label(t: CamTool, number: bool = True) -> str:
+    """Libellé d'une ligne : « T12 Fraise 2 — Ø2 L4 Z2 » ; `number` faux : « Fraise 2 — Ø2 L4 Z2 », sans le
+    numéro (machine dont les listes d'outils le taisent : `shows_number`)."""
+    return (f'T{t.number} ' if number else '') + f'{t.name} — {specs(t)}'
+
+
+def list_labels(tools, number: bool = True, fmt=None, same=None) -> list:
+    """Les libellés d'une liste d'outils, dans son ordre : `fmt(t, number)` (d'office `short_label`). Numéro tu :
+    les lignes qui se liraient pareil (`same(t)`, d'office leur libellé) sont départagées — par leur référence
+    (« Fraise 2 — Ø2 [REF-A] ») si chacune en a une, différente, sinon par leur numéro (« T7 Fraise 2 — Ø2 ») ; les
+    autres lignes restent sans numéro (deux outils de même nom ne se confondent jamais, demande du 14/12)."""
+    fmt = fmt or short_label
+    tools = list(tools)
+    out = [fmt(t, number) for t in tools]
+    if number:
+        return out
+    groups: dict = {}
+    for i, t in enumerate(tools):
+        groups.setdefault(same(t) if same is not None else out[i], []).append(i)
+    for rows in groups.values():
+        if len(rows) < 2:
+            continue
+        refs = [str(getattr(tools[i], 'ref', '') or '').strip() for i in rows]
+        if all(refs) and len(set(refs)) == len(refs):
+            for i, r in zip(rows, refs):
+                out[i] = f'{out[i]} [{r}]'
+        else:
+            for i in rows:
+                out[i] = fmt(tools[i], True)
+    return out
+
+
+#: F10 › FAO : les machines dont les listes d'outils taisent le numéro (« T127 ») — leurs clés (`cam.machines`),
+#: séparées par des virgules ; un plugin qui déclare les machines en donne la valeur par défaut (demande du 14/12)
+NO_NUMBER = 'fao/outils_sans_numero'
+
+
+def no_number_machines(settings=None) -> set:
+    """Les clés (en minuscules) des machines dont les listes d'outils ne montrent pas le numéro (`NO_NUMBER`) ;
+    `settings` absent : ceux de l'application."""
+    from ..plugins import default
+    if settings is None:
+        from ..portable import settings as app_settings
+        settings = app_settings()
+    v = settings.value(NO_NUMBER, default('options', NO_NUMBER, ''))
+    if isinstance(v, (list, tuple)):                     # une liste relue d'un .ini (virgules)
+        v = ','.join(str(x) for x in v)
+    return {k.strip().lower() for k in str(v or '').replace(';', ',').split(',') if k.strip()}
+
+
+def shows_number(key: str = '', settings=None) -> bool:
+    """Les listes d'outils montrent-elles le numéro (« T127 ») pour la machine `key` — clé de machine ou de
+    post-processeur (une fiche « mah:… » : sa machine) ? Oui, sauf machine cochée dans F10 › FAO (`NO_NUMBER`).
+    Seulement l'affichage : le numéro reste dans la fiche de l'outil et dans les programmes."""
+    hidden = no_number_machines(settings) if key else set()
+    if not hidden:
+        return True
+    if str(key).lower() in hidden:
+        return False
+    from . import machines
+    m = machines.of_post(key)
+    return m is None or str(m.key).lower() not in hidden
 
 
 def summary(t: CamTool, machine_labels: dict | None = None) -> str:

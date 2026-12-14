@@ -3551,6 +3551,7 @@ VARIANTES = {
     # clip (gardée par clip)
     'tool_knife_line': ('clip', '↖', 'accent', 'bl'), 'typeart_mode_limit': ('clip', 'L', 'blue', 'bl'),
     'knife': ('clip', 'C', 'green', 'bl'), 'cam3d_clamping': ('clip', 'B', 'ink', 'bl'),
+    'v3d_setup_add': ('clip', '+', 'green', 'br'),                    # barre des prises de la vue 3D : + Prise
     # clock (gardée par work_time)
     'solid_history': ('clock', 'H', 'accent', 'tr'),
     # combine (gardée par combine)
@@ -3568,6 +3569,7 @@ VARIANTES = {
     # contour_move (gardée par tool_contour_move)
     'point_from': ('contour_move', 'D', 'accent', 'br'), 'relief_slices': ('contour_move', 'T', 'blue', 'br'),
     'cam3d_body': ('contour_move', 'C', 'green', 'br'),
+    'v3d_place': ('contour_move', 'P', 'ink', 'br'),                  # barre des prises de la vue 3D : Placer…
     # copy (gardée par copy)
     'relief_extract': ('copy', 'E', 'accent', 'tr'), 'copy_base': ('copy', '•', 'blue', 'tr'),
     # cut (gardée par cut)
@@ -3666,6 +3668,7 @@ VARIANTES = {
     # layer_tabs (gardée par layer_tabs)
     'cam3d_surface2d': ('layer_tabs', 'S', 'accent', 'tr'),
     'cam3d_faces2d': ('layer_tabs', '2D', 'blue', 'bl'),
+    'cam3d_faces2d_each': ('layer_tabs', '1', 'green', 'br'),
     # line (gardée par tool_line)
     'tangents': ('line', 'T', 'accent', 'br'), 'open_contour': ('line', 'O', 'blue', 'br'),
     # marker (gardée par tool_marker)

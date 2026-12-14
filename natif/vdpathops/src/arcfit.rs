@@ -37,8 +37,11 @@ const LIMIT: f64 = 1e30;
 const SUM_CHUNK: usize = 8192;
 /// Bloc de la somme par paires de numpy.
 const PW_BLOCK: usize = 128;
-/// En dessous, le verrou global de Python est gardé (le relâcher coûterait plus que le calcul).
-const GIL_MIN: usize = 256;
+/// Points en dessous desquels le verrou global de Python est gardé (module `gil` : 10 000 points ≈ 2 ms de
+/// découpe ; le relâcher coûterait plus que le calcul dès qu'un autre fil Python travaille).
+const GIL_MIN: usize = 16_384;
+/// De même pour un seul essai d'arc (`arcfit_arc` : ≈ 2 ns par point).
+const GIL_MIN_ARC: usize = 1_000_000;
 
 type Fit = (f64, f64, bool);
 
@@ -293,7 +296,7 @@ fn arcfit_arc(
     let (Some(p), Some(q)) = (points(pts)?, params(tol, min_segments, max_radius, max_sweep)) else {
         return Ok((false, None));
     };
-    if p.len() < 2 * GIL_MIN {
+    if p.len() < 2 * GIL_MIN_ARC {
         return Ok((true, arc_of(&p, &q, &mut Scratch::default())));
     }
     Ok((true, py.allow_threads(move || arc_of(&p, &q, &mut Scratch::default()))))

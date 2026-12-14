@@ -732,10 +732,12 @@ class ToolCombo(QComboBox):
     def refresh_labels(self) -> None:
         """Textes des outils de la liste, d'après leurs fiches (une fiche modifiée dans « Choisir un outil »)."""
         docs = {t.id: t for t in self.doc_tools}
+        num = toollib.shows_number(self.machine[0], self.settings)     # Datron, Tau… : sans « T127 » (14/12)
+        labels = dict(zip(docs, toollib.list_labels(docs.values(), num)))   # homonymes départagés
         for i in range(self.count()):
             d = self.itemData(i)
             if isinstance(d, str) and d in docs:
-                self.setItemText(i, toollib.short_label(docs[d]))
+                self.setItemText(i, labels[d])
             elif isinstance(d, str) and d.startswith('lib:') and d[4:] in self.library:
                 t = self.library[d[4:]]
                 self.setItemText(i, lib_label(t) + (f' ({toollib.specs(t)})' if self.itemText(i).endswith(')')

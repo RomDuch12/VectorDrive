@@ -31,7 +31,8 @@ seules les dates d'en-tête peuvent différer) : changer un lot ne réécrit que
 diffère et n'est pas celui que la gamme y a écrit la dernière fois n'est remplacé qu'avec l'accord de l'opérateur
 (`write(confirm=)`) ; chaque fichier est écrit à côté puis mis à sa place, les lots avant le programme principal.
 Avant d'écrire : les contrôles de la gamme (`check` : une opération ou une instruction active hors de toute étape,
-une opération désactivée dans une étape — jamais écrite —, un calque introuvable… sont signalés), ceux du plugin sur
+une opération désactivée dans une étape — jamais écrite —, un calque introuvable… sont signalés ; un ensemble lié
+en partie dans la gamme la bloque, 08/12 : une finition sans son ébauche), ceux du plugin sur
 l'ensemble des fichiers (`gamme_check` du post-processeur) ; un problème bloquant, et rien n'est écrit.
 
 Le cœur ne sait rien d'une machine : les noms SimPL, NeoDrive, Datron restent dans le plugin."""
@@ -461,8 +462,9 @@ class Plan:
         return [t for lv, t in self.issues if lv == BLOQUANT]
 
 
-def check(doc, setup, g: dict, toolpaths, post_key: str, folder: str, box_mm=None) -> list:
-    """Les contrôles de la gamme avant d'écrire : [(niveau, texte)]. `box_mm` : le brut commun (la plaque)."""
+def check(doc, setup, g: dict, toolpaths, post_key: str, folder: str, box_mm=None, linked=None) -> list:
+    """Les contrôles de la gamme avant d'écrire : [(niveau, texte)]. `box_mm` : le brut commun (la plaque) ;
+    `linked` : le réglage de la place des ensembles liés (`linked_sets.groups` : marge, place ignorée)."""
     out = []
     steps = g.get('steps') or []
     if not steps:
@@ -554,6 +556,17 @@ def check(doc, setup, g: dict, toolpaths, post_key: str, folder: str, box_mm=Non
             o = by_id[oid]
             out.append((BLOQUANT, tr('« {0} » est dans plusieurs étapes ({1}) : elle serait usinée deux fois').format(
                 o.name or o.kind, ', '.join(where))))
+    from . import linked_sets                            # jamais à moitié actif (08/12) : un membre écrit par
+    for grp in linked_sets.groups(setup, doc, **(linked or {})):   # une étape, un autre non (désactivé, ou dans
+        members = [setup.operations[k] for k in grp]     # aucune étape) — la gamme ne le laisse pas passer
+        left = [o for o in members if o.id not in seats]
+        if left and len(left) < len(members):
+            out.append((BLOQUANT, tr('Ensemble lié en partie dans la gamme : {0} — pas écrite(s) : {1} (désactivée(s) '
+                                     'ou dans aucune étape) ; une finition sans son ébauche, une reprise sans ce '
+                                     'qu’elle reprend. Pour écrire la gamme : activez {1} et mettez-la(les) dans une '
+                                     'étape (un lot ou une étape « opérations »), ou désactivez tout l’ensemble '
+                                     '(bouton marche/arrêt d’une de ses lignes, liste FAO)').format(
+                linked_sets.names(members), linked_sets.names(left))))
     for name, n in used.items():
         if n > 1:
             out.append((INFO, tr('Lot « {0} » appelé {1} fois').format(name, n)))
@@ -590,13 +603,14 @@ def _paths_of(doc, s, items, by_op) -> list:
 
 
 def generate(doc, setup, g: dict, post_key: str, toolpaths, folder: str, *, title: str = '', box_mm=None,
-             origin=None, run=None) -> Plan:
+             origin=None, run=None, linked=None) -> Plan:
     """Les textes de tous les fichiers de la gamme, sans rien écrire : les lots d'abord (leur extension donne les
-    chemins des appels), puis le programme principal ; les contrôles de la gamme et ceux du plugin."""
+    chemins des appels), puis le programme principal ; les contrôles de la gamme (`check`, `linked`) et ceux du
+    plugin."""
     from . import post
     run = run or post.run
     plan = Plan(folder=str(folder or ''))
-    plan.issues = check(doc, setup, g, toolpaths, post_key, folder, box_mm)
+    plan.issues = check(doc, setup, g, toolpaths, post_key, folder, box_mm, linked)
     if plan.blocking():
         return plan
 

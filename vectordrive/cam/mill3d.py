@@ -17,6 +17,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from ..core import progress
+from . import isoline_native as _ISO
+from . import simplify_native as _SIMP
 
 #: plus grande carte de hauteurs (points)
 MAX_POINTS = 6_000_000
@@ -739,7 +741,9 @@ def _raster_rows(em, setup, op, tool, T, g: Grid, levels, mask, nearest: bool = 
                 if b - a < min_run:
                     continue
                 idx = range(a, b) if forward else range(b - 1, a - 1, -1)
-                pts = _simplify([(float(xs[i]), y, float(zrow[i])) for i in idx], setup.tolerance)
+                pts = _SIMP.row(xs, y, zrow, idx, setup.tolerance)  # moteur natif : mêmes points
+                if pts is None:
+                    pts = _simplify([(float(xs[i]), y, float(zrow[i])) for i in idx], setup.tolerance)
                 if nearest:
                     segs.append(pts)
                 else:
@@ -925,6 +929,9 @@ def iso_segments(F, g: Grid) -> np.ndarray:
     interpolés ; la carte est bordée de « dehors » : les courbes se
     ferment. Deux cases voisines calculent le même point sur leur bord
     commun (mêmes valeurs, même formule) : les segments se raccordent."""
+    got = _ISO.segments(F, g)                          # moteur natif : le même tableau, au bit près
+    if got is not None:
+        return got
     ny, nx = F.shape
     P = np.ones((ny + 2, nx + 2))
     P[1:-1, 1:-1] = np.where(np.isfinite(F), F, 1.0)

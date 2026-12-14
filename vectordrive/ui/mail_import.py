@@ -18,8 +18,8 @@ from __future__ import annotations
 import pathlib
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QLineEdit, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout)
 
 from ..core.document import Group
 from ..i18n import tr
@@ -79,6 +79,24 @@ def group_articles(doc, per_file, mode: str = 'un', name: str = '') -> list:
 
 
 RETRY_MS = 60_000                                        # une ligne en attente : réessayée chaque minute
+
+
+#: extensions d'une boîte aux lettres (MailCraft, mbox)
+BOXES = ('.mailcraft', '.mbox', '.mbx')
+
+
+def is_mailbox(path) -> bool:
+    """Une boîte aux lettres (glissée sur le plan de travail) : .mailcraft, .mbox, .mbx ; ou un fichier d'un format
+    que VectorDrive ne lit pas qui commence par « From » (boîte de Thunderbird : « Inbox », « Clients.2024 ») ou qui a
+    l'index de Thunderbird à côté (nom + « .msf » : une boîte vide). Seuls 5 octets sont lus."""
+    p = pathlib.Path(str(path))
+    if p.suffix.lower() in BOXES:
+        return True
+    from ..io import registry
+    if not p.is_file() or registry.by_extension(p) is not None:
+        return False
+    from ..io.mailcraft import is_mbox
+    return is_mbox(str(p)) or p.with_name(p.name + '.msf').is_file()
 
 
 def log_request(win, req, values: dict, out: dict) -> str:
@@ -143,18 +161,24 @@ class MailLogDialog(QDialog):
         self.path = path
         self.entries = MLG.read(path)
         lay = QVBoxLayout(self)
-        where = QLabel(tr('Fichier partagé : {0} — {1} demande(s)').format(path, len(self.entries)))
-        where.setWordWrap(True)
-        lay.addWidget(where)
+        self.where = QLabel()
+        self.where.setWordWrap(True)
+        lay.addWidget(self.where)
+        self._count()
         self.dropped = None
-        aside = MLG.dropped()
-        if aside:                                        # lignes jamais arrivées au journal : dit, avec leur fichier
-            self.dropped = QLabel(tr('{0} demande(s) de ce poste jamais inscrite(s) (journal changé dans F10 ou '
-                                     'disparu, ou plus de {1} jours d’attente) : gardées dans {2}').format(
-                len(aside), MLG.KEEP_DAYS, MLG.dropped_path()))
+        self.replay_button = None
+        ok, bad = MLG.dropped_counts()
+        if ok or bad:                                    # lignes jamais arrivées au journal : dit, avec leur fichier
+            self.dropped = QLabel()
             self.dropped.setWordWrap(True)
             self.dropped.setStyleSheet('color: #c0392b')
             lay.addWidget(self.dropped)
+            self.replay_button = QPushButton(tr('Inscrire ces demandes au journal'))   # 14/12 : avant, jamais
+            self.replay_button.setToolTip(tr('Écrites à la suite du journal montré ici (celui de F10 › BAT), dans '
+                                             'leur ordre ; une demande déjà inscrite ne l’est pas deux fois'))
+            self.replay_button.clicked.connect(lambda _=False: self.replay())
+            lay.addWidget(self.replay_button)
+            self._aside(ok, bad)
         self.filter = QLineEdit()
         self.filter.setPlaceholderText(tr('Filtrer : client, référence, objet, technicien…'))
         self.filter.setClearButtonEnabled(True)
@@ -170,6 +194,35 @@ class MailLogDialog(QDialog):
         lay.addWidget(bb)
         self.resize(900, 420)
         self.refill()
+
+    def _count(self) -> None:
+        self.where.setText(tr('Fichier partagé : {0} — {1} demande(s)').format(self.path, len(self.entries)))
+
+    def _aside(self, ok: int, bad: int, busy: bool = False) -> None:
+        """L'avis des lignes mises de côté et le bouton : `ok` demandes à réinscrire (bouton), `bad` lignes
+        illisibles gardées dans le fichier (à reprendre à la main : pas de bouton pour elles), `busy` : le journal a
+        refusé."""
+        text = [tr('{0} demande(s) de ce poste jamais inscrite(s) (journal changé dans F10 ou disparu, ou plus de {1} '
+                   'jours d’attente) : gardées dans {2}').format(ok + bad, MLG.KEEP_DAYS, MLG.dropped_path())]
+        if busy and ok:
+            text.append(tr('Journal occupé ou hors d’atteinte : réessayer plus tard'))
+        if bad:
+            text.append(tr('{0} ligne(s) illisible(s) (coupée(s) par une panne ?) : gardée(s) telles quelles dans ce '
+                           'fichier, à reprendre à la main').format(bad))
+        self.dropped.setText('\n'.join(text))
+        self.dropped.setVisible(bool(ok or bad))
+        self.replay_button.setVisible(bool(ok))
+
+    def replay(self) -> tuple:
+        """Les demandes mises de côté réinscrites au journal montré (`mail_log.replay_dropped`), la table et l'avis
+        refaits ; rend (inscrites, en attente, illisibles)."""
+        done, left, bad = MLG.replay_dropped(self.path)
+        self.entries = MLG.read(self.path)
+        self._count()
+        if self.dropped is not None:
+            self._aside(left, bad, busy=True)
+        self.refill()
+        return done, left, bad
 
     def refill(self) -> list:
         """La table refaite d'après le filtre ; rend les demandes montrées (les plus récentes d'abord)."""

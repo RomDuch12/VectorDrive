@@ -5,6 +5,7 @@ import os
 import pathlib
 import tempfile
 import unittest
+from tests._source import window_source  # la fenêtre : main_window.py et mainwin/*.py
 from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -523,7 +524,7 @@ class Texts(unittest.TestCase):
         head = (ROOT / 'vectordrive' / 'core' / 'nav3d.py').read_text(encoding='utf-8')[:3000]
         for s in ('VectorCraft', 'revolve_gizmo.rs', 'MIT', 'licences/vectorcraft-LICENSE-MIT.txt'):
             self.assertIn(s, head)
-        mw = (ROOT / 'vectordrive' / 'ui' / 'main_window.py').read_text(encoding='utf-8')
+        mw = window_source()
         self.assertIn("a('v3d_origin', tr('Origine (3D)')", mw)
 
     def test_view_alone_uses_the_default(self):

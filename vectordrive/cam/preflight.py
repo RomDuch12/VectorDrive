@@ -288,13 +288,24 @@ def surface_notes(doc, setup) -> list:
     return out
 
 
-def safety(doc, setup, toolpaths, post_warnings=()) -> list:
+def half_notes(doc, setup, paths, linked=None) -> list:
+    """Les ensembles liés à moitié actifs (`linked_sets.half_active` : `paths`, les parcours de la liste ;
+    `linked` : le réglage de la place), un texte chacun (`linked_sets.half_text`)."""
+    from . import linked_sets
+    return [linked_sets.half_text(g) for g in linked_sets.half_active(setup, paths, doc=doc, **(linked or {}))]
+
+
+def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=None, half: bool = True) -> list:
     """Ce qui rendrait le programme faux, signalé avant l'écriture même
-    quand la vérification est coupée : arrêt qui manque entre deux prises,
+    quand la vérification est coupée : ensemble lié à moitié actif, en tête
+    (08/12 : une finition sans son ébauche ; `all_paths`, `linked` : comme
+    `inspect`, sinon `toolpaths` et la place d'office ; `half` : False s'il
+    est déjà lu, `half_notes`), arrêt qui manque entre deux prises,
     arrêt qui annonce une autre prise que celle qui le suit, surface qui a
     perdu sa pose, avertissement « BLOQUANT » du post (arrêt qu'il ne sait
     pas écrire…). Rend les textes."""
-    out = [t for lv, t in setup_changes(doc, setup, toolpaths) if lv == BLOQUANT]
+    out = half_notes(doc, setup, all_paths if all_paths is not None else toolpaths, linked) if half else []
+    out += [t for lv, t in setup_changes(doc, setup, toolpaths) if lv == BLOQUANT]   # jamais à moitié actif (08/12)
     out += [t for lv, t in stop_notes(doc, setup, toolpaths) if lv == BLOQUANT]
     out += [t for lv, t in surface_notes(doc, setup) if lv == BLOQUANT]
     out += [w for w in post_warnings if w.startswith('BLOQUANT')]

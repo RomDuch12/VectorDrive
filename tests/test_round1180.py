@@ -869,16 +869,21 @@ class Forward(Base):
         self.assertIsNone(box.dialog)
 
     def test_after_waiting_never_asks_again_even_after_later(self):
-        import threading
         import time
         self.old()
         first = QLockFile(str(self.new / P.ADOPT_LOCK))                     # le 1er : « Plus tard » (Échap)
         self.assertTrue(first.tryLock(0))
-        t = threading.Timer(0.3, first.unlock)
-        t.start()
-        self.addCleanup(t.join)
+        self.addCleanup(first.unlock)
+        turns = []
+
+        def waiting():                                                      # le 1er finit pendant l'attente du 2nd :
+            turns.append(time.sleep(0.05))                                  # jamais avant son 1er essai (une
+            if len(turns) == 3:                                             # minuterie de 0,3 s pouvait partir
+                first.unlock()                                              # avant lui sous charge)
+            return True
         no = lambda *a, **k: self.fail('redemandé après l’attente')        # noqa: E731
-        self.assertIsNone(P.offer_previous(no, no, wait_ms=10000, waiting=lambda: time.sleep(0.05) or True))
+        self.assertIsNone(P.offer_previous(no, no, wait_ms=10000, waiting=waiting))
+        self.assertEqual(len(turns), 3)                                     # il a bien attendu
         self.assertTrue(P.WAITED)
         self.assertEqual(keys_of(self.new), {})
 

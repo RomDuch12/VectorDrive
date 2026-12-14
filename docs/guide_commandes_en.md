@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.194.0
+# Command guide — VectorDrive 1.224.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 
@@ -33,6 +33,10 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Proof from an email… |  | A message saved as .eml or .msg (or dropped on the workspace, also straight from Outlook or Thunderbird): customer, quantity, dimensions, material, lead time and attachments picked up, reviewed before creating the draft proof and quote; nothing is run, no connection |
 | Request from MailCraft… |  | A MailCraft (or .mbox) mailbox: its messages listed and previewed, the chosen one imported like “Proof from a mail…” (prefilled form, to complete or correct); no connection |
 | Reply by mail… |  | The reply mail to the customer: text prefilled from the form, proof and quote attached, written as .eml or put as a draft in MailCraft; never sent |
+| Open in MailCraft… |  | The standard quote and proof mail (text prefilled from the form, quote and proof attached) opened as a new message in MailCraft, started with “mailcraft --control 7991”: review it and send it yourself from MailCraft |
+| Request from Thunderbird… |  | The Thunderbird mail folders (profiles of this computer): messages listed and previewed, the chosen one imported like “Proof from a mail…”; nothing is written in Thunderbird, no connection |
+| Open in Thunderbird… |  | The standard quote and proof mail opened as a new message in Thunderbird (prefilled text, quote and proof attached): review it and send it yourself |
+| Open in Outlook… |  | The standard quote and proof mail opened as a new message in Outlook (prefilled text, quote and proof attached): review it and send it yourself |
 | Log of handled requests… |  | Every request imported from an e-mail, from every workstation (shared file, set in F10 › Proof): date, technician, customer, ref(s); filter by words |
 | Batch processing… |  | Convert drawings or whole folders at once (VND to DXF, PDF, SVG…), proofs optional |
 | Export as STL… |  | The chosen reliefs (on a base) and the chosen closed shapes (extruded) as STL: 3D printing, other CAM software |
@@ -429,6 +433,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | ZX view | Ctrl+3, Ctrl+" | Part in 3D seen from the front (ZX plane), no tilted perspective |
 | Lighting |  | Set the direction of the light in the 3D view |
 | Animation |  | The bodies of the 3D part in motion; joints, travel, direction and collisions in its window |
+| Origin (3D) |  | In the 3D view: the program origin (X0 Y0 Z0) — a circle, a cross and its X, Y, Z axes |
 
 ### Create
 
@@ -443,7 +448,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Sweep between two paths |  | Profile stretched between two paths (first path, second, profile; a second profile: transition from one to the other) |
 | Prismatic mode |  | Letters or objects at constant Z, with the profile on their edge. Select the text or object, then the profile (an open curve) |
 | Warp grid |  | The relief warped between four touching curves, or inside a closed contour, for a band or arc decoration. Select the relief and the curves |
-| Faces → 2D layers |  | The chosen faces become drawing layers in one click: one per plane, outline and holes laid flat in the face’s own frame (true arcs and circles), ready to draw, engrave, cut |
+| Faces → 2D layers |  | The chosen faces become drawing layers in one click: one per plane (or one per face: right-click), outline and holes laid flat in the face’s own frame (true arcs and circles), ready to draw, engrave, cut |
 
 ### Combination
 

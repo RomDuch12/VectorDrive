@@ -3200,13 +3200,15 @@ class Columns(QObject):
             self._quiet(own)
         return False
 
-    def regroup(self, docks) -> int:
+    def regroup(self, docks, front=None, tabs=None) -> int:
         """Les panneaux `docks`, remontrés ensemble par nos fonctions (la colonne rouverte, la FAO rouverte par son
         onglet ou refermée, la disposition d'un lancement) : chacun resté seul hors des onglets sans y avoir été rangé
         (« Au-dessus de », « Au-dessous de », sorti des onglets, Dimensions d'office au-dessus de Calques : `placed`)
         prend son onglet dans le groupe de sa colonne, comme un panneau remontré seul (demande du 25/11). Rangé
-        au-dessus ou au-dessous d'un autre : de retour à sa place (`_rejoin`, 27/11). Rend le nombre de panneaux mis
-        en onglet."""
+        au-dessus ou au-dessous d'un autre : de retour à sa place (`_rejoin`, 27/11). `front`, `tabs` (la colonne
+        rouverte : les panneaux devant et les groupes d'onglets retenus quand elle a été cachée) : un reste de groupe
+        d'une fois d'avant rejoint aussi le groupe (`_merge_blocks`, 12/12). Rend le nombre de panneaux mis en
+        onglet."""
         try:
             if not self.win.isVisible() or self.win.isMinimized():
                 return 0
@@ -3232,6 +3234,68 @@ class Columns(QObject):
             if side is None or (mates and self.host_ok(mates)):
                 continue
             n += bool(self._take_tab(d, side))
+        return n + (self._merge_blocks(docks, front, tabs or []) if front is not None else 0)
+
+    def _tabs_memory(self, side: str) -> list:
+        """Les groupes d'onglets retenus quand la colonne `side` a été cachée : [[noms]] (`_tabs_kept`, 12/12)."""
+        raw = str(self._st().value(f'{KEY}/cachees_onglets/{side}', '') or '')
+        return [[n for n in g.split(',') if n] for g in raw.split(';') if g]
+
+    def _tabs_kept(self, side: str, still) -> str:
+        """La colonne `side` va être cachée : ses blocs montrés, et les groupes retenus d'une fois d'avant où reste un
+        panneau encore caché avec elle (`still`) — « a,b;c,d,e » (12/12)."""
+        now = [[d.objectName() for d in b] for b in self.blocks(side)]
+        old = [g for g in self._tabs_memory(side) if set(g) & set(still)]
+        return ';'.join(','.join(g) for g in now + old if g)
+
+    def _merge_blocks(self, docks, front, tabs) -> int:
+        """La colonne rouverte, ses panneaux `docks` remontrés ensemble : Qt rend chacun à ses onglets d'avant. Un bloc
+        d'au moins deux panneaux, tous revenus là, dont aucun n'était devant quand la colonne a été cachée (`front`) —
+        déjà cachés à ce moment-là, retenus d'une fois d'avant — et dont le groupe retenu (`tabs`) a perdu un panneau,
+        montré depuis dans un autre bloc de la colonne (Dimensions passé en onglet avec la fenêtre Programme), est un
+        reste de groupe : il rejoint le groupe d'onglets de la colonne — celui de la fenêtre Programme en onglets avec
+        d'autres (07/12), sinon le plus fourni des autres blocs ; son panneau de devant le reste. Laissés : un groupe
+        retenu entier (une paire faite à la souris, au-dessus ou à côté du groupe ; relecture du 13/12), les blocs
+        montrés quand la colonne a été cachée, un panneau rangé à part par l'utilisateur (`chosen`, `placed`), la
+        colonne Datron. Avant (12/12), la colonne revenait en deux blocs. Rend le nombre de panneaux mis en onglet."""
+        w, n = self.win, 0
+        back = {id(d) for d in docks}
+        keep = self.placed() | self.chosen()
+        dp = getattr(w, 'dock_program', None)
+        for side in SIDES:
+            blocks = self.blocks(side)
+            shown = {m.objectName() for b in blocks for m in b}
+
+            def rest_of_group(b):                        # son groupe retenu a un panneau montré ailleurs à présent
+                names = {m.objectName() for m in b}
+                return any(names <= set(g) and (set(g) - names) & shown for g in tabs)
+            stale = [b for b in blocks if len(b) > 1 and not any(m.objectName() in front for m in b)
+                     and all(id(m) in back and m.objectName() not in keep and not self._datron(m)
+                             and not self.is_group(m) for m in b)
+                     and self.host_ok(b) and not self._exiled(b, side) and rest_of_group(b)]
+            if len(blocks) < 2 or not stale:
+                continue
+            ids = {id(m) for b in stale for m in b}
+            rest = [b for b in blocks if not ids & {id(m) for m in b} and self.host_ok(b)
+                    and not self._exiled(b, side) and not all(self._datron(m) for m in b)
+                    and (len(b) > 1 or b[0].objectName() not in keep)]
+            target = next((b for b in rest if len(b) > 1 and any(m is dp for m in b)), None)
+            for b in rest if target is None else ():     # le plus fourni, le plus bas à égalité (comme `main_group`)
+                if target is None or len(b) >= len(target):
+                    target = b
+            if target is None:
+                continue
+            ahead = [m for m in target if self.in_front(m)]
+
+            def do(head=target[0], loose=stale, ahead=ahead):
+                for b in loose:
+                    for d in b:
+                        w.tabifyDockWidget(head, d)
+                        d.setVisible(True)
+                for d in ahead:
+                    d.raise_()
+            self._quiet(do)
+            n += sum(len(b) for b in stale)
         return n
 
     def show_in(self, dock, side: str, on: bool) -> None:
@@ -3318,6 +3382,7 @@ class Columns(QObject):
                 front = [d.objectName() for d in there if self.in_front(d)]
                 names = [d.objectName() for d in there] + still
                 self._st().setValue(key, ','.join(names) + '|' + ','.join(front or kept_front))
+                self._st().setValue(f'{KEY}/cachees_onglets/{side}', self._tabs_kept(side, still))   # (12/12)
                 self._quiet(lambda: [d.setVisible(False) for d in there])
         elif not self.shown(side):
             names, front = self._memory(side)
@@ -3336,9 +3401,10 @@ class Columns(QObject):
                         d.raise_()
             if back:
                 self._quiet(do)
-                self.regroup(back)                       # revenus seuls hors des onglets : leur onglet (25/11)
-                self.settle(side)
+                self.regroup(back, front, self._tabs_memory(side))   # revenus seuls hors des onglets : leur
+                self.settle(side)                        # onglet (25/11) ; un reste de groupe aussi (12/12)
             self._st().remove(key)                       # revenue : plus rien de retenu pour elle
+            self._st().remove(f'{KEY}/cachees_onglets/{side}')
         self.sync()
         return self.shown(side)
 

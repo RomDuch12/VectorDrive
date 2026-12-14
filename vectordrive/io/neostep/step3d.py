@@ -312,33 +312,40 @@ def faces_et_courbes(mod: _Modele, items, T=IDENTITE, profondeur=0):
     représentation — MAPPED_ITEM développés."""
     faces, courbes = [], []
     vus = set()
+    retournees = faces_retournees(mod)
+    coques = coques_des_faces(mod)
 
-    def _face(r, T):
+    def _face(r, T, inv=False, coque=None):
         cle = (int(r), id(T))
         if cle in vus:
             return
         vus.add(cle)
         faces.append((int(r), T))
+        if inv:                                        # citée retournée par sa coque
+            retournees.add(int(r))
+        if coque is not None:
+            coques.setdefault(int(r), coque)
 
-    def _coque(r, T):
+    def _coque(r, T, inv=False, attendu=0):
         ent = mod.e.get(int(r))
         if not ent:
             return
         t, a = ent
         if t in ('CLOSED_SHELL', 'OPEN_SHELL', 'CONNECTED_FACE_SET'):
+            coque = (int(r), attendu if t == 'CLOSED_SHELL' else 0)
             for f in a[1]:
-                _faces_de(f, T)
+                _faces_de(f, T, inv, coque)
         elif t in ('ORIENTED_CLOSED_SHELL', 'ORIENTED_OPEN_SHELL'):
-            _coque(a[2], T)
+            _coque(a[2], T, inv != (len(a) > 3 and a[3] == 'F'), attendu)   # le vide d'un BREP_WITH_VOIDS
 
-    def _faces_de(r, T):
+    def _faces_de(r, T, inv=False, coque=None):
         ent = mod.e.get(int(r))
         if not ent:
             return
         if ent[0] == 'ORIENTED_FACE':
-            _faces_de(ent[1][2], T)
+            _faces_de(ent[1][2], T, inv != (len(ent[1]) > 3 and ent[1][3] == 'F'), coque)
         else:
-            _face(r, T)
+            _face(r, T, inv, coque)
 
     def _item(r, T, prof):
         ent = mod.e.get(int(r))
@@ -346,11 +353,11 @@ def faces_et_courbes(mod: _Modele, items, T=IDENTITE, profondeur=0):
             return
         t, a = ent
         if t in ('MANIFOLD_SOLID_BREP', 'FACETED_BREP'):
-            _coque(a[1], T)
+            _coque(a[1], T, attendu=1)
         elif t == 'BREP_WITH_VOIDS':
-            _coque(a[1], T)
+            _coque(a[1], T, attendu=1)
             for v in a[2]:
-                _coque(v, T)
+                _coque(v, T, attendu=-1)               # un vide : sa matière l'entoure
         elif t == 'SHELL_BASED_SURFACE_MODEL':
             for c in a[1]:
                 _coque(c, T)
@@ -383,6 +390,84 @@ def faces_et_courbes(mod: _Modele, items, T=IDENTITE, profondeur=0):
     for r in items:
         _item(r, T, profondeur)
     return faces, courbes
+
+
+def faces_retournees(mod: _Modele) -> set:
+    """Faces que leur coque cite retournées (ORIENTED_FACE à .F., faces
+    d'une ORIENTED_CLOSED_SHELL à .F. : le vide d'un BREP_WITH_VOIDS) :
+    leur matière est de l'autre côté de leur sens déclaré. Rempli par
+    `faces_et_courbes`."""
+    s = getattr(mod, 'faces_retournees', None)
+    if s is None:
+        s = mod.faces_retournees = set()
+    return s
+
+
+def coques_des_faces(mod: _Modele) -> dict:
+    """{face : (coque, attendu)} : la coque fermée qui cite la face et le
+    signe attendu de son volume — 1 la coque extérieure d'un solide, -1 un
+    vide (BREP_WITH_VOIDS), 0 inconnu (coque ouverte, coque citée seule).
+    Rempli par `faces_et_courbes`."""
+    s = getattr(mod, 'coques_des_faces', None)
+    if s is None:
+        s = mod.coques_des_faces = {}
+    return s
+
+
+def _orienter_coques(tris, coques, infos) -> int:
+    """Chaque coque fermée tournée vers l'extérieur de la matière d'après
+    son volume signé : positif pour la coque extérieure d'un solide, négatif
+    pour un vide. Les drapeaux du fichier (same_sense, ORIENTED_FACE,
+    ORIENTED_CLOSED_SHELL) ont déjà tourné ses faces les unes comme les
+    autres ; c'est le sens de toute la coque qui est contrôlé ici — tous les
+    logiciels n'écrivent pas un vide de la même façon (certains le citent
+    retourné alors que ses faces regardent déjà le vide). `tris` : triangles
+    de chaque face maillée (remplacés), `coques` : (coque, pièce placée,
+    attendu) ou None de chaque face, `infos` : leurs natures (normale des
+    plans, `creux` des cylindres suivent). Rend le nombre de coques
+    retournées."""
+    groupes = {}
+    for k, c in enumerate(coques):
+        if c is not None and c[2]:
+            groupes.setdefault(c, []).append(k)
+    n = 0
+    for c, ks in groupes.items():
+        T = np.concatenate([np.asarray(tris[k], dtype=float).reshape(-1, 3, 3) for k in ks])
+        if not len(T):
+            continue
+        T = T - T.reshape(-1, 3).mean(axis=0)           # origine au milieu : maillage pas tout à fait fermé
+        v = float(np.einsum('ij,ij->i', T[:, 0], np.cross(T[:, 1], T[:, 2])).sum()) / 6.0
+        if v * c[2] >= 0:
+            continue
+        n += 1
+        for k in ks:
+            tris[k] = np.asarray(tris[k])[:, [0, 2, 1]]
+            info = infos[k]
+            if info.get('normale') is not None:
+                info['normale'] = -np.asarray(info['normale'])
+            if 'creux' in info:
+                info['creux'] = not info['creux']
+    return n
+
+
+#: description d'en-tête d'un STEP dont le haut est Z (dessin en volume de
+#: VectorDrive, `io.write3d.STEP_TITLE`) : jamais redressé
+REPERE_Z = 'Z vers le haut'
+
+
+def repere_z_declare(texte) -> bool:
+    """L'en-tête du STEP (FILE_DESCRIPTION) dit-il « Z vers le haut » ?
+    C'est le dessin en volume enregistré par VectorDrive : sa pièce est
+    dans le repère de la machine, Z = l'axe de l'outil, et n'est jamais
+    redressée — un arbre couché le long de X, enregistré puis rouvert,
+    revenait debout."""
+    if not isinstance(texte, str):
+        return False
+    tete = texte[:4096]
+    fin = tete.find('ENDSEC')
+    tete = tete[:fin] if fin >= 0 else tete
+    i = tete.find('FILE_DESCRIPTION')
+    return i >= 0 and REPERE_Z in tete[i:tete.find(';', i)]
 
 
 def corps_des_faces(mod: _Modele, insts, noms: list) -> dict:
@@ -726,11 +811,14 @@ class _Mailleur:
             # face sans surface (FACETED_BREP issu d'un maillage): son
             # plan est celui de son polygone (normale de Newell)
             boucles, aretes = self.boucles(a, T)
+            # la normale de Newell de la boucle placée : retournée par une
+            # coque qui cite la face retournée, et par un placement miroir
+            sens = (int(face_ref) not in faces_retournees(mod)) != _miroir(T)
             self.derniere = {'boucles': boucles, 'param': None,
-                             'meme_sens': True}
-            if not boucles or len(boucles[0][0]) < 3:
+                             'meme_sens': sens}
+            P = _boucle_exterieure(boucles)
+            if P is None:
                 return None, aretes, t
-            P = boucles[0][0]
             n = np.zeros(3)
             for i in range(len(P)):
                 p, q = P[i], P[(i + 1) % len(P)]
@@ -748,7 +836,7 @@ class _Mailleur:
             plan = _Plan(np.column_stack([u, np.cross(w, u), w]), P[0])
             self.derniere['param'] = plan
             try:
-                return _trianguler(plan, boucles, self.tol), aretes, 'FACE'
+                return _trianguler(plan, boucles, self.tol, sens_tri=sens), aretes, 'FACE'
             except Exception:
                 return None, aretes, 'FACE'
         if t not in ('ADVANCED_FACE', 'FACE_SURFACE') or len(a) < 3:
@@ -763,13 +851,19 @@ class _Mailleur:
             param = _parametrage(self, a[2], T, boucles)
         except Exception:
             param = None
+        # same_sense de la face : avec ses bornes, il dit quel côté de ses
+        # boucles est la face (pôle, pointe, bandes du tore) ; une coque qui
+        # la cite retournée retourne aussi ses bornes (ISO 10303-42), le
+        # côté ne change pas — seul le sens de la matière change
+        sens_face = len(a) < 4 or a[3] != 'F'
+        sens = sens_face != (int(face_ref) in faces_retournees(mod))
         self.derniere = {'boucles': boucles, 'param': param,
-                         'meme_sens': len(a) < 4 or a[3] != 'F'}
+                         'meme_sens': sens}
         if param is None or not boucles:
             return None, aretes, nom
         try:
-            tri = _trianguler(param, boucles, self.tol,
-                              sens_face=len(a) < 4 or a[3] != 'F')
+            tri = _trianguler(param, boucles, self.tol, sens_face=sens_face, sens_tri=sens,
+                              miroir=_miroir(T))
         except Exception:
             tri = None
         return tri, aretes, nom
@@ -1233,7 +1327,10 @@ def _eval_bspline_surface(pu, pv, P, W, U, V, UV):
 
 # ──── Triangulation d'une face dans son plan (u, v) ────
 
-def _trianguler(param: _Param, boucles, tol, sens_face=True):
+def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miroir=False):
+    """Triangles (n, 3, 3) d'une face : `sens_face` (same_sense) choisit le
+    côté de ses boucles, `sens_tri` (None : le même) tourne les triangles
+    vers l'extérieur de la matière, `miroir` : placement indirect."""
     import shapely
     from shapely.geometry import Polygon, box
     from shapely.validation import make_valid
@@ -1361,10 +1458,61 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True):
                     tris.append(c)
     if not tris:
         return None
-    UV = np.array(tris).reshape(-1, 2)
+    UV = _dans_le_sens(np.array(tris), sens_face if sens_tri is None else sens_tri, miroir).reshape(-1, 2)
     if len(UV) > 3 * _MAX_TRI_FACE:
         UV = UV[:3 * _MAX_TRI_FACE]
     return _sur_le_bord(param, boucles, UV).reshape(-1, 3, 3)
+
+
+def _miroir(T) -> bool:
+    """Le placement (R, t) est-il indirect (symétrie) ?"""
+    try:
+        return bool(np.linalg.det(np.asarray(T[0], dtype=float)) < 0)
+    except (TypeError, ValueError, IndexError, np.linalg.LinAlgError):
+        return False
+
+
+def _newell(P) -> np.ndarray:
+    """Normale de Newell d'un polygone 3D (longueur : deux fois son aire)."""
+    P = np.asarray(P, dtype=float)
+    Q = np.roll(P, -1, axis=0)
+    return np.array([((P[:, 1] - Q[:, 1]) * (P[:, 2] + Q[:, 2])).sum(),
+                     ((P[:, 2] - Q[:, 2]) * (P[:, 0] + Q[:, 0])).sum(),
+                     ((P[:, 0] - Q[:, 0]) * (P[:, 1] + Q[:, 1])).sum()])
+
+
+def _boucle_exterieure(boucles):
+    """Les points de la borne extérieure d'une face sans surface : celle
+    que le fichier dit extérieure (FACE_OUTER_BOUND), sinon la plus grande —
+    pas la première citée, qui peut être un trou. None : aucune."""
+    polys = [(np.asarray(p, dtype=float), ext) for p, ext in boucles if len(p) >= 3]
+    if not polys:
+        return None
+    dites = [p for p, ext in polys if ext]
+    if len(dites) == 1:
+        return dites[0]
+    return max((p for p, _e in polys), key=lambda p: float(np.linalg.norm(_newell(p))))
+
+
+def _dans_le_sens(UV, sens=True, miroir=False):
+    """Triangles (n, 3, 2) du plan (u, v) tournés dans le sens de la face :
+    le repère (u, v) de chaque surface suit sa normale (u × v : la normale
+    du plan, vers l'extérieur du cylindre, de la sphère, du tore ; Su × Sv
+    d'une B-spline, d'une extrusion, d'une révolution) ; `sens` la garde ou
+    la retourne, un placement indirect (`miroir`) aussi. La triangulation
+    de Delaunay rend ses triangles dans un sens ou dans l'autre : avant, la
+    moitié des faces d'un STEP regardaient vers l'intérieur de la matière
+    (volume signé faux, dépouilles et normales des exports retournées)."""
+    if not len(UV):
+        return UV
+    e1, e2 = UV[:, 1] - UV[:, 0], UV[:, 2] - UV[:, 0]
+    signe = e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]
+    voulu = (1.0 if sens else -1.0) * (-1.0 if miroir else 1.0)
+    faux = signe * voulu < 0
+    if faux.any():
+        UV = UV.copy()
+        UV[faux] = UV[faux][:, [0, 2, 1]]
+    return UV
 
 
 def _bandes_du_tore(enroulees, P, Pv, sens_face):
@@ -1610,6 +1758,10 @@ def info_face(derniere, surface: str, tri) -> Dict:
                     'sphere' if isinstance(param, _Sphere) else 'tore',
                     axe=np.asarray(param.R[:, 2], dtype=float),
                     centre=np.asarray(param.c, dtype=float))
+        if isinstance(param, _Cone):                     # grandeurs du fichier (mesure 3D) : ρ = rayon_centre + pente·v
+            info.update(rayon_centre=float(param.r), pente=float(param.k))
+        elif isinstance(param, _Tore):
+            info.update(grand_rayon=float(param.a), petit_rayon=float(param.b))
     return info
 
 
@@ -1736,10 +1888,14 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
     toutes = toutes_les_faces(mod, insts)
     corps_de = corps_des_faces(mod, insts, sortie.corps)
     corps_par_face = [corps_de.get((f, id(T)), corps_de.get(f, -1)) for f, T in toutes]
+    coque_de = coques_des_faces(mod)
+    coque_par_face = [(coque_de[f][0], id(T), coque_de[f][1]) if f in coque_de else None
+                      for f, T in toutes]
     libres = []
     for inst in insts:
         libres += faces_et_courbes(mod, inst.items, inst.T)[1]
     axe = axe_haut if axe_haut in ORIENTATIONS else (
+        'Z' if repere_z_declare(texte) else
         axe_haut_probable(mod, toutes))
     sortie.axe_haut = axe
     if axe != 'Z':
@@ -1758,7 +1914,7 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
         tolerance_mm = min(0.05, max(0.002, diag / 1500.0))
     m = _Mailleur(mod, tolerance_mm)
 
-    tris, couls, ids = [], [], []
+    tris, couls, ids, coques_maillees = [], [], [], []
     aretes_vues = set()
     sortie.n_faces = len(toutes)
     couleur_solide = {}
@@ -1792,6 +1948,7 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
             continue
         sortie.n_faces_maillees += 1
         tris.append(tri)
+        coques_maillees.append(coque_par_face[i])
         c = m.couleur_de.get(f) or couleur_solide.get(id(T)) or _ALU
         couls.append(np.tile(np.array(c, dtype=float), (len(tri), 1)))
         try:
@@ -1813,6 +1970,10 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
         except Exception:
             continue
     if tris:
+        try:
+            _orienter_coques(tris, coques_maillees, sortie.faces)
+        except Exception:
+            pass
         sortie.triangles, sortie.couleurs, sortie.face_de = _sans_plats(
             np.vstack(tris), np.vstack(couls), np.concatenate(ids))
         try:

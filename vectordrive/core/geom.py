@@ -33,6 +33,7 @@ EPS = 1e-9
 # fichiers ont un poids arrondi ; un arc d'ellipse s'en écarte de bien plus
 ARC_SHAPE_TOL = 1e-5
 ARC_SHAPE_MAX = 1e-3                                   # plafond absolu (mm) : arcs plats de grand rayon
+# (quel que soit le rayon : au-delà de r = 10 m, tol·r le dépassait et l'emportait — 12/12 soir)
 
 
 # --- transformations affines -------------------------------------------------
@@ -598,7 +599,8 @@ class Conic(Segment):
         le cercle déduit du poids passe par le point milieu de la conique.
         Poids arrondi (fichiers relus, poids saisi) : le cercle est tiré de la
         courbe, par p0, le point milieu et p2, et la conique doit rester dessus
-        à t = 0,25 et 0,75 (ARC_SHAPE_TOL, au plus ARC_SHAPE_MAX), ses bouts à tol."""
+        à t = 0,25 et 0,75 (ARC_SHAPE_TOL, au plus ARC_SHAPE_MAX), ses bouts à tol,
+        plafonnés eux aussi à ARC_SHAPE_MAX (1 µm) quel que soit le rayon."""
         if not 0 < self.w < 1:
             return None
         p0, p1, p2 = self.p0, self.p1, self.p2
@@ -621,7 +623,8 @@ class Conic(Segment):
             return None
         h = r * math.cos(half)
         c = (mx + vx / nv * h, my + vy / nv * h)
-        lim = tol * max(1.0, r)
+        cap = max(ARC_SHAPE_MAX, tol)                       # plafond absolu, même pour r > 10 m (tol·r > 1 µm)
+        lim = min(tol * max(1.0, r), cap)
         if abs(dist(c, p0) - r) <= lim and abs(dist(c, p2) - r) <= lim and abs(dist(c, q) - r) <= lim:
             a0 = math.degrees(math.atan2(p0[1] - c[1], p0[0] - c[0]))
             return c, r, a0, math.degrees(2 * half) * sign
@@ -634,10 +637,10 @@ class Conic(Segment):
             return None
         r = (a * a + f * f) / (2 * f)
         c = (q[0] + ux / f * r, q[1] + uy / f * r)
-        lim = tol * max(1.0, r)                             # bouts : comme un arc exact
+        lim = min(tol * max(1.0, r), cap)                   # bouts : comme un arc exact
         if abs(dist(c, p0) - r) > lim or abs(dist(c, p2) - r) > lim:
             return None
-        lim = max(lim, min(ARC_SHAPE_TOL * max(1.0, r), ARC_SHAPE_MAX))
+        lim = min(max(tol, ARC_SHAPE_TOL) * max(1.0, r), cap)   # r ≤ 10 m : comme avant
         if abs(dist(c, self.point(0.25)) - r) > lim or abs(dist(c, self.point(0.75)) - r) > lim:
             return None
         a0 = math.degrees(math.atan2(p0[1] - c[1], p0[0] - c[0]))

@@ -1,6 +1,6 @@
 """Lanceur de VectorDrive.
 
-    python VectorDrive.py [fichier]
+    python VectorDrive.py [fichier…]                plusieurs fichiers : chacun dans son onglet
     python VectorDrive.py --autotest          contrôle l'installation, rapport sur stdout
     python VectorDrive.py --convert entree.vnd --to dxf [--out dossier]
 
@@ -1599,6 +1599,7 @@ def _report_file(beside_exe: bool):
 def make_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog='VectorDrive')
     ap.add_argument('fichier', nargs='?')
+    ap.add_argument('autres', nargs='*', help='autres fichiers à ouvrir (« Ouvrir avec » sur plusieurs fichiers)')
     ap.add_argument('--autotest', action='store_true')
     ap.add_argument('--convert', metavar='ENTREE')
     ap.add_argument('--to', default='dxf')
@@ -1630,7 +1631,8 @@ def after_offer(args, adopting: bool, instance, portable) -> int | None:
     fichier va à la fenêtre de l'autre. Le délai écoulé pendant que l'autre fait encore la reprise (`BUSY`) : jamais
     deux fenêtres sur la même reprise — le lot (`--lots`) ou le fichier passé à l'autre si son canal écoute, sinon
     dit avec leurs noms (`portable.tell_busy`) ; « Ouvrir quand même » : la fenêtre s'ouvre (`FORCED`)."""
-    if adopting and portable.WAITED and portable.LAST is None and instance.forward_waiting(args.fichier or ''):
+    if adopting and portable.WAITED and portable.LAST is None and instance.forward_waiting(args.fichier or '',
+                                                                                           more=args.autres):
         return 0
     if not portable.BUSY:
         return None
@@ -1639,9 +1641,9 @@ def after_offer(args, adopting: bool, instance, portable) -> int | None:
             return 0
         names = list(args.lots)
     else:
-        if instance.forward(args.fichier or ''):
+        if instance.forward(args.fichier or '', more=args.autres):
             return 0
-        names = [args.fichier] if args.fichier else []
+        names = [args.fichier, *args.autres] if args.fichier else []
     if portable.tell_busy(names):                        # « Ouvrir quand même » : sans rouvrir les passages
         portable.FORCED = True
         return None
@@ -1699,8 +1701,15 @@ def main(argv=None) -> int:
         starting = instance.starting_lock()
         if starting is None and instance.forward_lots(args.lots, wait_s=30):
             return 0
-    elif instance.forward_allowed(args.new_window, args.lots, adopting) and instance.forward(args.fichier or ''):
+    elif instance.forward_allowed(args.new_window, args.lots, adopting) and instance.forward(args.fichier or '',
+                                                                                             more=args.autres):
         return 0                                         # ouvert dans un onglet de la fenêtre déjà lancée
+    elif instance.forward_allowed(args.new_window, args.lots, adopting) and args.fichier:
+        # (13/12) « Ouvrir avec » sur plusieurs fichiers : une commande par fichier, en même temps ; la première
+        # ouvre la fenêtre, les suivantes lui passent leur fichier (comme `--lots`)
+        starting = instance.starting_lock()
+        if starting is None and instance.forward_waiting(args.fichier, more=args.autres):
+            return 0
     i18n.install_qt_translations(app)
     from vectordrive import portable
     from vectordrive.ui.theme import apply_theme
@@ -1727,6 +1736,7 @@ def main(argv=None) -> int:
         except Exception:
             pass
     w = MainWindow()
+    w.hold_received(True)                                # (13/12) fichiers d'autres lancements : après la restauration
     from vectordrive.ui.options import value as option
     session_on = not args.new_window and option(st, 'options/session') and w.start_session()
     w.show_at_start(bool(session_on))                    # plein écran d'office, sinon la fenêtre de la dernière fois
@@ -1778,8 +1788,9 @@ def main(argv=None) -> int:
         w.reopen_kept()                                  # fenêtre sans session reviennent (sinon : au prochain)
     if portable.LAST is not None:                        # repris d'une ancienne version à ce lancement : le bilan
         w.tell_adoption(portable.LAST)
-    if args.fichier:
-        w.open_path(args.fichier)
+    w.hold_received(False)                               # ceux reçus pendant la restauration des onglets
+    if args.fichier:                                   # (13/12) pièce jointe d'un dossier temporaire : copiée
+        w.open_received([args.fichier, *args.autres])    # avant d'être ouverte (`io.received`)
     if args.lots:
         w.batch_add(args.lots)
     from PySide6.QtCore import QTimer

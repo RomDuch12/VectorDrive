@@ -1,0 +1,35 @@
+{
+  "_source": "SolidCraft (session MCP sans fenetre), 14/12 : mesures exactes du noyau (smlib). mm, mm2, mm3.",
+  "plaque": {
+    "construction": "boite 80x50x10 coin (-40,-25,0) ; conges r5 sur les 4 aretes verticales ; 4 trous traversants r3.3 aux (+-30, +-17.5)",
+    "bodies": {"Plaque": {"volume": 38416.920403493736, "area": 11026.92380660543,
+      "bbox": [[-40, -25, 0], [40, 25, 10]], "faces": 14, "edges": 36, "vertices": 24, "face_types": {"cylinder": 8, "plane": 6},
+      "centre_de_masse": [0, 0, 5],
+      "cylindres": [
+        {"r": 5.0, "axe": [0, 0, 1], "centre_xy": [35, 20]}, {"r": 5.0, "axe": [0, 0, 1], "centre_xy": [-35, 20]},
+        {"r": 5.0, "axe": [0, 0, 1], "centre_xy": [35, -20]}, {"r": 5.0, "axe": [0, 0, 1], "centre_xy": [-35, -20]},
+        {"r": 3.3, "axe": [0, 0, 1], "centre_xy": [30, 17.5]}, {"r": 3.3, "axe": [0, 0, 1], "centre_xy": [-30, 17.5]},
+        {"r": 3.3, "axe": [0, 0, 1], "centre_xy": [30, -17.5]}, {"r": 3.3, "axe": [0, 0, 1], "centre_xy": [-30, -17.5]}]}},
+    "fichiers": ["plaque.step", "plaque.stl (qualite fine)", "plaque.3mf", "plaque.obj"]
+  },
+  "boitier": {
+    "construction": "boite 60x40x30 coin (0,0,0) ; conges r4 aretes verticales ; coque 2.5 vers l'interieur, dessus ouvert ; bossage r4 h10 depuis z=2.5 au centre (30,20) ; trou r1.25 depuis z=4.5 sur 8 (debouche en haut du bossage a z=12.5)",
+    "bodies": {"Boitier": {"volume": 19166.963344686723, "area": 15759.853861056557,
+      "bbox": [[0, 0, 0], [60, 40, 30]], "faces": 23, "edges": 54, "vertices": 36, "face_types": {"cylinder": 10, "plane": 13},
+      "centre_de_masse": [30, 20, 11.367701127925196]}},
+    "fichiers": ["boitier.step", "boitier.stl", "boitier.3mf"]
+  },
+  "arbre": {
+    "construction": "axe X : cylindre r10 de x=0 a 20 ; cylindre r6 de x=20 a 50 ; sphere r6 centre (50,0,0) ; trou r2 selon Y a x=35",
+    "bodies": {"Arbre": {"volume": 9979.822813917559, "bbox": [[0, -10, -10], [56, 10, 10]], "faces": 6}},
+    "fichiers": ["arbre.step", "arbre.stl"]
+  },
+  "multi": {
+    "construction": "3 corps : cube 20 coin (0,0,0) ; pion cylindre r5 h20 base (40,10,0) axe Z ; biais cylindre r3 h15 base (0,40,0) axe (1,1,1)",
+    "bodies": {
+      "Cube": {"volume": 8000.0, "bbox": [[0, 0, 0], [20, 20, 20]], "faces": 6},
+      "Pion": {"volume": 1570.7963267948971, "bbox": [[35, 5, 0], [45, 15, 20]], "faces": 3},
+      "Biais": {"volume": 424.1150082346221, "bbox": [[-2.449489742783178, 37.550510257216814, -2.4494897427831788], [11.10974378062757, 51.109743780627575, 11.109743780627566]], "faces": 3}},
+    "fichiers": ["multi.step", "multi.stl", "multi.3mf", "multi.obj"]
+  }
+}

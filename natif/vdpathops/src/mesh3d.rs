@@ -25,7 +25,7 @@
 //! les triangles effilés ; réécrit ici (`point_on_tri` : pied de la perpendiculaire, sinon les trois côtés).
 //!
 //! Échange avec Python : tableaux numpy `float64` contigus lus par le protocole tampon — triangles (m, 3, 3),
-//! segments (n, 2, 3), points (3,). Le calcul se fait sans le verrou de Python. Entrées :
+//! segments (n, 2, 3), points (3,). Un gros calcul se fait sans le verrou de Python (module `gil`). Entrées :
 //! - forme ou type inattendu, point ou rayon non fini, direction nulle : `ValueError` ;
 //! - élément (triangle, segment) dont une coordonnée n'est pas finie ou dépasse 1e60 en valeur absolue : ignoré ;
 //! - ensemble vide, ou dont tous les éléments sont ignorés : `None` pour le rayon, `ValueError` pour les distances ;
@@ -42,6 +42,8 @@ use std::sync::Mutex;
 use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
+
+use crate::gil;
 
 /// Version de ces fonctions (lue par `core/mesh_native.py` : un moteur plus ancien n'est pas employé).
 pub const MESH3D_API: i32 = 1;
@@ -61,6 +63,13 @@ const DEG: f64 = 1e-16;
 const TINY: f64 = 1e-300;
 /// Éléments à partir desquels deux ensembles sont partagés entre les cœurs.
 const PARALLEL_ITEMS: usize = 8192;
+/// Triangles en dessous desquels le rayon garde le verrou de Python (module `gil` : ≈ 33 ns par triangle).
+const GIL_MIN_RAY: usize = 65_536;
+/// De même pour la distance d'un point aux triangles (≈ 80 ns par triangle).
+const GIL_MIN_POINT: usize = 32_768;
+/// Éléments des deux ensembles en dessous desquels une distance garde le verrou (1 000 + 1 000 ≈ 0,4 ms,
+/// 10 000 + 10 000 ≈ 10 ms).
+const GIL_MIN_SETS: usize = 8_192;
 
 type V = [f64; 3];
 /// Boîte : mini x y z puis maxi x y z.
@@ -708,9 +717,9 @@ fn segs_of(v: &[f64]) -> Vec<Seg> {
     v.chunks_exact(6).filter(|c| usable(c)).map(|c| Seg { p: v3(c, 0), q: v3(c, 3) }).collect()
 }
 
-/// Le calcul sans le verrou de Python ; une panique (jamais attendue) devient une erreur Python ordinaire.
-fn free<T: Send>(py: Python<'_>, f: impl FnOnce() -> T + Send) -> PyResult<T> {
-    py.allow_threads(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
+/// Le calcul, sans le verrou de Python si `big` ; une panique (jamais attendue) devient une erreur Python ordinaire.
+fn free<T: Send>(py: Python<'_>, big: bool, f: impl FnOnce() -> T + Send) -> PyResult<T> {
+    gil::run(py, big, || std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)))
         .map_err(|_| PyRuntimeError::new_err("mesh3d : erreur interne du calcul"))
 }
 
@@ -744,7 +753,7 @@ fn ray_tris(
     if d == [0.0; 3] {
         return Err(PyValueError::new_err("d : direction nulle"));
     }
-    free(py, move || ray_scan(&t, o, d))
+    free(py, t.len() / 9 >= GIL_MIN_RAY, move || ray_scan(&t, o, d))
 }
 
 /// dist_point_tris(p, tris) -> (d, q)
@@ -756,7 +765,7 @@ fn ray_tris(
 fn dist_point_tris(py: Python<'_>, p: &Bound<'_, PyAny>, tris: &Bound<'_, PyAny>) -> PyResult<(f64, (f64, f64, f64))> {
     let p = point(p, "p")?;
     let t = read(tris, "tris", &[3, 3], true)?;
-    let best = free(py, move || {
+    let best = free(py, t.len() / 9 >= GIL_MIN_POINT, move || {
         let mut best: Option<(f64, V)> = None;
         for c in t.chunks_exact(9).filter(|c| usable(c)) {
             let q = point_on_tri(p, &tri_of(c));
@@ -781,7 +790,7 @@ fn dist_point_tris(py: Python<'_>, p: &Bound<'_, PyAny>, tris: &Bound<'_, PyAny>
 #[pyfunction]
 fn dist_segs_segs(py: Python<'_>, a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Dist> {
     let (a, b) = (read(a, "a", &[2, 3], true)?, read(b, "b", &[2, 3], true)?);
-    let best = free(py, move || {
+    let best = free(py, a.len() / 6 + b.len() / 6 >= GIL_MIN_SETS, move || {
         let (sa, sb) = (segs_of(&a), segs_of(&b));
         if sa.is_empty() || sb.is_empty() {
             return Best::none();
@@ -801,7 +810,7 @@ fn dist_segs_segs(py: Python<'_>, a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) ->
 #[pyfunction]
 fn dist_segs_tris(py: Python<'_>, segs: &Bound<'_, PyAny>, tris: &Bound<'_, PyAny>) -> PyResult<Dist> {
     let (a, b) = (read(segs, "segs", &[2, 3], true)?, read(tris, "tris", &[3, 3], true)?);
-    let best = free(py, move || {
+    let best = free(py, a.len() / 6 + b.len() / 9 >= GIL_MIN_SETS, move || {
         let (sa, tb) = (segs_of(&a), tris_of(&b));
         if sa.is_empty() || tb.is_empty() {
             return Best::none();
@@ -821,7 +830,7 @@ fn dist_segs_tris(py: Python<'_>, segs: &Bound<'_, PyAny>, tris: &Bound<'_, PyAn
 #[pyfunction]
 fn dist_tris_tris(py: Python<'_>, a: &Bound<'_, PyAny>, b: &Bound<'_, PyAny>) -> PyResult<Dist> {
     let (a, b) = (read(a, "a", &[3, 3], true)?, read(b, "b", &[3, 3], true)?);
-    let best = free(py, move || {
+    let best = free(py, a.len() / 9 + b.len() / 9 >= GIL_MIN_SETS, move || {
         let (ta, tb) = (tris_of(&a), tris_of(&b));
         if ta.is_empty() || tb.is_empty() {
             return Best::none();

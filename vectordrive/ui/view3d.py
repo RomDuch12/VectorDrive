@@ -16,8 +16,8 @@ import math
 from PySide6.QtCore import QPointF, Qt, Signal
 from PySide6.QtGui import QColor, QMatrix4x4, QPainter, QVector3D
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton,
-                               QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QToolButton,
+                               QVBoxLayout, QWidget)
 
 from ..i18n import tr
 
@@ -98,7 +98,18 @@ ICON_PX = 20
 ELEMENTS_DEFAULT = {'hidden': ['rapides']}
 #: clic sur le modèle 3D : rien (tourner seulement), choisir des faces, choisir des contours fermés
 SELECT_MODES = {'off': 'Clic : points et cotes', 'faces': 'Clic : choisir des faces',
-                'contours': 'Clic : choisir des contours fermés'}
+                'contours': 'Clic : choisir des contours fermés', 'filtre': 'Clic : sélecteur (F3)'}
+#: réglage : les cases retenues du sélecteur de la vue 3D (menu F3 ; `core.pick3d.parse`)
+FILTER_KEY = 'vue3d/filtres_clic'
+#: au plus tant de contours fermés du dessin tracés dans la vue (case « Contours fermés 2D »)
+MAX_2D_SHOWN = 2000
+#: sélecteur : jusqu'à tant de segments, arêtes et contours 2D choisis tracés épais sur un liseré (QPainter) ;
+#: au-delà, tracés par la vue en OpenGL (tampon refait au changement de sélection, rien par image)
+MAX_THICK_SEGS = 1500
+#: sélecteur : jusqu'à tant de points choisis, des disques lissés sur un liseré ; au-delà, des carrés d'un trait
+MAX_ROUND_DOTS = 400
+#: sélecteur : la couleur des contours fermés du dessin offerts (case « Contours fermés 2D »), celle de la mesure
+OFFERED_2D = (0.44, 0.28, 0.91)
 #: trou débouchant : le perçage descend de ceci sous la pièce (mm)
 THROUGH_EXTRA = 0.5
 #: faces choisies (orange), contours choisis (magenta)
@@ -562,6 +573,14 @@ class View3D(QOpenGLWidget):
         self.sel_loops: list = []           # contours fermés choisis : polylignes (k, 3), repère du modèle
         self.edge_chains: list = []         # arêtes qu'un clic peut choisir (mode 'aretes') : polylignes (k, 3)
         self.sel_edges: set = set()         # leurs rangs
+        self.sel_items: list = []           # sélecteur (mode 'filtre') : `core.pick3d.Item`, dans l'ordre du choix
+        from ..core.pick3d import DEFAULT as _PICK_DEFAULT
+        self.pick_filters: set = set(_PICK_DEFAULT)      # ses cases (menu F3)
+        self._rect = None                   # rectangle du sélecteur en cours (x0, y0, x1, y1 à l'écran)
+        self._sel_scene = None              # (clé, scène, contours du dessin, leurs objets, leur tracé) du sélecteur
+        self._scene_rev = 0                 # change à chaque pièce ou relief posé : la scène du sélecteur à refaire
+        self._sel_bodies = None             # (scène, corps des points et arêtes de la pièce : `_part_bodies`)
+        self._items_moves = ()              # déplacements des corps que les éléments choisis suivent déjà
         self.hidden_bodies: set = set()     # corps masqués (numéros de `model.body_ids()`)
         self.body_moves: dict = {}          # corps déplacés (animation) : numéro → (R 3×3, t 3)
         self.body_colors = False            # une couleur par corps
@@ -595,6 +614,7 @@ class View3D(QOpenGLWidget):
     def set_relief(self, relief) -> None:
         self.relief = relief
         self.model = None
+        self._selector_reset()                           # la pièce partie : sélecteur lâché, scène à refaire
         self.hidden_paths = set()
         self.picks, self._pick_pts = [], None
         self._dirty = True
@@ -605,6 +625,7 @@ class View3D(QOpenGLWidget):
     def set_model(self, model) -> None:
         """Affiche un modèle 3D (`io.model3d.Model3D`) : faces ombrées des
         deux côtés, arêtes. Un autre modèle : la sélection est effacée."""
+        self._selector_reset(model is not self.model)    # scène du sélecteur à refaire (même pièce retouchée)
         if model is not self.model and (self.sel_faces or self.sel_loops):
             self.sel_faces, self.sel_loops = set(), []
             self.selectionChanged.emit()
@@ -774,6 +795,10 @@ class View3D(QOpenGLWidget):
                 arr, ranges = loop_lines(self.sel_loops)
                 if ranges:
                     self._draw(arr, GL_LINE_STRIP, ranges, 0.0, 0.0, 'selection')
+            for heavy, rgb in ((self._selector_gl_lines(), PICKED_FACE), (self._offered_lines(), OFFERED_2D)):
+                arr, ranges = loop_lines(heavy, rgb) if heavy else (None, [])
+                if ranges:                               # sélecteur : beaucoup d'arêtes, contours 2D offerts
+                    self._draw(arr, GL_LINE_STRIP, ranges, 0.0, 0.0, 'selection')
             if self.model_paths:
                 arr, ranges = self._path_batch(self.model_paths, dz=self.model_dz)
                 if ranges:
@@ -938,7 +963,7 @@ class View3D(QOpenGLWidget):
             buf.release()
             buf.destroy()
         self.prog.release()
-        if self.triad or self.overlay or self.show_origin or self.measure3d is not None:
+        if self.triad or self.overlay or self.show_origin or self.measure3d is not None or self._selector_shown():
             p = QPainter(self)
             if self.show_origin:
                 self.paint_origin(p)
@@ -946,6 +971,8 @@ class View3D(QOpenGLWidget):
                 self.paint_triad(p)
             if self.overlay:
                 self.paint_overlay(p)
+            if self._selector_shown():                 # sélecteur : points, arêtes, contours 2D, rectangle
+                self.paint_selector(p)
             if self.measure3d is not None:             # éléments survolé et choisis, trait de la mesure
                 self.measure3d.paint(p)
             p.end()
@@ -1295,6 +1322,11 @@ class View3D(QOpenGLWidget):
             w = w.parent()
         return w
 
+    def _player(self):
+        """Le lecteur des parcours du panneau (`Player`), ou None : la vue est dans un QSplitter, son parent n'a
+        pas de lecteur (avant le 14/12, Espace ne lançait jamais la lecture)."""
+        return getattr(self._panel(), 'player', None)
+
     def mouse_scheme(self) -> str:
         """L'usage des boutons de la souris (réglage `vue3d/souris`) : 'vectorcraft' ou 'classique' — les réglages
         de la fenêtre (panneau 3D, ou fenêtre d'analyse posée sur la fenêtre principale)."""
@@ -1324,6 +1356,12 @@ class View3D(QOpenGLWidget):
         self._grab = (self.yaw, self.pitch, QVector3D(self.pan), self.mouse_scheme())   # Échap : la vue d'avant
         self._orbit_raw = (self.yaw, self.pitch)        # angles sans pas (Maj : montrés au pas de 15°)
         self._far = 0.0                                  # le plus grand écart à l'appui pendant le geste
+        self._rect = None
+        if ev.button() == Qt.MouseButton.LeftButton and self.select_mode == 'filtre' and self.measure3d is None \
+                and self._grab[3] != 'classique' and self.model is not None and self.pick_filters \
+                and self.face_at(ev.position()) is None:  # sélecteur, glissé depuis le vide : rectangle
+            x, y = ev.position().x(), ev.position().y()
+            self._rect = (x, y, x, y)
 
     def mouseMoveEvent(self, ev) -> None:
         if self._last is None:
@@ -1335,6 +1373,10 @@ class View3D(QOpenGLWidget):
         self._last = ev.position()
         if self._press is not None:                      # un aller-retour reste un glisser, pas un clic
             self._far = max(self._far, (ev.position() - self._press).manhattanLength())
+        if self._rect is not None:                       # rectangle du sélecteur : il suit la souris, la vue reste
+            self._rect = self._rect[:2] + (ev.position().x(), ev.position().y())
+            self.update()
+            return
         mods = ev.modifiers()
         scheme = self._grab[3] if self._grab is not None else NV.DEFAULT_SCHEME
         act = NV.drag_action(scheme, self._button_name(ev.buttons()),
@@ -1364,11 +1406,22 @@ class View3D(QOpenGLWidget):
         p0, self._press = self._press, None
         grab, self._grab = self._grab, None
         moved = max(self._far, (ev.position() - p0).manhattanLength()) if p0 is not None else None
+        rect, self._rect = self._rect, None
+        if rect is not None:
+            self.update()                                # le rectangle n'est plus tracé
+            if moved is not None and moved >= 4 and self.measure3d is None:
+                both = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+                self.select_rect(rect[:2] + (ev.position().x(), ev.position().y()), add=bool(ev.modifiers() & both))
+                return
         act = NV.click_action(grab[3] if grab is not None else NV.DEFAULT_SCHEME, self._button_name(ev.button()),
                               moved, measuring=self.measure3d is not None)
         if self.measure3d is not None:                   # mode de mesure : clic gauche = élément, clic droit = quitter
             if act == 'mesure':
                 self.measure3d.released(ev.position(), ev.button())
+            return
+        if act == 'choisir' and self.select_mode == 'filtre' and self.model is not None:   # le sélecteur (F3)
+            both = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+            self.select_filtered(ev.position(), toggle=bool(ev.modifiers() & both))     # Ctrl, Maj : ajouter, retirer
             return
         if act == 'choisir':
             if self.select_mode != 'off' and self.model is not None:
@@ -1398,7 +1451,7 @@ class View3D(QOpenGLWidget):
         o.setCheckable(True)
         o.setChecked(bool(self.ortho))
         o.toggled.connect(lambda on: self.set_ortho(on))
-        if self.sel_faces or self.sel_loops:
+        if self.sel_faces or self.sel_loops or self.sel_items:
             m.addSeparator()
             m.addAction(tr('Effacer la sélection')).triggered.connect(lambda _=False: self.clear_selection())
         if exec_menu and pos is not None:
@@ -1637,12 +1690,365 @@ class View3D(QOpenGLWidget):
         import numpy as np
         self.sel_faces = {int(f) for f in faces}
         self.sel_loops = [np.asarray(L, dtype=float) for L in loops] if loops else []
+        self.sel_items = []                              # le sélecteur reprend ces faces et contours (selector_items)
         self._dirty = True
         self.update()
         self.selectionChanged.emit()
 
     def clear_selection(self) -> None:
         self.set_selection()
+
+    # --- sélecteur multiple (demande du 12/12, `core/pick3d.py`) -------------------------------------------------
+    def selector_items(self) -> list:
+        """La sélection du sélecteur (`core.pick3d.Item`, dans l'ordre du choix), d'accord avec les faces et
+        contours fermés choisis autrement (modes « Faces » et « Contours fermés », faces semblables, zone d'un
+        usinage) : ceux-ci y sont repris, ceux qui n'y sont plus retirés."""
+        from ..core import pick3d as PK
+        keys = [PK.loop_key(L) for L in self.sel_loops]
+        items = [it for it in self.sel_items if (it.kind == 'surface' and it.face in self.sel_faces)
+                 or (it.kind == 'contour3d' and it.key in keys) or it.kind not in ('surface', 'contour3d')]
+        have = {it.key for it in items}
+        items += [PK.face_item(f) for f in sorted(self.sel_faces) if ('surface', f) not in have]
+        items += [PK.loop_item(L) for L, k in zip(self.sel_loops, keys) if k not in have]
+        return items
+
+    def _apply_items(self, items) -> None:
+        """La sélection du sélecteur posée : ses faces et ses contours fermés 3D deviennent `sel_faces` et
+        `sel_loops` (faces → calques 2D, usinage, zone d'un usinage les lisent)."""
+        import numpy as np
+        self.sel_items = list(items)
+        self.sel_faces = {it.face for it in self.sel_items if it.kind == 'surface' and it.face >= 0}
+        self.sel_loops = [np.asarray(it.pts, dtype=float) for it in self.sel_items if it.kind == 'contour3d']
+        self._dirty = True
+        self.update()
+        self.selectionChanged.emit()
+
+    def _selector_reset(self, drop: bool = True) -> None:
+        """Pièce ou relief posé : la scène du sélecteur est à refaire (`_scene_rev`, pas l'identité du modèle,
+        qu'un autre peut reprendre) ; `drop` (autre pièce, relief) : ses éléments sont lâchés."""
+        self._scene_rev += 1
+        self._sel_scene = self._rect = self._sel_bodies = None
+        if drop and self.sel_items:
+            self.sel_items = []
+            self.selectionChanged.emit()
+
+    def selector_scene(self, lazy: bool = False):
+        """(scène `core.measure3d.Scene` de ce que la vue montre — la pièce telle qu'à l'écran et, case « Contours
+        fermés 2D » cochée, le dessin au plan du dessin, sans les trajectoires —, {rang: polyligne} des contours
+        fermés du dessin) : faite au premier besoin (clic, rectangle, tracé du sélecteur), gardée tant que la pièce
+        (`_scene_rev`), ses corps, la coupe ou le dessin ne changent pas ; refaite, la sélection est suivie
+        (`_prune_items`). `lazy` (le tracé, à chaque image) : refaite seulement si la pièce ou le dessin ont changé —
+        corps déplacés (animation), masqués, coupe : au prochain clic."""
+        import numpy as np
+        from ..core import pick3d as PK
+        from . import measure3d_mode as MM
+        win = getattr(self._panel(), 'win', None)
+        doc = getattr(getattr(win, 'canvas', None), 'doc', None) if 'contours2d' in self.pick_filters else None
+        hist = getattr(win, 'history_signature', None)
+        moves = tuple((b, np.asarray(R).tobytes(), np.asarray(t).tobytes())
+                      for b, (R, t) in sorted(self.body_moves.items()))
+        key = (self._scene_rev, tuple(sorted(self.hidden_bodies)), moves, self.clip, self.analysis,
+               self.shown('matiere'), self.model_dz,
+               None if doc is None else (id(doc), hist() if callable(hist) else (), MM.doc_signature(doc)))
+        old = self._sel_scene[0] if self._sel_scene is not None else None
+        if old == key or (lazy and old is not None and (old[0], old[-1]) == (key[0], key[-1])):
+            return self._sel_scene[1], self._sel_scene[2]
+        keep, self.show_paths = self.show_paths, False   # les trajectoires ne se choisissent pas ici
+        try:
+            sc, _drawn = MM.build_scene(self, doc)
+        finally:
+            self.show_paths = keep
+        owners: list = []                                # l'objet du dessin de chaque contour
+        contours = MM.drawing_contours(doc, owners) if doc is not None else []
+        loops = PK.contours2d(sc, {n for n, (c, _h) in enumerate(contours) if c.closed})
+        own = {n: owners[n] for n in loops if n < len(owners)}
+        self._sel_scene = (key, sc, loops, own, [loops[n] for n in sorted(loops)[:MAX_2D_SHOWN]])
+        self._dirty = True                               # les contours offerts : dans les tampons de la vue
+        self.update()
+        self._prune_items(sc, loops, own)
+        return sc, loops
+
+    def _stable2d(self, it):
+        """Un contour 2D choisi reçoit l'identité de son objet du dessin (le rang change d'une scène à l'autre)."""
+        if it is not None and it.kind == 'contour2d' and len(it.key) == 2 and self._sel_scene is not None:
+            leaf, j = self._sel_scene[3].get(it.key[1], (None, 0))
+            if leaf is not None:
+                it.key, it.owner = ('contour2d', id(leaf), j), leaf
+        return it
+
+    def _prune_items(self, sc, loops, own) -> None:
+        """La scène refaite (dessin retouché, corps masqué ou déplacé, coupe) : les points, arêtes et contours 2D
+        choisis qui n'y sont plus sortent de la sélection ; un contour 2D dont l'objet reste suit sa forme."""
+        import numpy as np
+        from ..core import pick3d as PK
+        if not any(it.kind in ('point', 'arete', 'contour2d') for it in self.sel_items):
+            return
+        self._follow_moves()
+        pts = set(PK.point_keys(np.concatenate([e.pts[:1] for e in sc.point_els]))) if sc.point_els else set()
+        edges = {PK.edge_key(e.pts) for e in sc.curve_els if e.what == 'arete'}
+        now = {('contour2d', id(leaf), j): n for n, (leaf, j) in own.items()}
+        keep = []
+        for it in self.sel_items:
+            if it.kind == 'contour2d':
+                n = now.get(it.key)
+                new = PK.contour2d_item(sc, n, loops) if n is not None else None
+                if new is None:
+                    continue
+                new.key, new.owner = it.key, it.owner
+                it = new
+            elif it.body is not None:                    # de la pièce : suit son corps (coupe : gardé), masqué : sorti
+                if it.body in self.hidden_bodies:
+                    continue
+            elif (it.kind == 'point' and it.key not in pts) or (it.kind == 'arete' and it.key not in edges):
+                continue
+            keep.append(it)
+        if len(keep) != len(self.sel_items) or any(a is not b for a, b in zip(keep, self.sel_items)):
+            self.sel_items = keep
+            self._dirty = True
+            self.update()
+            self.selectionChanged.emit()
+
+    def _moves_sig(self) -> tuple:
+        import numpy as np
+        return tuple((b, np.asarray(R, dtype=float).tobytes(), np.asarray(t, dtype=float).tobytes())
+                     for b, (R, t) in sorted(self.body_moves.items()))
+
+    def _part_bodies(self):
+        """Le corps des points et arêtes de la pièce : un numéro (pièce d'un seul corps), ou {bout d'arête montré
+        (x, y, z) : corps} — les mêmes nombres que la scène du sélecteur (`shown_model`)."""
+        import numpy as np
+        m = self.model
+        ids = np.unique(m.body_ids()) if m is not None and len(m.triangles) else np.zeros(1, dtype=np.int64)
+        if len(ids) <= 1:
+            return int(ids[0]) if len(ids) else 0
+        shown, _keep = self.shown_model()
+        sb = np.asarray(m.segment_bodies())
+        if self.hidden_bodies and len(sb):
+            sb = sb[~np.isin(sb, list(self.hidden_bodies))]
+        segs = np.asarray(shown.segments, dtype=np.float64).reshape(-1, 2, 3)
+        if len(sb) != len(segs):
+            return {}
+        out: dict = {}
+        for k in (0, 1):
+            out.update(zip(map(tuple, segs[:, k].tolist()), sb.tolist()))
+        return out
+
+    def _localize(self, items, sc) -> list:
+        """Points et arêtes de la pièce choisis : leur corps et leurs points dans le repère du corps, d'où vient leur
+        clé — un corps déplacé (animation) ne les perd pas, `_follow_moves` les fait suivre."""
+        import numpy as np
+        from ..core import pick3d as PK
+        bodies, chains = None, None
+        for it in items:
+            el = getattr(it, 'element', None)
+            ref = el.ref if el is not None and isinstance(el.ref, tuple) else ()
+            if it.kind not in ('point', 'arete') or len(ref) < 2 or ref[0] != 'arete':
+                continue                                 # le dessin : ne bouge pas avec les corps
+            if bodies is None:
+                if self._sel_bodies is None or self._sel_bodies[0] is not sc:
+                    self._sel_bodies = (sc, self._part_bodies())
+                bodies = self._sel_bodies[1]
+            if isinstance(bodies, int):
+                b = bodies
+            else:
+                p0 = el.pts[0] if it.kind == 'arete' else None
+                if p0 is None:                           # un point : le corps de son arête
+                    if chains is None:
+                        chains = {e.ref[1]: e for e in sc.curve_els
+                                  if isinstance(e.ref, tuple) and e.ref[0] == 'arete'}
+                    ch = chains.get(ref[1])
+                    p0 = ch.pts[0] if ch is not None else None
+                b = bodies.get(tuple(np.asarray(p0, dtype=np.float64).tolist())) if p0 is not None else None
+            if b is None:
+                continue
+            mv = self.body_moves.get(int(b))
+            it.body = int(b)
+            if mv is None:
+                it.local = np.asarray(it.pts, dtype=np.float64)
+            else:
+                R, t = np.asarray(mv[0], dtype=np.float64), np.asarray(mv[1], dtype=np.float64)
+                it.local = (np.asarray(it.pts, dtype=np.float64) - t) @ R
+                it.key = PK.rekey(it)
+        return items
+
+    def _follow_moves(self) -> None:
+        """Corps déplacés depuis : les points et arêtes choisis de ces corps suivent (de leurs points `local`)."""
+        import numpy as np
+        sig = self._moves_sig()
+        if sig == self._items_moves:
+            return
+        self._items_moves = sig
+        groups: dict = {}
+        for it in self.sel_items:
+            if it.body is not None and it.local is not None:
+                groups.setdefault(it.body, []).append(it)
+        for b, its in groups.items():                    # d'un bloc par corps
+            mv = self.body_moves.get(b)
+            P = np.concatenate([it.local for it in its])
+            if mv is not None:
+                P = P @ np.asarray(mv[0], dtype=np.float64).T + np.asarray(mv[1], dtype=np.float64)
+            for it, q in zip(its, np.split(P, np.cumsum([len(it.local) for it in its])[:-1])):
+                it.pts, it.element = q, None             # la mesure le refait de ses points
+
+    def pick_filtered(self, pos):
+        """L'élément sous la souris selon les cases du menu F3 (`core.pick3d.Item`), ou None."""
+        import numpy as np
+        from ..core import pick3d as PK
+        ray = self.ray_at(pos)
+        if ray is None or not self.pick_filters or self.model is None:
+            return None
+        side = self.ray_at(QPointF(pos.x() + 1.0, pos.y()))     # le rayon du pixel voisin : la taille d'un pixel
+        scale = (0.0, 1e-3) if side is None else (float(np.linalg.norm(side[0] - ray[0])),
+                                                  float(np.linalg.norm(side[1] - ray[1])))
+        sc, loops = self.selector_scene()
+        it = self._stable2d(PK.pick_item(ray[0], ray[1], sc, self.pick_filters, scale=scale,
+                                         through=self.display == 'filaire', closed2d=loops))
+        return self._localize([it], sc)[0] if it is not None else None
+
+    def select_filtered(self, pos, toggle: bool = False):
+        """Clic du sélecteur : l'élément sous la souris selon les cases du menu F3 (`pick_filters`) remplace la
+        sélection ; `toggle` (Ctrl ou Maj) : ajouté, ou retiré s'il y est. Un clic dans le vide sans `toggle` efface
+        tout. Rend l'élément (`core.pick3d.Item`) ou None."""
+        from ..core import pick3d as PK
+        item = self.pick_filtered(pos)
+        cur = self.selector_items()
+        if item is None:
+            if not toggle and cur:
+                self.clear_selection()
+            return None
+        self._apply_items(PK.apply(cur, [item], 'toggle' if toggle else 'set'))
+        return item
+
+    def select_rect(self, rect, add: bool = False) -> list:
+        """Rectangle du sélecteur (x0, y0, x1, y1 à l'écran) : ce qui y est entièrement, selon les cases, et vu
+        (filaire : tout) remplace la sélection ; `add` (Ctrl ou Maj) : ajouté. Rend les éléments du rectangle."""
+        from ..core import pick3d as PK
+        sc, loops = self.selector_scene()
+        items = [self._stable2d(it) for it in PK.rect_items(sc, self.pick_filters, list(self.camera().data()),
+                                                             self.width(), self.height(), rect,
+                                                             through=self.display == 'filaire', closed2d=loops)]
+        self._localize(items, sc)
+        if items or not add:
+            self._apply_items(PK.apply(self.selector_items(), items, 'add' if add else 'set'))
+        return items
+
+    def selection_elements(self) -> list:
+        """Les éléments choisis, à mesurer (`core.measure3d.Element`), dans l'ordre du choix."""
+        from .measure3d_mode import face_element
+        out = []
+        for it in self.selector_items():
+            el = it.measurable()
+            if el is None and it.kind == 'surface' and self.model is not None:
+                el = face_element(self, it.face)          # placée comme montrée, la nature du STEP gardée
+            if el is not None and not el.is_empty():
+                out.append(el)
+        return out
+
+    def feed_measure(self, mode) -> bool:
+        """La mesure 3D qui commence reprend la sélection : un élément choisi en est le premier, deux donnent la
+        mesure tout de suite. Rend vrai si elle l'a reprise."""
+        import numpy as np
+        from ..core import measure3d as M
+        els = self.selection_elements()
+        if mode is None or not 1 <= len(els) <= 2:
+            return False
+
+        def hit(el):
+            p = el.pts[0] if len(el.pts) else np.nanmean(el.tris.reshape(-1, 3), axis=0)
+            return M.Hit(el, np.array(p, dtype=np.float64), 0.0, 0.0)
+        mode.first, mode.second = hit(els[0]), (hit(els[1]) if len(els) == 2 else None)
+        mode.result = M.distance(els[0], els[1]) if len(els) == 2 else None
+        mode.show_state()
+        self.update()
+        return True
+
+    def _selector_lines(self) -> list:
+        """Les polylignes des arêtes et contours 2D choisis au sélecteur (corps déplacés : suivis)."""
+        self._follow_moves()
+        return [it.pts for it in self.sel_items if it.kind in ('arete', 'contour2d') and len(it.pts) > 1]
+
+    def _selector_gl_lines(self) -> list:
+        """Ces polylignes quand elles sont trop nombreuses pour un tracé épais par image (`MAX_THICK_SEGS`) : la
+        vue les trace alors en OpenGL ; sinon [] (`paint_selector` les trace)."""
+        lines = self._selector_lines()
+        return lines if sum(len(q) - 1 for q in lines) > MAX_THICK_SEGS else []
+
+    def _selector_offered(self) -> bool:
+        """Les contours fermés du dessin sont offerts : sélecteur, case « Contours fermés 2D », pas de mesure."""
+        return self.select_mode == 'filtre' and 'contours2d' in self.pick_filters and self.measure3d is None \
+            and self.model is not None
+
+    def _offered_lines(self) -> list:
+        """Les contours offerts, tracés par la vue en OpenGL (de la scène du sélecteur déjà faite : jamais faite
+        ici), ou []."""
+        return list(self._sel_scene[4]) if self._sel_scene is not None and self._selector_offered() else []
+
+    def _selector_shown(self) -> bool:
+        return bool(self.sel_items) or self._rect is not None or (
+            self.select_mode == 'filtre' and 'contours2d' in self.pick_filters and self.model is not None)
+
+    def paint_selector(self, p: QPainter) -> None:
+        """Par-dessus la vue : les contours fermés du dessin offerts (case « Contours fermés 2D »), les points,
+        arêtes et contours 2D choisis (surbrillance claire sur un liseré blanc ; les faces et les contours fermés 3D
+        choisis sont tracés par la vue elle-même), le rectangle du glissé. D'un bloc par nature : une projection
+        numpy, un `drawLines` des segments, un `drawPoints` des points (`measure3d_mode.polygon`)."""
+        import numpy as np
+        from PySide6.QtGui import QPen
+        from ..core import pick3d as PK
+        from .measure3d_mode import polygon
+        W, H = self.width(), self.height()
+        if W <= 0 or H <= 0:
+            return
+        mvp = list(self.camera().data())
+        self._follow_moves()                             # corps déplacés (animation) : les éléments choisis suivent
+        if self.hidden_bodies and any(it.body in self.hidden_bodies for it in self.sel_items):
+            self.sel_items = [it for it in self.sel_items if it.body not in self.hidden_bodies]   # corps masqué
+            self._dirty = True
+            self.selectionChanged.emit()
+        if self._selector_offered() or any(it.kind == 'contour2d' or (it.kind in ('point', 'arete') and it.body is None)
+                                           for it in self.sel_items):
+            self.selector_scene(lazy=True)               # dessin changé : contours offerts, sélection suivie
+        items = self.selector_items()
+
+        def pen(color, width):
+            return QPen(color, width, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        hi, halo = QColor(*(int(c * 255) for c in PICKED_FACE)), QColor(255, 255, 255, 220)
+        lines = self._selector_lines()
+        if lines and not self._selector_gl_lines():      # arêtes et contours 2D choisis (beaucoup : en OpenGL)
+            xy = PK.segments(mvp, W, H, PK.pack(lines))
+            if len(xy):
+                segs = polygon(xy)
+                for color, width in ((halo, 6.5), (hi, 3.5)):
+                    p.setPen(pen(color, width))
+                    p.drawLines(segs)
+        P = [it.pts[:1] for it in items if it.kind == 'point' and len(it.pts)]
+        if P:                                            # points choisis : un disque sur un liseré blanc
+            xy, ok = PK.project(mvp, W, H, np.concatenate(P))
+            if ok.any():
+                dots = polygon(xy[ok])
+                if len(P) <= MAX_ROUND_DOTS:
+                    for color, width in ((halo, 15.0), (hi, 10.0)):
+                        p.setPen(pen(color, width))
+                        p.drawPoints(dots)
+                else:                                    # beaucoup : des carrés, sans lissage
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                    p.setPen(QPen(hi, 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.SquareCap))
+                    p.drawPoints(dots)
+                    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._rect is not None:
+            from PySide6.QtCore import QRectF
+            x0, y0, x1, y1 = self._rect
+            r = QRectF(QPointF(min(x0, x1), min(y0, y1)), QPointF(max(x0, x1), max(y0, y1)))
+            fill = QColor(hi)
+            fill.setAlpha(40)
+            p.setBrush(fill)
+            p.setPen(QPen(hi, 1.2, Qt.PenStyle.DashLine))
+            p.drawRect(r)
+        p.restore()
 
     def selected_triangles(self):
         """Indices des triangles des faces choisies."""
@@ -1655,6 +2061,12 @@ class View3D(QOpenGLWidget):
     def selection_text(self) -> str:
         """Résumé de la sélection (nombre, aire, hauteurs), ou ''."""
         from ..core import faces3d
+        if any(it.kind in ('point', 'arete', 'contour2d') for it in self.sel_items):   # sélecteur : par nature
+            from ..core.pick3d import counts
+            c = counts(self.selector_items())
+            names = (('point', tr('point(s)')), ('arete', tr('arête(s)')), ('surface', tr('surface(s)')),
+                     ('contour2d', tr('contour(s) fermé(s) 2D')), ('contour3d', tr('contour(s) fermé(s) 3D')))
+            return tr('Sélection : {0}').format(', '.join(f'{c[k]} {n}' for k, n in names if c.get(k)))
         f = lambda v: f'{v:.2f}'.rstrip('0').rstrip('.').replace('.', ',')       # noqa: E731
         if self.sel_faces and self.model is not None:
             d = faces3d.describe(self.model.triangles[self.selected_triangles()])
@@ -1748,10 +2160,18 @@ class View3D(QOpenGLWidget):
         if self.measure3d is not None:                   # deux clics rapprochés : deux éléments, la vue reste
             self.mousePressEvent(ev)
             return
+        if self.select_mode == 'filtre' and self.model is not None and (
+                self.face_at(ev.position()) is not None or self.pick_filtered(ev.position()) is not None):
+            self.mousePressEvent(ev)                     # sélecteur : un 2e clic rapide (Ctrl, Maj), la vue reste
+            return
         self.set_view('iso')
 
     def keyPressEvent(self, ev) -> None:
         k = ev.key()
+        if k == Qt.Key.Key_Escape and self._rect is not None:   # le rectangle abandonné, la sélection gardée
+            self._rect = self._grab = self._last = self._press = None
+            self.update()
+            return
         if k == Qt.Key.Key_Escape and self._grab is not None and self._press is not None \
                 and self._grab[3] != 'classique' and self.measure3d is None:    # la mesure garde Échap
             self.yaw, self.pitch, self.pan = self._grab[0], self._grab[1], QVector3D(self._grab[2])
@@ -1768,6 +2188,8 @@ class View3D(QOpenGLWidget):
             self.set_view(views[k])                      # pavé numérique : 1 face, 3 côté, 7 dessus, 0 perspective
         elif k == Qt.Key.Key_5:
             self.set_ortho(not self.ortho)
+        elif self._solid_key(ev):                      # SolidCraft : F6, flèches 15°, Maj 90°, Ctrl déplace
+            pass                                         # (Alt, Ctrl + Maj : la rotation d'avant, ci-dessous)
         elif k in (Qt.Key.Key_Left, Qt.Key.Key_Right):
             self.rotate(dyaw=15.0 if k == Qt.Key.Key_Left else -15.0)
         elif k in (Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -1776,17 +2198,40 @@ class View3D(QOpenGLWidget):
             self.zoom_at(1.25)
         elif k in (Qt.Key.Key_Minus, Qt.Key.Key_PageDown):
             self.zoom_at(1 / 1.25)
-        elif k == Qt.Key.Key_Escape and (self.sel_faces or self.sel_loops):   # sélection effacée
+        elif k == Qt.Key.Key_Escape and (self.sel_faces or self.sel_loops or self.sel_items):   # sélection effacée
             self.clear_selection()
         elif k == Qt.Key.Key_Escape and self.picks:      # points choisis effacés
             self.picks = []
             self.update()
         elif k == Qt.Key.Key_O:                        # orthogonale / perspective
             self.set_ortho(not self.ortho)
-        elif k == Qt.Key.Key_Space and getattr(self.parent(), 'player', None) is not None                 and self.parent().player.isVisible():  # lecture / pause
-            self.parent().player.command('lecture')
+        elif k == Qt.Key.Key_Space and not ev.modifiers() and self._player() is not None \
+                and self._player().isVisible():          # Espace seul : lecture / pause ; gardée appuyée, la
+            if not ev.isAutoRepeat():                    # répétition ne fait pas alterner lecture et pause
+                self._player().command('lecture')
         else:
             super().keyPressEvent(ev)
+
+    def _solid_key(self, ev) -> bool:
+        """Touches de la vue de SolidCraft (`core/keys3d.py`) : F6 tout voir, flèches 15°, Maj + flèches un quart de
+        tour, Ctrl + flèches déplacer d'un dixième de la hauteur ; rend True si la touche est prise."""
+        from ..core import keys3d
+        names = {Qt.Key.Key_F6: 'F6', Qt.Key.Key_Left: 'left', Qt.Key.Key_Right: 'right', Qt.Key.Key_Up: 'up',
+                 Qt.Key.Key_Down: 'down'}
+        mods = ev.modifiers()
+        act = keys3d.key_action(names.get(ev.key(), ''), bool(mods & Qt.KeyboardModifier.ShiftModifier),
+                                bool(mods & Qt.KeyboardModifier.ControlModifier),
+                                bool(mods & Qt.KeyboardModifier.AltModifier), self.height())
+        if act is None:
+            return False
+        if act[0] == 'fit':
+            self.fit()
+        elif act[0] == 'rotate':
+            self.rotate(dyaw=act[1], dpitch=act[2])
+        else:
+            self._pan_by(QPointF(act[1], act[2]))
+            self.update()
+        return True
 
     def wheelEvent(self, ev) -> None:
         steps = ev.angleDelta().y() / 120
@@ -2292,6 +2737,12 @@ class Panel3D(QWidget):
             self.view.part_color = rgb_of(st.value(PART_COLOR_KEY, ''))
             self.view.edge_color = rgb_of(st.value(EDGE_COLOR_KEY, ''))
         self.view.selectionChanged.connect(self._selection_changed)
+        from ..core.pick3d import parse as _parse_filters
+        self.view.pick_filters = _parse_filters(st.value(FILTER_KEY) if st is not None else None)   # retenues
+        was = self.select.blockSignals(True)             # clic gauche : le sélecteur multiple d'office (12/12)
+        self.select.setCurrentIndex(self.select.findData('filtre'))
+        self.select.blockSignals(was)
+        self.view.select_mode = 'filtre'
         from PySide6.QtWidgets import QSplitter
         from .elements3d import Elements3D
         from .ops3d_list import Ops3DList
@@ -2355,6 +2806,11 @@ class Panel3D(QWidget):
             b.setIcon(icon(b.property('vd_icon') or name))
             b.setIconSize(QSize(px, px))
             b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon if labels
+                                 else Qt.ToolButtonStyle.ToolButtonIconOnly)
+        for name, b in getattr(self, 'setup_buttons', {}).items():     # barre des prises : à côté de l'icône
+            b.setIcon(icon(name))                                       # (une ligne basse, sous les onglets)
+            b.setIconSize(QSize(px, px))
+            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon if labels
                                  else Qt.ToolButtonStyle.ToolButtonIconOnly)
         self.player.restyle()
         self.elements.restyle()
@@ -2597,6 +3053,78 @@ class Panel3D(QWidget):
     def clear_pick(self) -> None:
         self.view.clear_selection()
 
+    def filter_menu(self, exec_menu: bool = True):
+        """F3 dans la vue 3D : le menu du sélecteur — « Clic gauche : sélecteur multiple », puis ses cases
+        combinables (points, arêtes, surfaces, contours fermés 2D et 3D), retenues d'une fois sur l'autre ; cocher une
+        case met le clic gauche sur le sélecteur. Les cases sont dans le menu : il reste ouvert pendant qu'on coche.
+        Montré sans bloquer (`popup`) ; `exec_menu=False` : construit seulement (essais). Rend le menu."""
+        from PySide6.QtGui import QCursor
+        from PySide6.QtWidgets import QMenu, QWidgetAction
+        from ..core import pick3d as PK
+        v = self.view
+        m = QMenu(self)
+        on = m.addAction(tr('Clic gauche : sélecteur multiple'))
+        on.setCheckable(True)
+        on.setChecked(v.select_mode == 'filtre' and v.measure3d is None)
+        on.setToolTip(tr('Clic : choisir ; Ctrl ou Maj : ajouter ou retirer ; glisser depuis le vide : rectangle ; '
+                         'Échap : tout désélectionner'))
+        on.toggled.connect(lambda c: self.set_pick('filtre' if c else 'off'))
+        m.addSeparator()
+        self.filter_boxes = {}
+        for key in PK.FILTERS:
+            box = QCheckBox(tr(PK.LABELS[key]))
+            box.setChecked(key in v.pick_filters)
+            box.setToolTip(tr(PK.TIPS[key]))
+            box.setContentsMargins(12, 3, 12, 3)
+            box.toggled.connect(lambda c, k=key: self.set_pick_filter(k, c))
+            wa = QWidgetAction(m)
+            wa.setDefaultWidget(box)
+            m.addAction(wa)
+            self.filter_boxes[key] = box
+        m.addSeparator()
+        clear = m.addAction(tr('Effacer la sélection'))
+        clear.setEnabled(bool(v.sel_faces or v.sel_loops or v.sel_items))
+        clear.triggered.connect(lambda _=False: v.clear_selection())
+        if exec_menu:
+            m.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)   # fermé : détruit
+            self._filter_menu = m                        # gardé le temps qu'il est montré
+            at = QCursor.pos()
+            if not v.rect().contains(v.mapFromGlobal(at)):  # souris hors de la vue : en haut à gauche de la vue
+                at = v.mapToGlobal(QPointF(12.0, 12.0).toPoint())
+            m.popup(at)
+        return m
+
+    def set_pick_filter(self, key: str, on: bool) -> None:
+        """Une case du sélecteur cochée ou décochée (retenue) ; cochée, le clic gauche passe au sélecteur."""
+        from ..core import pick3d as PK
+        v = self.view
+        f = set(v.pick_filters)
+        (f.add if on else f.discard)(key)
+        v.pick_filters = f
+        st = getattr(self.win, 'settings', None)
+        if st is not None:
+            st.setValue(FILTER_KEY, PK.dump(f))
+        if on and v.select_mode != 'filtre':
+            self.set_pick('filtre')
+        v._dirty = True                                  # contours 2D offerts ou non : tampons de la vue refaits
+        v.update()
+        names = ', '.join(tr(PK.LABELS[k]) for k in PK.FILTERS if k in f)
+        self._say(tr('Sélecteur 3D : {0}').format(names or tr('aucune case cochée')))
+
+    def event(self, ev) -> bool:
+        """F3, le focus dans la vue 3D (ou ce panneau) : le menu du sélecteur (`filter_menu`). Touche propre à la
+        vue 3D, prise avant les raccourcis de la fenêtre (ShortcutOverride) : l'action « Fenêtre des accrochages »
+        n'est pas détournée et garde son sens au ruban et aux favoris."""
+        from PySide6.QtCore import QEvent
+        t = ev.type()
+        if t in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress) and ev.key() == Qt.Key.Key_F3 \
+                and ev.modifiers() == Qt.KeyboardModifier.NoModifier:
+            ev.accept()
+            if t == QEvent.Type.KeyPress:
+                self.filter_menu()
+            return True
+        return super().event(ev)
+
     def measure_distance(self, on: bool = True, restore: bool = True):
         """Mode « Mesurer une distance (3D) » (demande du 12/12) : survol, deux clics sur un point, une ligne, une
         courbe ou une face de ce que la vue montre, la distance tracée et écrite ; `on` faux : quitté. Un mode de
@@ -2604,7 +3132,12 @@ class Panel3D(QWidget):
         côté en entrant n'est pas rendu (un autre vient d'être choisi). Rend le mode
         (`ui.measure3d_mode.Measure3D`) ou None."""
         from .measure3d_mode import set_mode
-        return set_mode(self, on, restore)
+        v = getattr(self, 'view', None)
+        back = v.select_mode if on and v is not None and v.measure3d is None else None
+        mode = set_mode(self, on, restore)
+        if back == 'filtre' and mode is not None and mode.first is None:
+            v.feed_measure(mode)                         # la sélection du sélecteur (un ou deux éléments) : mesurée
+        return mode
 
     def set_body_colors(self, on: bool) -> None:
         self._set_view_flag('body_colors', on)
@@ -2671,6 +3204,8 @@ class Panel3D(QWidget):
         has = bool(self.view.sel_faces or self.view.sel_loops)
         if need_selection and not self._has_selection():
             return None
+        if not has and self.view.sel_items:              # sélecteur : points, arêtes, contours 2D seulement
+            self._say(tr('Aucune surface choisie : toute la pièce'))
         return self.machine_selection(kind, exec_dialog=exec_dialog, whole=not has)
 
     def pocket_to_floor(self):
@@ -2730,6 +3265,14 @@ class Panel3D(QWidget):
         self.measure_distance(False, restore=False)      # un autre mode de clic : la mesure est quittée
         self._sync_actions()
         self.view.select_mode = self.select.currentData() or 'off'
+        self.view._dirty = True                          # contours 2D offerts, arêtes choisies : tampons refaits
+        if self.view.select_mode == 'filtre':            # le sélecteur : faces et contours déjà choisis repris
+            self.view.sel_items = self.view.selector_items()
+            self.view.update()
+            return
+        if self.view.sel_items:                          # hors du sélecteur : ses points, arêtes, contours 2D lâchés
+            self.view.sel_items = []
+            self.view.update()
         if self.view.select_mode == 'off':
             self.view.clear_selection()
         elif self.view.select_mode == 'faces' and self.view.sel_loops:
@@ -3646,10 +4189,21 @@ class Panel3D(QWidget):
         self.setup_tabs.tabBarDoubleClicked.connect(lambda i: self.clamping() if i >= 0 else None)
         g.addWidget(QLabel(tr('Prise')), 1, 0)
         g.addWidget(self.setup_tabs, 1, 1)
-        self.add_btn = QToolButton(w)
-        self.add_btn.setText(tr('+ Prise'))
-        self.add_btn.setToolTip(tr('Nouvelle prise de la pièce choisie : une autre face vers l\'outil (pièce '
-                                   'retournée, sur le côté), à brider et usiner'))
+        #: barre des prises à icônes, comme le reste de la vue (icône → bouton ; libellés et taille : `restyle`)
+        self.setup_buttons: dict = {}
+
+        def sbtn(name, label, tip='', parent=None):
+            from .icons import icon
+            b = QToolButton(parent)
+            b.setText(label)
+            b.setIcon(icon(name))
+            b.setAutoRaise(True)
+            b.setToolTip(label + (f'\n{tip}' if tip else ''))      # la bulle : le libellé d'abord
+            self.setup_buttons[name] = b
+            return b
+        self.add_btn = sbtn('v3d_setup_add', tr('+ Prise'), tr('Nouvelle prise de la pièce choisie : une autre face '
+                                                                'vers l\'outil (pièce retournée, sur le côté), à '
+                                                                'brider et usiner'), w)
         self.add_btn.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.add_menu = QMenu(self.add_btn)
         self.add_menu.aboutToShow.connect(self._fill_add_menu)
@@ -3660,21 +4214,20 @@ class Panel3D(QWidget):
         g.setColumnStretch(3, 1)
         row = QHBoxLayout()
         row.setSpacing(4)
-        self.place = QPushButton(tr('Placer…'))
+        self.place = sbtn('v3d_place', tr('Placer…'))
         self.place.clicked.connect(lambda _=False: self.place_part())
         row.addWidget(self.place)
-        self.clamp_btn = QPushButton(tr('Bridage…'))
-        self.clamp_btn.setToolTip(tr('Étau, mandrin, brides, cales de la prise montrée (la sienne : une pièce '
-                                     'retournée, un corps posé à part sont tenus autrement)'))
+        self.clamp_btn = sbtn('cam3d_clamping', tr('Bridage…'), tr('Étau, mandrin, brides, cales de la prise montrée '
+                                                                  '(la sienne : une pièce retournée, un corps posé à '
+                                                                  'part sont tenus autrement)'))
         self.clamp_btn.clicked.connect(lambda _=False: self.clamping())
         row.addWidget(self.clamp_btn)
-        b = QPushButton(tr('Brut…'))
-        b.setToolTip(tr('Bloc, barre ronde ou plaque d\'où la pièce est usinée'))
+        b = sbtn('cam3d_stock', tr('Brut…'), tr('Bloc, barre ronde ou plaque d\'où la pièce est usinée'))
         b.clicked.connect(lambda _=False: self.stock())
         row.addWidget(b)
-        self.auto_btn = QPushButton(tr('Automatisme…'))
-        self.auto_btn.setToolTip(tr('Automatisme d\'usinage 3D dans la prise montrée : toute la pièce (ou le corps), '
-                                    'ou les faces et contours choisis'))
+        self.auto_btn = sbtn('cam3d_auto', tr('Automatisme…'), tr('Automatisme d\'usinage 3D dans la prise montrée : '
+                                                                 'toute la pièce (ou le corps), ou les faces et '
+                                                                 'contours choisis'))
         self.auto_btn.clicked.connect(lambda _=False: self.auto3d())
         row.addWidget(self.auto_btn)
         g.addLayout(row, 1, 4)
@@ -3757,9 +4310,9 @@ class Panel3D(QWidget):
         self.part_label.setVisible(len(parts) > 1)
         self.part_tabs.setVisible(len(parts) > 1)
         self.parts.setVisible(True)
-        self.place.setToolTip(tr('Pièce 3D : face tournée vers l\'outil, rotation, position sur la plaque')
-                              if part < 0 else tr('Ce corps posé à part pour son usinage : face vers l\'outil, '
-                                                  'rotation, position'))
+        self.place.setToolTip(self.place.text() + '\n' + (     # le libellé d'abord : bouton à icône
+            tr('Pièce 3D : face tournée vers l\'outil, rotation, position sur la plaque') if part < 0
+            else tr('Ce corps posé à part pour son usinage : face vers l\'outil, rotation, position')))
         if self.all_setups():
             self.setup_note.setText('')
             return

@@ -82,6 +82,9 @@ SPEC: list[tuple[str, list[Opt]]] = [
                     'fichiers ne sont jamais écrits'),
         B('options/ouvrir_dernier', 'Rouvrir le dernier dessin au démarrage (sans la session)', False),
         I('options/decimales', 'Décimales des cotes affichées', 3, 0, 6),
+        B('vue3d/faces2d_par_face', 'Faces → calques 2D : un calque par face (sinon un par plan commun)', False,
+          tip='Décoché : des faces choisies dans le même plan font un seul calque. Aussi au clic droit du bouton '
+              '« Faces → calques 2D » (ruban CAO 3D)'),
     ]),
     ('Apparence', [
         Opt('vue/theme', 'Thème', 'theme', 'crepuscule', extra={'systeme': True},     # themes.DEFAULT_KEY
@@ -160,8 +163,8 @@ SPEC: list[tuple[str, list[Opt]]] = [
           tip='Tirets longs et courts, un tiret long à chaque bout'),
         F('axe/echelle', 'Ligne d\'axe : échelle du trait mixte', 0.25, 0.01, 100, ' ×', 2,
           tip='1 : motif CENTER des DAO (tiret long de 31,75 mm) ; 0,25 : tiret long de 7,9 mm'),
-        B('dessin/points_minimaux', 'Points minimaux : décalages, booléens, Pathfinder et lissages avec le moins de '
-          'nœuds possible', True,
+        B('dessin/points_minimaux', 'Points minimaux : décalages, booléens, Pathfinder, lissages, hachures, ombre et '
+          'tampon avec le moins de nœuds possible', True,
           tip='Comme TypeEdit : des droites, des arcs de cercle exacts et des courbes de Bézier dont les points hors '
               'courbe portent la forme, au lieu de courbes chargées de nœuds rapprochés ; coins vifs gardés. '
               'Décoché : les tracés tels que les calculs les rendent, comme avant'),
@@ -188,6 +191,12 @@ SPEC: list[tuple[str, list[Opt]]] = [
         B('import/couleurs', 'Couleurs des fichiers lus gardées (DXF, SVG, PDF, EPS, AI : une couleur = un outil)', True,
           tip='Chaque couleur du fichier devient un outil du dessin, dans l\'ordre où elle apparaît (le blanc '
               'des DAO compte pour le noir) ; décoché : tout à l\'outil 1'),
+        C('import/articles', 'Importer (Ctrl+I, glisser-déposer) : le fichier importé', 'un',
+          [('un', 'Un article (un groupe par calque du fichier)'),
+           ('objet', 'Un objet par contour (comme le fichier)')],
+          tip='Un article est une gravure du BAT et du devis : d’office tout le fichier en fait un, comme l’import '
+              'd’un mail ; ses calques sont gardés (plusieurs calques : un article par calque ; masqués, '
+              'verrouillés : laissés tels quels). Dégrouper ou Grouper ensuite selon la demande'),
         B('export/dxf_noir', 'DXF écrits : le noir aussi en couleur vraie (TypeEdit le garde noir)', True,
           tip='Le noir porte dans un DXF le numéro 7, « blanc ou noir selon le fond » : TypeEdit le dessine en blanc, '
               'invisible sur sa page, sauf si la couleur vraie est écrite aussi. Décoché : le numéro 7 seul, pour un '
@@ -252,6 +261,11 @@ SPEC: list[tuple[str, list[Opt]]] = [
             tip='Chemin d\'ODAFileConverter.exe (gratuit, Open Design Alliance), s\'il n\'est pas à sa place '
                 'habituelle. Vide : VectorDrive le cherche dans Program Files\\ODA',
             extra={'open': True, 'filter': 'ODAFileConverter (ODAFileConverter*)'}),
+        Opt('import/solidcraft', 'SolidCraft (pour ouvrir les conceptions .sc entières)', 'file', '',
+            tip='Chemin de solidcraft-cli.exe, s\'il n\'est pas à sa place habituelle. Vide : VectorDrive le cherche '
+                'dans Program Files\\SolidCraft. Sans lui, une conception .sc montre seulement son aperçu enregistré '
+                'et les pièces STEP ou maillées qu\'elle importe',
+            extra={'open': True, 'filter': 'solidcraft-cli (solidcraft-cli*)'}),
         C('export/dwg_version', 'DWG enregistrés : version', 'ACAD2018',
           [('ACAD2018', 'AutoCAD 2018 et après'), ('ACAD2013', 'AutoCAD 2013 à 2017'),
            ('ACAD2010', 'AutoCAD 2010 à 2012'), ('ACAD2007', 'AutoCAD 2007 à 2009'),
@@ -269,6 +283,10 @@ SPEC: list[tuple[str, list[Opt]]] = [
         Opt('fao/bibliotheque', 'Bibliothèque d\'outils (Mes outils) : fichier', 'file', '',
             tip='Fichier tools.json de Mes outils ; vide : outils/tools.json du dossier des données de VectorDrive'),
         Opt('fao/machines', 'Dossier des fiches machine TypeEdit (.MAH)', 'folder', ''),
+        Opt('fao/outils_sans_numero', 'Listes d’outils sans le numéro (T…) pour ces machines', 'machines', '',
+            tip='Seulement l’affichage des listes d’outils (outils du dessin, formulaire d’opération, opérations, '
+                'gammes) : le numéro reste dans la fiche de l’outil, ses bulles et les programmes. Les machines '
+                'viennent des plugins'),
         F('fao/z_degagement', 'Z de sécurité haut des nouvelles opérations : au-dessus du brut jamais usiné', 2.0, 0,
           200, ' mm', tip='Traversées en rapide d’une forme à l’autre et remontées en rapide avant de traverser ; '
                           'chaque opération garde le sien (formulaire › Entrées et liaisons). Une fiche machine '
@@ -372,9 +390,25 @@ SPEC: list[tuple[str, list[Opt]]] = [
         Opt('bat/mail_dossier', 'Dossier suivi pour les .eml', 'folder', '',
             tip='Vide : le dossier Téléchargements de Windows'),
         Opt('bat/mailcraft_cli', 'MailCraft : programme mailcraft-cli', 'file', '',
-            tip='Pour « Demande depuis MailCraft… » et les brouillons de « Répondre par mail… ». Vide : cherché là où '
-                'MailCraft s’installe ; aucun envoi, aucune connexion',
+            tip='Pour « Demande depuis MailCraft… », les brouillons de « Répondre par mail… » et « Ouvrir dans '
+                'MailCraft… » (mcp --connect vers MailCraft ouvert sur ce poste, 127.0.0.1 : nouveau message et '
+                'pièces jointes seulement). Vide : cherché là où MailCraft s’installe ; jamais d’envoi',
             extra={'open': True, 'filter': 'Programme (*.exe);;Tous les fichiers (*)'}),
+        I('bat/mailcraft_port', 'MailCraft : port du canal de contrôle', 7991, 1024, 65535,
+          tip='Pour « Ouvrir dans MailCraft… » : MailCraft lancé par « mailcraft --control 7991 » (le même port). La '
+              'clé de contrôle vient de MAILCRAFT_CONTROL_KEY ou du fichier que MailCraft écrit : VectorDrive ne la '
+              'lit ni ne la garde ; rien n’est envoyé'),
+        Opt('bat/thunderbird', 'Thunderbird : programme', 'file', '',
+            tip='Pour « Ouvrir dans Thunderbird… » (thunderbird -compose : nouveau message prérempli, pièces '
+                'jointes) ; vide : cherché là où Windows le connaît et là où Thunderbird s’installe ; jamais d’envoi',
+            extra={'open': True, 'filter': 'Programme (*.exe);;Tous les fichiers (*)'}),
+        Opt('bat/outlook', 'Outlook : programme', 'file', '',
+            tip='Pour « Ouvrir dans Outlook… » (Outlook classique, OUTLOOK.EXE) ; vide : cherché là où Windows le '
+                'connaît et là où Office s’installe ; jamais d’envoi',
+            extra={'open': True, 'filter': 'Programme (*.exe);;Tous les fichiers (*)'}),
+        C('bat/outlook_mode', 'Outlook : ouvrir le message', 'eml',
+          [('eml', 'Par un .eml à envoyer (/eml : accents, toutes les pièces, fil d’origine)'),
+           ('ligne', 'Par la ligne de commande (/m et /a : une pièce au plus, sinon le .eml)')]),
         Opt('bat/mail_journal', 'Journal des demandes traitées : dossier', 'folder', '',
             tip='Une ligne par demande importée depuis un mail (date, technicien, client, réf(s)), dans le fichier '
                 'demandes_mail.jsonl de ce dossier ; un dossier partagé sert à tous les postes. Vide : le dossier '
@@ -625,6 +659,45 @@ def value(settings, key: str):
     return '' if v is None else str(v)
 
 
+class MachineChecks(QWidget):
+    """Réglage « machines » (F10) : une case par machine déclarée par les plugins (`cam.machines`) ; sa valeur, les
+    clés cochées séparées par des virgules. La clé d'une machine absente (plugin retiré) est gardée telle quelle."""
+
+    def __init__(self, value: str = ''):
+        super().__init__()
+        from PySide6.QtWidgets import QGridLayout
+        from ..cam import machines as MC
+        lay = QGridLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.boxes: dict = {}
+        for i, m in enumerate(MC.all_machines()):
+            b = QCheckBox(tr(m.label))
+            b.setObjectName('machine_' + m.key)
+            if m.tip:
+                b.setToolTip(tr(m.tip))
+            self.boxes[m.key] = b
+            lay.addWidget(b, i // 4, i % 4)
+        if not self.boxes:
+            lay.addWidget(QLabel(tr('Aucune machine déclarée (les machines viennent des plugins)')), 0, 0)
+        self.setValue(value)
+
+    @staticmethod
+    def _keys(value) -> list:
+        if isinstance(value, (list, tuple)):
+            value = ','.join(str(x) for x in value)
+        return [k.strip() for k in str(value or '').replace(';', ',').split(',') if k.strip()]
+
+    def setValue(self, value) -> None:                   # noqa: N802 (comme les champs Qt)
+        keys = self._keys(value)
+        low = {k.lower() for k in keys}
+        self.kept = [k for k in keys if k.lower() not in {b.lower() for b in self.boxes}]
+        for k, b in self.boxes.items():
+            b.setChecked(k.lower() in low)
+
+    def value(self) -> str:
+        return ','.join(self.kept + [k for k, b in self.boxes.items() if b.isChecked()])
+
+
 class OptionsDialog(QDialog):
     """F10 : options générales, par onglets (enregistrées dans le profil)."""
 
@@ -701,7 +774,7 @@ class OptionsDialog(QDialog):
                 self._rows.append((self.tabs.count(), form, w, _fold(' '.join(
                     (label, tr(o.tip) if o.tip else '', o.label, o.tip or '', o.key)))))
             if title == 'Plugins':
-                form.addRow(QLabel(self._plugins_text()))
+                self._plugin_rows(form)
                 from PySide6.QtWidgets import QPushButton
                 add = QPushButton(tr('Ajouter un plugin…'))
                 add.setObjectName('addPluginButton')
@@ -972,6 +1045,7 @@ class OptionsDialog(QDialog):
             path, _ = QFileDialog.getOpenFileName(self, tr('Ajouter un plugin'), '', tr('Plugin VectorDrive (*.zip)'))
             if not path:
                 return []
+        off = PL.disabled_names(self.settings)
         try:
             names = PL.install(path)
         except PL.ArchiveError as ex:
@@ -991,6 +1065,13 @@ class OptionsDialog(QDialog):
             self.plugin_status.setText(tr('Plugin non ajouté : {0} ({1}).').format(tr('erreur inattendue'), ex))
             return []
         text = tr('Plugin ajouté : {0}. Il sera chargé au prochain démarrage de VectorDrive.').format(', '.join(names))
+        back = sorted(off & set(names))              # décoché dans F10 : réactivé par l'ajout (`plugins.install`)
+        PL.enable(back, self.settings)
+        for n in names:
+            if n in getattr(self, 'plugin_boxes', {}):
+                self.plugin_boxes[n].setChecked(True)   # sinon OK le décocherait de nouveau
+        if back:
+            text += ' ' + tr('Il était désactivé : il est réactivé.')
         # seul le dossier plugins/ de la version portable passe avant celui de l'utilisateur (plugins.search_dirs)
         from ..portable import app_dir
 
@@ -1030,8 +1111,51 @@ class OptionsDialog(QDialog):
         from ..plugins import REGISTRY
         if not REGISTRY.plugins:
             return tr('Aucun plugin chargé.')
-        return '\n'.join(f'{p.name} {p.version}' + (f' — {tr("erreur")} : {p.error}' if p.error else '')
-                         for p in REGISTRY.plugins)
+        return '\n'.join(self._plugin_line(p) for p in REGISTRY.plugins)
+
+    @staticmethod
+    def _plugin_line(p) -> str:
+        """« nom version », puis son état : désactivé, l'erreur (refus de `requiert` ou de `depend` compris), ou les
+        plugins dont il dépend."""
+        line = f'{p.name} {p.version}'.rstrip()
+        if getattr(p, 'disabled', False):
+            return line + ' — ' + tr('désactivé')
+        if p.error:
+            return line + f' — {tr("erreur")} : {p.error}'
+        if getattr(p, 'depends', ()):
+            return line + ' — ' + tr('dépend de {0}').format(', '.join(p.depends))
+        return line
+
+    def _plugin_rows(self, form) -> None:
+        """F10 › Plugins (demande du 05/12) : une case par plugin vu au démarrage — décochée, il n'est plus chargé au
+        démarrage suivant (réglage `plugins/desactives`, écrit à OK) — et son état à côté."""
+        from .. import plugins as PL
+        self.plugin_boxes: dict = {}                 # module → case
+        if not PL.REGISTRY.plugins:
+            form.addRow(QLabel(self._plugins_text()))
+            return
+        off = PL.disabled_names(self.settings)       # le réglage (un OK plus tôt dans la séance), pas le démarrage
+        for p in PL.REGISTRY.plugins:
+            b = QCheckBox(self._plugin_line(p) + ' *')
+            b.setObjectName('pluginActive')
+            b.setChecked(p.module not in off)
+            b.setToolTip(tr('Décochée : le plugin n’est plus chargé au prochain démarrage (ses commandes, panneaux et '
+                            'machines disparaissent) ; recochée : il revient'))
+            self.plugin_boxes[p.module] = b
+            form.addRow(b)
+        self.on_accept.append(self._keep_plugins_off)
+
+    def _keep_plugins_off(self) -> None:
+        """À OK : les plugins décochés dans `plugins/desactives` (ceux qui ne sont plus là y restent) ; aucun : réglage
+        retiré."""
+        from .. import plugins as PL
+        off = PL.disabled_names(self.settings)
+        for module, b in self.plugin_boxes.items():
+            (off.discard if b.isChecked() else off.add)(module)
+        if off:
+            self.settings.setValue(PL.OFF_KEY, ';'.join(sorted(off)))
+        else:
+            self.settings.remove(PL.OFF_KEY)
 
     #: réglages de police des dessins : la liste des polices de VectorDrive (intégrées, plugins, SVG, système), pas
     #: seulement celles du système (Qt) — une police TypeEdit peut être celle des textes neufs
@@ -1061,6 +1185,8 @@ class OptionsDialog(QDialog):
         elif o.kind == 'post':
             w = QComboBox()
             self._fill_posts(w, v)
+        elif o.kind == 'machines':                       # une case par machine (listes d'outils sans « T127 »)
+            w = MachineChecks(v)
         elif o.kind == 'font' and o.key in self.DRAWING_FONTS:
             from .dialogs import FontBox                 # celle des textes : les polices de VectorDrive (TypeEdit…)
             w = FontBox()
@@ -1264,6 +1390,8 @@ class OptionsDialog(QDialog):
             return w.currentFont().family()
         if o.kind == 'workdir':
             return w.mode.currentData()
+        if o.kind == 'machines':
+            return w.value()
         if o.kind in ('folder', 'folders', 'file'):
             return w.edit.text().strip()
         return w.text().strip()
@@ -1282,6 +1410,8 @@ class OptionsDialog(QDialog):
                 w.setCurrentIndex(max(0, w.findData(o.default)))
             elif o.kind == 'post':                       # le post-processeur n'a pas de « défaut » : gardé
                 pass
+            elif o.kind == 'machines':
+                w.setValue(o.default)
             elif o.kind == 'color':
                 w.setValue(o.default)
             elif o.kind == 'font':

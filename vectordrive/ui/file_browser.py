@@ -50,7 +50,8 @@ def _readable() -> tuple:
 BROWSER_EXT = _readable()
 TYPEEDIT_EXT = ('.vnd', '.vnl', '.vnm', '.gvt')
 IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif', '.heic', '.heif', '.avif')
-SOLID_EXT = ('.stp', '.step', '.igs', '.iges', '.stl', '.3dxml', '.catpart', '.catproduct', '.cgr', '.catdrawing')
+SOLID_EXT = ('.stp', '.step', '.igs', '.iges', '.stl', '.3dxml', '.catpart', '.catproduct', '.cgr', '.catdrawing',
+             '.3mf', '.obj', '.sc', '.solidcraft', '.solvecraft')
 _KNOWN = ('.dxf', '.dwg', '.smb', '.svg', '.ai', '.eps', '.pdf', '.vdz') + TYPEEDIT_EXT + IMAGE_EXT + SOLID_EXT
 #: choix du filtre : (libellé, extensions) — les nouveaux à la fin : le filtre retenu l'est par son rang
 FILTERS = [('Dessins et programmes', BROWSER_EXT + NC_EXT), ('TypeEdit VND', ('.vnd',)), ('DXF', ('.dxf',)),

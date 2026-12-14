@@ -25,9 +25,11 @@ Sûreté :
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import os
 import pathlib
+import quopri
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -208,9 +210,50 @@ def html_text(html: str) -> str:
 
 def _header(msg, key: str) -> str:
     try:
-        return str(msg.get(key, '') or '')
+        got = str(msg.get(key, '') or '')
     except Exception:                                    # noqa: BLE001 — en-tête mal formé : vide
         return ''
+    return (_header_8bit(msg, key) or got) if '\ufffd' in got else got
+
+
+#: un mot encodé de la RFC 2047 : =?jeu?B|Q?texte?=
+_WORD = r'=\?[^?\s]+\?[bBqQ]\?[^?\s]*\?='
+
+
+def _encoded_word(m) -> str:
+    """Un mot encodé décodé ; jeu de caractères inconnu ou qui échoue : ses octets en Latin-1 (jamais le mot brut)."""
+    charset, kind, text = m.group(0)[2:-2].split('?', 2)
+    try:
+        data = (base64.b64decode(text + '=' * (-len(text) % 4)) if kind in 'bB'
+                else quopri.decodestring(text.encode('ascii'), header=True))
+    except (ValueError, UnicodeEncodeError):
+        return m.group(0)
+    try:
+        return data.decode(charset.split('*')[0])
+    except (LookupError, UnicodeDecodeError):
+        return data.decode('latin-1')
+
+
+def _header_8bit(msg, key: str) -> str:
+    """Un en-tête aux octets 8 bits bruts, sans l'encodage de la RFC 2047 (« Subject: Entête » écrit en Latin-1 par
+    une vieille messagerie, gardé tel quel dans une boîte .mbox) : UTF-8, sinon CP1252, sinon Latin-1, comme
+    `io.mailcraft.head_text` ; les mots encodés qui s'y mêlent sont décodés (accolés s'ils se suivent, RFC 2047
+    § 6.2) ; '' : rien à relire (aucun octet 8 bits : le décodage habituel est gardé)."""
+    raw = next((v for k, v in msg.raw_items() if k.lower() == key.lower()), None)
+    if not isinstance(raw, str) or not re.search('[\udc80-\udcff]', raw):
+        return ''
+    try:
+        data = raw.encode('ascii', 'surrogateescape')
+    except UnicodeEncodeError:
+        return ''
+    for charset in ('utf-8', 'cp1252', 'latin-1'):
+        try:
+            text = data.decode(charset)
+            break
+        except UnicodeDecodeError:
+            continue
+    text = re.sub(f'({_WORD})\\s+(?={_WORD})', r'\1', ' '.join(text.split()))
+    return re.sub(_WORD, _encoded_word, text)
 
 
 def _part_text(part) -> str:

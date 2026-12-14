@@ -47,6 +47,9 @@ PARALLEL_DEG = 0.05
 SHARP_DEG = 40.0
 #: maillage sans vraies arêtes : un segment tant de fois plus long que son voisin est une autre arête (`chains`)
 LEN_RATIO = 3.0
+#: maillage : écart (mm) toléré au cercle d'une arête ronde — ses arêtes vives ont leurs sommets arrondis au µm
+#: (`io.model3d.sharp_edges`), jusqu'à 0,9 µm d'un point à son arrondi
+MESH_ROUND = 1e-3
 #: marge de visibilité : ce qui est derrière une face de moins de tant de pixels (taille du pixel à cet endroit du
 #: modèle, pas taille de la pièce) est dit posé dessus, donc visible
 VIS_PX = 0.5
@@ -519,6 +522,7 @@ class Element:
     what: str = ''
     ref: object = None
     _plane: object = field(default=False, repr=False)
+    _shape: object = field(default=False, repr=False)
 
     def is_empty(self) -> bool:
         """Rien à mesurer : pas de point fini, moins de deux points pour une ligne ou une courbe, aucun triangle."""
@@ -553,9 +557,32 @@ class Element:
             self._plane = plane_of(self.tris) if self.kind == FACE else None
         return self._plane
 
+    def shape(self):
+        """La forme d'une face (`core.shape3d.Shape` : plan, cylindre, sphère, surface libre — rayon, axe, centre,
+        aire vraie), reconnue sur ses triangles s'il le faut (une face d'un STEP : posée par la scène) ; None pour un
+        point, une ligne, une courbe."""
+        if self.kind != FACE or self.is_empty():
+            return None
+        if self._shape is False:
+            from . import shape3d
+            if len(self.tris) > shape3d.MAX_CLASSIFY:      # relief géant : surface libre, sans attendre
+                self._shape = shape3d.Shape(shape3d.FREE, area=self.area(), true_area=self.area())
+            else:
+                self._shape = shape3d.classify(self.tris)
+        return self._shape
+
+    def centre(self):
+        """Le centre d'un point (lui-même) ou d'une face sphérique, sinon None."""
+        if self.is_empty():
+            return None
+        if self.kind == POINT:
+            return np.array(self.pts[0])
+        sh = self.shape()
+        return None if sh is None or sh.kind != 'sphere' else np.asarray(sh.centre, dtype=np.float64)
+
     def support(self):
-        """('ligne', direction unitaire, un point) d'une ligne, ('plan', normale, un point) d'une face plane, sinon
-        None : ce qui donne un angle et un parallélisme."""
+        """('ligne', direction unitaire, un point) d'une ligne, ('plan', normale, un point) d'une face plane, ('axe',
+        direction, un point) de l'axe d'une face cylindrique, sinon None : ce qui donne un angle et un parallélisme."""
         if self.is_empty():
             return None
         if self.kind == LINE:
@@ -565,6 +592,9 @@ class Element:
         if self.kind == FACE and self.plane() is not None:
             nrm, off = self.plane()
             return ('plan', nrm, nrm * off)
+        sh = self.shape()
+        if sh is not None and sh.kind in ('cylindre', 'cone', 'tore'):           # un cône, un tore : leur axe aussi
+            return ('axe', np.asarray(sh.axis, dtype=np.float64), np.asarray(sh.centre, dtype=np.float64))
         return None
 
 
@@ -725,7 +755,9 @@ class Measure:
     """Mesure entre deux éléments : `ok` (faux : élément vide ou nan, rien de mesuré), `distance` minimale, les
     points les plus proches `pa` (sur le premier) et `pb` (sur le second), `dx`, `dy`, `dz` (de pa à pb) ; quand les
     deux éléments ont un support (ligne, face plane) : `angle` en degrés (0 à 90 ; ligne et plan : l'angle de la ligne
-    sur le plan), `parallel`, et `gap`, l'écart entre les deux supports parallèles (droites ou plans entiers)."""
+    sur le plan), `parallel`, et `gap`, l'écart entre les deux supports parallèles (droites ou plans entiers) ;
+    `supports` : ce que sont ces supports ('ligne', 'plan', 'axe' d'une face cylindrique : deux axes parallèles, `gap`
+    est l'entraxe) ; `centres` : la distance des centres quand l'un est une face sphérique et l'autre a un centre."""
     ok: bool
     kinds: tuple
     distance: float = math.nan
@@ -737,6 +769,39 @@ class Measure:
     angle: float | None = None
     parallel: bool | None = None
     gap: float | None = None
+    supports: tuple = ()
+    centres: float | None = None
+    true_surface: bool = False
+
+
+def _true(a: Element, b: Element, d: float, pa, pb):
+    """La distance d'une face cylindrique ou sphérique (à un point, à une autre face) prise sur les surfaces VRAIES
+    (`core.shape3d.true_closest`) plutôt que sur leurs facettes, quand les deux points trouvés restent sur les faces
+    (à la flèche du maillage près) et que les sommets de chaque face sont sur sa forme (à quelques fois son écart
+    d'ajustement près) : (d, pa, pb, vrai) ; sinon la mesure des maillages, faux."""
+    from . import shape3d
+    sa = a.shape() if a.kind == FACE else None
+    sb = b.shape() if b.kind == FACE else None
+    if not (d > 0) or not any(s is not None and s.curved() for s in (sa, sb)):
+        return d, pa, pb, False
+    if any(s is not None and not (s.kind == shape3d.PLANE or s.curved()) for s in (sa, sb)):
+        return d, pa, pb, False                           # un cône, un tore, une surface libre : rien de projeté
+    for el, sh in ((a, sa), (b, sb)):
+        if sh is not None and sh.kind != shape3d.FREE and not shape3d.mesh_gap(el.tris, sh, centres=False) <= \
+                max(4.0 * sh.error, 64.0 * shape3d.noise(el.tris), 1e-9):
+            return d, pa, pb, False                       # la forme ne porte pas tout le maillage : pas la sienne
+    qa, qb = shape3d.true_closest(sa, sb, pa, pb)
+    slack = 0.0
+    for el, sh, q in ((a, sa, qa), (b, sb, qb)):
+        if el.kind == FACE:
+            g = shape3d.mesh_gap(el.tris, sh)
+            slack += g
+            if not dist_point_tris(q, el.tris)[0] <= 2.0 * g + 1e-9:
+                return d, pa, pb, False                   # sorti de la face : la mesure des facettes
+    dq = float(np.linalg.norm(qb - qa))
+    if not dq <= d + 2.0 * slack + 1e-9:
+        return d, pa, pb, False
+    return dq, qa, qb, True
 
 
 def _fold(u, v) -> float:
@@ -767,15 +832,19 @@ def distance(a: Element, b: Element, parallel_deg: float = PARALLEL_DEG) -> Meas
         d, pa, pb = dist_segs_segs(a.segs(), b.segs())
     if not math.isfinite(d):
         return Measure(False, kinds)
+    true = False
+    if FACE in kinds and a.kind in (POINT, FACE) and b.kind in (POINT, FACE):
+        d, pa, pb, true = _true(a, b, d, pa, pb)
     w = pb - pa
-    m = Measure(True, kinds, float(d), pa, pb, float(w[0]), float(w[1]), float(w[2]))
+    m = Measure(True, kinds, float(d), pa, pb, float(w[0]), float(w[1]), float(w[2]), true_surface=true)
     sa, sb = a.support(), b.support()
     if sa is not None and sb is not None:
+        m.supports = (sa[0], sb[0])
         between = sb[2] - sa[2]
-        if sa[0] == sb[0]:                                # deux lignes, ou deux plans
+        if (sa[0] == 'plan') == (sb[0] == 'plan'):        # deux lignes (ou axes), ou deux plans
             m.angle = _fold(sa[1], sb[1])
             m.parallel = m.angle <= parallel_deg
-            if m.parallel and sa[0] == 'ligne':
+            if m.parallel and sa[0] != 'plan':
                 m.gap = float(np.linalg.norm(between - float(between @ sa[1]) * sa[1]))
             elif m.parallel:
                 m.gap = abs(float(between @ sa[1]))
@@ -785,6 +854,9 @@ def distance(a: Element, b: Element, parallel_deg: float = PARALLEL_DEG) -> Meas
             m.parallel = m.angle <= parallel_deg
             if m.parallel:
                 m.gap = abs(float(between @ nrm))
+    ca, cb = a.centre(), b.centre()
+    if ca is not None and cb is not None and FACE in kinds:   # une sphère et un point, ou deux sphères
+        m.centres = float(np.linalg.norm(cb - ca))
     return m
 
 
@@ -810,6 +882,11 @@ class Scene:
         self._faces: dict = {}
         self._cache = None
         self._spheres = None
+        #: natures des faces dites par le fichier (STEP, `Model3D.face_kinds`, placées comme montrées), ou None
+        self.kinds = None
+        #: maillage sans natures (STL…) : une face désignée est le morceau d'une seule forme sous la souris
+        self.split = False
+        self._patches: dict = {}
 
     def add(self, el: Element) -> Element:
         """Un élément de plus (une face : ses triangles, sous un numéro de face neuf)."""
@@ -841,7 +918,7 @@ class Scene:
 
     def set_mesh(self, tris, face_of) -> None:
         """Le maillage : triangles (m, 3, 3) et la face de chacun."""
-        self._cache, self._spheres = None, None
+        self._cache, self._spheres, self._patches = None, None, {}
         self.tris = _arr(tris, (3, 3))
         self.face_of = np.asarray(face_of, dtype=np.int64).reshape(-1)[:len(self.tris)]
         if len(self.face_of) < len(self.tris):
@@ -854,6 +931,31 @@ class Scene:
         if el is None:
             el = self._faces[int(f)] = face(self.tris[self.face_of == int(f)], 'face', ('face', int(f)))
         return el
+
+    def face_at(self, i: int) -> Element:
+        """La face du triangle numéro `i`, en élément, sa forme posée (`Element.shape`) : celle du fichier (STEP),
+        sinon, sur un maillage (`split`), le morceau d'une seule forme qui le porte (`core.shape3d.patches` : le congé
+        plutôt que tout le flanc qu'il prolonge sans pli) — la face entière si elle n'a qu'une forme."""
+        from . import shape3d
+        f = int(self.face_of[int(i)])
+        if not self.split:
+            el = self.face(f)
+            if el._shape is False and self.kinds is not None:
+                k = self.kinds[f] if f < len(self.kinds) else None
+                el._shape = shape3d.from_kind(el.tris, k) if k and k.get('genre') else el.shape()
+            return el
+        got = self._patches.get(f)
+        if got is None:
+            idx = np.flatnonzero(self.face_of == f)
+            label, shapes = shape3d.patches(self.tris[idx])
+            els = []
+            for k, sh in enumerate(shapes):
+                el = self.face(f) if len(shapes) == 1 else face(self.tris[idx[label == k]], 'face', ('face', f))
+                el._shape = sh
+                els.append(el)
+            got = self._patches[f] = (idx, label, els)
+        idx, label, els = got
+        return els[int(label[int(np.searchsorted(idx, int(i)))])]
 
     def is_empty(self) -> bool:
         """Rien à désigner."""
@@ -899,12 +1001,17 @@ class Scene:
 
     @classmethod
     def from_model(cls, triangles, face_of, segments, sharp_deg: float = SHARP_DEG,
-                   ratio: float | None = None) -> 'Scene':
+                   ratio: float | None = None, kinds=None) -> 'Scene':
         """Une pièce 3D (STEP, IGES, BREP, STL, volumes) : ses faces (triangles et face de chacun), ses arêtes
         réunies en chaînes (`chains` : lignes et courbes ; `ratio` : voir `chains`), et en points les sommets des
-        arêtes, le milieu des arêtes droites, le centre des arêtes rondes (`fit_circle`)."""
+        arêtes, le milieu des arêtes droites, le centre des arêtes rondes (`fit_circle` ; sur un maillage, `ratio`
+        donné, aussi le cercle des moindres carrés : ses sommets arrondis écartent un cercle par trois points).
+        `kinds` : la nature de chaque face (STEP) ; sans elle, un maillage (`ratio`) est découpé en morceaux d'une
+        seule forme à la demande (`face_at`)."""
         sc = cls()
         sc.set_mesh(triangles, face_of)
+        sc.kinds = list(kinds) if kinds else None
+        sc.split = sc.kinds is None and ratio is not None
         ch = chains(segments, sharp_deg, ratio=ratio)
         if not ch:
             return sc
@@ -921,6 +1028,9 @@ class Scene:
                 found['milieu'].append(((p[0] + p[-1]) * 0.5, k))
             elif len(p) >= 5:
                 c = fit_circle(p, tol)
+                if c is None and ratio is not None:      # maillage : le cercle des moindres carrés, à son bruit près
+                    from . import shape3d                # (arêtes vives d'un STL : sommets arrondis au µm)
+                    c = shape3d.fit_circle_3d(p, max(tol, 64.0 * shape3d.noise(p), MESH_ROUND))
                 if c is not None:
                     found['centre'].append((c[0], k))
         every = [(q, k, what) for what, items in found.items() for q, k in items]
@@ -999,5 +1109,5 @@ def pick(ray_o, ray_d, elements, tol_px: float = 10.0, scale=(0.0, 1e-3), kinds=
             if i is not None:
                 return Hit(sc.curve_els[int(owner[i])], np.array(c2[i]), float(t[i]), float(px[i]))
     if FACE in kinds and hit_f is not None:
-        return Hit(sc.face(int(sc.face_of[hit_f[1]])), o + hit_f[0] * d, float(hit_f[0]), 0.0)
+        return Hit(sc.face_at(int(hit_f[1])), o + hit_f[0] * d, float(hit_f[0]), 0.0)
     return None

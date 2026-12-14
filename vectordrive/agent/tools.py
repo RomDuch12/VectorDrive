@@ -54,7 +54,8 @@ TOOL_GROUPS = {'memory_read': 'memory', 'memory_write': 'memory', 'memory_topics
                'run_command': 'commands',
                **{k: 'cam' for k in ('cam_machines', 'cam_set_machine', 'cam_presets', 'cam_tools', 'cam_operations',
                                      'cam_operation_settings', 'cam_add_operation', 'cam_edit_operation',
-                                     'cam_remove_operation', 'cam_move_operation', 'cam_compute', 'cam_program')},
+                                     'cam_remove_operation', 'cam_move_operation', 'cam_compute', 'cam_program',
+                                     'cam_write_program')},
                'save_copy': 'copies', 'list_copies': 'copies',
                **{k: 'folders' for k in ('folders_allowed', 'folder_list', 'files_find', 'drawing_info',
                                          'shape_search')},
@@ -67,7 +68,8 @@ MAX_DOC = 12000
 #: tant de caractères d'un programme rendu
 CAM_FIXED = frozenset({'id', 'kind', 'items', 'sources', 'gravure_rule', 'finish_rule', 'gamme_rule', 'prism_rule',
                        'link_rule', 'sweep_rule', 'restart_from', 'restart_to', 'restart_sig', 'instruction',
-                       'model_path', 'wrap_model', 'tool_id', 'ref_tool_id', 'name', 'enabled'})
+                       'model_path', 'wrap_model', 'tool_id', 'ref_tool_id', 'name', 'enabled',
+                       'link_group', 'link_color'})      # (ensembles liés : le clic droit, 14/12)
 CAM_FREE_TEXT = frozenset({'pass_depths'})
 CAM_STEP_FIELDS = frozenset({'step_down', 'peck', 'troch_step', 'vcarve_step', 'stepover_mm', 'resolution', 'hatch_step',
                              'line_step', 'fill_dx', 'fill_dy', 'wobble_pitch', 'pitch', 'tex_len_min', 'tex_len_max',
@@ -82,6 +84,8 @@ CAM_FLOAT_MAX = 100000.0
 CAM_INT_MAX = {'copies_x': 200, 'copies_y': 200, 'laser_passes': 100, 'tabs': 200, 'tab_max': 200,
                'parallel_slices': 100}
 CAM_PROGRAM_CHARS = 40000
+#: le programme écrit par l'assistant (`cam_write_program`) : au plus tant de noms essayés (« nom (2) »…)
+CAM_WRITE_TRIES = 50
 #: les copies de l'assistant (demande du 20/11, 16 h 08) : le réglage de leur dossier, le registre de celles qu'il a
 #: écrites (dans ses données)
 KEY_COPIES = 'assistant/dossier_copies'
@@ -200,6 +204,16 @@ def own_copy(path, reg=None) -> bool:
         return file_hash(path) == entry['sha256']
     except OSError:
         return False
+
+
+def copies_allowed(win) -> bool:
+    """Le réglage F10 › Assistant « outils de copies » (permis d'office) : coupé par l'utilisateur, l'assistant
+    n'écrit pas non plus de programme (`cam_write_program`), quel que soit le jeu d'outils reçu."""
+    st = getattr(win, 'settings', None)
+    if st is None:
+        return True
+    from ..ui.options import value
+    return bool(value(st, 'assistant/outils_copies'))
 
 
 def memory_text() -> str:
@@ -867,9 +881,19 @@ class ToolSet:
         a('cam_compute', 'CAM: compute the toolpaths of the operations "ids" (default: every enabled operation).',
           _schema({'ids': {'type': 'array', 'items': {'type': 'string'}}}), self.cam_compute, True)
         a('cam_program', f'CAM: the machine program of the toolpaths shown, as it would be written (nothing is written '
-          f'to disk; the user writes it with the Post-process button). "recompute": toolpaths redone first if the '
+          f'to disk: cam_write_program writes it in your copies folder). "recompute": toolpaths redone first if the '
           f'drawing changed since. At most {CAM_PROGRAM_CHARS} characters per file.',
           _schema({'recompute': {'type': 'boolean'}}), self.cam_program, True)
+        a('cam_write_program', 'CAM: write the machine program of the toolpaths, as the Post-process button does, '
+          'with the machine of this drawing (cam_machines), into your copies folder only: never anywhere else, never '
+          'over an existing file (a name taken: "name (2)"…). The check before writing runs first, as in the CAM '
+          'panel: anything blocking (a linked set half enabled, a part to turn over without a stop, a collision, '
+          'rapid moves the user blocks…) refuses the writing and nothing is written; the other findings come back in '
+          '"checks". "name": a file name without folder or extension (default: the drawing name); "recompute": '
+          'toolpaths redone first if the drawing changed since, and dated texts (|Date|, |Heure|) set to today as the '
+          'button does (an undo step "Date du jour"; without it, out-of-date dates refuse the writing). The user '
+          'sends the program to the machine; tell him to simulate it first.',
+          _schema({'name': {'type': 'string'}, 'recompute': {'type': 'boolean'}}), self.cam_write_program, True)
         a('save_copy', 'Save a copy of the drawing as "name" in the copies folder, in "format" (vdz by default: it '
           'keeps everything — shapes, layers, CAM settings; or dxf, svg, pdf, vnd, png…: an extension or a format key, '
           'which keep what that format can hold). The drawing open stays as it is (same file, not marked saved). A '
@@ -952,6 +976,8 @@ class ToolSet:
         for name, group in TOOL_GROUPS.items():         # retirés par les options (F10 › Assistant)
             if group in self.without:
                 self._tools.pop(name, None)
+        if 'copies' in self.without or not copies_allowed(self.win):   # le programme écrit : un fichier, comme
+            self._tools.pop('cam_write_program', None)                 # les copies (F10, bouton IA)
 
     # --- la mémoire, les scripts, la documentation, les commandes (demande du 18/11 soir) ---------------------
     def memory_read(self, _args: dict) -> dict:
@@ -1518,6 +1544,198 @@ class ToolSet:
                   'characters': len(t)} for n, t in got.get('files', [])]
         return {'machine': got.get('key', ''), 'files': files, 'warnings': list(got.get('warnings', []))[:40],
                 'note': got.get('note', '')}
+
+    # --- le programme écrit (enquête du 12/12 : la demande du 20/11 « générer des programmes FAO » s'arrêtait au
+    # programme montré) : par le post-processeur de la machine choisie, comme le bouton Post-traitement, dans le
+    # dossier des copies seulement, jamais par-dessus un fichier ; la vérification d'avant l'écriture d'abord
+    # (`preflight.inspect` et `preflight.safety`) : un avis bloquant, rien d'écrit ------------------------------------
+    def cam_write_program(self, args: dict) -> dict:
+        import os
+        import pathlib
+        import re as _re
+        from ..cam import post
+        from ..cam import preflight as PF
+        from ..cam import rapid_check as RC
+        from ..cam import timing as TM
+        from ..core import variables as V
+        if 'copies' in self.without or not copies_allowed(self.win):   # un fichier écrit, comme les copies : coupées
+            raise ToolError('writing files is turned off for the assistant here (F10 › Assistant, or the tools of '
+                            'this AI button): the program is not written; cam_program shows it')
+
+        def valid(text: str) -> bool:                    # un nom de fichier sûr, sans dossier ni extension
+            return bool(_re.fullmatch(r'[\w -]{1,60}', text)) \
+                and not _re.fullmatch(r'(CON|PRN|AUX|NUL|(COM|LPT)[0-9¹²³])', text, _re.IGNORECASE)
+        cam = self._cam()
+        recompute = args.get('recompute', False)
+        if not isinstance(recompute, bool):
+            raise ToolError('"recompute" must be true or false')
+        name = args.get('name')
+        if name is not None:
+            if not isinstance(name, str) or _re.search(r'[\\/:]', name) or name.strip() in ('.', '..'):
+                raise ToolError('"name" is a file name only, without folder or drive: the program is written in your '
+                                'copies folder, nowhere else')
+            name = name.strip()
+            if not valid(name):
+                raise ToolError('"name": 1 to 60 letters, digits, spaces, - or _, without extension (not a reserved '
+                                'name of the system)')
+        s = cam.setup()
+        available = post.posts(cam.machines_dir())
+        key = s.post if s.post in available or s.post.startswith('mah:') else next(iter(available), '')
+        if not key:
+            raise ToolError('no machine (post-processor) here: they come from the workshop plugins (cam_machines)')
+        if key.startswith('mah:') and not pathlib.Path(key[4:]).exists():
+            raise ToolError(f'machine file not found: {key[4:]}')
+        try:
+            fn, _machine = post._resolve(key)
+        except Exception:                                # noqa: BLE001 — le post-processeur le dira plus bas
+            fn = None
+        if callable(getattr(fn, 'u01_layer', None)):     # programme U01 retouché à la main dans son calque
+            from ..cam import fanuc_u01
+            main = fanuc_u01.main_layers(self.doc)
+            if main and fanuc_u01.retouched(main[-1]):
+                raise ToolError('the U01 program layer was edited by hand: it is written from the CAM panel (U01 '
+                                'settings), not from here')
+        if recompute:                                    # comme le bouton : dates du jour comprises (leur pas
+            tps = cam.current_paths()                    # d'annulation, « Date du jour »)
+        elif cam.outdated():
+            raise ToolError('the drawing changed since the toolpaths were computed: call again with "recompute": '
+                            'true (or cam_compute first)')
+        elif cam.dates_enabled() and V.refresh_dates(self.doc, dry=True):
+            raise ToolError('dated texts (|Date|, |Heure|) are not at today\'s date: the CAM panel updates them '
+                            'before writing; call again with "recompute": true')
+        else:
+            tps = cam._writable(cam.checked_paths())
+        if not tps and not cam.machine_ops():
+            raise ToolError('nothing to write: no toolpath goes to the program (cam_operations, cam_compute; '
+                            'toolpaths switched off are not written)')
+        src = self.win.path or self.doc.source_path
+        title = pathlib.Path(src).stem if src else 'VectorDrive'
+        box, origin = cam._stock_box(), cam.program_origin()
+        how = getattr(s, 'output_orient', 'normal')
+        mine_doc, notes = self.doc, []
+        if box is not None and how != 'normal' and cam.machine_ops():
+            mine_doc = None                              # elles ne suivent pas l'orientation de sortie
+            notes.append(cam._orient_note())
+            if not tps:
+                raise ToolError(cam._orient_note())
+        try:
+            if box is not None:
+                tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
+            probe = post.run(key, tps, s, title=title, stem='programme', box_mm=box, origin=origin, doc=mine_doc)
+        except Exception as ex:                          # noqa: BLE001 — post absent ou en défaut : dit au modèle
+            raise ToolError(f'the post-processor failed: {type(ex).__name__}: {ex}') from ex
+        if not probe.files:                              # export refusé (oscillation trop rapide…)
+            raise ToolError('no program written (export refused by the post-processor): '
+                            + '; '.join(str(w) for w in probe.warnings[:20]))
+        checks = []
+        if tps:                                          # sans parcours : rien à vérifier (comme le panneau)
+            st = self.win.settings
+            rapids = cam.rapid_issues(tps, probe.files)
+            rep = PF.inspect(self.doc, s, tps, post_warnings=probe.warnings, timing_spec=TM.spec_from_settings(st),
+                             all_paths=cam.toolpaths, zero=post.zero_text(self.doc.plate, cam.program_origin()),
+                             rapids=rapids, linked=cam._place())
+            mode = RC.block_mode(st)
+            blocking = PF.safety(self.doc, s, tps, probe.warnings, all_paths=cam.toolpaths, linked=cam._place())
+            blocking = list(dict.fromkeys(blocking + rep.blocking() + (RC.locking(rapids, mode) if mode != 'non'
+                                                                       else [])))
+            checks = [f'{lv}: {t}' for lv, t in rep.notes if lv != PF.BLOQUANT]
+            if blocking:                                 # refus net : rien n'est écrit, l'avis rendu au modèle
+                raise ToolError('the program is NOT written: the check before writing found what would make it '
+                                'wrong or unsafe (fix it in the drawing or the CAM operations, then call again):\n'
+                                + '\n'.join('- ' + t for t in blocking[:20])
+                                + (f'\n… and {len(blocking) - 20} more' if len(blocking) > 20 else ''))
+        from ..plugins import REGISTRY
+        if REGISTRY.post_exports.get(key) or REGISTRY.post_exports.get(post.family(key)):
+            notes.append('this machine also has its own export in the CAM panel (job, folder, quantity…): only the '
+                         'program files are written here')
+        folder = copies_dir(getattr(self.win, 'settings', None))
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError as ex:
+            raise ToolError(f'the copies folder could not be made: {ex}') from ex
+        groups = post.program_groups(tps, s.program_group, cam._plan_of_path, lot_of=cam.lot_of())
+        base = name
+        if base is None:                                 # le nom d'office : le titre du dessin, à la même règle
+            base = _re.sub(r'[^\w -]', '_', title).strip()[:60].strip()
+            base = base if valid(base) else 'VectorDrive'
+        seen = None
+        for n in range(1, CAM_WRITE_TRIES + 1):          # jamais par-dessus un fichier : « nom (2) », « nom (3) »…
+            stem = base if n == 1 else f'{base} ({n})'
+            try:
+                results = [(part, post.run(key, part, s, title=title, stem=f'{stem}_{suffix}' if suffix else stem,
+                                           box_mm=box, out_dir=str(folder), origin=origin, **post.attach_kw(),
+                                           doc=mine_doc if gi == len(groups) - 1 else None))
+                           for gi, (suffix, part) in enumerate(groups)]
+            except Exception as ex:                      # noqa: BLE001 — dit au modèle, rien d'écrit
+                raise ToolError(f'the post-processor failed: {type(ex).__name__}: {ex}') from ex
+            targets = [folder / pathlib.Path(str(f)).name for _p, r in results for f, _t in r.files]
+            targets += [f for _p, r in results for f, _d in post.attachment_paths(r, folder)]
+            if len({copy_key(f) for f in targets}) == len(targets) and not any(os.path.lexists(f) for f in targets):
+                break
+            names = sorted(copy_key(f) for f in targets)
+            if names == seen:                            # des noms qui ne suivent pas `stem` : pas 50 passages
+                raise ToolError('the post-processor names its files itself (' + ', '.join(f.name for f in targets[:5])
+                                + '): they already exist in your copies folder (or repeat); nothing written')
+            seen = names
+        else:
+            raise ToolError(f'"{base}" and {CAM_WRITE_TRIES - 1} other names are taken in your copies folder: choose '
+                            f'another "name"')
+        empty = [suffix or stem for (suffix, _part), (_p, r) in zip(groups, results) if not r.files]
+        if empty:                                        # pas de programme partiel : rien d'écrit
+            raise ToolError('no program written: the post-processor gave no file for ' + ', '.join(empty[:8]) + ': '
+                            + '; '.join(str(w) for _p, r in results for w in r.warnings)[:2000])
+        stop = list(dict.fromkeys(str(w) for _p, r in results for w in r.warnings
+                                  if str(w).startswith(('BLOQUANT', 'export refusé'))))
+        if stop:                                         # un programme d'un groupe refusé : rien d'écrit
+            raise ToolError('the program is NOT written: the post-processor refuses part of it:\n'
+                            + '\n'.join('- ' + t for t in stop[:20]))
+        written = []
+        try:
+            for _p, r in results:                        # créés en exclusif : un fichier venu entre-temps, gardé
+                for f, text in r.files:
+                    with open(folder / pathlib.Path(str(f)).name, 'x', encoding=r.encoding, errors='replace',
+                              newline='\r\n') as fh:   # comme le post-traitement du panneau
+                        written.append(folder / pathlib.Path(str(f)).name)
+                        fh.write(text)
+                for f, data in post.attachment_paths(r, folder):
+                    with open(f, 'xb') as fh:
+                        written.append(f)
+                        fh.write(data)
+        except OSError as ex:
+            for f in written:                            # les siens, à moitié écrits : retirés
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+            raise ToolError(f'"{pathlib.Path(ex.filename or "").name}" appeared meanwhile: nothing written, call '
+                            f'again' if isinstance(ex, FileExistsError) else
+                            f'the program could not be written: {ex}') from ex
+        for f in written:
+            try:
+                record_copy(f, file_hash(f))             # list_copies les montre ; jamais remplacés pour autant
+            except OSError as ex:
+                notes.append(f'{f.name} was written but not recorded as one of your copies ({ex})')
+        from ..cam import postcheck
+        from ..ui.progress import Cancelled, run
+        warnings = list(notes)
+        for part, r in results:
+            try:                                         # programme relu et comparé aux parcours, comme le panneau
+                r.warnings = run(self.win, tr('Contrôle du programme écrit'), postcheck.verify,
+                                 getattr(r, 'check_files', None) or r.files, part, s, origin) + list(r.warnings)
+            except Cancelled:                            # dit : le programme écrit n'a pas été relu
+                warnings.append('the check of the written program (read back, compared with the toolpaths) was '
+                                'cancelled by the user: it was not checked')
+            warnings += [str(w) for w in r.warnings]
+        stopped = cam.stopped_active_ops()
+        if stopped:
+            warnings.append(f'partial program: {len(stopped)} enabled operation(s) switched off are not in it: '
+                            + ', '.join(cam.op_label(o) for o in stopped[:8]))
+        out = {'machine': key, 'folder': str(folder), 'written': [str(f) for f in written], 'renamed': stem != base,
+               'zero': post.zero_text(self.doc.plate, cam.program_origin())[0], 'checks': checks[:40],
+               'warnings': list(dict.fromkeys(warnings))[:40],
+               'note': 'written in your copies folder only; the user sends it to the machine after simulating it '
+                       '(origin, tools, heights, clamping)'}
+        return out
 
 
     # --- les copies du dessin (demande du 20/11, 16 h 08 : « Assistant IA peut enregistrer des copies de fichier (sans

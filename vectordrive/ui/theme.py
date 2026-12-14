@@ -60,8 +60,11 @@ def apply(app, t: T.Theme, *, font_size: int = 0) -> T.Theme:
     if app is not None:
         if _system_font is None:
             _system_font = QFont(app.font())
-        app.setStyle('Fusion')
+        if str(app.style().name() if app.style() is not None else '').lower() != 'fusion':
+            app.setStyle('Fusion')                       # une fois : refait, il repolit chaque widget (14/12 : la
+                                                         # moitié d'une bascule clair / sombre) ; la palette suffit
         app.setPalette(palette_of(t))
+        restyle_palette_sheets(app)
         f = QFont(_system_font)
         if t.font:
             f.setFamily(t.font)
@@ -71,6 +74,19 @@ def apply(app, t: T.Theme, *, font_size: int = 0) -> T.Theme:
             app.setFont(f)
     _current = t
     return t
+
+
+def restyle_palette_sheets(app) -> int:
+    """Les widgets dont la feuille de style cite `palette(…)` la recalculent avec la palette posée : ceux d'une
+    fenêtre sans parent (panneau détaché, notes de la FAO) ne suivaient pas le thème (avant le 14/12, avec un temps
+    de retard : le style refait les repolissait avec l'ancienne palette). Rend leur nombre."""
+    n = 0
+    for wd in app.allWidgets():
+        sheet = wd.styleSheet()
+        if 'palette(' in sheet:
+            wd.setStyleSheet(sheet)
+            n += 1
+    return n
 
 
 def apply_theme(app, mode: str, settings=None) -> bool:

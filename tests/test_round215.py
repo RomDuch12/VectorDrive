@@ -205,7 +205,9 @@ class TestInstance(unittest.TestCase):
             for _ in range(20):
                 app.processEvents()
             self.assertEqual(len(w.docs), 2)
-            self.assertEqual(pathlib.Path(w.path).name, 'envoye.vdz')
+            # (13/12) le fichier est dans le dossier temporaire : pièce jointe, sa copie ouverte sans fichier
+            self.assertIsNone(w.path)
+            self.assertEqual(pathlib.Path(w.docs[w.doc_index].received).name, 'envoye.vdz')
             for t in w.docs:
                 t.modified = False
             w.modified = False

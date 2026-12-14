@@ -10,6 +10,13 @@ les données de l'utilisateur, puis `VECTORDRIVE_PLUGINS` (chemins séparés
 par `;`). `VECTORDRIVE_NO_PLUGINS=1` désactive tout. Un plugin en erreur
 est noté (`PluginInfo.error`) et n'empêche jamais le démarrage.
 
+Manifeste (demande du 05/12, plugins interconnectés) : `requiert` (version
+minimale du cœur, refusé sinon), `depend` (plugins chargés avant lui ; l'un
+absent, désactivé ou en erreur : il n'est pas chargé, et c'est dit).
+`Api.provide` / `Api.require` : un point d'extension d'un plugin à un autre,
+sans import direct. Un plugin décoché dans F10 › Plugins (réglage
+`plugins/desactives`) n'est pas même importé.
+
 Ajout (`install`, Options › Plugins › « Ajouter un plugin… ») : l'archive
 .zip d'un plugin — ses paquets à la racine, les bibliothèques Python qu'il
 apporte dans `_lib/` — est décompressée dans le dossier des plugins de
@@ -34,6 +41,11 @@ from typing import Callable
 API_VERSION = 1
 ENV_PATHS = 'VECTORDRIVE_PLUGINS'
 ENV_OFF = 'VECTORDRIVE_NO_PLUGINS'
+#: réglage des plugins décochés dans F10 › Plugins : noms de module séparés par `;` (ni importés ni chargés)
+OFF_KEY = 'plugins/desactives'
+#: ce qu'a lu le premier `load` d'un processus (« pid|a;b »), repris par ses processus de calcul (`_off_for_load`)
+ENV_OFF_SEEN = 'VECTORDRIVE_PLUGINS_OFF_SEEN'
+_MISSING = object()                                # `Api.require` sans valeur de repli
 
 
 @dataclass
@@ -45,10 +57,12 @@ class PluginInfo:
     description: str = ''
     path: str = ''
     error: str = ''
+    disabled: bool = False                          # décoché dans F10 › Plugins (`OFF_KEY`) : ni importé ni chargé
+    depends: tuple = ()                             # modules du manifeste `depend`, chargés avant lui
 
     @property
     def ok(self) -> bool:
-        return not self.error
+        return not self.error and not self.disabled
 
 
 @dataclass
@@ -186,6 +200,8 @@ class Registry:
     config_data: list = field(default_factory=list)
     #: accueils du premier lancement (`ui.welcome`) : WelcomeSpec, dans l'ordre de chargement
     welcomes: list = field(default_factory=list)
+    #: points d'extension entre plugins (`Api.provide`) : nom → (objet, module du plugin qui l'offre)
+    provided: dict = field(default_factory=dict)
 
 
 REGISTRY = Registry()
@@ -490,6 +506,27 @@ class Api:
         """Vérification de `--autotest` : fn() → texte du résultat (lève en cas d'échec)."""
         self._r.autotests.append((name, fn))
 
+    # --- entre plugins (demande du 05/12 : plugins interconnectés) ----------------------------------------------------
+    def provide(self, name: str, obj) -> None:
+        """Offre aux autres plugins un point d'extension (objet, fonction, classe…) sous `name` (conseillé : préfixé
+        du module, « demo_cnc.machines »). Un second appel du même plugin remplace ; un nom déjà offert par un autre
+        plugin est refusé (ValueError, donc ce plugin en erreur s'il ne la rattrape pas)."""
+        name = str(name)
+        had = self._r.provided.get(name)
+        if had is not None and had[1] != self.info.module:
+            raise ValueError(f'point d’extension « {name} » déjà offert par {had[1]}')
+        self._r.provided[name] = (obj, self.info.module)
+
+    def require(self, name: str, default=_MISSING):
+        """L'objet offert sous `name` par un autre plugin (`provide`). Absent : `default` s'il est donné, sinon
+        LookupError — déclarer dans `depend` le plugin qui l'offre, pour qu'il soit chargé avant."""
+        got = self._r.provided.get(str(name))
+        if got is not None:
+            return got[0]
+        if default is not _MISSING:
+            return default
+        raise LookupError(f'point d’extension « {name} » absent (plugin qui l’offre non chargé : voir depend)')
+
 
 # --- recherche et chargement ---------------------------------------------------------------
 
@@ -568,8 +605,181 @@ def _add_libs(d: pathlib.Path) -> None:
             sys.path.append(str(lib))
 
 
+def disabled_names(settings=None) -> set[str]:
+    """Modules des plugins décochés dans F10 › Plugins (réglage `OFF_KEY`, noms séparés par `;`) : ni importés ni
+    chargés. `settings` : d'office ceux du profil ; illisibles : aucun."""
+    try:
+        if settings is None:
+            from .portable import settings as profile
+            settings = profile()
+        raw = settings.value(OFF_KEY, '') or ''
+    except Exception:                               # pragma: no cover - sans Qt
+        return set()
+    if isinstance(raw, (list, tuple)):              # QSettings rend une liste pour « a, b » écrit à la main
+        raw = ';'.join(str(r) for r in raw)
+    return {n.strip() for n in str(raw).replace(',', ';').split(';') if n.strip()}
+
+
+def enable(names, settings=None) -> list[str]:
+    """Retire `names` des plugins décochés (« Ajouter un plugin… » d'un plugin désactivé le réactive) ; rend ceux qui
+    l'étaient. Réglage vidé : retiré."""
+    try:
+        if settings is None:
+            from .portable import settings as profile
+            settings = profile()
+        off = disabled_names(settings)
+        back = sorted(off & set(names))
+        if back:
+            off -= set(back)
+            settings.setValue(OFF_KEY, ';'.join(sorted(off))) if off else settings.remove(OFF_KEY)
+        return back
+    except Exception:                               # pragma: no cover - sans Qt
+        return []
+
+
+def _off_for_load() -> set[str]:
+    """Les plugins décochés pour ce `load` : lus dans le profil et retenus dans `ENV_OFF_SEEN` (« pid|a;b »), que les
+    processus de calcul (multiprocessing) héritent et reprennent tels quels — décocher un plugin pendant la séance ne
+    vaut, partout, qu'au prochain démarrage."""
+    pid, _sep, names = os.environ.get(ENV_OFF_SEEN, '').partition('|')
+    try:
+        import multiprocessing
+        parent = multiprocessing.parent_process()
+    except Exception:                               # pragma: no cover
+        parent = None
+    if parent is not None and pid == str(parent.pid):
+        os.environ[ENV_OFF_SEEN] = f'{os.getpid()}|{names}'     # ses propres processus (petits-fils) : la même
+        return {n for n in names.split(';') if n}
+    off = disabled_names()
+    os.environ[ENV_OFF_SEEN] = f'{os.getpid()}|' + ';'.join(sorted(off))     # jamais vide (Windows l'effacerait)
+    return off
+
+
+def version_tuple(text) -> tuple:
+    """« 1.201.0 » → (1, 201) : les nombres du début, zéros de fin retirés (1.140 = 1.140.0) ; « v » en tête et ce qui
+    suit les nombres (« 2.0b1 », « 1.81.0 (copie) ») ignorés. Illisible : ValueError."""
+    import re
+    m = re.match(r'\s*[vV]?(\d+(?:\.\d+)*)', str(text or ''))
+    if m is None:
+        raise ValueError(f'version illisible : « {text} »')
+    t = [int(x) for x in m.group(1).split('.')]
+    while len(t) > 1 and t[-1] == 0:
+        t.pop()
+    return tuple(t)
+
+
+def version_ok(have, spec) -> bool:
+    """La version `have` répond-elle à `spec` : « >=1.140 », « >=2.0,<3 » (toutes les conditions), « 1.140 » (comme
+    « >=1.140 ») ; vide ou « * » : toujours. Version ou condition illisible : ValueError."""
+    import operator
+    spec = str(spec or '').strip()
+    if spec in ('', '*'):
+        return True
+    v = version_tuple(have)
+    ops = (('>=', operator.ge), ('<=', operator.le), ('==', operator.eq), ('!=', operator.ne), ('>', operator.gt),
+           ('<', operator.lt))
+    for part in spec.split(','):
+        part = part.strip()
+        test = operator.ge                          # sans opérateur : version minimale
+        for sym, fn in ops:
+            if part.startswith(sym):
+                part, test = part[len(sym):], fn
+                break
+        if not test(v, version_tuple(part)):
+            return False
+    return True
+
+
+def _core_refusal(meta: dict) -> str:
+    """Le refus du manifeste `requiert` (version du cœur demandée) ; '' si rien ne s'y oppose."""
+    req = meta.get('requiert')
+    if not req:
+        return ''
+    spec = req.get('vectordrive', '') if isinstance(req, dict) else req
+    from . import __version__
+    try:
+        if version_ok(__version__, spec):
+            return ''
+    except ValueError as ex:
+        return f'requiert illisible ({ex})'
+    return f'demande VectorDrive {str(spec).strip()}, version {__version__} présente'
+
+
+def _wanted(meta: dict) -> dict:
+    """Le manifeste `depend` : {module : condition de version} ; une liste ou un nom seul : sans condition."""
+    dep = meta.get('depend') or {}
+    if isinstance(dep, str):
+        dep = [dep]
+    if isinstance(dep, dict):
+        return {str(k).strip(): str(v or '').strip() for k, v in dep.items()}
+    return {str(k).strip(): '' for k in dep}
+
+
+def _dep_refusal(deps: dict, waiting=None) -> str | None:
+    """'' : chaque dépendance est chargée, à la bonne version ; None : l'une est encore attendue (absente de `REGISTRY`
+    et dans `waiting` ; None : toute absente est attendue, la recherche n'est pas finie) ; sinon le refus."""
+    by = {p.module: p for p in REGISTRY.plugins}
+    wait = False
+    for mod, spec in deps.items():
+        p = by.get(mod)
+        if p is None:
+            if waiting is None or mod in waiting:
+                wait = True
+                continue
+            return f'dépend de {mod}, absent'
+        if p.disabled:
+            return f'dépend de {mod}, désactivé'
+        if p.error:
+            return f'dépend de {mod}, en erreur'
+        try:
+            version_ok('0', spec)                   # la condition elle-même (le manifeste de ce plugin)
+        except ValueError as ex:
+            return f'depend illisible pour {mod} ({ex})'
+        try:
+            if not version_ok(p.version, spec):
+                return f'dépend de {mod} {spec}, version {p.version} présente'
+        except ValueError:                          # la dépendance n'a pas de version lisible
+            return f'dépend de {mod} {spec}, version de {mod} inconnue (« {p.version} »)'
+    return None if wait else ''
+
+
+def _settle(pending: list, final: bool = False) -> None:
+    """Charge (ou refuse) les plugins en attente dont les dépendances sont réglées, jusqu'à ce que rien ne bouge.
+    `final` (recherche finie) : une dépendance ni chargée ni en attente est absente ; ceux qui ne font plus que
+    s'attendre l'un l'autre sont refusés (dépendance circulaire)."""
+    moved = True
+    while moved and pending:
+        moved = False
+        for item in list(pending):
+            why = _dep_refusal(item[2], {i.module for i, _r, _d in pending} if final else None)
+            if why is not None:
+                pending.remove(item)
+                REGISTRY.plugins.append(_finish(item[0], item[1], why))
+                moved = True
+    if final and pending:                           # chacun attend un autre : il y a au moins un cycle
+        edges = {i.module: [m for m in d if m in {j.module for j, _r, _d in pending}] for i, _r, d in pending}
+
+        def reach(start: str) -> set:
+            seen, todo = set(), list(edges[start])
+            while todo:
+                m = todo.pop()
+                if m not in seen:
+                    seen.add(m)
+                    todo += edges.get(m, [])
+            return seen
+
+        far = {m: reach(m) for m in edges}
+        ring_items = [x for x in pending if x[0].module in far[x[0].module]] or list(pending)
+        for info, reg, _d in ring_items:            # les membres d'un cycle (garde : tous, s'il n'en est pas trouvé)
+            ring = ', '.join(m for m in edges if m in far[info.module] and info.module in far[m])
+            pending.remove((info, reg, _d))
+            REGISTRY.plugins.append(_finish(info, reg, f'dépendance circulaire ({ring})'))
+        _settle(pending, final=True)                # ceux qui en dépendent : « en erreur »
+
+
 def load(dirs: list | None = None, *, force: bool = False) -> list[PluginInfo]:
-    """Charge les plugins (une fois). Rend la liste des plugins vus."""
+    """Charge les plugins (une fois). Rend la liste des plugins vus, dans l'ordre de leur chargement : celui de la
+    recherche, sauf un plugin qui attend une dépendance (`depend`) vue plus loin, chargé dès qu'elle l'est."""
     global _loaded
     if _loaded and not force:
         return REGISTRY.plugins
@@ -577,17 +787,32 @@ def load(dirs: list | None = None, *, force: bool = False) -> list[PluginInfo]:
     if os.environ.get(ENV_OFF) == '1':
         return REGISTRY.plugins
     seen = {p.module for p in REGISTRY.plugins}
+    off = _off_for_load()
+    pending: list = []                              # (info, register, dépendances) : une dépendance pas encore vue
     for d in (dirs if dirs is not None else search_dirs()):
         _add_libs(pathlib.Path(d))
         for root, name in _candidates(pathlib.Path(d)):
             if name in seen:
                 continue
             seen.add(name)
-            REGISTRY.plugins.append(load_module(name, root))
+            if name in off:                         # décoché dans F10 › Plugins : pas même importé
+                REGISTRY.plugins.append(PluginInfo(module=name, name=name, path=str(root), disabled=True))
+                continue
+            info, reg, deps = _import(name, root)
+            why = '' if reg is None else _dep_refusal(deps)
+            if why is None:
+                pending.append((info, reg, deps))
+                continue
+            REGISTRY.plugins.append(_finish(info, reg, why))
+            if pending:
+                _settle(pending)
+    _settle(pending, final=True)
     return REGISTRY.plugins
 
 
-def load_module(name: str, root=None) -> PluginInfo:
+def _import(name: str, root=None) -> tuple:
+    """Importe le plugin, lit son manifeste : (PluginInfo, register — None s'il est refusé ou en erreur —,
+    dépendances)."""
     info = PluginInfo(module=name, path=str(root or ''))
     try:
         if root is not None and str(root) not in sys.path:
@@ -601,16 +826,45 @@ def load_module(name: str, root=None) -> PluginInfo:
         need = int(meta.get('api', API_VERSION))
         if need != API_VERSION:
             info.error = f'API {need} demandée, VectorDrive fournit l\'API {API_VERSION}'
-            return info
+            return info, None, {}
+        info.error = _core_refusal(meta)
+        if info.error:
+            return info, None, {}
+        deps = _wanted(meta)
+        info.depends = tuple(deps)
         reg = getattr(mod, 'register', None)
         if not callable(reg):
             info.error = 'pas de fonction register(api)'
-            return info
+            return info, None, {}
+        return info, reg, deps
+    except Exception as ex:                         # un plugin ne casse jamais le démarrage
+        info.error = f'{type(ex).__name__} : {ex}'
+        info.description = info.description or traceback.format_exc(limit=3)
+        return info, None, {}
+
+
+def _finish(info: PluginInfo, reg, why: str = '') -> PluginInfo:
+    """`register(api)` si rien ne s'y oppose (`why` vide), sinon le refus noté dans `info.error`."""
+    if reg is None:
+        return info
+    if why:
+        info.error = why
+        return info
+    try:
         reg(Api(REGISTRY, info))
     except Exception as ex:                         # un plugin ne casse jamais le démarrage
         info.error = f'{type(ex).__name__} : {ex}'
         info.description = info.description or traceback.format_exc(limit=3)
+        for k in [k for k, v in REGISTRY.provided.items() if v[1] == info.module]:
+            del REGISTRY.provided[k]                # ses points d'extension ne servent pas aux autres
     return info
+
+
+def load_module(name: str, root=None) -> PluginInfo:
+    """Importe et charge un plugin, comme `load` pour chacun ; ses dépendances (`depend`) doivent être déjà chargées.
+    Ne le range pas dans `REGISTRY.plugins`."""
+    info, reg, deps = _import(name, root)
+    return _finish(info, reg, _dep_refusal(deps, ()) if reg is not None else '')
 
 
 # --- ajout d'un plugin (« Ajouter un plugin… ») ---------------------------------------------------------------------
@@ -749,7 +1003,8 @@ def install(archive, dest=None) -> list[str]:
     paquets. Ses paquets et son dossier `_lib` sont décompressés (rien d'autre de l'archive), puis prennent la place de
     ceux du même nom (`_place`) ; une archive rangée dans `dest` qui n'apporte que ces paquets — celle choisie
     comprise — est renommée en « .zip.ancien » (sinon elle serait chargée à la place ; celle qui apporte aussi un
-    autre plugin est gardée : `archives_with`). Le plugin est chargé au prochain démarrage. Lève `ArchiveError`
+    autre plugin est gardée : `archives_with`). Le plugin est chargé au prochain démarrage, même s'il était décoché
+    dans F10 › Plugins (`enable`). Lève `ArchiveError`
     (archive refusée, rien de changé) ou `OSError` (écriture impossible, voir `_place`)."""
     import shutil
     import tempfile
@@ -802,6 +1057,7 @@ def install(archive, dest=None) -> list[str]:
                 c.replace(_set_aside_name(c))
         except (ArchiveError, OSError):
             continue
+    enable(pkgs)                                    # ajouté : réactivé s'il était décoché
     return pkgs
 
 

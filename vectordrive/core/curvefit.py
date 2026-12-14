@@ -620,3 +620,78 @@ def minimal_pairs(pairs: list, tol: float) -> list:
     if tol <= 0 or not pairs:
         return pairs
     return list(zip(minimal_paths([p for p, _t in pairs], tol), [t for _p, t in pairs]))
+
+
+#: groupe calculé (hachures, ombre, tampon) de plus de nœuds : laissé tel quel (environ 0,4 ms par nœud sur un cœur ;
+#: au-delà, des hachures ondulées sur une grande plaque demanderaient des minutes)
+GROUP_MAX_NODES = 15000
+#: nœuds par paquet de contours (un point d'avancement et d'annulation entre deux paquets, paquets sur des processus)
+GROUP_BATCH_NODES = 1000
+
+
+def _made(g) -> list:
+    """[(rang, tracé)] des enfants calculés d'un groupe : tous sauf les objets d'origine (`extra` « …_source »)."""
+    return [(i, ch.path) for i, ch in enumerate(getattr(g, 'children', ()))
+            if isinstance(getattr(ch, 'path', None), Path) and not any(str(k).endswith('_source') for k in ch.extra)]
+
+
+def _minimal_batch(contours: list, tol: float) -> list:
+    """`minimal_contour` d'un paquet de contours ; None : contour inchangé (gardé tel quel à l'assemblage)."""
+    out = []
+    for c in contours:
+        m = minimal_contour(c, tol)
+        out.append(None if m is c else m)
+    return out
+
+
+def group_nodes(g) -> int:
+    """Nœuds des tracés calculés d'un groupe."""
+    return sum(node_count(p) for _i, p in _made(g))
+
+
+def group_paths(g, tol: float) -> dict | None:
+    """Points minimaux d'un groupe calculé (hachures, ombre, tampon) SANS LE TOUCHER : {rang de l'enfant : tracé
+    avec le moins de nœuds possible} pour ses tracés calculés (zone, découpe, ombre, traits ondulés…), les objets
+    d'origine exclus ; à affecter par l'appelant (fil de l'interface : un calcul annulé ne change rien). Par paquets
+    de contours (`GROUP_BATCH_NODES`) : avancement et Annuler entre deux paquets, processus au besoin
+    (`workers.adaptive_map`). None : plus de `GROUP_MAX_NODES` nœuds, rien n'est calculé ; {} : rien à gagner."""
+    if g is None or tol <= 0:
+        return {}
+    made = _made(g)
+    if sum(node_count(p) for _i, p in made) > GROUP_MAX_NODES:
+        return None
+    jobs, owner, batch, size = [], [], [], 0
+    for i, p in made:
+        for c in p.contours:
+            batch.append(c)
+            size += len(c.segments)
+            if size >= GROUP_BATCH_NODES:
+                jobs.append((batch, tol))
+                owner.append(i)
+                batch, size = [], 0
+        if batch:
+            jobs.append((batch, tol))
+            owner.append(i)
+            batch, size = [], 0
+    if not jobs:
+        return {}
+    from . import workers
+    got = workers.adaptive_map(_minimal_batch, jobs)
+    out = {}
+    for i, p in made:
+        new = [m for k, part in enumerate(got) if owner[k] == i for m in part]
+        new = [c if m is None else m for c, m in zip(p.contours, new)]
+        if all(a is b for a, b in zip(new, p.contours)):
+            continue
+        new = _kept_apart(p.contours, new, tol)
+        if not all(a is b for a, b in zip(new, p.contours)):
+            out[i] = Path(new)
+    return out
+
+
+def minimal_group(g, tol: float):
+    """`group_paths` affectés au groupe (scripts, assistant : hors d'un calcul annulable) ; trop de nœuds ou `tol`
+    ≤ 0 : rien ne change. Rend le groupe."""
+    for i, p in (group_paths(g, tol) or {}).items():
+        g.children[i].path = p
+    return g

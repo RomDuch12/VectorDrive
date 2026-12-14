@@ -69,7 +69,72 @@ def element_name(el) -> str:
         return tr('ligne du dessin') if el.what == 'dessin' else tr('ligne')
     if el.kind == M.CURVE:
         return tr('courbe du dessin') if el.what == 'dessin' else tr('courbe')
-    return tr('face plane') if el.plane() is not None else tr('face')
+    if el.plane() is not None:
+        return tr('face plane')
+    sh = el.shape()
+    kind = getattr(sh, 'kind', None)
+    if kind in ('cone', 'tore'):
+        return tr('face conique') if kind == 'cone' else tr('face torique')
+    return tr('face cylindrique') if kind == 'cylindre' else tr('face sphérique') if kind == 'sphere' else tr('face')
+
+
+def _xyz(v) -> str:
+    return '({0} ; {1} ; {2})'.format(*(fmt(float(x), 4) for x in v))
+
+
+def shape_text(el) -> str:
+    """Ce que la forme d'une face dit de plus (`core.shape3d`) : la normale d'un plan ; le diamètre, l'axe, la
+    longueur, l'aire vraie d'un cylindre ; le diamètre, le centre, l'aire vraie d'une sphère ; le sommet, l'axe, le
+    demi-angle, les diamètres aux bouts d'un cône ; le centre, l'axe, les deux rayons d'un tore ; '' sinon."""
+    sh = el.shape() if el.kind == M.FACE else None
+    kind = getattr(sh, 'kind', None)
+    if kind == 'plan':
+        return tr('normale {0}').format(_xyz(sh.axis))
+    if kind == 'cylindre':
+        return tr('Ø {0} mm (R {1}), axe {2} par {3}, longueur {4} mm, aire vraie {5} mm²').format(
+            fmt(sh.diameter, 4), fmt(sh.radius, 4), _xyz(sh.axis), _xyz(sh.centre), fmt(sh.length),
+            fmt(sh.true_area, 2))
+    if kind == 'sphere':
+        return tr('Ø {0} mm (R {1}), centre {2}, aire vraie {3} mm²').format(
+            fmt(sh.diameter, 4), fmt(sh.radius, 4), _xyz(sh.centre), fmt(sh.true_area, 2))
+    if kind == 'cone':                                    # demi-angle, angle au sommet (fraisure à 90°), Ø aux bouts
+        h = math.degrees(sh.half_angle)
+        text = tr('sommet {0}, axe {1}, demi-angle {2}° (angle au sommet {3}°), Ø {4} à {5} mm, longueur {6} mm, '
+                  'aire vraie {7} mm²').format(
+            _xyz(sh.apex), _xyz(sh.axis), fmt(h, 4), fmt(2 * h, 4), fmt(2 * sh.extra.get('r_min', 0.0), 4),
+            fmt(2 * sh.extra.get('r_max', 0.0), 4), fmt(sh.length), fmt(sh.true_area, 2))
+        if sh.extra.get('une_rangee'):                    # une rangée de facettes : un congé, une bande de sphère aussi
+            text += tr(' ; une seule rangée de facettes : chanfrein, congé ou bande de sphère, le maillage ne dit pas '
+                       'lequel')
+        return text
+    if kind == 'tore':
+        return tr('centre {0}, axe {1}, grand rayon {2} mm, petit rayon {3} mm (Ø {4}), aire vraie {5} mm²').format(
+            _xyz(sh.centre), _xyz(sh.axis), fmt(sh.radius, 4), fmt(sh.minor, 4), fmt(2 * sh.minor, 4),
+            fmt(sh.true_area, 2))
+    return ''
+
+
+def face_element(view, f: int):
+    """La face `f` du modèle de la vue en élément à mesurer (sélecteur F3 : rectangle, faces reprises), placée
+    comme montrée (corps déplacé) et sa forme posée comme au clic : la nature du STEP (`core.shape3d.from_kind`),
+    sinon reconnue sur ses triangles."""
+    from ..core import shape3d
+    m = view.model
+    idx = np.flatnonzero(np.asarray(m.face_ids()) == int(f))
+    tris = np.asarray(m.triangles, dtype=np.float64).reshape(-1, 3, 3)[idx]
+    kinds = list(getattr(m, 'face_kinds', None) or [])
+    kind = kinds[f] if 0 <= f < len(kinds) else None
+    moves = getattr(view, 'body_moves', None) or {}
+    if len(idx) and moves:
+        b = int(np.asarray(m.body_ids())[idx[0]])
+        if b in moves:
+            R, t = (np.asarray(x, dtype=np.float64) for x in moves[b])
+            tris = tris @ R.T + t.reshape(3)
+            kind = shape3d.placed_kinds([kind], [b], moves)[0]
+    el = M.face(tris, 'face', ('face', int(f)))
+    if kind and kind.get('genre') and not el.is_empty():
+        el._shape = shape3d.from_kind(el.tris, kind)
+    return el
 
 
 def element_text(el) -> str:
@@ -81,6 +146,9 @@ def element_text(el) -> str:
     if el.kind in (M.LINE, M.CURVE):
         return tr('{0} (longueur {1} mm)').format(name, fmt(el.length()))
     if el.kind == M.FACE:
+        more = shape_text(el)
+        if more:
+            return tr('{0} ({1} mm² ; {2})').format(name, fmt(el.area(), 2), more)
         return tr('{0} ({1} mm²)').format(name, fmt(el.area(), 2))
     return name
 
@@ -92,10 +160,18 @@ def measure_lines(m, a=None, b=None, draw_tol: float | None = None) -> list:
     if m is None or not m.ok:
         return [tr('Mesure impossible : un élément est vide')]
     out = [tr('Distance {0} mm (ΔX {1} ; ΔY {2} ; ΔZ {3})').format(fmt(m.distance), fmt(m.dx), fmt(m.dy), fmt(m.dz))]
-    if m.parallel:
+    if m.parallel and tuple(m.supports) == ('axe', 'axe'):
+        out.append(tr('Axes parallèles ; entraxe {0} mm').format(fmt(m.gap)))
+    elif m.parallel and 'axe' in tuple(m.supports) and 'plan' in tuple(m.supports):
+        out.append(tr('Axe parallèle au plan ; écart {0} mm').format(fmt(m.gap)))
+    elif m.parallel:
         out.append(tr('Parallèles ; écart {0} mm').format(fmt(m.gap)))
     elif m.angle is not None:
         out.append(tr('Angle {0}°').format(fmt(m.angle)))
+    if getattr(m, 'centres', None) is not None:
+        out.append(tr('Entre centres {0} mm').format(fmt(m.centres)))
+    if getattr(m, 'true_surface', False):
+        out.append(tr('Distance prise sur les surfaces vraies (cylindre, sphère), pas sur leurs facettes'))
     if a is not None and b is not None:
         out.append(tr('De : {0}').format(element_text(a)))
         out.append(tr('À : {0}').format(element_text(b)))
@@ -117,10 +193,11 @@ def path_polylines(view) -> list:
             if n >= 2 and i not in view.hidden_paths and (view.show_rapids or not rapid)]
 
 
-def drawing_contours(doc) -> list:
+def drawing_contours(doc, owners: list | None = None) -> list:
     """Les contours du dessin montré : [(contour `core.geom.Contour`, poignées offertes ?)] des objets visibles des
     calques visibles — les formes avec leurs poignées, les textes par leur tracé sans poignées ; sans les plaques de
-    reprise et les programmes posés, ni les calques d'une surface 2D posée (repère d'une autre prise)."""
+    reprise et les programmes posés, ni les calques d'une surface 2D posée (repère d'une autre prise). `owners`
+    (une liste) : y sont ajoutés, dans le même ordre, (objet du dessin, rang du contour dans l'objet)."""
     if doc is None:
         return []
     import dataclasses
@@ -134,7 +211,10 @@ def drawing_contours(doc) -> list:
     for leaf in shown.iter_leaves(visible_only=True):
         path = leaf.path if isinstance(leaf, Shape) else (leaf.outline if isinstance(leaf, Text) else None)
         if path and path.contours:
-            out += [(c, isinstance(leaf, Shape)) for c in path.contours if c.segments]
+            got = [(c, isinstance(leaf, Shape)) for c in path.contours if c.segments]
+            out += got
+            if owners is not None:                       # sélecteur 3D : (objet du dessin, rang) de chacun
+                owners += [(leaf, j) for j in range(len(got))]
     return out
 
 
@@ -316,7 +396,13 @@ def build_scene(view, doc=None):
             segs = segs[segs[:, :, 2].min(axis=1) <= view.clip]
         # un STEP donne ses vraies arêtes ; un maillage (STL, volumes) : un côté droit est séparé de l'arrondi qui suit
         exact = bool(getattr(view.model, 'face_kinds', None))
-        sc = M.Scene.from_model(tris, fo, segs, ratio=None if exact else M.LEN_RATIO)
+        kinds = None
+        if exact:                                         # natures des faces (STEP), placées comme les corps montrés
+            from ..core import shape3d
+            fb = np.zeros(view.model.face_count(), dtype=np.int64)
+            fb[np.asarray(view.model.face_ids())] = np.asarray(view.model.body_ids())
+            kinds = shape3d.placed_kinds(view.model.face_kinds, fb, view.body_moves)
+        sc = M.Scene.from_model(tris, fo, segs, ratio=None if exact else M.LEN_RATIO, kinds=kinds)
         if view.clip is not None:                        # le haut d'une arête coupée : pas un point à viser
             sc.point_els = [e for e in sc.point_els if e.pts[0][2] <= view.clip]
     for pts in path_polylines(view):

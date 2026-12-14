@@ -5615,7 +5615,8 @@ def shape_cycles(doc, op, kind: str, depth: float, infeed: float, stepover: floa
 
 def _facing(doc, setup, op, tool, tp, em, here) -> None:
     """Surfaçage : passes parallèles sur l'encombrement des objets choisis
-    (sinon la plaque), débordement compris, à chaque passe en Z ; angle des
+    (sinon la plaque ; plusieurs cercles ou rectangles disjoints : chacun le
+    sien, `facing_shapes`), débordement compris, à chaque passe en Z ; angle des
     passes réglable. Sens des passes (`face_direction`) : aller-retour, ou
     toutes en avalant (la matière pas encore surfacée à droite de l'outil,
     broche en sens horaire), ou toutes en opposition (à gauche) ; alors chaque
@@ -5636,6 +5637,51 @@ def _facing(doc, setup, op, tool, tp, em, here) -> None:
     if bb is None:
         tp.warnings.append('surfaçage : ni objet ni plaque')
         return
+    # plusieurs cercles ou rectangles droits disjoints choisis un à un (objets de l'opération) : chacun le sien, comme
+    # NeoDrive (« un surfaçage par plaque », demande du 14/12) — sinon (rien de choisi, une couleur, la plaque), comme
+    # avant, une seule zone : l'encombrement
+    shapes = facing_shapes(items) if op.items and not whole else []
+    for box in [s[0] for s in shapes] or [bb]:
+        _face_box(box, op, tool, em)
+    if getattr(op, 'face_direction', 'aller_retour') in ('avalant', 'opposition'):
+        return                                           # les cycles des machines (RectangleFace … BothWays,
+    depth = abs(op.depth)                                # CircleFace) vont et viennent : les mouvements, eux,
+    infeed = op.step_down or tool.step_down              # gardent le sens
+    pct = int(round((tool.stepover or 0.4) * 100))
+    one = items[0] if len(items) == 1 and not whole else None
+    for bb, c in shapes or [(bb, circle_of(one) if one is not None else None)]:
+        if c is not None:
+            tp.cycles.append({'kind': 'surfacage_cercle', 'x': c[0], 'y': c[1], 'diameter': 2 * c[2],
+                              'extension': 2 * op.extension, 'depth': depth, 'infeed': infeed, 'stepover': pct})
+        else:
+            tp.cycles.append({'kind': 'surfacage_rectangle', 'x': (bb[0] + bb[2]) / 2, 'y': (bb[1] + bb[3]) / 2,
+                              'width': bb[2] - bb[0], 'height': bb[3] - bb[1], 'extension': op.extension,
+                              'depth': depth, 'infeed': infeed, 'stepover': pct, 'angle': op.face_angle})
+
+
+def facing_shapes(items) -> list:
+    """Les zones d'un surfaçage à faire une à une, comme NeoDrive les fait (« Charger la sélection » : un
+    surfaçage par rectangle choisi) : [(boîte, cercle (x, y, rayon) ou None)] quand plusieurs objets sont choisis,
+    chacun un cercle ou un rectangle aux côtés droits, sans chevauchement ; [] sinon (une seule zone : leur
+    encombrement)."""
+    from ..core.holes import circle_of, rect_of
+    if len(items) < 2:
+        return []
+    out = []
+    for it in items:
+        c = circle_of(it)
+        if c is None and rect_of(it) is None:
+            return []
+        out.append((tuple(it.bbox()), c))
+    for i, (a, _c) in enumerate(out):
+        for b, _d in out[i + 1:]:
+            if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                return []
+    return out
+
+
+def _face_box(bb, op, tool, em) -> None:
+    """Les passes d'un surfaçage sur la boîte `bb` (débordement et rayon de l'outil compris), à chaque passe en Z."""
     r = tool.diameter / 2
     ext = op.extension + r
     x0, y0, x1, y1 = bb[0] - ext, bb[1] - ext, bb[2] + ext, bb[3] + ext
@@ -5671,20 +5717,6 @@ def _facing(doc, setup, op, tool, tp, em, here) -> None:
                 em.feed(pa[0], pa[1], z)
             em.feed(pb[0], pb[1], z)
         em.retract()
-    if one_way:                                          # les cycles des machines (RectangleFace … BothWays, CircleFace)
-        return                                           # vont et viennent : les mouvements, eux, gardent le sens
-    depth = abs(op.depth)
-    infeed = op.step_down or tool.step_down
-    pct = int(round((tool.stepover or 0.4) * 100))
-    one = items[0] if len(items) == 1 and not whole else None
-    c = circle_of(one) if one is not None else None
-    if c is not None:
-        tp.cycles.append({'kind': 'surfacage_cercle', 'x': c[0], 'y': c[1], 'diameter': 2 * c[2],
-                          'extension': 2 * op.extension, 'depth': depth, 'infeed': infeed, 'stepover': pct})
-    else:
-        tp.cycles.append({'kind': 'surfacage_rectangle', 'x': (bb[0] + bb[2]) / 2, 'y': (bb[1] + bb[3]) / 2,
-                          'width': bb[2] - bb[0], 'height': bb[3] - bb[1], 'extension': op.extension,
-                          'depth': depth, 'infeed': infeed, 'stepover': pct, 'angle': op.face_angle})
 
 
 def _machine_text(doc, setup, op, tool, tp, em, here) -> None:

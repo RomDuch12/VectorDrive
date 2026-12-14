@@ -47,6 +47,13 @@ FORMATS: tuple[Format, ...] = (
            save_label='IGES'),
     Format('mesh', 'STL / 3D XML (vue de dessus)', ('.stl', '.3dxml'), _lazy('mesh3d', 'read'),
            _lazy('write3d', 'write_mesh'), save_label='STL / 3D XML (le dessin en volume)'),
+    # 3MF et OBJ : la pièce entière (corps nommés, couleurs) pour la vue 3D, sa vue de dessus pour le dessin ;
+    # écrits comme SolidCraft les lit (un objet par corps, en mm)
+    Format('mesh', '3MF, OBJ (vue de dessus)', ('.3mf', '.obj'), _lazy('mesh_exchange', 'read'),
+           _lazy('mesh_exchange', 'write'), save_label='3MF, OBJ (le dessin en volume)'),
+    # conceptions SolidCraft : l'aperçu enregistré, sinon les imports STEP et maillés qu'elles gardent (lecture seule)
+    Format('solidcraft', 'SolidCraft (.sc, vue de dessus)', ('.sc', '.solidcraft', '.solvecraft'),
+           _lazy('solidcraft', 'read'), None),
     Format('catia', 'CATIA (par un convertisseur en STEP)', ('.catpart', '.catproduct', '.cgr', '.catdrawing'),
            _lazy('mesh3d', 'read_catia'), None),
     Format('eps', 'EPS / PostScript', ('.eps', '.ps'), _lazy('postscript', 'read'), _lazy('postscript', 'write')),

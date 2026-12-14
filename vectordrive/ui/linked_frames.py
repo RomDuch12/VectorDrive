@@ -5,15 +5,22 @@ lignes ferait croire qu'une ligne du milieu en est. Chaque ensemble a donc sa co
 gauche : une barre pleine sur ses lignes membres seulement, un pointillé de la même couleur qui les relie par-dessus les
 lignes qui n'en sont pas, et un fond léger de sa couleur sur ses lignes. Deux ensembles entrelacés prennent deux voies
 et deux couleurs ; ceux qui ne se chevauchent pas reprennent la première voie. Orangé : un ensemble à moitié actif. Le
-calque ne prend ni la souris ni le clavier : les clics, bulles et menus restent ceux de la liste."""
+calque ne prend ni la souris ni le clavier : les clics, bulles et menus restent ceux de la liste.
+
+Demande du 14/12 (« plusieurs groupes liés plusieurs cadres différenciés couleurs ») : chaque suite de lignes membres
+est aussi dans un cadre de la couleur de son ensemble (`frames`) ; la couleur vient de l'appelant (`colors` :
+`cam.linked_sets.colors`, stable et gardée dans le dessin), sinon de son rang ; sur un fond sombre, elle est éclaircie
+(`shade`)."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QRect, Qt
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QWidget
 
+from ..cam.linked_sets import PALETTE, PALETTE_DARK
+
 #: couleurs des ensembles, d'un ensemble au suivant (deux ensembles entrelacés ne se confondent pas ; pas d'orangé)
-COLORS = ('#7048e8', '#1c7ed6', '#2f9e44', '#c2255c', '#0c8599', '#9c36b5')
+COLORS = PALETTE
 #: ensemble à moitié actif (un dessin d'avant) : orangé, comme le bouton marche/arrêt « en partie »
 HALF = '#e8590c'
 #: largeur d'une barre (px)
@@ -22,15 +29,33 @@ BAR = 3
 LANE = 5
 #: opacité du fond des lignes membres (sur 255)
 TINT = 34
+#: épaisseur du cadre d'une suite de lignes membres (px)
+FRAME = 2
+#: sur un fond sombre : la couleur de chacune (`cam.linked_sets.PALETTE_DARK` ; l'orangé : le même, plus clair)
+ON_DARK = dict(zip(PALETTE, PALETTE_DARK), **{HALF: '#ff922b'})
+#: sur un fond sombre, une autre couleur (gardée d'une version d'avant…) : part de blanc mêlée
+LIFT = 0.4
+
+
+def shade(color: str, dark: bool) -> str:
+    """La couleur peinte : telle quelle sur un fond clair ; sur un fond sombre, sa sœur plus claire (`ON_DARK`), ou
+    mêlée de `LIFT` de blanc (lisible)."""
+    if not dark:
+        return color
+    if str(color).lower() in ON_DARK:
+        return ON_DARK[str(color).lower()]
+    c = QColor(color)
+    return QColor(*(round(v + (255 - v) * LIFT) for v in (c.red(), c.green(), c.blue()))).name()
 
 
 class LinkFrames(QWidget):
     """Les ensembles liés de la liste `view` (QTableWidget ou QListWidget). `marks()` rend, par ensemble,
-    (rangs des lignes membres, à moitié actif)."""
+    (rangs des lignes membres, à moitié actif) ; `colors()`, s'il est donné, la couleur de chacun, dans le même
+    ordre (vide : celle de son rang)."""
 
-    def __init__(self, view, marks):
+    def __init__(self, view, marks, colors=None):
         super().__init__(view)                           # sur la liste, pas dans sa zone qui défile
-        self.view, self.marks = view, marks
+        self.view, self.marks, self.colors = view, marks, colors
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -59,6 +84,7 @@ class LinkFrames(QWidget):
         première libre sur toute l'étendue de l'ensemble (de sa première à sa dernière ligne)."""
         n = self.view.model().rowCount()
         out, ends = [], []                               # ends[voie] : dernière ligne occupée
+        given = list(self.colors() or ()) if callable(self.colors) else []
         for k, (rows, half) in enumerate(self.marks() or ()):
             rows = sorted({r for r in rows if 0 <= r < n})
             if not rows:
@@ -68,7 +94,8 @@ class LinkFrames(QWidget):
                 ends.append(rows[-1])
             else:
                 ends[lane] = rows[-1]
-            out.append((rows, HALF if half else COLORS[k % len(COLORS)], lane))
+            own = given[k] if k < len(given) and given[k] else COLORS[k % len(COLORS)]
+            out.append((rows, HALF if half else own, lane))
         return out
 
     def _runs(self, rows) -> list:
@@ -105,6 +132,20 @@ class LinkFrames(QWidget):
             out += [(x, a[1].bottom() + 1, b[0].top() - 1, color) for a, b in zip(runs, runs[1:])]
         return out
 
+    def frames(self) -> list:
+        """[(rectangle, couleur)] : le cadre de chaque suite de lignes membres, de la voie de son ensemble au bord
+        droit (14/12 : un cadre de sa couleur par ensemble)."""
+        out = []
+        for rows, color, lane in self.sets():
+            for ra, rb in self._runs(rows):
+                x = lane * LANE
+                out.append((QRect(x, ra.top(), max(1, self.width() - x), rb.bottom() - ra.top() + 1), color))
+        return out
+
+    def dark(self) -> bool:
+        """La liste a-t-elle un fond sombre (thème sombre) ?"""
+        return self.view.palette().color(QPalette.ColorRole.Base).lightness() < 128
+
     def tints(self) -> list:
         """[(rectangle, couleur)] : le fond léger des lignes membres, sur toute la largeur."""
         out = []
@@ -117,15 +158,20 @@ class LinkFrames(QWidget):
         bars = self.rects()
         if not bars:
             return
+        dark = self.dark()
         p = QPainter(self)
         for r, color in self.tints():
-            c = QColor(color)
+            c = QColor(shade(color, dark))
             c.setAlpha(TINT)
             p.fillRect(r, c)
+        for r, color in self.frames():                   # (14/12) : le cadre de sa couleur
+            p.setPen(QPen(QColor(shade(color, dark)), FRAME))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(r.adjusted(FRAME // 2, FRAME // 2, -FRAME // 2, -FRAME // 2))
         for x, top, bottom, color in self.dashes():
-            pen = QPen(QColor(color), 1, Qt.PenStyle.DotLine)
+            pen = QPen(QColor(shade(color, dark)), 1, Qt.PenStyle.DotLine)
             p.setPen(pen)
             p.drawLine(x, top, x, bottom)
         for r, color in bars:
-            p.fillRect(r, QColor(color))
+            p.fillRect(r, QColor(shade(color, dark)))
         p.end()

@@ -322,6 +322,27 @@ fermée.
     réécrit (pied de la perpendiculaire, sinon les côtés) pour les
     triangles effilés, triangle aplati traité comme son plus long côté,
     gros ensembles partagés entre les cœurs, rayon accepté dès t = 0.
+  - `vectordrive/io/mesh_exchange.py` (3MF et OBJ lus et écrits) — d'après
+    `crates/io/src/threemf.rs` (`model_xml_parts`, `write_3mf_parts`,
+    `parse_xf`, `in_mm`, `compose`, `det`, `unit_mm`, `color`,
+    `parse_model`, `flatten`, bornes) et `crates/io/src/obj.rs`
+    (`read_obj`). Modifications : réécrit en Python et numpy, triangles à
+    plat par corps ; couleurs `Kd` du .mtl lues en plus ; noms des
+    trancheurs non lus ; sommets soudés à l'identique en écriture.
+  - `vectordrive/io/solidcraft.py` (conceptions .sc lues : aperçu
+    enregistré, imports STEP et maillés) — d'après `docs/design-container.md`,
+    `crates/io/src/design.rs` (`decode_mesh`, `limited_blob`,
+    `read_preview`, `read_document`, bornes du conteneur),
+    `crates/io/src/design/drawing.rs` (`container_kind`) et
+    `crates/io/src/lib.rs` (`DESIGN_EXTS`). Modifications : réécrit en
+    Python ; aperçu montré quelle que soit la version qui l'a écrit ;
+    fonctions paramétriques reconstruites par SolidCraft lui-même quand il
+    est installé (`apps/solidcraft-cli/src/main.rs`, `cmd_run` : la ligne
+    de commande seulement, aucun code repris), sinon laissées de côté.
+  - `vectordrive/core/keys3d.py` (F6, flèches de 15°, Maj : quart de
+    tour, Ctrl : déplacer) — d'après `crates/ui-egui/src/navigation.rs`
+    (`view_key`) et `docs/book/src/guide/shortcuts.md`. Modifications :
+    pas d'animation ni de rotation continue touche enfoncée.
 
 ## Formats Gravotech
 

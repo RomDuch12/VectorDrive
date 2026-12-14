@@ -35,7 +35,13 @@ qui resterait seule active : la désactivation casserait le lien qu'elle devait 
 propre bascule (une boucle). Les ensembles se lisent donc comme si tout était actif et chaque calque visible ; ils se
 calculent sans aucun parcours (l'assistant IA, un dessin jamais calculé).
 
-Rien ici n'écrit dans le réglage : l'interface marque et bascule les ensembles entiers (`ui.cam_panel`,
+Ensembles faits à la main (demande du 14/12 : « opé_liées_affichages : plusieurs groupes liés plusieurs cadres
+différenciés couleurs ») : les opérations du même `link_group` sont d'un même ensemble, réunies à celles que le calcul
+lie (`groups`) — une finition ajoutée à la main garde son ébauche. Chaque ensemble a la couleur de son cadre
+(`colors`) : celle gardée dans le dessin (`link_color`), sinon la première libre ; deux ensembles n'ont jamais la même.
+`link`, `join`, `unlink`, `dissolve`, `paint` changent le réglage qu'on leur donne ; l'interface l'enregistre.
+
+Rien ici n'écrit dans le dessin : l'interface marque et bascule les ensembles entiers (`ui.cam_panel`,
 `ui.linked_frames`), la vérification avant l'écriture les signale (`cam.preflight`)."""
 from __future__ import annotations
 
@@ -318,7 +324,8 @@ def attached(setup, k: int, doc=None, **place) -> str:
 
 def groups(setup, doc=None, *, margin=None, anywhere: bool = False) -> list:
     """Les ensembles liés : [[rangs des opérations]], deux opérations au moins chacun, rangs croissants, dans l'ordre
-    de leur premier membre — les composantes connexes de la relation « utilise » (`used`). Les membres ne se suivent
+    de leur premier membre — les composantes connexes de la relation « utilise » (`used`) et des ensembles faits à
+    la main (même `link_group`, 14/12 ; les instructions machine jamais). Les membres ne se suivent
     pas forcément : une opération entre eux qu'aucun n'utilise (ni une instruction machine) n'en est pas. `margin`,
     `anywhere` : le réglage de la place (`_Zones`)."""
     ops = list(setup.operations)
@@ -333,11 +340,156 @@ def groups(setup, doc=None, *, margin=None, anywhere: bool = False) -> list:
     for k in range(len(ops)):
         for j in used(setup, k, doc, zones):
             up[root(j)] = root(k)
+    first: dict = {}                                     # faits à la main (14/12) : même identifiant, même ensemble
+    for k, o in enumerate(ops):
+        gid = str(getattr(o, 'link_group', '') or '')
+        if gid and not _apart(o):
+            if gid in first:
+                up[root(k)] = root(first[gid])
+            else:
+                first[gid] = k
     parts: dict = {}
     for k in range(len(ops)):
         if not _apart(ops[k]):
             parts.setdefault(root(k), []).append(k)
     return sorted((g for g in parts.values() if len(g) > 1), key=lambda g: g[0])
+
+
+#: couleurs des cadres des ensembles (`colors`) : violet, bleu, vert, framboise, bleu canard, moutarde, brun,
+#: anthracite — au moins 29 d'écart (ΔE76) deux à deux et 39 de l'orangé (un ensemble à moitié actif), assez pour un
+#: trait de 2 px ; contraste d'au moins 4 sur un fond clair
+PALETTE = ('#6741d9', '#1864ab', '#2b8a3e', '#c2255c', '#0b7285', '#8a7400', '#8b4513', '#343a40')
+#: les mêmes sur un fond sombre (`ui.linked_frames.shade`), une à une : même écart, contraste d'au moins 5
+PALETTE_DARK = ('#b197fc', '#74c0fc', '#69db7c', '#faa2c1', '#66d9e8', '#ffe066', '#d2a679', '#e9ecef')
+
+
+def _hex(c) -> str:
+    """'#rrggbb' en minuscules ; '' : vide ou illisible."""
+    c = str(c or '').strip().lower()
+    return c if len(c) == 7 and c[0] == '#' and all(x in '0123456789abcdef' for x in c[1:]) else ''
+
+
+def colors(setup, sets, memo=None) -> list:
+    """La couleur du cadre de chaque ensemble de `sets` (`groups`), dans le même ordre : celle gardée dans le dessin
+    (`link_color` du premier membre qui en a une), sinon celle qu'il avait juste avant (`memo` : {id d'opération :
+    couleur}, tenu par l'appelant et mis à jour ici — un ensemble ne change pas de couleur parce qu'un autre, au-dessus,
+    disparaît), sinon la première de `PALETTE` qu'aucun autre n'a. Deux ensembles n'ont jamais la même tant que la
+    palette suffit : une couleur gardée déjà prise par un ensemble d'avant (une opération copiée avec la sienne)
+    cède."""
+    ops = list(setup.operations)
+    out: list = [''] * len(sets)
+    taken: set = set()
+    for i, g in enumerate(sets):                         # les couleurs gardées d'abord : jamais prises par une autre
+        c = next((c for c in (_hex(getattr(ops[k], 'link_color', '')) for k in g) if c and c not in taken), '')
+        if c:
+            out[i] = c
+            taken.add(c)
+    for i, g in enumerate(sets):                         # puis celle d'avant
+        c = next((c for c in ((memo or {}).get(ops[k].id, '') for k in g) if c and c not in taken), '') \
+            if not out[i] else ''
+        if c:
+            out[i] = c
+            taken.add(c)
+    for i, _g in enumerate(sets):                        # puis la première libre
+        if not out[i]:
+            out[i] = next((c for c in PALETTE if c not in taken), PALETTE[i % len(PALETTE)])
+            taken.add(out[i])
+    if memo is not None:
+        if len(memo) > 20000:                            # (bornée : des milliers de dessins ouverts)
+            memo.clear()
+        for g, c in zip(sets, out):
+            for k in g:
+                memo[ops[k].id] = c
+    return out
+
+
+def _members(setup, rows) -> list:
+    """Les opérations des rangs `rows`, dans l'ordre, instructions machine écartées."""
+    ops = list(setup.operations)
+    return [ops[k] for k in sorted(set(rows)) if 0 <= k < len(ops) and not _apart(ops[k])]
+
+
+def _drop_alone(setup) -> None:
+    """Un ensemble fait à la main resté d'une seule opération n'en est plus un (son identifiant et sa couleur retirés :
+    une couleur gardée sans ensemble primerait plus tard dans un ensemble né du calcul)."""
+    count: dict = {}
+    for o in setup.operations:
+        if getattr(o, 'link_group', '') and not _apart(o):
+            count[o.link_group] = count.get(o.link_group, 0) + 1
+    for o in setup.operations:
+        if getattr(o, 'link_group', '') and (_apart(o) or count.get(o.link_group, 0) < 2):
+            o.link_group = o.link_color = ''
+
+
+def paint(setup, k: int, color: str, doc=None, **place) -> list:
+    """La couleur `color` gardée (`link_color`) sur tous les membres de l'ensemble de l'opération `k`. Rend leurs
+    rangs ([] : couleur illisible)."""
+    color = _hex(color)
+    if not color:
+        return []
+    rows = group_rows(setup, k, None, doc, **place)
+    for r in rows:
+        setup.operations[r].link_color = color
+    return rows
+
+
+def link(setup, rows, *, color: str = '', taken=(), doc=None, **place) -> str:
+    """Un ensemble fait à la main des opérations des rangs `rows` (instructions machine écartées) : un identifiant
+    neuf (elles quittent celui qu'elles avaient), réunies à celles que le calcul lie ; la couleur `color` (vide : la
+    première de `PALETTE` hors de `taken`, les couleurs des autres ensembles) gardée sur tous ses membres. Rend
+    l'identifiant ; '' : moins de deux opérations, rien de changé."""
+    mine = _members(setup, rows)
+    if len(mine) < 2:
+        return ''
+    from .model import new_id
+    gid = new_id()
+    for o in mine:
+        o.link_group = gid
+    _drop_alone(setup)
+    taken = {_hex(c) for c in taken}
+    color = _hex(color) or next((c for c in PALETTE if c not in taken), PALETTE[0])
+    paint(setup, next(k for k, o in enumerate(setup.operations) if o is mine[0]), color, doc, **place)
+    return gid
+
+
+def join(setup, rows, k: int, *, color: str = '', doc=None, **place) -> str:
+    """Les opérations des rangs `rows` ajoutées à l'ensemble de l'opération `k` : son identifiant fait à la main
+    (s'il n'en a pas, un neuf sur tous ses membres : l'ensemble devient aussi fait à la main), sa couleur (`color`,
+    celle qu'il montre) gardée sur tous. Rend l'identifiant ; '' : rien à ajouter."""
+    ops = list(setup.operations)
+    if not 0 <= k < len(ops) or _apart(ops[k]):
+        return ''
+    target = _members(setup, group_rows(setup, k, None, doc, **place))
+    there = {o.id for o in target}
+    mine = [o for o in _members(setup, rows) if o.id not in there]
+    if not mine:
+        return ''
+    gid = next((o.link_group for o in target if getattr(o, 'link_group', '')), '')
+    if not gid:
+        from .model import new_id
+        gid = new_id()
+    for o in target + mine:
+        o.link_group = gid
+    _drop_alone(setup)
+    if _hex(color):
+        paint(setup, k, color, doc, **place)
+    return gid
+
+
+def unlink(setup, rows) -> list:
+    """Les opérations des rangs `rows` retirées de leur ensemble fait à la main (un ensemble resté seul : défait).
+    Rend celles qui en sont sorties ; une opération que le calcul lie reste dans son ensemble (`groups`)."""
+    out = [o for o in _members(setup, rows) if getattr(o, 'link_group', '')]
+    for o in out:
+        o.link_group = o.link_color = ''
+    _drop_alone(setup)
+    return out
+
+
+def dissolve(setup, k: int, doc=None, **place) -> list:
+    """L'ensemble de l'opération `k` défait : l'identifiant fait à la main retiré de tous ses membres. Rend ceux qui
+    en avaient un ; ceux que le calcul lie restent ensemble."""
+    return unlink(setup, group_rows(setup, k, None, doc, **place))
 
 
 def group_rows(setup, k: int, sets=None, doc=None, **place) -> list:
@@ -389,6 +541,8 @@ def names(ops) -> str:
 
 
 def half_text(ops) -> str:
-    """Le message d'un ensemble à moitié actif (vérification avant l'écriture)."""
-    return (f'Ensemble lié à moitié actif : {names(ops)} — une partie seulement ira au programme (une finition sans '
-            'son ébauche, une reprise sans ce qu’elle reprend). Activez ou désactivez tout l’ensemble.')
+    """Le message d'un ensemble à moitié actif (vérification avant l'écriture, vérification coupée, série)."""
+    from ..i18n import tr
+    return tr('Ensemble lié à moitié actif : {0} — une partie seulement ira au programme (une finition sans son '
+              'ébauche, une reprise sans ce qu’elle reprend). Activez ou désactivez tout l’ensemble.').format(
+        names(ops))

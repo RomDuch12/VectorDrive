@@ -554,7 +554,8 @@ class ProductionDialog(QDialog):
         from ..cam.post import PostError
         try:
             plan = G.generate(self.doc, s, self.g, self.post_key(), tps, self.folder.text().strip(), title=title,
-                              box_mm=self.cam._stock_box(), origin=self.cam.program_origin())
+                              box_mm=self.cam._stock_box(), origin=self.cam.program_origin(),
+                              linked=self.cam._place())
         except PostError as ex:
             plan = None
             err = tr('Le post-processeur refuse : {0}').format(ex)

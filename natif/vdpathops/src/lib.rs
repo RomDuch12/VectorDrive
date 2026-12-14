@@ -8,6 +8,10 @@
 //! Aussi : l'empreinte de l'outil dans la carte des hauteurs de la simulation (module `stamp`).
 //! Et le lissage en arcs des programmes machine (module `arcfit`), les distances de points à des segments du
 //! contrôle du programme relu (module `segdist`).
+//! Et la simplification des passes 3D, points alignés retirés (module `simplify`), les courbes de niveau des
+//! ébauches 3D (module `isoline`).
+//! Le verrou de Python n'est rendu que pour un calcul assez long (module `gil` : effet de convoi) ; les tracés
+//! ci-dessous le rendent toujours (appel abandonné par délai depuis `core/pathops.py`).
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -19,6 +23,9 @@ mod arcfit;
 mod segdist;
 mod stamp;
 mod mesh3d;
+mod isoline;
+mod simplify;
+mod gil;
 
 type Op = (u8, Vec<f64>);
 
@@ -151,5 +158,8 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     segdist::register(m)?;
     stamp::register(m)?;
     mesh3d::register(m)?;
+    isoline::register(m)?;
+    simplify::register(m)?;
+    gil::register(m)?;
     Ok(())
 }

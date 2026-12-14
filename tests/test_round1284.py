@@ -12,6 +12,7 @@ import re
 import tempfile
 import types
 import unittest
+from tests._source import window_source  # la fenêtre : main_window.py et mainwin/*.py
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('VECTORDRIVE_SETTINGS', os.path.join(tempfile.mkdtemp(), 'rapi.ini'))
@@ -103,7 +104,7 @@ class NamesExist(unittest.TestCase):
     def test_every_window_attribute_cited_exists(self):
         available, _ = parts()
         from vectordrive.ui.main_window import MainWindow
-        src = (ROOT / 'vectordrive' / 'ui' / 'main_window.py').read_text(encoding='utf-8')
+        src = window_source()
         cited = set(re.findall(r'\bwindow\.([A-Za-z_][A-Za-z0-9_]*)', available))
         self.assertIn('push_undo', cited)
         lost = [n for n in cited if not hasattr(MainWindow, n)

@@ -72,7 +72,8 @@ INTENTS = {
 #: les groupes d'outils qu'une demande sans rapport n'emporte pas (la mémoire et les commandes, petites, restent)
 OPTIONAL_GROUPS = ('cam', 'step', 'folders', 'scripts', 'copies')
 #: le résultat attendu, selon l'intention principale (la première trouvée dans cet ordre)
-EXPECTED = (('cam', 'CAM set up or computed as asked (never written to disk); report the operations'),
+EXPECTED = (('cam', 'CAM set up or computed as asked (the program written only if asked: cam_write_program); '
+                    'report the operations'),
             ('step', 'a STEP file in your folder, read back'),
             ('folders', 'the paths of the matching drawings (the user opens them)'),
             ('edit', 'the drawing changed as asked; then a short report with the main dimensions'),
@@ -125,7 +126,10 @@ def tools_without(analysis, without=()) -> tuple:
     garde tout ce qui est permis)."""
     out = set(without or ())
     if analysis and analysis.get('intents'):
-        out |= {g for g in OPTIONAL_GROUPS if g not in analysis.get('groups', ())}
+        want = set(analysis.get('groups', ()))
+        if 'cam' in want:                                # le programme écrit (`cam_write_program`) : un fichier, comme
+            want.add('copies')                           # les copies — gardées pour une demande de FAO (les réglages
+        out |= {g for g in OPTIONAL_GROUPS if g not in want}    # et un bouton IA les retirent toujours)
     return tuple(sorted(out))
 
 

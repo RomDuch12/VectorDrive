@@ -5,6 +5,7 @@ import inspect
 import os
 import tempfile
 import unittest
+from tests._source import window_source  # la fenêtre : main_window.py et mainwin/*.py
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ.setdefault('VECTORDRIVE_SETTINGS', os.path.join(tempfile.mkdtemp(), 'r1103.ini'))
@@ -71,7 +72,7 @@ class TestReleased(unittest.TestCase):
                    main_window.MainWindow.cad_massprop):
             if fn is not None:
                 self.assertIn('release(box)', inspect.getsource(fn))
-        self.assertEqual(inspect.getsource(main_window).count('release(box)'), 3)    # boîtes de message construites
+        self.assertEqual(window_source().count('release(box)'), 3)    # boîtes de message construites
         self.assertEqual(inspect.getsource(cam_panel).count('release(box)'), 1)
 
     def test_doc_window_outlives_catalog(self):

@@ -151,7 +151,9 @@ class Window(unittest.TestCase):
             companion.sync(d, f)
             with mock.patch.object(QFileDialog, 'getOpenFileName', return_value=(f, '')):
                 w.import_dialog()
-        self.assertEqual([t.text for t in texts(w.canvas.doc)], ['BFM'])    # avant : le texte en courbes
+        leaves = list(w.canvas.doc.iter_leaves(visible_only=True))      # d'office, l'import est un groupe (rimport1)
+        self.assertEqual([t.text for t in leaves if isinstance(t, Text)], ['BFM'])    # avant : le texte en courbes
+        self.assertEqual(len(leaves), 2)                                 # le cadre et le texte : aucun doublon visible
         w.modified = False
 
 

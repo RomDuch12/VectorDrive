@@ -730,6 +730,11 @@ class CamPalette(FlowBox):
             if not name and self.win.cam_panel.last_values(key) is not None:
                 m.addAction(tr('Enregistrer les dernières valeurs comme modèle…'), lambda: self.save_last(key))
                 m.addAction(tr('Revenir aux réglages d\'origine'), lambda: self.forget_last(key))
+        if name:                                         # un modèle, un process : modifier, dupliquer (14/12)
+            mine = item.data(0, ROLE_ORIGIN) == 'utilisateur'
+            m.addAction(tr('Modifier…') if mine else tr('Modifier une copie…'),
+                        lambda: self.edit_template(str(name)))
+            m.addAction(tr('Dupliquer'), lambda: self.duplicate_template(str(name)))
         if item is not None and item not in self.tree.selectedItems() and item.flags() & Qt.ItemFlag.ItemIsSelectable:
             self.tree.setCurrentItem(item)               # clic droit hors sélection : cette ligne seule
         if name and item.data(0, ROLE_ORIGIN) == 'utilisateur':
@@ -765,6 +770,36 @@ class CamPalette(FlowBox):
         if exec_menu:
             m.popup(self.tree.viewport().mapToGlobal(pos))
         return m
+
+    def edit_template(self, name: str, exec_dialog: bool = True, **kw) -> str | None:
+        """« Modifier… » : le modèle `name` dans son formulaire (ou sa fenêtre « Modifier le modèle »), réécrit à l'OK ;
+        celui d'un plugin : sa copie (`template_edit.edit_template`). Rend le nom enregistré, choisi dans l'arbre."""
+        from .template_edit import edit_template
+        new = edit_template(self.win, name, exec_dialog=exec_dialog, **kw)
+        if new:
+            self.select_template(new)
+        return new
+
+    def duplicate_template(self, name: str, exec_dialog: bool = True) -> str | None:
+        """« Dupliquer » : la copie « … (copie) » du modèle `name`, à côté de lui, choisie dans l'arbre."""
+        from .template_edit import duplicate_template
+        new = duplicate_template(self.win, name, exec_dialog=exec_dialog)
+        if new:
+            self.select_template(new)
+        return new
+
+    def select_template(self, name: str):
+        """La ligne du modèle `name` choisie et montrée (ses dossiers dépliés) ; rend la ligne (None : pas montré)."""
+        from .tree_memory import items
+        it = next((x for x in items(self.tree) if x.data(0, ROLE_TPL) == name), None)
+        if it is not None:
+            p = it.parent()
+            while p is not None:
+                p.setExpanded(True)
+                p = p.parent()
+            self.tree.setCurrentItem(it)
+            self.tree.scrollToItem(it)
+        return it
 
     # --- process (demande du 15/11, 23 h 30) ------------------------------------------------------------------------
     def save_process(self, name: str | None = None, description: str = '') -> str | None:

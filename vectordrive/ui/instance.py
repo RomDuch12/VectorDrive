@@ -26,20 +26,27 @@ def channel() -> str:
 LOTS = 'lots\t'
 
 
-def forward(path: str, timeout_ms: int = 400, kind: str = '') -> bool:
+def forward(path: str, timeout_ms: int = 400, kind: str = '', more=()) -> bool:
     """Passe `path` (vide : seulement montrer la fenêtre) à la fenêtre déjà
-    ouverte ; False s'il n'y en a pas. `kind='lots'` : au traitement par lots."""
+    ouverte ; False s'il n'y en a pas. `kind='lots'` : au traitement par lots.
+    `more` : d'autres fichiers du même lancement (13/12), passés de même."""
     s = QLocalSocket()
     s.connectToServer(channel())
     if not s.waitForConnected(timeout_ms):
         return False
-    line = (os.path.abspath(path) if path else '')
-    if kind == 'lots':
-        line = LOTS + line
-    s.write(line.encode('utf-8') + b'\n')
+    paths = [path] + [p for p in more if p]
+    data = b''
+    for p in paths:
+        line = (os.path.abspath(p) if p else '')
+        if kind == 'lots':
+            line = LOTS + line
+        data += line.encode('utf-8') + b'\n'
+    s.write(data)
     s.flush()
     s.waitForBytesWritten(2000)
-    s.waitForReadyRead(5000)                             # accusé de la fenêtre (le fichier est pris)
+    got = b''                                            # un accusé par fichier, une fois le fichier ouvert (13/12) :
+    while got.count(b'\n') < len(paths) and s.waitForReadyRead(5000):    # une pièce jointe que la messagerie
+        got += bytes(s.readAll())                        # efface ensuite est déjà lue
     s.disconnectFromServer()
     return True
 
@@ -84,13 +91,13 @@ def forward_allowed(new_window: bool, lots, adopting: bool) -> bool:
     return not new_window and not lots and not adopting
 
 
-def forward_waiting(path: str, wait_s: float = 30.0, step_s: float = 0.25) -> bool:
+def forward_waiting(path: str, wait_s: float = 30.0, step_s: float = 0.25, more=()) -> bool:
     """`forward`, en attendant jusqu'à `wait_s` secondes que la fenêtre d'un autre lancement écoute (elle démarre
     après la question de la reprise, `portable.WAITED`)."""
     import time
     end = time.monotonic() + wait_s
     while True:
-        if forward(path):
+        if forward(path, more=more):
             return True
         if time.monotonic() >= end:
             return False
@@ -154,6 +161,15 @@ def serve(win) -> QLocalServer | None:
     return server
 
 
+def _ack(sock) -> None:
+    """Accusé d'une ligne : le lanceur peut s'arrêter."""
+    try:
+        sock.write(b'ok\n')
+        sock.flush()
+    except RuntimeError:                                 # prise déjà détruite (lanceur parti)
+        pass
+
+
 def _read(win, sock) -> None:
     try:
         data = bytes(sock.readAll())
@@ -165,18 +181,19 @@ def _read(win, sock) -> None:
     *lines, rest = buf.split(b'\n')
     sock.setProperty('vd_buffer', rest)
     for line in lines:
-        try:
-            sock.write(b'ok\n')                          # accusé : le lanceur peut s'arrêter
-            sock.flush()
-        except RuntimeError:
-            pass
         raw = line.decode('utf-8', 'replace')
         path = raw.strip()
+        if raw.startswith(LOTS) or not path:
+            _ack(sock)
         if raw.startswith(LOTS):                         # clic droit « Traitement par lots… »
             if raw[len(LOTS):].strip():
                 win.batch_add([raw[len(LOTS):].strip()])
-        elif path:
-            win.open_path(path)
+        elif path:                                       # (13/12) l'accusé une fois le fichier ouvert : le lanceur
+            try:                                         # attend, la pièce jointe qu'une messagerie efface ensuite
+                opener = getattr(win, 'open_received', None)     # est déjà lue (ou copiée : `io.received`)
+                opener([path]) if opener is not None else win.open_path(path)
+            finally:
+                _ack(sock)
         if win.isMinimized():
             win.showNormal()
         win.raise_()

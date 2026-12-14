@@ -6,6 +6,7 @@ import pathlib
 import re
 import tempfile
 import unittest
+from tests._source import window_source  # la fenêtre : main_window.py et mainwin/*.py
 from unittest import mock
 
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
@@ -47,7 +48,7 @@ class TestNames(unittest.TestCase):
         self.assertEqual(found, {})
 
     def test_no_command_key_is_used_twice(self):
-        source = (ROOT / 'ui' / 'main_window.py').read_text(encoding='utf-8')
+        source = window_source()
         keys = re.findall(r"^\s+a\('([a-z0-9_]+)',", source, flags=re.M)
         self.assertGreater(len(keys), 100)
         self.assertEqual(sorted({k for k in keys if keys.count(k) > 1}), [])

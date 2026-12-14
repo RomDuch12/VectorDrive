@@ -25,6 +25,8 @@ use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 
+use crate::gil;
+
 /// Version des fonctions de distance (lue par `cam/segdist_native.py`).
 pub const SEGDIST_API: i32 = 1;
 
@@ -40,6 +42,11 @@ const FAR: i64 = 1 << 40;
 const MAX_OUT: usize = 5_000_000;
 /// En dessous, un seul fil.
 const PAR_MIN: usize = 20_000;
+/// Points + segments en dessous desquels l'écart se calcule sans rendre le verrou de Python (module `gil` : la
+/// grille seule coûte jusqu'à 2 ms ; 1 000 points sur 1 000 segments ≈ 3,5 ms).
+const GIL_MIN_DEV: usize = 4_096;
+/// Segments + points rendus en dessous desquels l'échantillonnage garde le verrou (≈ 30 ns chacun).
+const GIL_MIN_SAMPLES: u64 = 100_000;
 
 #[derive(Clone, Copy)]
 struct Seg {
@@ -284,8 +291,10 @@ fn deviation(p: &[f64], a: &[f64], b: &[f64], r: f64) -> Option<(f64, usize)> {
     Some((d, at))
 }
 
-/// Points tous les `step` le long des segments, bouts compris (`postcheck.samples`), un sur k au-delà de `max_points`.
-fn samples(a: &[f64], b: &[f64], step: f64, max_points: usize) -> Option<Vec<f64>> {
+/// Le plan de `fill` : intervalles de chaque segment, total des points, un sur `stride` ; None : au code Python.
+type Plan = (Vec<u64>, u64, u64);
+
+fn plan(a: &[f64], b: &[f64], step: f64, max_points: usize) -> Option<Plan> {
     let mut counts: Vec<u64> = Vec::with_capacity(a.len() / 3);
     let mut total: u64 = 0;
     for (a, b) in a.chunks_exact(3).zip(b.chunks_exact(3)) {
@@ -302,9 +311,14 @@ fn samples(a: &[f64], b: &[f64], step: f64, max_points: usize) -> Option<Vec<f64
     if stride == 0 || (total / stride) as usize > MAX_OUT {
         return None;
     }
+    Some((counts, total, stride))
+}
+
+/// Points tous les `step` le long des segments, bouts compris (`postcheck.samples`), un sur k au-delà de `max_points`.
+fn fill(a: &[f64], b: &[f64], counts: &[u64], total: u64, stride: u64) -> Vec<f64> {
     let mut out = Vec::with_capacity(3 * (total / stride + 1) as usize);
     let mut rank: u64 = 0;
-    for ((a, b), &k) in a.chunks_exact(3).zip(b.chunks_exact(3)).zip(&counts) {
+    for ((a, b), &k) in a.chunks_exact(3).zip(b.chunks_exact(3)).zip(counts) {
         // np.linspace(0, 1, k + 1) : j × (1 / k), le dernier à 1
         let inv = 1.0 / k as f64;
         let mut j = (stride - rank % stride) % stride;
@@ -317,7 +331,7 @@ fn samples(a: &[f64], b: &[f64], step: f64, max_points: usize) -> Option<Vec<f64
         }
         rank += k + 1;
     }
-    Some(out)
+    out
 }
 
 /// Tableau numpy float64 (n, 3) contigu ; None hors du domaine sûr.
@@ -350,7 +364,8 @@ fn segdist_deviation(
     if a.len() != b.len() || !(1e-6..=1e6).contains(&r) {
         return Ok(None);
     }
-    Ok(py.allow_threads(move || deviation(&p, &a, &b, r)))
+    let free = (p.len() + a.len()) / 3 >= GIL_MIN_DEV;
+    Ok(gil::run(py, free, move || deviation(&p, &a, &b, r)))
 }
 
 /// `postcheck.samples` : les points (n, 3) en octets float64 ; None : pas traité (au code Python).
@@ -368,9 +383,11 @@ fn segdist_samples<'py>(
     if a.len() != b.len() || !(step > 0.0 && step.is_finite()) || max_points == 0 {
         return Ok(None);
     }
-    let Some(out) = py.allow_threads(move || samples(&a, &b, step, max_points)) else {
+    let Some((counts, total, stride)) = plan(&a, &b, step, max_points) else {
         return Ok(None);
     };
+    let free = (counts.len() as u64).saturating_add(total / stride) >= GIL_MIN_SAMPLES;
+    let out = gil::run(py, free, move || fill(&a, &b, &counts, total, stride));
     let mut raw = Vec::with_capacity(out.len() * 8);
     for v in &out {
         raw.extend_from_slice(&v.to_ne_bytes());

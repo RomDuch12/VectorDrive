@@ -14,6 +14,18 @@ from . import strategies as S
 from ..core import progress
 from .model import Move
 
+#: « Finition 3D uniquement » liée au parcours précédent (demande du 14/12) : un point de l'anneau compte comme passé
+#: par les outils d'avant quand, à chacune des `BARE_HEIGHTS` hauteurs au-dessus de sa cote, ils ont creusé tout le
+#: disque que le cône y couvre (le fond sous la pointe, puis les flancs) — à cette part de la pointe près (ou de la
+#: tolérance, au plus la moitié de la pointe) : l'arrondi seulement, un cône d'avant au même flanc touche juste le
+#: disque. Avant : le fond seul, et le contour manquait aussi au pied des branches d'une étoile (le cône d'avant y passe
+#: au fond, pas sur les flancs)
+BARE_MARGIN = 0.1
+#: hauteurs contrôlées : 0, 1/n, … (n − 1)/n de la profondeur de la passe au-dessus de sa cote
+BARE_HEIGHTS = 4
+#: pas du contrôle le long de l'anneau (mm, au plus)
+BARE_STEP = 0.02
+
 
 def _rdp3(pts: list, eps: float) -> list:
     """Polyligne 3D allégée (Douglas-Peucker), bouts conservés. Une boucle est d'abord coupée en son point le plus loin du départ."""
@@ -276,9 +288,119 @@ def _axis_chains(reg, d: float, rt: float, tan_h: float, depth: float, step: flo
     return [p for p in out if len(p) >= 2]
 
 
-def _excursions(g: _Graph, cycle: list, m) -> list:
+class _Bare:
+    """« Finition 3D uniquement » liée au parcours précédent (demande du 14/12 : cône 30° 0,6 puis 0,2 lié,
+    « attention aux petites poches qui ont besoin du contour en plus des tirés d'angle ») : `bare(chemin)` rend les
+    morceaux (listes de points, dans l'ordre) d'un chemin de l'anneau à la cote `z` où le cône enlèverait ce que les
+    parcours d'avant `prev` ont laissé : à une des `BARE_HEIGHTS` hauteurs h au-dessus de la cote, son disque (pointe +
+    h × pente) sort de ce qu'ils ont creusé jusqu'à z + h (`linkprev.cleared`) — une petite poche où le cône d'avant
+    n'est pas entré, la pointe d'un angle aigu, le pied d'une branche étroite où son anneau s'arrête plus loin.
+    `prepare(chemins)` les contrôle tous d'un coup (un `contains_xy` par hauteur pour toute la cote : avant, un
+    `linspace` et quatre `contains_xy` par segment, 4,4 s au lieu de 1 s pour 90 lettres). `length` : la longueur
+    rendue (mm)."""
+
+    def __init__(self, prev, setup, z: float, rt: float, tan_h: float, tol: float):
+        import shapely
+        from . import linkprev
+        self.covers = []                                 # ce qui est creusé à chaque hauteur, moins le disque du cône
+        # (bornée : une tolérance proche de la demi-pointe ne réduit pas le disque contrôlé à un point)
+        margin = min(max(tol, BARE_MARGIN * rt), rt / 2)
+        for k in range(BARE_HEIGHTS):
+            h = -z * k / BARE_HEIGHTS
+            done = linkprev.cleared(prev, setup, z + h + 1e-6, tol)
+            core = None if done is None or done.is_empty else done.buffer(-(rt + h * tan_h - margin))
+            if core is None or core.is_empty:
+                self.covers = None                       # rien de creusé assez large à cette hauteur : tout l'anneau
+                break
+            shapely.prepare(core)
+            self.covers.append(core)
+        self.length = 0.0
+        self._memo: dict = {}                            # id(chemin) → (chemin, points par segment, faits)
+
+    def prepare(self, paths) -> None:
+        """Les points de contrôle (au milieu de chaque pas d'au plus `BARE_STEP`) de tous les chemins, jugés d'un
+        coup."""
+        import numpy as np
+        import shapely
+        paths = [p for p in paths if len(p) >= 2]
+        if self.covers is None or not paths:
+            return
+        A = np.array([a[:2] for p in paths for a in p[:-1]], dtype=float)
+        B = np.array([b[:2] for p in paths for b in p[1:]], dtype=float)
+        n = np.maximum(1, np.ceil(np.hypot(B[:, 0] - A[:, 0], B[:, 1] - A[:, 1]) / BARE_STEP)).astype(np.int64)
+        first = np.cumsum(n) - n
+        seg = np.repeat(np.arange(len(n)), n)
+        t = (np.arange(int(n.sum())) - first[seg] + 0.5) / n[seg]
+        xs = A[seg, 0] + (B[seg, 0] - A[seg, 0]) * t
+        ys = A[seg, 1] + (B[seg, 1] - A[seg, 1]) * t
+        ok = np.ones(len(xs), dtype=bool)
+        for core in self.covers:                         # (chaque hauteur sur les points encore jugés faits)
+            idx = np.flatnonzero(ok)
+            if not len(idx):
+                break
+            ok[idx] = shapely.contains_xy(core, xs[idx], ys[idx])
+        # par chemin : ses points, combien sont faits (tous : rien à rendre ; aucun : tout le chemin, sans détail)
+        segs = np.array([len(p) - 1 for p in paths])
+        pts = np.add.reduceat(n, np.cumsum(segs) - segs)
+        done = np.add.reduceat(ok.astype(np.int64), np.cumsum(pts) - pts)
+        k = j = 0
+        for p, m, c in zip(paths, pts.tolist(), done.tolist()):
+            self._memo[id(p)] = (p, n[k:k + len(p) - 1].tolist(), ok[j:j + m], 'fait' if c == m else
+                                 'nu' if c == 0 else '')
+            k += len(p) - 1
+            j += m
+
+    def __call__(self, path: list) -> list:
+        import numpy as np
+        if len(path) < 2:
+            return []
+        memo = None if self.covers is None else self._memo.get(id(path))
+        if self.covers is not None and (memo is None or memo[0] is not path):
+            self.prepare([path])
+            memo = self._memo[id(path)]
+        if memo is not None and memo[3] == 'fait':
+            return []
+        if memo is None or memo[3] == 'nu':
+            self.length += sum(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:]))
+            return [list(path)]
+        _p, ns, ok, _c = memo
+        out, cur, j = [], None, 0
+        for (a, b), n in zip(zip(path, path[1:]), ns):
+            f = ok[j:j + n]
+            j += n
+            if f.all():
+                cur = None
+                continue
+            if not f.any():                              # tout le segment à faire
+                if cur is None:
+                    cur = [a]
+                    out.append(cur)
+                cur.append(b)
+                self.length += math.dist(a[:2], b[:2])
+                continue
+            d = np.diff(np.concatenate(([0], (~f).astype(np.int8), [0])))
+            ends = np.flatnonzero(d == -1).tolist()
+            for k, e in zip(np.flatnonzero(d == 1).tolist(), ends):
+                p = a if k == 0 else tuple(a[c] + (b[c] - a[c]) * k / n for c in range(3))
+                q = b if e == n else tuple(a[c] + (b[c] - a[c]) * e / n for c in range(3))
+                if k == 0 and cur is not None:           # (suite du segment d'avant)
+                    cur.append(q)
+                else:
+                    cur = [p, q]
+                    out.append(cur)
+                self.length += math.dist(p[:2], q[:2])
+            if ends[-1] < n:
+                cur = None
+        return out
+
+
+def _excursions(g: _Graph, cycle: list, m, bare=None) -> list:
     """« Finition 3D uniquement » (relevé dans TE13) : le tour sans l'anneau, chaque sortie de l'anneau à part (un tiré d'angle, une
-    branche étroite), du pied à son retour au pied, en suivant l'anneau depuis le premier sommet du contour."""
+    branche étroite), du pied à son retour au pied, en suivant l'anneau depuis le premier sommet du contour.
+    `bare` (`_Bare`, liée au parcours précédent) : les morceaux de l'anneau que les outils d'avant n'ont pas creusés en
+    sont aussi, raccordés aux sorties qui les touchent."""
+    if bare is not None:
+        return _excursions_bare(g, cycle, m, bare)
     rings = [i for i, h in enumerate(cycle) if g.he[h][4] == 'anneau']
     if not rings:
         return [g.flat(cycle)]
@@ -301,6 +423,46 @@ def _excursions(g: _Graph, cycle: list, m) -> list:
             run.append(h)
     if run:
         out.append(g.flat(run))
+    return out
+
+
+def _excursions_bare(g: _Graph, cycle: list, m, bare) -> list:
+    """`_excursions` avec les morceaux de l'anneau que `bare` rend : même départ, mêmes sorties ; un chemin continu
+    tant que l'outil reste sur ce qui est à faire (un contour entier : un seul tour)."""
+    rings = [i for i, h in enumerate(cycle) if g.he[h][4] == 'anneau']
+    if not rings:
+        return [g.flat(cycle)]
+    i0 = rings[0]
+    if m is not None:
+        i0 = min(rings, key=lambda i: math.dist(g.he[cycle[i]][2][0][:2], m[:2]))
+    turn = cycle[i0:] + cycle[:i0]
+    k = len(turn)
+    while k > 0 and g.he[turn[k - 1]][4] != 'anneau':
+        k -= 1
+    turn = turn[k:] + turn[:k]
+    out, run = [], []
+
+    def close():
+        if len(run) >= 2:
+            out.append(list(run))
+        run.clear()
+    for h in turn:
+        path = g.he[h][2]
+        if g.he[h][4] != 'anneau':
+            if run and math.dist(run[-1], path[0]) > 1e-9:
+                close()
+            run.extend(path[1:] if run else path)
+            continue
+        for pts in bare(path):
+            if not run or math.dist(run[-1], pts[0]) > 1e-9:
+                close()
+                run.append(pts[0])
+            run.extend(pts[1:])
+        if run and math.dist(run[-1], path[-1]) > 1e-9:
+            close()
+    close()
+    if len(out) > 1 and math.dist(out[-1][-1], out[0][0]) <= 1e-9:
+        out[0] = out.pop() + out[0][1:]                  # le dernier morceau rejoint le premier : un seul chemin
     return out
 
 
@@ -705,20 +867,35 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
     by_policy = getattr(op, 'start_policy', 'proche') == 'dessin'
     first = {i: (pts[0][0], pts[0][1], tuple(pts[-2][:2]), tuple(pts[1][:2])) for i, pts in enumerate(closed)} if by_policy else {}
     only_3d = bool(getattr(op, 'finish_3d_only', False))
+    # 3D uniquement, liée (des parcours d'avant, même vides) : le contour aussi où les outils d'avant ne sont pas passés
+    linked = only_3d and bool(getattr(op, 'link_previous', False)) and bool(S.previous_toolpaths())
+    prev = []
+    if linked:
+        from . import linkprev
+        prev = linkprev.cutting(S.previous_toolpaths())
+    bares = []
     by_level = []
     walls = _walls_index(reg)
     corners = _pull_corners(reg, float(getattr(op, 'corner_pull_angle', 135.0) or 0.0))
     for level, z in enumerate(cotes):
         progress.step(level, len(cotes))
         g, short = _level_graph(reg, z, rt, tan_h, op, step, qs, wall_right, walls, corners)
+        bare = _Bare(prev, setup, z, rt, tan_h, tol) if linked else None
+        if bare is not None:
+            bare.prepare([e[2] for e in g.he if e[4] == 'anneau'])
+            bares.append(bare)
         tours: dict = {}
         cycles = g.faces()
         for cycle, who in zip(cycles, _owners(g, cycles, tree, wall_right, rt, tan_h, stock)):
             if only_3d:
-                tours.setdefault(who, []).extend(_excursions(g, cycle, first.get(who)))
+                tours.setdefault(who, []).extend(_excursions(g, cycle, first.get(who), bare))
             else:
                 tours.setdefault(who, []).append(g.flat(cycle))
         by_level.append((tours, short))
+    added = sum(b.length for b in bares)
+    if added > 1e-3:
+        tp.warnings.append(f'finition 3D uniquement, liée au parcours précédent : contour fait aussi là où les outils '
+                           f'd\'avant ne l\'ont pas creusé ({added:.1f} mm : petites poches, pointes des angles aigus)')
     hand = [m for m in marks if len(m) < 4 or not by_policy]
     ramp = bool(op.ramp)
     angle = S.ramp_angle_of(op) if ramp else 0.0

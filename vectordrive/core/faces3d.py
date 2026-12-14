@@ -75,6 +75,35 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return lab
 
 
+def _slivers(t: np.ndarray, idx: np.ndarray, a: np.ndarray, b: np.ndarray, keep: np.ndarray):
+    """Un triangle aplati (hauteur au niveau du bruit des coordonnées en simple précision : le pôle d'une sphère
+    d'un STL, souvent sans côté partagé une fois ses sommets confondus) a une normale quelconque : son pli ne compte
+    pas, il rejoint la face d'UN triangle qui partage un de ses sommets (franc et le plus grand d'abord) — jamais
+    deux : ses propres liens sont retirés, il ne relie pas deux faces (le long d'une arête vive : le dessus et le
+    flanc). Rend (a, b, keep) avec ces liens retirés et ajoutés."""
+    e = [t[:, (i + 1) % 3] - t[:, i] for i in range(3)]
+    area2 = np.linalg.norm(np.cross(e[0], -e[2]), axis=1)
+    longest = np.sqrt(np.max([(x * x).sum(axis=1) for x in e], axis=0))
+    floor = 64.0 * max(float(np.abs(t).max()) * 2.4e-7, 1e-9) if len(t) else 1e-9
+    flat = area2 < floor * longest                         # hauteur = 2·aire / plus grand côté
+    if not flat.any():
+        return a, b, keep
+    tri = np.repeat(np.arange(len(t)), 3)
+    vert = idx.ravel()
+    order = np.lexsort((-area2[tri], flat[tri], vert))     # à chaque sommet : un triangle franc, le plus grand
+    vs, ts = vert[order], tri[order]
+    head = np.r_[True, vs[1:] != vs[:-1]]
+    best = np.full(int(vert.max()) + 1, -1, dtype=np.int64)
+    best[vs[head]] = ts[head]
+    f = np.flatnonzero(flat)
+    cand = best[idx[f]]                                    # (k, 3) : le meilleur triangle de chacun des 3 sommets
+    key = np.where(flat[cand], np.inf, -area2[cand])       # franc d'abord, puis le plus grand
+    j = cand[np.arange(len(f)), np.argmin(key, axis=1)]
+    ok = j != f
+    keep = keep & ~flat[a] & ~flat[b]                      # un seul lien par triangle aplati : celui-ci
+    return np.r_[a, f[ok]], np.r_[b, j[ok]], np.r_[keep, np.ones(int(ok.sum()), dtype=bool)]
+
+
 def segment(tris: np.ndarray, angle_deg: float = SHARP, groups=None) -> np.ndarray:
     """Face de chaque triangle (0, 1, 2… dans l'ordre de leur premier
     triangle) : triangles voisins dont le pli reste sous `angle_deg` ;
@@ -92,6 +121,7 @@ def segment(tris: np.ndarray, angle_deg: float = SHARP, groups=None) -> np.ndarr
     a, b = tri_of[pairs], tri_of[pairs + 1]
     nrm = normals(t)
     keep = np.einsum('ij,ij->i', nrm[a], nrm[b]) >= math.cos(math.radians(angle_deg))
+    a, b, keep = _slivers(t, idx, a, b, keep)
     lab = _components(n, a[keep], b[keep])
     _u, first, inv = np.unique(lab, return_index=True, return_inverse=True)
     rank = np.empty(len(first), dtype=np.int64)
