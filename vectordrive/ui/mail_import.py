@@ -116,9 +116,11 @@ def log_request(win, req, values: dict, out: dict) -> str:
              'matiere': str(values.get('matiere') or ''), 'delai': str(values.get('delai') or ''),
              'pieces': sorted(out.get('ecrits') or {}), 'articles': str(values.get('articles') or 'un'),
              'objets': len(out.get('importes') or []), 'dessin': str(getattr(win, 'path', '') or '')}
-    if MLG.pending():                                    # d'anciennes en attente : celles de ce journal avant elle,
+    from ..core import netguard
+    up = netguard.share_answers(path)                    # journal sur un partage muet : en attente aussitôt (15/12)
+    if up and MLG.pending():                             # d'anciennes en attente : celles de ce journal avant elle,
         MLG.retry(current=path)                          # dans l'ordre ; celles d'un autre journal mises de côté
-    if not MLG.pending(journal=path) and MLG.append(path, entry):
+    if up and not MLG.pending(journal=path) and MLG.append(path, entry):
         return path
     if not MLG.queue(path, entry):                       # file tenue (autre fenêtre) : gardée en mémoire, remise
         win._mail_log_mem = list(getattr(win, '_mail_log_mem', []) or []) + [(path, entry)]   # en file plus tard
@@ -137,7 +139,9 @@ def retry_later(win) -> None:
     def again():
         win._mail_log_retry = False
         win._mail_log_mem = [(p, e) for p, e in getattr(win, '_mail_log_mem', []) or [] if not MLG.queue(p, e)]
-        n = MLG.retry(current=MLG.path_for(win.settings))
+        from ..core import netguard
+        cur = MLG.path_for(win.settings)                 # partage muet : pas d'attente chaque minute (15/12)
+        n = MLG.retry(current=cur) if netguard.share_answers(cur) else 0
         if n:
             win.statusBar().showMessage(tr('{0} demande(s) en attente inscrite(s) au journal des demandes').format(n),
                                         8000)
@@ -155,11 +159,21 @@ COLUMNS = (('traite', 'Traitée le'), ('technicien', 'Technicien'), ('client', '
 class MailLogDialog(QDialog):
     """Le journal des demandes traitées : les plus récentes en haut, filtrées par mots (tout champ)."""
 
+    @staticmethod
+    def _remote_entries(parent, path) -> list:
+        """Le journal d'un partage (15/12) : lu dans le fil de calcul, avec Annuler (vide alors)."""
+        from .progress import Cancelled, run
+        try:
+            return run(parent, tr('Journal des demandes'), MLG.read, path)
+        except (Cancelled, OSError):
+            return []
+
     def __init__(self, parent, path: str):
         super().__init__(parent)
         self.setWindowTitle(tr('Journal des demandes traitées'))
         self.path = path
-        self.entries = MLG.read(path)
+        from ..core import netguard
+        self.entries = MLG.read(path) if not netguard.is_remote(path) else self._remote_entries(parent, path)
         lay = QVBoxLayout(self)
         self.where = QLabel()
         self.where.setWordWrap(True)

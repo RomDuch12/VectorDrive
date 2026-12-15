@@ -1406,18 +1406,20 @@ def rapid_retracts(moves: list, safe: float, clear: float | None = None) -> int:
     return n
 
 
-def faced_zone(tp, setup, tol: float = 0.01):
-    """Zone couverte par un parcours de surfaçage : (surface XY, cote du fond) ; None : rien de surfacé."""
+def faced_zone(tp, setup, tol: float = 0.01, moves=None):
+    """Zone couverte par un parcours de surfaçage : (surface XY, cote du fond) ; None : rien de surfacé.
+    `moves` : ses mouvements, s'ils ne sont pas ceux du parcours (`faced_warm`)."""
     from shapely import union_all
     from shapely.geometry import LineString, Point
     tool = setup.tool(tp.tool_id)
-    cuts = [m for m in tp.moves if m.kind != 'rapid']
+    moves = tp.moves if moves is None else moves
+    cuts = [m for m in moves if m.kind != 'rapid']
     if tool is None or tool.diameter <= 0 or not cuts:
         return None
     floor = min(m.z for m in cuts)
     r = tool.diameter / 2
     parts, run, prev = [], [], None
-    for m in tp.moves:
+    for m in moves:
         here = (m.x, m.y)
         if prev is not None and m.kind != 'rapid' and not m.is_arc and abs(m.z - floor) < 1e-6 \
                 and abs(prev[2] - floor) < 1e-6:
@@ -1440,7 +1442,9 @@ def apply_faced(tp, op, setup, zone, floor: float) -> int:
     """Liaisons de `tp` au-dessus de la zone surfacée : au dégagement bas de l'opération au lieu de son dégagement
     (`op.safe_z`, gardé pour tout ce qui traverse une partie non surfacée). Un outil entier doit rester dans la
     zone, de son départ à son arrivée ; le premier et le dernier mouvement du parcours ne changent pas. Rend le
-    nombre de liaisons baissées. À refaire depuis `tp.unfaced` : le surfaçage a pu changer."""
+    nombre de liaisons baissées. À refaire depuis `tp.unfaced` : le surfaçage a pu changer. `zone` : la surface, ou
+    une fonction qui la rend (faite seulement si elle sert) ; la zone rentrée du rayon de l'outil est gardée
+    (`_faced_inner` : une fois par zone et par diamètre, pas une fois par parcours ; 15/12)."""
     from shapely.prepared import prep
     from shapely.geometry import LineString
     moves = tp.unfaced if tp.unfaced is not None else tp.moves
@@ -1455,7 +1459,9 @@ def apply_faced(tp, op, setup, zone, floor: float) -> int:
         return 0
     if any(m.kind != 'rapid' and m.z > low - 1e-9 for m in moves):
         return 0                                         # une coupe au-dessus du dégagement bas : rien à gagner, tout à perdre
-    inner = zone.buffer(-tool.diameter / 2)
+    if callable(zone):                                   # l'union des zones : faite ici, seulement si elle sert
+        zone = zone()
+    inner = _faced_inner(zone, tool.diameter)
     if inner.is_empty:
         return 0
     test = prep(inner)
@@ -1502,14 +1508,15 @@ def flat_floor(op, tool) -> bool:
     return op.kind == 'poche' and tool is not None and tool.kind == 'fraise' and clears_all(op, tool)
 
 
-def low_zone_of(tp, setup):
+def low_zone_of(tp, setup, moves=None):
     """`faced_zone(tp)`, gardée avec le parcours tant que ses mouvements sont les mêmes : la même liste, autant de
-    mouvements, la même somme de leurs cotes (un parcours déplacé ou retaillé sur place est refait)."""
-    moves = tp.moves
+    mouvements, la même somme de leurs cotes (un parcours déplacé ou retaillé sur place est refait). `moves` : ceux
+    d'où `apply_faced_all` repartira, s'ils ne sont pas encore remis dans le parcours (`faced_warm`)."""
+    moves = tp.moves if moves is None else moves
     mark = (len(moves), round(sum(m.x + 2.0 * m.y + 3.0 * m.z for m in moves), 6))
     memo = getattr(tp, '_low_zone', None)
     if memo is None or memo[0] is not moves or memo[1] != mark:
-        memo = (moves, mark, faced_zone(tp, setup))
+        memo = (moves, mark, faced_zone(tp, setup, moves=moves))
         tp._low_zone = memo
     return memo[2]
 
@@ -1523,7 +1530,6 @@ def apply_faced_all(setup, toolpaths) -> None:
     les parcours qui vont au programme (opération active, parcours coché), dans l'ordre de la liste, par prise
     (face de la pièce, corps) ; une instruction machine (palpage, repère, retournement, table à vide…) remet à
     zéro : ce qui était usiné avant elle ne l'est plus à coup sûr au même endroit."""
-    from shapely import union_all
     from . import restart
     for tp in toolpaths:
         restart.restore(tp)
@@ -1548,8 +1554,7 @@ def apply_faced_all(setup, toolpaths) -> None:
         got = zones.get(hold)
         if got:
             floor = max(f for _z, f, _p in got)
-            n = apply_faced(tp, op, setup, got[0][0] if len(got) == 1 else union_all([z for z, _f, _p in got]),
-                            floor)
+            n = apply_faced(tp, op, setup, lambda got=got: _faced_union([z for z, _f, _p in got]), floor)
             if n:
                 low = max(0.0, floor) + float(op.safe_z_faced or 0.0)
                 safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
@@ -6184,6 +6189,148 @@ TP_CACHE_MAX = 32
 TP_CACHE_MOVES = 4_000_000
 #: dernier calcul : parcours repris de la mémoire et parcours calculés (compte rendu du panneau FAO)
 LAST_RUN = {'reused': 0, 'computed': 0}
+
+
+# --- liaisons basses : unions et zones rentrées gardées (15/12) -------------------------------------------------------
+# 50 opérations dont 10 poches de 100 formes : l'union des zones vidées d'une prise et la zone rentrée du rayon de
+# l'outil étaient refaites pour chaque parcours qui suit, à chaque `apply_faced_all` — 6 s dans le fil de l'interface
+# à chaque recalcul d'une opération, écriture, simulation. Elles sont gardées ici d'un appel à l'autre, la clé étant
+# les zones elles-mêmes (leurs id, gardées vivantes avec le résultat : un id n'est jamais repris) : le même calcul
+# GEOS sur les mêmes zones, donc les mêmes liaisons. `faced_warm` les fait d'avance dans un fil de calcul.
+import threading as _threading  # noqa: E402
+
+_FACED: _OrderedDict = _OrderedDict()                    # clé → (zones gardées, géométrie, coordonnées)
+_FACED_LOCK = _threading.Lock()
+#: borne du cache : coordonnées de toutes les géométries gardées (les plus anciennes partent d'abord)
+FACED_COORDS = 2_000_000
+#: essais : unions et zones rentrées faites (et non retrouvées)
+FACED_MADE = {'union': 0, 'inner': 0}
+
+
+def _faced_cached(kind: str, key, keep, build, make: bool = True):
+    """La géométrie gardée sous `key`, sinon faite par `build()` (hors du verrou : GEOS laisse l'autre fil avancer)
+    et gardée ; deux fils qui la font en même temps rendent la même (la première gardée). `make` faux : None si
+    elle n'est pas gardée."""
+    with _FACED_LOCK:
+        got = _FACED.get(key)
+        if got is not None:
+            _FACED.move_to_end(key)
+            return got[1]
+    if not make:
+        return None
+    geom = build()
+    FACED_MADE[kind] += 1
+    try:
+        import shapely
+        size = int(shapely.get_num_coordinates(geom))
+    except Exception:                                    # noqa: BLE001 — taille inconnue : comptée nulle
+        size = 0
+    with _FACED_LOCK:
+        if key not in _FACED:
+            _FACED[key] = (keep, geom, size)
+            total = sum(v[2] for v in _FACED.values())
+            while len(_FACED) > 1 and total > FACED_COORDS:
+                total -= _FACED.popitem(last=False)[1][2]
+        got = _FACED.get(key)
+        return got[1] if got is not None else geom
+
+
+def faced_clear() -> None:
+    """Le cache des liaisons basses vidé (essais, mémoire)."""
+    with _FACED_LOCK:
+        _FACED.clear()
+
+
+def _faced_union(zones: list, make: bool = True):
+    """L'union des zones vidées d'une prise (une seule : elle-même), gardée."""
+    if len(zones) == 1:
+        return zones[0]
+    from shapely import union_all
+    return _faced_cached('union', ('u',) + tuple(id(z) for z in zones), tuple(zones), lambda: union_all(zones),
+                         make)
+
+
+def _faced_inner(zone, diameter: float, make: bool = True):
+    """`zone` rentrée du rayon de l'outil, gardée."""
+    return _faced_cached('inner', ('i', id(zone), float(diameter)), zone, lambda: zone.buffer(-diameter / 2), make)
+
+
+def _restored_moves(tp) -> tuple:
+    """(mouvements, cycles) d'où `apply_faced_all` repart : la reprise d'usinage défaite, puis les liaisons basses."""
+    moves, cycles, unfaced = tp.moves, tp.cycles, tp.unfaced
+    if tp.uncut is not None:
+        moves, cycles, unfaced = tp.uncut
+    return (unfaced if unfaced is not None else moves), cycles
+
+
+def faced_due(setup, toolpaths) -> bool:
+    """Un parcours qui va au programme suit-il une poche ou un surfaçage de la même prise (des liaisons basses à
+    chercher) ? Sans aucune géométrie : pour ne lancer `faced_warm` que s'il a de quoi faire."""
+    ops = {o.id: o for o in setup.operations}
+    seen = set()
+    for tp in toolpaths:
+        op = ops.get(tp.op_id)
+        if op is None or not op.enabled or not getattr(tp, 'on', True):
+            continue
+        if op.kind == 'instruction':
+            seen.clear()
+            continue
+        hold = (getattr(op, 'setup_face', '') or '', getattr(op, 'body3d', -1))
+        if hold in seen and getattr(op, 'safe_z_faced', 0.0):
+            return True
+        if op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)):
+            seen.add(hold)
+    return False
+
+
+def _low_zone_kept(tp, moves):
+    """La zone vidée de `low_zone_of(tp, setup, moves)` si elle est déjà gardée avec le parcours, sinon False."""
+    memo = getattr(tp, '_low_zone', None)
+    if memo is None or memo[0] is not moves:
+        return False
+    mark = (len(moves), round(sum(m.x + 2.0 * m.y + 3.0 * m.z for m in moves), 6))
+    return memo[2] if memo[1] == mark else False
+
+
+def faced_warm(setup, toolpaths, dry: bool = False) -> int:
+    """Pour un fil de calcul : les zones vidées, leurs unions et leurs zones rentrées dont `apply_faced_all` aura
+    besoin pour ces parcours, faites d'avance et gardées — sans changer aucun parcours (seule la zone vidée de chaque
+    poche est retenue avec elle, comme `low_zone_of`). Rend le nombre de zones rentrées prêtes. `dry` : rien n'est
+    fait, rend 1 dès qu'il en manque une (0 : tout est déjà gardé, pas de fil de calcul à lancer)."""
+    ops = {o.id: o for o in setup.operations}
+    zones: dict = {}
+    n = 0
+    for tp in toolpaths:
+        if not dry:
+            progress.check()
+        op = ops.get(tp.op_id)
+        if op is None or not op.enabled or not getattr(tp, 'on', True):
+            continue
+        if op.kind == 'instruction':
+            zones.clear()
+            continue
+        moves, cycles = _restored_moves(tp)
+        if not moves:
+            continue
+        hold = (getattr(op, 'setup_face', '') or '', getattr(op, 'body3d', -1))
+        got = zones.get(hold)
+        tool = setup.tool(tp.tool_id)
+        if got and tool is not None and tool.kind != 'laser' and getattr(op, 'safe_z_faced', 0.0) and not cycles \
+                and (getattr(op, 'wrap', 'none') or 'none') == 'none' and tp.source == 'vectordrive':
+            low = max(0.0, max(f for _z, f in got)) + float(op.safe_z_faced or 0.0)
+            safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
+            if low < safe - 1e-9 and not any(m.kind != 'rapid' and m.z > low - 1e-9 for m in moves):
+                union = _faced_union([z for z, _f in got], make=not dry)
+                if union is None or _faced_inner(union, tool.diameter, make=not dry) is None:
+                    return 1                             # (à sec : il en manque une)
+                n += 1
+        if op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)):
+            mine = _low_zone_kept(tp, moves) if dry else low_zone_of(tp, setup, moves)
+            if mine is False:
+                return 1
+            if mine is not None:
+                zones.setdefault(hold, []).append((mine[0], mine[1]))
+    return 0 if dry else n
 #: opérations jamais gardées : dépendent de l'heure, d'un compteur, d'un fichier sur le disque (modèle
 #: STEP de la surface 3D) — les stratégies des plugins non plus
 NO_CACHE_KINDS = ('texte_machine', 'instruction', 'surface3d', 'ebauche3d', 'reprise3d', 'niveaux3d')

@@ -549,6 +549,29 @@ def minimal_path(path: Path, tol: float = TOLERANCE, corner: float = CORNER_DEG)
     return Path(out)
 
 
+def _minimal_or_none(c: Contour, tol: float, corner: float):
+    """`minimal_contour`, ou None s'il rend le contour tel quel (d'un autre processus, le contour reviendrait copié)."""
+    m = minimal_contour(c, tol, corner)
+    return None if m is c else m
+
+
+def minimal_path_split(path: Path, tol: float = TOLERANCE, corner: float = CORNER_DEG) -> Path:
+    """`minimal_path`, le même tracé, ses contours refaits sur plusieurs processus quand le travail s'annonce long
+    (`workers.adaptive_map` : avancement, Annuler entre deux contours). Pour un tracé d'un seul tenant fait de milliers
+    de contours (union ou ou-exclusif de milliers d'objets : avant, une minute sur un seul cœur, sans avancement)."""
+    if tol <= 0 or not path.contours:
+        return path
+    from . import workers
+    got = workers.adaptive_map(_minimal_or_none, [(c, tol, corner) for c in path.contours])
+    out = [c if m is None else m for c, m in zip(path.contours, got)]
+    if all(a is b for a, b in zip(out, path.contours)):
+        return path
+    out = _kept_apart(path.contours, out, tol)
+    if all(a is b for a, b in zip(out, path.contours)):
+        return path
+    return Path(out)
+
+
 def _line_of(c: Contour, tol: float):
     import shapely
     pts = c.flatten(tol / 4) if c.segments else []

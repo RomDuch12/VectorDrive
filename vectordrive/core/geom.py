@@ -714,6 +714,13 @@ def arc_conics(center: Point, rx: float, ry: float, start_deg: float,
 
 # --- contours et tracés --------------------------------------------------------
 
+#: construction rapide des segments (dataclasses figées à slots : chaque champ posé par son descripteur) — le même
+#: objet que `Line(p0, p1)`, `Cubic(…)`, `Conic(…)` (aucun __post_init__)
+_NEW = object.__new__
+_SET = (Line.p0.__set__, Line.p1.__set__, Cubic.p0.__set__, Cubic.p1.__set__, Cubic.p2.__set__, Cubic.p3.__set__,
+        Conic.p0.__set__, Conic.p1.__set__, Conic.p2.__set__, Conic.w.__set__)
+
+
 @dataclass
 class Contour:
     """Suite de segments chaînés. `closed` : le dernier point rejoint le
@@ -795,23 +802,38 @@ class Contour:
 
     def transformed(self, m: Affine) -> 'Contour':
         # calcul en ligne (sans appel de méthode par point) : les gros
-        # dessins comptent des centaines de milliers de segments
+        # dessins comptent des centaines de milliers de segments ; segments
+        # posés champ par champ (`_SET`), sans le __init__ des dataclasses
+        # figées (un tiers du temps de Déplacer sur 20 000 objets)
         a, b, c, d, e, f = m.a, m.b, m.c, m.d, m.e, m.f
         out = []
         add = out.append
+        new = _NEW
+        lp0, lp1, cp0, cp1, cp2, cp3, qp0, qp1, qp2, qw = _SET
         for s in self.segments:
             t = type(s)
             if t is Line:
                 (x0, y0), (x1, y1) = s.p0, s.p1
-                add(Line((a * x0 + c * y0 + e, b * x0 + d * y0 + f), (a * x1 + c * y1 + e, b * x1 + d * y1 + f)))
+                o = new(Line)
+                lp0(o, (a * x0 + c * y0 + e, b * x0 + d * y0 + f))
+                lp1(o, (a * x1 + c * y1 + e, b * x1 + d * y1 + f))
+                add(o)
             elif t is Cubic:
                 (x0, y0), (x1, y1), (x2, y2), (x3, y3) = s.p0, s.p1, s.p2, s.p3
-                add(Cubic((a * x0 + c * y0 + e, b * x0 + d * y0 + f), (a * x1 + c * y1 + e, b * x1 + d * y1 + f),
-                          (a * x2 + c * y2 + e, b * x2 + d * y2 + f), (a * x3 + c * y3 + e, b * x3 + d * y3 + f)))
+                o = new(Cubic)
+                cp0(o, (a * x0 + c * y0 + e, b * x0 + d * y0 + f))
+                cp1(o, (a * x1 + c * y1 + e, b * x1 + d * y1 + f))
+                cp2(o, (a * x2 + c * y2 + e, b * x2 + d * y2 + f))
+                cp3(o, (a * x3 + c * y3 + e, b * x3 + d * y3 + f))
+                add(o)
             elif t is Conic:
                 (x0, y0), (x1, y1), (x2, y2) = s.p0, s.p1, s.p2
-                add(Conic((a * x0 + c * y0 + e, b * x0 + d * y0 + f), (a * x1 + c * y1 + e, b * x1 + d * y1 + f),
-                          (a * x2 + c * y2 + e, b * x2 + d * y2 + f), s.w))
+                o = new(Conic)
+                qp0(o, (a * x0 + c * y0 + e, b * x0 + d * y0 + f))
+                qp1(o, (a * x1 + c * y1 + e, b * x1 + d * y1 + f))
+                qp2(o, (a * x2 + c * y2 + e, b * x2 + d * y2 + f))
+                qw(o, s.w)
+                add(o)
             else:
                 add(s.transformed(m))
         return Contour(out, self.closed)
@@ -852,12 +874,17 @@ class Path:
         return h.digest()
 
     def bbox(self) -> tuple[float, float, float, float] | None:
+        memo = self.__dict__.get('_memo')
+        hit = memo.get('bbox') if memo else None         # déjà connu : sans fonction ni clé neuves (Ctrl+A de 20 000
+        if hit is not None and hit[0] == (id(self.contours), len(self.contours)):    # objets : 3 fois par survol)
+            return hit[1]
+
         def compute():
             bs = [c.bbox() for c in self.contours if c]
             if not bs:
                 return None
-            return (min(b[0] for b in bs), min(b[1] for b in bs),
-                    max(b[2] for b in bs), max(b[3] for b in bs))
+            x0s, y0s, x1s, y1s = zip(*bs)
+            return min(x0s), min(y0s), max(x1s), max(y1s)
         return _memo(self, 'bbox', self._key(), compute)
 
     def transformed(self, m: Affine) -> 'Path':
@@ -887,11 +914,17 @@ class Path:
             out.__dict__['_memo'] = new
         return out
 
+    def _segment_lengths(self) -> list:
+        """Longueur de chaque segment, contour après contour (`batch_lengths`), gardée avec le tracé : `length` et
+        `lengths` la lisent toutes deux (la barre d'état et Cotes demandent les deux à chaque sélection — avant, chacune
+        refaisait le calcul : Ctrl+A de 20 000 objets, deux fois 0,25 s)."""
+        return _memo(self, 'seglens', self._key(), lambda: batch_lengths([sg for c in self.contours
+                                                                           for sg in c.segments]))
+
     def length(self) -> float:
         def compute():
-            segs = [sg for c in self.contours for sg in c.segments]
             gaps = sum(c.closing_gap() for c in self.contours if c.closed)
-            return sum(batch_lengths(segs)) + gaps
+            return sum(self._segment_lengths()) + gaps
         return _memo(self, 'length', self._key(), compute)
 
     def lengths(self) -> tuple:
@@ -899,13 +932,12 @@ class Path:
         Tous les segments calculés ensemble (`batch_lengths`) : des milliers de petits contours — un texte en
         courbes — ne se calculent pas un à un."""
         def compute():
-            segs, shut = [], []
+            shut = []
             for c in self.contours:
-                segs.extend(c.segments)
                 shut.extend([bool(c.closed)] * len(c.segments))
             closed = sum(c.closing_gap() for c in self.contours if c.closed)
             opened = 0.0
-            for length, is_closed in zip(batch_lengths(segs), shut):
+            for length, is_closed in zip(self._segment_lengths(), shut):
                 if is_closed:
                     closed += length
                 else:
@@ -924,8 +956,8 @@ def bbox_union(boxes: Iterable[tuple[float, float, float, float] | None]):
     boxes = [b for b in boxes if b]
     if not boxes:
         return None
-    return (min(b[0] for b in boxes), min(b[1] for b in boxes),
-            max(b[2] for b in boxes), max(b[3] for b in boxes))
+    x0s, y0s, x1s, y1s = zip(*boxes)                 # les mêmes min et max, sans un générateur par coordonnée
+    return min(x0s), min(y0s), max(x1s), max(y1s)
 
 
 # --- fabriques de formes -------------------------------------------------------

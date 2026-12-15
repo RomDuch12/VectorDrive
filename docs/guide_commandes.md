@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.224.0
+# Guide des commandes — VectorDrive 1.235.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 

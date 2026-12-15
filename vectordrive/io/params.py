@@ -635,6 +635,12 @@ def _reopen_pinned(window, z, work: pathlib.Path, errors: list) -> tuple[int, in
     except (ValueError, AttributeError, KeyError):
         return 0, 0
     n = missing = 0
+    from ..core import netguard
+
+    def there(p) -> bool:                                # un partage (15/12) : `open_path` attend sa réponse avec
+        if netguard.is_remote(p):                        # Annuler ; après une erreur réseau, les onglets suivants
+            return not netguard.is_down(p)               # du même partage ne sont pas attendus un à un
+        return pathlib.Path(p).is_file()
     for e in tabs:
         if not isinstance(e, dict):
             continue
@@ -647,7 +653,7 @@ def _reopen_pinned(window, z, work: pathlib.Path, errors: list) -> tuple[int, in
                 pass                                     # déjà là (même onglet) : épinglé, renommé sur place
             elif isinstance(path, str) and path:
                 at = next((k for k, t in enumerate(window.docs) if same_file(t.path, path)), None)
-                if at is None and pathlib.Path(path).is_file():
+                if at is None and there(path):
                     if window.open_path(path):
                         at = window.doc_index
                 if at is None:

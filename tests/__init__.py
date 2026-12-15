@@ -18,6 +18,9 @@ os.environ.setdefault('VECTORDRIVE_SETTINGS', os.path.join(_dir, 'reglages.ini')
 os.environ['VECTORDRIVE_KEYS_MEMORY'] = '1'
 # SolidCraft installé sur le poste : jamais lancé par les essais (io/solidcraft.py le cherche sinon)
 os.environ['VECTORDRIVE_NO_SOLIDCRAFT'] = '1'
+# la sonde des gels (ui/freeze_probe) : éteinte pour les essais (un calcul long d'un essai n'est pas un gel à noter) ;
+# ses essais et outils/chasse_gels.py la démarrent eux-mêmes
+os.environ.setdefault('VECTORDRIVE_SONDE_GELS', '0')
 # Thunderbird et Outlook (io/mail_clients.py) : jamais le vrai registre lu, jamais la vraie messagerie lancée, jamais
 # les profils de Thunderbird du poste lus ; %APPDATA% (profils de Thunderbird, raccourcis…) : celui des essais
 os.environ['VECTORDRIVE_MAIL_CLIENTS'] = '0'

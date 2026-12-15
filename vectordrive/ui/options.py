@@ -492,6 +492,9 @@ SPEC: list[tuple[str, list[Opt]]] = [
           tip='Vignettes gardées pour la séance ; au-delà, les moins récemment vues sont retracées au besoin'),
         I('perf/cache_simulations', 'Mémoire des simulations 3D', 512, 0, 16384, ' Mo',
           tip='Simulations gardées pour la séance (vue 3D rouverte : aussitôt) ; 0 : jamais gardées'),
+        B('perf/sonde_gels', 'Noter les gels de la fenêtre (plus de 2 s sans réponse)', True,
+          tip='Quand la fenêtre ne répond plus, la commande en cours et la fonction en cause sont notées dans le '
+              'journal des gels (bouton « Journal des gels… »), pour les corriger ; coût négligeable'),
         C('vue3d/anticrenelage', 'Vue 3D : anticrénelage', '4',
           [('0', 'Aucun (le plus rapide)'), ('2', '2 ×'), ('4', '4 ×'), ('8', '8 × (le plus lisse)')], restart=True,
           tip='Lissage des traits et des arêtes de la vue 3D ; moins sollicite moins la carte graphique '
@@ -719,19 +722,60 @@ class OptionsDialog(QDialog):
             self.usage.setText(resources.usage_text())
 
     @staticmethod
-    def _gpu_text() -> str:
-        """Cartes du poste et celle qui rend la vue 3D pendant la séance."""
+    def _gpu_text(wait: bool = True, failed: bool = False) -> str:
+        """Cartes du poste et celle qui rend la vue 3D pendant la séance ; `wait` faux : les cartes pas encore lues
+        (PowerShell, en fond depuis le lancement : jusqu'à 8 s sur un poste chargé) ne sont pas attendues ; `failed` :
+        leur lecture en fond a échoué (dites inconnues, pas relancée ici)."""
         import os
         from .. import gpu
         from ..core import workers
-        cards = gpu.adapters()
+        cards = gpu.adapters() if (wait and not failed) or gpu._ADAPTERS is not None else None
         lines = [tr('Ce poste : {0} cœurs logiques — {1} fil(s) de calcul en service').format(
             os.cpu_count() or 1, workers.count())]
-        if cards:
+        if cards is None and failed:
+            lines.append(tr('Cartes graphiques du poste : inconnues'))
+        elif cards is None:
+            lines.append(tr('Cartes graphiques du poste : lecture en cours…'))
+        elif cards:
             lines.append(tr('Cartes graphiques du poste : {0}').format(', '.join(cards)))
         lines.append(tr('Vue 3D rendue par : {0}').format(gpu.RENDERER) if gpu.RENDERER else
                      tr('Vue 3D pas encore ouverte pendant cette séance'))
         return '\n'.join(lines)
+
+    def _gpu_follow(self, label) -> None:
+        """`label` (texte de `_gpu_text`) complété dès que les cartes graphiques sont lues, en fond : F10 ne les
+        attend pas (15/12 : ouvert pendant la lecture du lancement, il relançait PowerShell et l'attendait)."""
+        import threading
+        from PySide6.QtCore import QTimer
+        from .. import gpu
+        if gpu._ADAPTERS is not None:
+            return
+
+        def reading():
+            return any(t.name == 'cartes' and t.is_alive() for t in threading.enumerate())
+
+        def read():
+            try:
+                gpu.adapters()
+            except Exception:                            # noqa: BLE001 — dite « inconnues » par `check`
+                pass
+        if not reading():
+            threading.Thread(target=read, name='cartes', daemon=True).start()
+        timer = self._gpu_timer = QTimer(self)
+        timer.setInterval(250)
+
+        def check():
+            done = gpu._ADAPTERS is not None
+            if not done and reading():
+                return
+            done = gpu._ADAPTERS is not None             # relu : le fil a pu finir (et la noter) entre-temps
+            timer.stop()                                # lue, ou le fil fini sans elle (une erreur imprévue, celui
+            try:                                         # du lanceur compris) : plus « lecture en cours… » sans fin
+                label.setText(self._gpu_text(wait=False, failed=not done))
+            except Exception:                            # noqa: BLE001 — fenêtre détruite côté Qt, autre erreur :
+                pass                                     # le texte reste, le minuteur est arrêté
+        timer.timeout.connect(check)
+        timer.start()
 
     def __init__(self, settings, parent=None, page: str | None = None):
         super().__init__(parent)
@@ -805,7 +849,9 @@ class OptionsDialog(QDialog):
             if title == 'Mises à jour' and hasattr(parent, 'adopt_previous_version'):
                 self._config_group(form, parent)
             if title == 'Performances':
-                form.addRow(QLabel(self._gpu_text()))
+                gpu_label = QLabel(self._gpu_text(wait=False))     # cartes pas encore lues : pas attendues
+                form.addRow(gpu_label)
+                self._gpu_follow(gpu_label)
                 from PySide6.QtWidgets import QPushButton
                 from . import resources
                 self.usage = QLabel(resources.usage_text())
@@ -823,6 +869,12 @@ class OptionsDialog(QDialog):
                 self.measure = QLabel()
                 self.measure.setWordWrap(True)
                 form.addRow(self.measure)
+                if hasattr(parent, 'freeze_journal_dialog'):     # la sonde des gels (15/12)
+                    g = self.freeze_button = QPushButton(tr('Journal des gels…'))
+                    g.setToolTip(tr('Les moments où la fenêtre n’a pas répondu : commande en cours, fonction en '
+                                    'cause, durée ; à copier dans un rapport'))
+                    g.clicked.connect(lambda _=False: parent.freeze_journal_dialog())
+                    form.addRow(g)
             if title == 'Général' and hasattr(parent, 'simple_mode_dialog'):
                 from PySide6.QtWidgets import QPushButton
                 b = self.simple_mode_button = QPushButton(tr('Commandes du mode simple…'))

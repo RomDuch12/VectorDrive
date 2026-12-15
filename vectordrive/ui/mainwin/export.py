@@ -17,6 +17,17 @@ from ...i18n import tr
 from ._shared import _LogoSignals
 
 
+def _disk_changed(path, stamp) -> bool | None:
+    """Le fichier diffère-t-il de `stamp` (date en ns, taille) ? Effacé depuis : False ; illisible, partage
+    injoignable : None — « je ne sais pas », jamais « pas modifié » (15/12)."""
+    from ...core import netguard
+    try:
+        st = os.stat(path)
+    except OSError as ex:
+        return False if isinstance(ex, FileNotFoundError) and not netguard.is_net_error(ex) else None
+    return (st.st_mtime_ns, st.st_size) != stamp
+
+
 class ExportMixin:
     """Méthodes de la fenêtre principale : enregistrer, exporter, BAT, mails, imprimer, brut, logos."""
 
@@ -24,11 +35,22 @@ class ExportMixin:
         if not self.path:
             self.save_as()
             return
-        if self.changed_on_disk(self.path):
+        from ..progress import Cancelled
+        try:
+            changed = self.changed_on_disk(self.path)    # un partage : attendu, avec Annuler (15/12)
+        except Cancelled:
+            return
+        if changed is not False:
             box = QMessageBox(QMessageBox.Icon.Warning, tr('Fichier modifié par un autre programme'), tr(
                 'Le fichier {0} a été modifié sur le disque depuis votre dernière lecture ou sauvegarde '
                 '(par un autre poste ou un autre logiciel). L\'écraser ferait perdre ces modifications.')
                 .format(pathlib.Path(self.path).name), parent=self)
+            if changed is None:                          # pas de réponse : « je ne sais pas », jamais « non »
+                box.setWindowTitle(tr('Fichier impossible à vérifier'))
+                box.setText(tr('Impossible de savoir si le fichier {0} a été modifié sur le disque depuis votre '
+                               'dernière lecture ou sauvegarde (partage réseau injoignable, ou fichier illisible). '
+                               'L’écraser pourrait faire perdre les modifications d’un autre poste.')
+                            .format(pathlib.Path(self.path).name))
             over = box.addButton(tr('Écraser'), QMessageBox.ButtonRole.DestructiveRole)
             other = box.addButton(tr('Enregistrer sous…'), QMessageBox.ButtonRole.ActionRole)
             box.addButton(QMessageBox.StandardButton.Cancel)
@@ -108,10 +130,12 @@ class ExportMixin:
         from ...io import companion
         doc = self.canvas.doc
         is_vnd = companion.te_native(path)               # VND, dessin LaserType, modèle : la même archive
+        bak = False
         if is_vnd:
             partial = doc.extra.get('vnd_partial') if isinstance(doc.extra, dict) else None
             src = doc.source_path
-            if partial and src and pathlib.Path(src).resolve() == pathlib.Path(path).resolve():
+            from ..doctabs import same_file              # un partage : comparé sans question au serveur (15/12)
+            if partial and src and same_file(src, path):
                 QMessageBox.critical(self, tr('Enregistrement impossible'), tr(
                     "Ce VND n'a été lu qu'en partie ({0}) : l'écrire à sa place détruirait les objets non lus. "
                     "Choisissez un autre nom.").format(partial))
@@ -119,22 +143,33 @@ class ExportMixin:
             # première écriture par-dessus un VND existant : copie de sécurité .vnd.bak
             from ..options import value
             backed = self.__dict__.setdefault('_vnd_backups', set())
-            key = str(pathlib.Path(path).resolve()).lower()
-            if pathlib.Path(path).exists() and key not in backed and value(self.settings, 'vnd/copie_bak'):
-                try:
-                    shutil.copy2(path, path + '.bak')
-                except OSError:
-                    pass
+            from ...core import netguard
+            key = netguard.path_key(path) if netguard.is_remote(path) else str(pathlib.Path(path).resolve()).lower()
+            bak = key not in backed and value(self.settings, 'vnd/copie_bak')   # faite dans le fil de calcul (15/12)
             backed.add(key)
         n_report = len(doc.report)
         self._vnd_options(doc)
         from ..options import value
         mode = value(self.settings, 'vnd/compagnon')
 
+        stamps: dict = {}
+
         def write():
-            # dans le fil de calcul : un gros dessin s'écrit sans figer la fenêtre (saisies bloquées)
+            # dans le fil de calcul : un gros dessin s'écrit sans figer la fenêtre (saisies bloquées) ; la copie .bak
+            # et la date du fichier écrit aussi (un partage : jamais interrogé du fil de l'interface, 15/12)
+            if bak and os.path.exists(path):
+                try:
+                    shutil.copy2(path, path + '.bak')
+                except OSError:
+                    pass
             registry.save_document(doc, path)
-            return companion.sync(doc, path, mode=mode) if not path.lower().endswith('.vdz') else (None, [])
+            out = companion.sync(doc, path, mode=mode) if not path.lower().endswith('.vdz') else (None, [])
+            try:
+                st = os.stat(path)
+                stamps[path] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                pass
+            return out
         from ..progress import Cancelled, run
         self._writing_doc = True                         # l'assistant attend pour noter une dépense (doc.extra)
         try:
@@ -170,37 +205,50 @@ class ExportMixin:
                     src3d)
         self.statusBar().showMessage(msg, 10000)
         self._add_recent(path)
-        self._stamp_file(path)
+        self._stamp_file(path, stamps.get(path))
         if 0 <= self.doc_index < len(self.docs):         # enregistré : sa copie gardée (rouverte au lancement) est
             from .. import closed_store                   # périmée, elle ne reviendra pas
             closed_store.forget(self.docs[self.doc_index].uid)
         return True
 
     # --- fichier modifié par un tiers ----------------------------------------------------------
-    def _stamp_file(self, path: str | None) -> None:
-        """Retient la date et la taille du fichier tel qu'on l'a lu ou écrit."""
+    def _stamp_file(self, path: str | None, stamp: tuple | None = None) -> None:
+        """Retient la date et la taille du fichier tel qu'on l'a lu ou écrit (`stamp` : déjà lues). Un fichier d'un
+        partage (15/12) : jamais lues ici — `stamp` vient du fil de lecture (`open_path`) ou d'écriture (`_write`) ;
+        sans elle, l'ancienne est oubliée : Ctrl+S dira « impossible à vérifier » plutôt qu'écrire sans vérifier."""
         if not path:
+            return
+        stamps = self.__dict__.setdefault('_file_stamps', {})
+        key = os.path.normcase(os.path.abspath(path))
+        if stamp is not None:
+            stamps[key] = tuple(stamp)
+            return
+        from ...core import netguard
+        if netguard.is_remote(path):
+            stamps.pop(key, None)
             return
         try:
             st = os.stat(path)
-            self.__dict__.setdefault('_file_stamps', {})[os.path.normcase(os.path.abspath(path))] = \
-                (st.st_mtime_ns, st.st_size)
+            stamps[key] = (st.st_mtime_ns, st.st_size)
         except OSError:
             pass
 
-    def changed_on_disk(self, path: str | None) -> bool:
+    def changed_on_disk(self, path: str | None) -> bool | None:
         """Le fichier a été modifié par un autre programme depuis qu'on l'a lu
-        ou écrit (cas courant à l'atelier : deux postes sur le même dessin)."""
+        ou écrit (cas courant à l'atelier : deux postes sur le même dessin). None : on ne sait pas (partage
+        injoignable, fichier illisible) — jamais pris pour « pas modifié » (15/12). Un fichier d'un partage : la
+        question attend sa réponse dans `progress.run`, avec Annuler (`Cancelled`), sans délai court."""
         if not path:
             return False
         stamp = getattr(self, '_file_stamps', {}).get(os.path.normcase(os.path.abspath(path)))
-        if stamp is None:
-            return False
-        try:
-            st = os.stat(path)
-        except OSError:
-            return False
-        return (st.st_mtime_ns, st.st_size) != stamp
+        from ...core import netguard
+        if stamp is None:                                # un fichier d'un partage sans date retenue : on ne sait pas
+            return None if netguard.is_remote(path) else False
+        from PySide6.QtWidgets import QWidget
+        if netguard.is_remote(path) and isinstance(self, QWidget):
+            from ..progress import run
+            return run(self, tr('Vérification de {0}').format(pathlib.Path(path).name), _disk_changed, path, stamp)
+        return _disk_changed(path, stamp)
 
     def export_dialog(self) -> None:
         """Maj+E / Exporter : la sélection ou tout le dessin, avec les

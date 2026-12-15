@@ -8782,3 +8782,70 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 ### v1.224.0 — Essais alignés
 
 - Deux essais de la suite alignés avant la publication : l’un ne laisse plus d’état derrière lui (il gênait l’essai de la reprise d’une ancienne version portable lancé après lui), l’autre connaît le nouveau choix « Ensemble lié » du menu d’une opération.
+### v1.225.0 — Export public : un numéro n’est plus vu dans les décimales d’un nombre
+
+- **Outil d’export du dépôt public** : un mot interdit fait seulement de chiffres n’est plus trouvé au milieu d’un nombre plus long ni dans ses décimales (une coordonnée d’un fichier STEP, par exemple). Il l’est toujours seul, dans un nom de fichier ou collé à des lettres.
+- Le fichier STEP d’essai retouché pour la publication de la v1.224.0 retrouve sa valeur d’origine.
+### v1.226.0 — Sonde des gels : quand la fenêtre ne répond plus, la cause est notée
+
+- **Journal des gels** : quand la fenêtre de VectorDrive ne répond plus pendant plus de 2 secondes (Windows propose « Fermer le programme » à 5 s), une sonde légère note le moment, la durée, la commande en cours et la fonction de VectorDrive en cause. Le gel est noté dès qu’il commence : même si le programme est fermé de force, sa trace reste.
+- **F10 › Performances** : case « Noter les gels de la fenêtre » (cochée d’office, coût négligeable) et bouton « Journal des gels… » : la liste des gels, du plus récent au plus ancien, avec pour chacun les appels les plus présents. « Copier » la met dans le presse-papiers, pour l’envoyer avec un rapport ; « Effacer » vide le journal. Le journal reste dans le dossier des données de VectorDrive, jamais dans vos dossiers, et sa taille est bornée.
+### v1.227.0 — Démarrage et polices : moins d’attente quand les polices changent, F10 s’ouvre sans attendre
+
+- **Polices installées pendant la séance** : en revenant dans VectorDrive après avoir installé une police, ou en dépliant la liste des polices, VectorDrive refaisait la liste de toutes les polices du poste. Avec un millier de polices, la fenêtre restait figée une à deux secondes, plus sur un poste chargé. Seules les polices nouvelles ou modifiées sont maintenant relues : l’attente passe d’environ 1,5 s à 0,5 s dans l’essai (1 700 polices, dont celles du plugin).
+- **Premier lancement après une mise à jour du plugin** : la liste des polices était refaite en entier avant que la fenêtre n’apparaisse. Les polices TrueType et OpenType déjà lues ne le sont plus une seconde fois : 0,5 s au lieu de 1,5 s dans l’essai. Le résultat est le même : mêmes noms, mêmes fichiers, mêmes styles.
+- **F10 › Performances** : la ligne des cartes graphiques n’attend plus leur lecture par Windows. Ouvert juste après le lancement, F10 relançait cette lecture et l’attendait, jusqu’à 8 secondes sur un poste chargé. La ligne affiche maintenant « lecture en cours… », puis le nom des cartes dès qu’il est connu.
+### v1.228.0 — 3D : grandes pièces sans gel de l’interface
+
+- **Ouvrir une grande pièce en 3D** : un STL fin (300 000 triangles) ou un assemblage STEP de 60 à 100 corps gelait la fenêtre 1,5 à 4 s après la lecture. Les corps, les faces et les corps des arêtes sont maintenant calculés pendant la lecture, avec l’avancement et Annuler. La fenêtre ne s’arrête plus que 0,1 à 0,3 s.
+- **Lecture STEP plus rapide** : sur un assemblage de 100 corps, la lecture passe de 41 à 9 s. Les résultats sont les mêmes.
+- **Mesure 3D et sélecteur (F3)** : sur une pièce fine, le premier survol de la mesure et le premier clic du sélecteur pouvaient geler la fenêtre 4 à 5 s. Cette préparation est faite dans un calcul suivi, à l’entrée dans la mesure et au premier clic. Le survol et le clic répondent ensuite en moins de 0,25 s.
+- **Faces → calques 2D** : la mise à plat se fait en tâche de fond, avec l’avancement et Annuler. Sur 1 000 faces, le gel passe de 1,5 s à 0,2 s.
+- **Lecture des parcours** : le lecteur et l’œil des trajectoires ne recalculent plus le temps de chaque mouvement à chaque affichage. Le temps est calculé quand le curseur en a besoin.
+- **Pendant tout calcul suivi**, l’interface reçoit la main plus souvent. Les gels de 0,5 à 1,5 s pendant la lecture d’un fichier tombent à 0,1 à 0,2 s.
+### v1.229.0 — Fichiers : ouvrir, importer, enregistrer sans figer la fenêtre
+
+- **Ouvrir et importer un grand dessin** (VDZ, DXF, SVG, PDF, glisser-déposer) : la lecture, le raccord des contours, le cadre du dessin et les tracés d’affichage se préparent hors de la fenêtre. Pour 20 000 objets, la fenêtre restait figée 1,2 à 2,2 s ; elle répond maintenant toutes les 0,5 à 0,8 s au pire. Le dessin ouvert est le même.
+- **Enregistrer et exporter** (DXF, SVG, PDF avec leur fichier compagnon) : plus de gel de près d’une seconde pendant l’écriture ; la fenêtre répond tout du long.
+- **Fermer un onglet modifié (gardé) et le rouvrir (Ctrl+Maj+T)** : l’onglet est écrit et relu hors de la fenêtre, avec une fenêtre de progression si cela dure.
+- **Récupération automatique** : l’enregistrement de fond ne fait plus attendre la fenêtre.
+- **Défaire plusieurs pas** sur un grand dessin : copies plus rapides (0,8 s → 0,5 s pour 20 000 objets).
+### v1.230.0 — FAO : plus de « ne répond pas » sur les gros programmes
+
+- **Recalcul d'une opération** (double clic, formulaire validé), **écriture du programme**, **simulation** : les liaisons basses au-dessus des poches et des surfaçages déjà faits sont préparées dans le fil de calcul et gardées — sur 50 opérations et 193 000 mouvements, la fenêtre restait figée 5 à 6 s ; moins de 0,4 s maintenant. Mêmes parcours, même programme.
+- **Calculer les parcours** : le temps estimé de chaque parcours se calcule près de deux fois plus vite et, sur un gros calcul, dans le fil de calcul (10 000 objets : 9 s de fenêtre figée en moins). Les mêmes temps, à la seconde près.
+- **Vérification avant l'écriture** (durée, points à regarder) et **contours de la simulation** : dans le fil de calcul. Annuler la vérification renonce à écrire le programme.
+- **Fenêtre Programme** : sur un programme de 5 Mo, l'ouvrir figeait la fenêtre 21 s, la mettre à jour après un clic sur une opération 10 à 15 s, choisir une opération 1,3 s. Elle retrouve maintenant les opérations dans le texte entier, et une seule mise à jour se fait quand elle s'ouvre : 1,3 à 1,5 s à l'ouverture, moins de 0,2 s pour choisir une opération.
+### v1.231.0 — Lancement : les onglets de la dernière séance reviennent sans figer la fenêtre
+
+- **Onglets de la dernière séance** : au lancement, VectorDrive rouvrait tous les onglets d’un seul tenant, fenêtre déjà affichée. Avec plusieurs gros dessins, elle restait figée plusieurs secondes et Windows proposait de fermer le programme (8 onglets de 20 000 objets : 7 s). L’onglet actif revient maintenant en premier, affiché en une demi-seconde ; les autres suivent un par un sans bloquer la fenêtre, chacun lu en arrière-plan. Les 8 onglets sont là en un peu plus de 3 s, la fenêtre ne reste jamais figée plus d’une demi-seconde.
+- **Un fichier de session abîmé ne bloque plus le lancement** : le dessin concerné est signalé introuvable (ou revient sans ses parcours FAO) et les autres onglets reviennent.
+- **Un dessin très long à lire n’est jamais perdu** : la barre d’état dit qu’il est encore en lecture, son onglet arrive dès qu’il est lu, et la séance le garde intact entre-temps, même si l’on ferme VectorDrive.
+- **Nouveautés et recherche de mise à jour** attendent la fin de la reprise.
+- **Rien ne change dans ce qui revient** : même ordre, même onglet actif, onglets épinglés et noms donnés, fichiers, vues, parcours FAO et ce que l’on savait de leur calcul, dessins introuvables signalés.
+- **Pendant la reprise** : on peut déjà travailler dans l’onglet actif ou passer dans un onglet revenu, VectorDrive y reste. Fermer la fenêtre à ce moment la ferme juste après, la séance entière gardée.
+### v1.232.0 — Grands dessins : la fenêtre ne se fige plus pour déplacer, sélectionner ou hachurer
+
+- **Déplacer une grosse sélection** : au-delà de 100 000 segments (20 000 lettres, par exemple), le déplacement, la rotation ou la mise à l’échelle sont calculés en arrière-plan, avec l’avancement et Annuler. Avec 20 000 objets, la fenêtre restait figée plus de 2 s à chaque Ctrl+flèche ; elle ne l’est plus qu’un peu moins d’une seconde. Annuler pendant le calcul ne change rien au dessin, Répéter et copier et les alignements compris (ni copie, ni pas d’annulation).
+- **Tout sélectionner (Ctrl+A)** : l’encombrement de la sélection n’est plus recalculé à chaque mouvement de la souris. Le périmètre et la longueur d’une grosse sélection (barre d’état, Cotes) sont calculés juste après, en arrière-plan : la valeur paraît un instant plus tard, Cotes affiche « … (calcul en cours) » entre-temps. Avec 20 000 objets, Ctrl+A figeait la fenêtre 1,2 s ; c’est maintenant moins d’une demi-seconde.
+- **Hachures sur beaucoup de formes** : les traits sont calculés bien plus vite et en arrière-plan (avancement, Annuler). Sur 3 000 lettres au pas de 0,3 mm, la fenêtre restait figée 4 à 5 s ; c’est maintenant moins de 0,3 s. Les traits sont exactement les mêmes.
+- **Surbrillance d’une très grosse sélection** : au-delà de 5 000 objets ou de 50 000 segments choisis, et pour un seul tracé de plus de 2 000 segments (des hachures, des formes combinées), les objets choisis sont surlignés d’un trait fin, toujours à la couleur de la sélection. Le trait épais coûtait jusqu’à une seconde à chaque affichage.
+- **Union ou ou-exclusif de milliers d’objets** : le tracé avec le moins de nœuds est calculé sur plusieurs cœurs, avec l’avancement. Sur 3 000 formes, l’union passe d’environ une minute à moins de vingt secondes, pour le même tracé.
+- **Bascule de thème** : les icônes sont redessinées juste après le changement de thème, en deux temps au lieu d’un seul.
+- **Parcours de plusieurs centaines de milliers de mouvements** : leur tracé sur le dessin est préparé en arrière-plan après le calcul. Le parcours paraît quand il est prêt, la fenêtre ne se fige plus pendant ce temps (jusqu’à 8 s pour 4 millions de mouvements).
+### v1.233.0 — Plus de « VectorDrive ne répond pas » quand un partage réseau est éteint ou lent
+
+- **Un serveur éteint ne fige plus VectorDrive** : quand l’hôte d’un lecteur réseau (P:, T:, \\serveur\partage) est éteint, Windows fait attendre 20 à 60 secondes chaque question qu’on lui pose. Posées par la fenêtre elle-même, ces attentes la grisaient (« Fermer le programme / Attendre »). Pour ce qui ne fait que s’afficher (menus, listes, aperçus), la question part à part et n’est attendue que 0,8 seconde. Sans réponse, VectorDrive considère qu’il ne sait pas, jamais que le fichier est absent.
+- **Ouvrir, enregistrer, lire un mail** : ce que vous demandez attend la réponse du partage avec la fenêtre d’avancement et Annuler. Un partage lent mais vivant est donc lu normalement. Un partage éteint est dit « Le partage réseau ne répond pas », et non « Fichier introuvable » ; le fichier reste dans les récents et dans les onglets fermés.
+- **Ctrl+S ne court plus de risque** : si le partage ne répond pas, VectorDrive ne suppose plus que le fichier est inchangé. Il demande « Fichier impossible à vérifier » avant d’écraser ce qu’un autre poste a pu enregistrer.
+- **Un fichier, un onglet** : un dessin ouvert par P:\… puis par \\serveur\partage\… est reconnu comme le même, sans question au serveur.
+- **Au démarrage** : un dossier de symboles ou de polices réglé sur un partage ne retarde plus l’ouverture. Les polices d’un partage lent sont reprises de la dernière liste connue, puis relues quand il répond ; un texte écrit dans une police d’un partage éteint ne fige plus l’affichage. Un dossier de plugins sur un partage est attendu quelques secondes ; s’il ne répond pas, la barre d’état le dit (plugins à recharger en relançant VectorDrive). Lancé depuis P:, VectorDrive ne montre plus deux fois sa bibliothèque.
+- **BAT, mails et devis** : le carnet de clients, le logo de l’en-tête, le journal des demandes et le dossier suivi pour les .eml sur un partage éteint ne figent plus la fenêtre BAT, l’import d’un mail, la page de devis ni le démarrage. Une demande à inscrire au journal est mise en attente sur le poste et réécrite plus tard. Un dossier de mails sur un partage est relu en arrière-plan toutes les 10 secondes.
+- **Programmes externes** : « Détecter » (assistant IA, carte graphique) et la pose des vignettes dans l’explorateur travaillent avec la fenêtre d’avancement ; Annuler les vignettes n’inscrit rien.
+- **Mise à jour de l’application** : un dossier source sur un partage est vérifié à part, avec Annuler.
+### v1.234.0 — Essais de la FAO
+
+- Rien de changé pour l'utilisateur : un essai du recalcul annulé suit la préparation des liaisons basses dans le fil de calcul (version précédente).
+### v1.235.0 — Carte de maintenance
+
+- Rien de changé pour l'utilisateur : la carte des modules de la documentation de maintenance cite la garde des partages réseau et la sonde des gels.

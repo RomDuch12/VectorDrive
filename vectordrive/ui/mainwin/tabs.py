@@ -142,8 +142,33 @@ class TabsMixin:
         stamp = None
         if tab.path:                                     # son fichier tel qu'il avait été lu
             stamp = getattr(self, '_file_stamps', {}).get(os.path.normcase(os.path.abspath(tab.path)))
+        import threading
+        import types
+        from ...io import native
+        from ..progress import Cancelled, run
+        # écrit dans le fil de calcul (15/12 : 1,5 s figées par 20 000 objets). Le fil n'écrit qu'une copie prise ici
+        # (structure copiée, tracés partagés) : l'interface peut changer l'onglet pendant qu'il écrit.
+        frozen = types.SimpleNamespace(uid=tab.uid, doc=native.snapshot(tab.doc), path=tab.path,
+                                       title=getattr(tab, 'title', ''), pinned=bool(getattr(tab, 'pinned', False)))
+        lock, state = threading.Lock(), {}
+
+        def work():
+            k = closed_store.keep(frozen, tab.name(), paths=paths, cam=cam, stamp=stamp)
+            with lock:
+                if not state.get('dropped'):
+                    state['kept'] = k
+                    return k
+            closed_store.forget(frozen.uid)              # Annuler pendant l'écriture : rien à rouvrir
+            return None
         try:
-            return closed_store.keep(tab, tab.name(), paths=paths, cam=cam, stamp=stamp)
+            return run(self, tr('Enregistrement de {0}').format(tab.name()), work)
+        except Cancelled:                                # Annuler : pas gardé (la question revient, comme avant) ;
+            with lock:                                   # l'écriture qui finit après s'efface d'elle-même
+                state['dropped'] = True
+                late = state.get('kept')
+            if late is not None:                         # finie juste avant Annuler : effacée ici
+                closed_store.forget(frozen.uid)
+            return None
         except Exception as ex:                          # noqa: BLE001 — disque plein, droits… : on demande, comme avant
             self.statusBar().showMessage(tr('Onglet non gardé : {0}').format(ex), 10000)
             return None
@@ -277,6 +302,12 @@ class TabsMixin:
                 return False
             entry = items[0]
         if isinstance(entry, str):
+            from ...core import netguard
+            if netguard.is_remote(entry):                # un partage (15/12) : `open_path` attend sa réponse (Annuler)
+                if not self.open_path(entry):            # et dit s'il est muet ; l'entrée n'est retirée de la liste
+                    return False                         # qu'une fois le fichier rouvert
+                self.settings.setValue('fichiers/onglets_fermes', [p for p in self._closed_files() if p != entry])
+                return True
             self.settings.setValue('fichiers/onglets_fermes', [p for p in self._closed_files() if p != entry])
             if not pathlib.Path(entry).is_file():
                 self.statusBar().showMessage(tr('Fichier introuvable : {0}').format(entry), 6000)
@@ -284,14 +315,25 @@ class TabsMixin:
             return bool(self.open_path(entry))
         from .. import closed_store
         if isinstance(entry, closed_store.Kept):         # gardé sur le disque : rouvert tel quel, non enregistré
+            from ...io import registry
+            from ..progress import Cancelled, run
+            from .files import paint_entries
+
+            def work():                                  # relu, cadres et tracés d'affichage : fil de calcul (15/12)
+                got = closed_store.load(entry)
+                registry.warm(got[0])
+                return got, paint_entries(got[0])
             try:
-                doc, tps = closed_store.load(entry)
+                (doc, tps), shown = run(self, tr('Ouverture de {0}').format(entry.name()), work)
+            except Cancelled:
+                return False
             except Exception as ex:                      # noqa: BLE001 — dessin abîmé : retiré de la liste, et dit
                 if not keep:
                     closed_store.drop(entry)
                 self.statusBar().showMessage(tr('Onglet gardé illisible : {0}').format(ex), 8000)
                 return False
             self._open_in_tab(doc, entry.path, modified=True, at=at, uid=entry.uid if keep else None)
+            self._paint_ready(shown)
             self._dress_tab(entry.custom, entry.pinned)  # son nom donné, son épingle
             if not keep:
                 closed_store.drop(entry)                 # ouvert : plus à rendre
@@ -365,7 +407,9 @@ class TabsMixin:
                 doc.extra[model3d.SOURCE_KEY] = src3d
         doc.source_path = None
         named = self.docs[self.doc_index].title if 0 <= self.doc_index < len(self.docs) else ''
+        shown = dict(getattr(self.canvas, '_cache', None) or {})
         self._open_in_tab(doc, None)
+        self._paint_ready(shown)                         # mêmes tracés : leur affichage n'est pas refait (15/12)
         if named:                                        # la copie d'un onglet nommé : son nom, « (copie) »
             self.docs[self.doc_index].title = tr('{0} (copie)').format(named)
         self.modified = True

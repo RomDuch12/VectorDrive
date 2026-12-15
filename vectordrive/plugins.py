@@ -553,11 +553,42 @@ def search_dirs() -> list[pathlib.Path]:
     return out
 
 
+#: attente au plus (s) d'un dossier de plugins sur un partage réseau, au lancement (fenêtre pas encore montrée) ; le
+#: dossier du programme lui-même (lancé de P:) : attendu sans délai — il vient de répondre
+PLUGIN_WAIT = 4.0
+#: dossiers de plugins d'un partage qui n'a pas répondu à temps : leurs plugins ne sont pas chargés, ce que la
+#: fenêtre dit (relancer VectorDrive quand il sera joignable)
+UNANSWERED: list = []
+
+
+def _dir_ok(d) -> bool:
+    """Le dossier de plugins est-il là ? Un partage réseau (F10 › Dossiers de plugins) : attendu `PLUGIN_WAIT` s au
+    plus (15/12), puis noté dans `UNANSWERED` — « je ne sais pas » : dit, jamais pris pour un dossier vide."""
+    from .core import netguard
+    d = pathlib.Path(d)
+    if not netguard.is_remote(d):
+        return d.is_dir()
+    if str(d) in UNANSWERED:
+        return False
+    try:
+        from .portable import app_dir
+        a = app_dir()
+    except Exception:                               # noqa: BLE001 — sans Qt
+        a = None
+    if a is not None and (netguard.path_key(d) + os.sep).startswith(netguard.path_key(a).rstrip(os.sep) + os.sep):
+        return d.is_dir()                           # le programme lancé de ce partage : il répond
+    got = netguard.isdir(d, wait=PLUGIN_WAIT, default=netguard.UNKNOWN)
+    if got is netguard.UNKNOWN:
+        UNANSWERED.append(str(d))
+        return False
+    return bool(got)
+
+
 def _candidates(d: pathlib.Path) -> list[tuple[pathlib.Path, str]]:
     """(dossier à mettre dans sys.path, nom du module) des plugins d'un
     dossier : `d` lui-même s'il est un paquet, sinon ses sous-paquets et
     ses archives .zip (un paquet à la racine)."""
-    if not d.is_dir():
+    if not _dir_ok(d):
         return []
     if (d / '__init__.py').is_file():
         return [(d.parent, d.name)]
@@ -594,7 +625,7 @@ def _zip_names(archive) -> list[str]:
 def _add_libs(d: pathlib.Path) -> None:
     """Ajoute à la fin de sys.path (les bibliothèques du cœur restent prioritaires) le dossier `_lib` de `d` et celui
     de chaque archive .zip de `d` qui en a un."""
-    if not d.is_dir():
+    if not _dir_ok(d):
         return
     libs = [d / LIB] if (d / LIB).is_dir() else []
     for c in _zips(d):
@@ -895,7 +926,7 @@ def _zip_errors() -> tuple:
 
 def _zips(d: pathlib.Path) -> list[pathlib.Path]:
     """Archives .zip de `d` (« .ZIP » compris, comme `_candidates`, sous macOS aussi)."""
-    if not d.is_dir():
+    if not _dir_ok(d):
         return []
     return sorted(c for c in d.iterdir() if c.suffix.lower() == '.zip' and c.is_file())
 

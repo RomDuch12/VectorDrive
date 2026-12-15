@@ -48,6 +48,8 @@ class CommandsMixin:
             # « triggered » passe checked (False) : jamais dans le premier paramètre
             # de la commande (options_dialog(exec_dialog), center_on_plate(axis)…)
             a.triggered.connect(lambda _=False, s=slot, act=a: self._run_command(act, s))
+        from .. import freeze_probe                      # la commande finie, après son slot, quelle qu'en soit l'issue
+        (a.toggled if checkable else a.triggered).connect(lambda _=False: freeze_probe.command_done())   # (refus…)
         self.addAction(a)
         self.A[key] = a
         return a
@@ -186,6 +188,8 @@ class CommandsMixin:
         """Dernière commande lancée : nomme le pas d'annulation qui suit."""
         import time
         self._last_cmd = (act.text().replace('&', '').rstrip('…'), time.monotonic())
+        from .. import freeze_probe
+        freeze_probe.note_command(self._last_cmd[0])     # dite au journal des gels si elle gèle la fenêtre
 
     # --- raccourcis clavier ---------------------------------------------------
     def _apply_shortcuts(self) -> None:

@@ -376,6 +376,8 @@ class ElidedButton(QToolButton):
 def _fold(s: str) -> str:
     """Sans casse ni accents : un nom d'opération retrouvé dans un programme écrit en ASCII."""
     import unicodedata
+    if not s or s.isascii():                             # (texte ASCII : rien à décomposer, 15/12)
+        return (s or '').lower()
     return ''.join(c for c in unicodedata.normalize('NFKD', s or '') if not unicodedata.combining(c)).lower()
 
 
@@ -974,14 +976,23 @@ class ProgramPanel(QWidget):
     def eventFilter(self, obj, ev):                      # noqa: N802 (API Qt)
         from PySide6.QtCore import QEvent
         if obj is getattr(self, 'viewer', None) and ev.type() == QEvent.Type.Show:
-            QTimer.singleShot(0, self._shown)            # le texte montré (sa colonne rouverte) : mis à jour
+            self._shown_later()                          # le texte montré (sa colonne rouverte) : mis à jour
         return super().eventFilter(obj, ev)
 
     def showEvent(self, ev):                             # noqa: N802 (API Qt)
         super().showEvent(ev)
+        self._shown_later()
+
+    def _shown_later(self) -> None:
+        """Mis à jour au prochain passage de la boucle : une seule fois quand le panneau et son texte sont montrés
+        ensemble (15/12)."""
+        if getattr(self, '_shown_due', False):
+            return
+        self._shown_due = True
         QTimer.singleShot(0, self._shown)
 
     def _shown(self) -> None:
+        self._shown_due = False
         if self._seen() and (self.live.isChecked() or not self.files):
             self._live_refresh()
 
@@ -1027,6 +1038,7 @@ class ProgramPanel(QWidget):
         self.stopped = len(cp.stopped_active_ops())      # opérations actives tout à l'arrêt : hors du programme
         self.highlighter.set_kind(data.get('extension', ''))
         self._folded = {}
+        self._lines_index = {}                           # (son texte entier : `_lines_text`)
         self._sections_of = {}                           # les plages des parcours : à rechercher
         keep = self.file.currentIndex()
         self._loading = True
@@ -1110,7 +1122,30 @@ class ProgramPanel(QWidget):
         want = _fold(name).strip()
         if not want:
             return []
-        return [(i, k) for i in range(len(self.files)) for k, line in enumerate(self._lines(i)) if want in line]
+        if '\n' in want:                                 # (un nom sur deux lignes : ligne à ligne, comme avant)
+            return [(i, k) for i in range(len(self.files)) for k, line in enumerate(self._lines(i)) if want in line]
+        import bisect
+        out = []
+        for i in range(len(self.files)):                 # dans le texte entier (15/12 : 0,8 s par nom ligne à ligne
+            text, starts = self._lines_text(i)           # sur un programme de 193 000 lignes)
+            at = text.find(want)
+            while at >= 0:
+                k = bisect.bisect_right(starts, at) - 1
+                out.append((i, k))
+                at = text.find(want, starts[k + 1]) if k + 1 < len(starts) else -1
+        return out
+
+    def _lines_text(self, i: int) -> tuple:
+        """(les lignes de `_lines(i)` jointes, le rang du premier caractère de chacune), gardé avec elles."""
+        lines = self._lines(i)
+        kept = self.__dict__.setdefault('_lines_index', {}).get(i)
+        if kept is None or kept[0] is not lines:
+            starts, at = [], 0
+            for line in lines:
+                starts.append(at)
+                at += len(line) + 1
+            kept = self._lines_index[i] = (lines, '\n'.join(lines), starts)
+        return kept[1], kept[2]
 
     # --- le plan du programme (demande du 15/11, 20 h 55) ---------------------------------------------------------------
     def given_of(self, i: int) -> list:
@@ -1477,7 +1512,8 @@ class ProgramPanel(QWidget):
     def _find_sections(self, i: int) -> list:
         """Les plages des parcours du fichier `i`, cherchées par leur nom (voir `sections`, qui les garde)."""
         cp = self.win.cam_panel
-        written = getattr(cp, '_writable', None)         # ceux que le programme écrit : pas une opération désactivée
+        written = getattr(cp, 'written_only', None) or getattr(cp, '_writable', None)   # ceux que le programme écrit :
+        #                                                  pas une opération désactivée
         paths = [tp for tp in cp.toolpaths if getattr(tp, 'on', True)]
         shown = [tp for tp in (written(paths) if written is not None else paths) if tp.name]
         raw = self.files[i][1].split('\n')

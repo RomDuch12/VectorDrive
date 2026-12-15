@@ -50,6 +50,9 @@ MAX_DRAW_SEGS = 40_000
 MAX_DRAW_HARD = 120_000                                  # mesuré : 100 000 segments droits, scène faite en 0,75 s
 #: au-delà de tant de points du dessin, ses nœuds ne sont pas tracés (ils s'accrochent toujours)
 MAX_DRAW_DOTS = 4000
+#: scène plus grande que cela (triangles, segments du dessin, points des trajectoires) : faite dans un fil de travail
+#: en entrant dans le mode (`Measure3D.prime`)
+PRIME_MIN = 20_000
 #: couleurs : survol, premier élément, second élément, trait de la mesure, contours du dessin
 HOVER, FIRST, SECOND, RULE, DRAWING = '#f08c00', '#1971c2', '#2f9e44', '#e03131', '#7048e8'
 
@@ -382,7 +385,14 @@ def build_scene(view, doc=None):
     corps masqués ou déplacés tels qu'à l'écran, rien au-dessus du plan de coupe), les trajectoires montrées
     (courbes et nœuds) et, si `doc` est donné, les contours du dessin dans le plan du dessin (Z 0 des trajectoires :
     le dessus de la pièce 3D, la surface de la matière). Rend (scène, ce que rend `add_drawing`)."""
-    sc = M.Scene()
+    return scene_of(scene_parts(view, doc))
+
+
+def scene_parts(view, doc=None) -> dict:
+    """Ce que `build_scene` lit de la vue et du dessin, dans le fil de l'interface : la pièce montrée (tableaux,
+    natures des faces, coupe), les trajectoires montrées, les contours du dessin et leur hauteur ; `scene_of` en fait
+    la scène — un calcul seul, qui peut tourner dans un fil de travail (`Measure3D.prime`)."""
+    parts = {'model': None, 'paths': path_polylines(view), 'drawing': None}
     if view.model is not None and view.shown('matiere'):
         shown, keep = view.shown_model()
         tris = np.asarray(shown.triangles, dtype=np.float64).reshape(-1, 3, 3)
@@ -402,16 +412,39 @@ def build_scene(view, doc=None):
             fb = np.zeros(view.model.face_count(), dtype=np.int64)
             fb[np.asarray(view.model.face_ids())] = np.asarray(view.model.body_ids())
             kinds = shape3d.placed_kinds(view.model.face_kinds, fb, view.body_moves)
-        sc = M.Scene.from_model(tris, fo, segs, ratio=None if exact else M.LEN_RATIO, kinds=kinds)
-        if view.clip is not None:                        # le haut d'une arête coupée : pas un point à viser
-            sc.point_els = [e for e in sc.point_els if e.pts[0][2] <= view.clip]
-    for pts in path_polylines(view):
-        sc.add_curve(pts, 'parcours')
-    drawn = ([], {}, 0, 'rien')
+        parts['model'] = (tris, fo, segs, None if exact else M.LEN_RATIO, kinds, view.clip)
     if doc is not None:
         z = float(view.model_dz) if view.model is not None else 0.0
         if view.clip is None or z <= view.clip:
-            drawn = add_drawing(sc, drawing_contours(doc), z)
+            parts['drawing'] = (drawing_contours(doc), z)
+    return parts
+
+
+def scene_weight(parts: dict) -> int:
+    """La taille de la scène à faire : triangles de la pièce, plus segments du dessin et points des trajectoires."""
+    n = len(parts['model'][0]) if parts['model'] is not None else 0
+    n += sum(len(p) for p in parts['paths'])
+    if parts['drawing'] is not None:
+        n += sum(len(c.segments) for c, _h in parts['drawing'][0])
+    return n
+
+
+def scene_of(parts: dict):
+    """La scène de `scene_parts` (calcul seul, sans la vue ni l'interface) : rend (scène, ce que rend
+    `add_drawing`)."""
+    sc = M.Scene()
+    if parts['model'] is not None:
+        tris, fo, segs, ratio, kinds, clip = parts['model']
+        sc = M.Scene.from_model(tris, fo, segs, ratio=ratio, kinds=kinds)
+        if clip is not None:                             # le haut d'une arête coupée : pas un point à viser
+            sc.point_els = [e for e in sc.point_els if e.pts[0][2] <= clip]
+    for pts in parts['paths']:
+        sc.add_curve(pts, 'parcours')
+    drawn = ([], {}, 0, 'rien')
+    if parts['drawing'] is not None:
+        drawn = add_drawing(sc, *parts['drawing'])
+    sc.arrays()                                          # ce que le premier survol ou clic demande : fait ici aussi
+    sc.spheres()
     return sc, drawn
 
 
@@ -443,6 +476,7 @@ class Measure3D:
         self.draw_tol = None                             # flèche (mm) des courbes du dessin mesurées ; None : aucune
         self.draw_note = ''                              # dessin trop gros : ce que le volet en dit
         self._scene, self._key = None, None
+        self._priming = False                            # `prime` : la scène se fait dans un fil de travail
         self._draw_lines: list = []                      # polylignes (k, 3) du dessin, à tracer
         self._draw_src: dict = {}                        # id(élément du dessin) → sa partie (`drawing_parts`)
         self._draw_screen = (None, [], None)             # (caméra, polygones à l'écran, points) : gardés
@@ -472,15 +506,20 @@ class Measure3D:
         ref = hit.element.ref if hit is not None else None
         return bool(ref) and ref[0] == 'dessin'
 
-    def scene(self) -> M.Scene:
+    def scene(self, built=None) -> M.Scene:
         """Les candidats, refaits quand ce que la vue montre change : le survol est alors oublié (son élément n'est
         plus un candidat) ; une autre pièce, ou le dessin changé (objet déplacé, masqué, ajouté, annulation, case
-        « Dessin ») quand la mesure porte sur lui : la mesure en cours aussi, et le volet le dit (`reset`)."""
+        « Dessin ») quand la mesure porte sur lui : la mesure en cours aussi, et le volet le dit (`reset`).
+        `built` : (clé, ce que rend `build_scene`) déjà fait (`prime`), pris s'il est de la même clé. Pendant `prime`
+        (une image, un survol dans la boucle d'attente) : rien n'est refait ici, la scène d'avant (ou vide) sert."""
+        if self._priming and built is None:
+            return self._scene if self._scene is not None else M.Scene()
         key = self._scene_key()
         if key != self._key:
             old = self._key
             self._key, self._outlines, self.hovered = key, {}, None
-            self._scene, (self._draw_lines, self._draw_src, nseg, offered) = build_scene(self.view, self.doc())
+            self._scene, (self._draw_lines, self._draw_src, nseg, offered) = (
+                built[1] if built is not None and built[0] == key else build_scene(self.view, self.doc()))
             self._draw_screen = (None, [], None)
             self.draw_note = '' if offered == 'tout' or not nseg else (
                 tr('Dessin trop gros ({0} segments, limite {1}) : seuls ses nœuds et ses segments droits s’accrochent')
@@ -492,6 +531,34 @@ class Measure3D:
             elif old is not None and self.first is None:
                 self.show_state()                        # la consigne suit (dessin trop gros, plus rien à mesurer)
         return self._scene
+
+    @_safe
+    def prime(self) -> None:
+        """Les candidats d'une grande scène (`PRIME_MIN` : pièce de 300 000 triangles, assemblage STEP de 60 corps
+        et son dessin de dessus) faits en entrant dans le mode, dans un fil de travail (`progress.run` : avancement,
+        Annuler), au lieu du premier survol dans le fil de l'interface (15/12 : 0,5 à 1 s de gel). Ce qui se lit de
+        la vue et du dessin est lu ici (`scene_parts`), la scène se fait à côté (`scene_of`) ; annulé, en erreur
+        (journal, `_safe` : le mode est pris quand même), ou la vue changée entre-temps : faite au premier besoin,
+        comme avant. Pendant le calcul (`_priming`), une image ou un survol ne refait pas la scène dans le fil de
+        l'interface (relecture du 15/12 : 13 s de gel, la scène faite deux fois)."""
+        win = getattr(self.panel, 'win', None)
+        key = self._scene_key()
+        if win is None or key == self._key:
+            return
+        parts = scene_parts(self.view, self.doc())
+        if scene_weight(parts) < PRIME_MIN:              # petite scène : tout de suite, sans fil ni curseur d'attente
+            self.scene((key, scene_of(parts)))
+            return
+        from .progress import Cancelled, run
+        self._priming = True
+        try:
+            built = run(win, tr('Mesurer une distance (3D)'), scene_of, parts)
+        except Cancelled:
+            return
+        finally:
+            self._priming = False
+        if self._scene_key() == key:                     # la vue a changé pendant le calcul : résultat périmé, laissé
+            self.scene((key, built))
 
     def fine(self, el):
         """L'élément du dessin `el` rééchantillonné à `FINE_TOL` pour la mesure (le tracé et le choix se contentent
@@ -849,6 +916,7 @@ def set_mode(panel, on: bool, restore: bool = True):
         v.setMouseTracking(True)                         # le survol, sans bouton enfoncé
         v.setCursor(Qt.CursorShape.CrossCursor)
         panel.measure_bar.setVisible(True)
+        v.measure3d.prime()                              # grande scène : faite dans un fil de travail (15/12)
         v.measure3d.show_state()
     elif not on and v.measure3d is not None:
         back, panel._measure_back = getattr(panel, '_measure_back', 'off'), 'off'

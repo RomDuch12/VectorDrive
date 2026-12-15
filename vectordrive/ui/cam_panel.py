@@ -2545,6 +2545,33 @@ class OpNameDelegate(_IconCheckDelegate):
 SPLIT_KEY = 'fao/partage_panneau2'
 
 
+def _on_main() -> bool:
+    """Dans le fil de l'interface ? (Hors de lui — une extension qui lit le programme dans son fil —, rien ne passe
+    par `progress.run` : pas de fenêtre ; le calcul se fait là, comme avant.)"""
+    import threading
+    return threading.current_thread() is threading.main_thread()
+
+
+def _faced_warm(panel, s, tps) -> None:
+    """Les zones des liaisons basses (unions des poches d'avant, zones rentrées du rayon de l'outil) faites d'avance
+    dans le fil de calcul : `apply_faced_all`, ensuite dans le fil de l'interface, les retrouve gardées (15/12 : 2 à
+    6 s de « ne répond pas » à chaque recalcul d'une opération, écriture, simulation, sur 50 opérations dont 10
+    poches). Rien à chercher, ou tout déjà gardé : rien de lancé (pas de boucle d'attente à chaque aperçu du
+    programme). Annulé : elles se font ensuite, comme avant. (Une fonction : les panneaux réduits des essais, qui
+    empruntent les méthodes du calcul, l'appellent aussi.)"""
+    if not _on_main() or not strategies.faced_due(s, tps) or not strategies.faced_warm(s, tps, dry=True):
+        return                                           # (hors du fil de l'interface : `apply_faced_all` les fait)
+    from .progress import Cancelled, run
+    was = getattr(panel, '_computing', False)
+    panel._computing = True                              # (l'aperçu en direct attend, comme pendant un calcul)
+    try:
+        run(getattr(panel, 'win', None), tr('Calcul du parcours'), strategies.faced_warm, s, list(tps))
+    except Cancelled:
+        pass
+    finally:
+        panel._computing = was
+
+
 class CamPanel(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -3063,6 +3090,7 @@ class CamPanel(QWidget):
                 out[at[0]] = tp
             else:
                 out.append(tp)
+        _faced_warm(self, s, out)
         strategies.apply_faced_all(s, out)
         self._remember('_whole', set(whole))
         if show:
@@ -3162,8 +3190,19 @@ class CamPanel(QWidget):
         tps = list(tps)
         # les liaisons basses refaites pour CETTE liste, telle qu'elle est maintenant : une opération décochée,
         # retirée ou déplacée depuis le calcul n'abaisse plus rien dans ce qui est écrit
+        _faced_warm(self, s, tps)
         _strategies.apply_faced_all(s, tps)
         return [tp for tp in tps if self.path_state(tp, ops) is True]   # la règle du bouton marche/arrêt
+
+    def _faced_warm(self, s, tps) -> None:
+        """`_faced_warm` du module (les zones des liaisons basses faites d'avance dans le fil de calcul)."""
+        _faced_warm(self, s, tps)
+
+    def written_only(self, tps) -> list:
+        """Ceux de `tps` qui vont au programme (la règle de `_writable`), sans refaire leurs liaisons basses : pour
+        qui ne lit que leurs noms (les plages de la fenêtre Programme, 15/12)."""
+        ops = {o.id: o for o in self.setup().operations}
+        return [tp for tp in tps if self.path_state(tp, ops) is True]
 
     def _recompute(self, dates: bool = True) -> list:
         """Tout recalculé, la liste gardée comme on l'avait laissée : ordre
@@ -4225,8 +4264,9 @@ class CamPanel(QWidget):
     def rows_eye(self, rows):
         """L'œil de plusieurs lignes : True (leurs parcours tous montrés), False (tous cachés), None (en partie),
         '' (aucun parcours calculé)."""
+        ops = self.setup().operations
         states = {any(getattr(self.toolpaths[i], 'shown', True) for i in at)
-                  for at in (self.op_paths(r) for r in rows) if at}
+                  for at in (self.op_paths(r, ops) for r in rows) if at}
         if not states:
             return ''
         return states.pop() if len(states) == 1 else None
@@ -5286,6 +5326,7 @@ class CamPanel(QWidget):
         restart.choose(op, moves, params['start'], params['end'])
         self.save(s)
         self._select_row(self.ops, r)
+        _faced_warm(self, s, self.toolpaths)
         strategies.apply_faced_all(s, self.toolpaths)
         self.display(self.toolpaths)
         return tp
@@ -5448,7 +5489,10 @@ class CamPanel(QWidget):
             return None
         from ..cam import simulate as SIM
         from .sim_dialog import SimDialog
-        dlg = SimDialog(self, tps, s, SIM.stock_of(self.doc, s, tps), self._theory_lines(tps),
+        lines = self._theory_lines_bg(tps)
+        if lines is None:                                # annulé
+            return None
+        dlg = SimDialog(self, tps, s, SIM.stock_of(self.doc, s, tps), lines,
                         on_relief=lambda img: self.win._typeart_put(img, None, tr('Relief de la simulation')), upto=op.id)
         if exec_dialog:
             dlg.exec()
@@ -6707,6 +6751,7 @@ class CamPanel(QWidget):
             nxt = next((i for i, t in enumerate(tps) if order.get(t.op_id, -1) > me), None)   # reste devant)
             tps.insert(len(tps) if nxt is None else nxt, tp)
         tps = self._relink_after(s, op, tps)
+        _faced_warm(self, s, tps)                        # (leurs zones : dans le fil de calcul, 15/12)
         strategies.apply_faced_all(s, tps)               # liaisons basses : à jour de ce surfaçage, ou d'après lui
         done = self._memo('_computed')                   # rien de calculé avant : la liste compte
         self._remember('_computed', (done if done is not None else {t.op_id for t in tps if t.op_id}) | {op.id})
@@ -8128,26 +8173,76 @@ class CamPanel(QWidget):
         refaites la remplacent : `tp.moves = …` ; elle n'est jamais retouchée en place) et que `extra` (ce dont la
         valeur dépend encore) est égal. Avant, chaque clic sur un œil ou sur un bouton marche/arrêt reparcourait
         tous les mouvements de tous les parcours (09/12 : 600 000 mouvements, 1,3 s par clic sur un bouton)."""
+        found, value = self._moves_hit(tp, name, extra)
+        if found:
+            return value
+        memo = self._moves_memo
+        moves = tp.moves
+        value = fn()
+        memo[(id(tp), name)] = (tp, moves, len(moves), extra, value)
+        return value
+
+    def _moves_hit(self, tp, name: str, extra=None) -> tuple:
+        """(gardée ?, valeur) de `_moves_kept`, sans rien calculer."""
         memo = getattr(self, '_moves_memo', None)
         if memo is None:
             memo = self._moves_memo = {}
         moves = tp.moves
         hit = memo.get((id(tp), name))
         if hit is not None and hit[0] is tp and hit[1] is moves and hit[2] == len(moves) and hit[3] == extra:
-            return hit[4]
-        value = fn()
-        memo[(id(tp), name)] = (tp, moves, len(moves), extra, value)
-        return value
+            return True, hit[4]
+        return False, None
+
+    #: au-delà de ce nombre de mouvements à parcourir pour le temps estimé (environ 0,4 s) : dans le fil de calcul ;
+    #: en deçà, ici (une boucle d'attente coûterait plus : le dessin des parcours s'y ferait d'un bloc)
+    TIME_BG_MOVES = 300_000
+
+    def _seconds_extra(self, tp, s, spec) -> tuple:
+        """Ce dont le temps d'un parcours dépend encore (`_path_seconds`)."""
+        import copy
+        op = next((o for o in s.operations if o.id == tp.op_id), None)
+        return copy.copy(op), copy.copy(s.tool(tp.tool_id)), copy.copy(spec), getattr(tp, 'feeds', None)
+
+    def _time_missing(self, tps, s, spec) -> None:
+        """Les temps pas encore gardés de ces parcours, s'il y a beaucoup de mouvements à parcourir : faits dans le fil
+        de calcul (`timing.path_seconds`, qui ne lit que les mouvements et les réglages) et gardés comme
+        `_path_seconds` le ferait (15/12 : 14,5 s dans le fil de l'interface après le calcul de 10 000 objets).
+        Annulé : faits ensuite dans le fil de l'interface, comme avant."""
+        from ..cam import timing as TM
+        todo = []
+        for tp in tps:
+            if tp.moves:
+                extra = self._seconds_extra(tp, s, spec)
+                if not self._moves_hit(tp, 'temps', extra)[0]:
+                    todo.append((tp, tp.moves, extra))
+        if sum(len(m) for _tp, m, _e in todo) < self.TIME_BG_MOVES or not _on_main():
+            return
+
+        def work():
+            from ..core import progress as P
+            out = []
+            for k, (tp, _m, _e) in enumerate(todo):
+                P.step(k, len(todo))
+                out.append(TM.path_seconds(tp, s, spec))
+            return out
+        from .progress import Cancelled, run
+        was, self._computing = getattr(self, '_computing', False), True   # (l'aperçu en direct attend)
+        try:
+            secs = run(self.win, tr('Calcul des parcours'), work)
+        except Cancelled:
+            return
+        finally:
+            self._computing = was
+        for (tp, moves, extra), sec in zip(todo, secs):
+            if tp.moves is moves:
+                self._moves_kept(tp, 'temps', lambda sec=sec: sec, extra)
 
     def _path_seconds(self, tp, s, spec) -> float:
         """`timing.path_seconds`, gardé (`_moves_kept`) tant que les mouvements du parcours, son opération, son outil
         (copies du moment : toutes leurs valeurs comptent), les réglages du temps et les avances d'un programme relu
         sont les mêmes."""
-        import copy
         from ..cam import timing as TM
-        op = next((o for o in s.operations if o.id == tp.op_id), None)
-        extra = (copy.copy(op), copy.copy(s.tool(tp.tool_id)), copy.copy(spec), getattr(tp, 'feeds', None))
-        return self._moves_kept(tp, 'temps', lambda: TM.path_seconds(tp, s, spec), extra)
+        return self._moves_kept(tp, 'temps', lambda: TM.path_seconds(tp, s, spec), self._seconds_extra(tp, s, spec))
 
     def _report(self) -> None:
         from ..cam import timing as TM
@@ -8161,7 +8256,9 @@ class CamPanel(QWidget):
         known = {o.id: o for o in s.operations}
         state = {id(tp): self.path_state(tp, known) for tp in self.toolpaths}
         run = [tp for tp in self.toolpaths if state[id(tp)] is True]   # le temps : ce qui est écrit, seulement
-        est = TM.estimate(run, s, TM.spec_from_settings(self.win.settings), self._path_seconds)
+        spec = TM.spec_from_settings(self.win.settings)
+        self._time_missing(run, s, spec)                 # beaucoup à parcourir : dans le fil de calcul (15/12)
+        est = TM.estimate(run, s, spec, self._path_seconds)
         secs = {id(tp): sec for tp, sec in est['paths']}
         out = {False: tr('{0} : à l’arrêt, hors du programme et du temps estimé'),
                'désactivée': tr('{0} : opération désactivée, hors du programme et du temps estimé'),
@@ -8194,11 +8291,23 @@ class CamPanel(QWidget):
             return None
         from ..cam import simulate as SIM
         from .sim_dialog import SimDialog
-        dlg = SimDialog(self, tps, self.setup(), SIM.stock_of(self.doc, self.setup(), tps), self._theory_lines(tps),
+        lines = self._theory_lines_bg(tps)
+        if lines is None:                                # annulé
+            return None
+        dlg = SimDialog(self, tps, self.setup(), SIM.stock_of(self.doc, self.setup(), tps), lines,
                         on_relief=lambda img: self.win._typeart_put(img, None, tr('Relief de la simulation')))
         if exec_dialog:
             dlg.exec()
         return dlg
+
+    def _theory_lines_bg(self, tps):
+        """`_theory_lines` dans le fil de calcul (le dessin lu, rien de changé) : l'interface reste vivante sur un
+        grand dessin (15/12) ; None : annulé."""
+        from .progress import Cancelled, run
+        try:
+            return run(self.win, tr('Simulation de l\'usinage'), self._theory_lines, list(tps))
+        except Cancelled:
+            return None
 
     def _theory_lines(self, tps) -> list:
         """Les contours des objets usinés par ces parcours : [points], pour les montrer sur la simulation."""
@@ -8928,10 +9037,18 @@ class CamPanel(QWidget):
         from ..cam import timing as TM
         from .preflight_dialog import PreflightDialog
         rapids = self.rapid_issues(tps, files)
-        rep = PF.inspect(self.doc, s, tps, post_warnings=warnings,
-                         timing_spec=TM.spec_from_settings(self.win.settings), all_paths=self.toolpaths,
-                         zero=post.zero_text(self.doc.plate, self.program_origin()), rapids=rapids,
-                         linked=self._place())
+        from .progress import Cancelled, run
+        args = (self.doc, s, list(tps))                  # (15/12 : dans le fil de calcul ; annulée : rien d'écrit)
+        kw = dict(post_warnings=warnings, timing_spec=TM.spec_from_settings(self.win.settings),
+                  all_paths=list(self.toolpaths), zero=post.zero_text(self.doc.plate, self.program_origin()),
+                  rapids=rapids, linked=self._place())
+        if not _on_main():                               # (hors du fil de l'interface : pas de fenêtre)
+            rep = PF.inspect(*args, **kw)
+        else:
+            try:
+                rep = run(self.win, tr('Vérification avant l\'écriture du programme'), PF.inspect, *args, **kw)
+            except Cancelled:
+                return False
         rep.locked = RC.locking(rapids, mode)
         self.last_preflight = PreflightDialog(self, rep, add_stops=(lambda: self.add_stops(tps)) if missing else None)
         if not exec_dialog:

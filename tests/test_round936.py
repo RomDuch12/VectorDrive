@@ -301,6 +301,8 @@ class Panel(unittest.TestCase):
         calls = []
 
         def run(_win, _title, fn, *args):
+            if fn is strategies.faced_warm:                     # liaisons basses préparées (rgelfao) : pas un calcul
+                return fn(*args)
             calls.append(fn)
             if len(calls) == 2:                                 # le recalcul de B : annulé
                 raise progress.Cancelled()

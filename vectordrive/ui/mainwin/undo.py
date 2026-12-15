@@ -221,6 +221,18 @@ class UndoMixin:
             out += ({k: copy.deepcopy(self.canvas.doc.extra.get(k)) for k in s[7]},)
         return out
 
+    def _undo_step_back(self) -> None:
+        """La commande en cours s'arrête (calcul d'une grosse sélection annulé, `transform_selection` rend faux) : le
+        dessin revient tel qu'au dernier pas d'annulation, qu'elle avait posé, et ce pas est retiré (ni Refaire, ni pas
+        vide). Les pas à refaire, vidés en posant ce pas, ne reviennent pas."""
+        if not self._undo:
+            return
+        s = self._undo.pop()
+        self._undo_pushes = max(0, getattr(self, '_undo_pushes', 1) - 1)
+        self._links_cache = {}
+        self._restore(s)
+        self._history_changed()
+
     def undo(self) -> None:
         self.finish_typing()                             # la saisie en cours est un pas d'annulation
         if self._undo:

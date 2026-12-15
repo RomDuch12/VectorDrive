@@ -671,7 +671,12 @@ def extract(model, faces, by_plane: bool = True, tol: float = TOL, info: dict | 
     left = sorted(alone + pieces)
     keep = [f for f in found if f['n'] is not None and f['face'] not in out]
     cyl = cylinders(model, tris)
-    flats = [flatten(model, g, tol, tris, cyl) for g in groups(keep, by_plane)]
+    from . import progress
+    todo = groups(keep, by_plane)
+    flats = []
+    for i, g in enumerate(todo):                        # dans un fil de travail (`ui.face2d_cmd`) : Annuler ici
+        progress.step(i, len(todo))
+        flats.append(flatten(model, g, tol, tris, cyl))
     if info is not None:
         info.update(whole=count + len(alone), cut=sorted(f['face'] for f in found if f['cut']),
                     gap=sum(1 for fl in flats if fl['gap']))

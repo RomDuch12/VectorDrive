@@ -57,7 +57,13 @@ def faces_to_layers(win, by_plane: bool = True) -> list:
     view, model = got
     panel = getattr(win, 'panel3d', None)
     info: dict = {}
-    flats, left = F.extract(model, sorted(view.sel_faces), by_plane=by_plane, info=info)
+    from .progress import Cancelled, run                 # mille faces : 1 à 2 s de calcul, hors du fil de l'interface
+    try:
+        flats, left = run(win, tr('Faces → calques 2D'), F.extract, model, sorted(view.sel_faces), by_plane=by_plane,
+                          info=info)
+    except Cancelled:
+        _say(win, panel, tr('Calcul annulé'))
+        return []
     flats = [fl for fl in flats if fl['paths']]
     if not flats:
         _say(win, panel, tr('Aucun contour à mettre à plat : faces tournées de tous côtés (cylindre entier…)'))

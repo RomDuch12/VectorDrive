@@ -104,6 +104,8 @@ class TestWindow(unittest.TestCase):
         self.assertEqual(w.settings.value('vue/theme'), 'sombre')
         self.assertLess(self.app.palette().window().color().lightness(), 80)
         from vectordrive.ui.icons import icon
+        for _ in range(5):                                  # icônes refaites juste après la bascule (minuteur 0)
+            self.app.processEvents()
         self.assertEqual(w.A['grid'].icon().cacheKey(), icon('grid').cacheKey())   # icônes refaites
         w.A['theme_dark'].setChecked(False)
         self.assertEqual(w.settings.value('vue/theme'), 'clair')

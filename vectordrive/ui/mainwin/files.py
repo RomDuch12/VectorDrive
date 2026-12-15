@@ -16,6 +16,64 @@ from ...io import registry
 from ...i18n import tr
 
 
+def after_read(doc, path: str, tol: float | None) -> None:
+    """Traitements à l'ouverture selon les options, sans Qt (fil de calcul) : contours des DXF raccordés à `tol`
+    (None : pas de raccord)."""
+    if tol is None:
+        return
+    from ...core import chain as CH
+    j, c, _ = CH.chain_layers(doc.layers, tol)
+    if j:
+        doc.report.append(tr('{0} raccord(s), {1} contour(s) fermé(s)').format(j, c))
+
+
+def read_ready(path: str, tol: float | None, with_companion: bool = True, preread=None):
+    """Le document de `path` prêt à montrer (fil de calcul, 15/12) : lu (sauf `preread`, déjà lu par `open_paths`),
+    raccordé (`after_read`), son compagnon repris hors .vdz (ses remarques en tête si `with_companion`, comme à
+    l'ouverture ; tues sinon, comme à l'import), ses cadres calculés (`registry.warm`). Avant, tout cela
+    sauf la lecture se faisait dans le fil de l'interface : 1 à 2 s figées pour 20 000 objets."""
+    from ...io import companion
+    doc = preread if preread is not None else registry.open_document(path)
+    after_read(doc, path, tol)
+    if pathlib.Path(path).suffix.lower() != '.vdz':
+        notes = companion.apply(doc, path)
+        if with_companion:
+            doc.report[:0] = notes
+    registry.warm(doc)
+    return doc
+
+
+def paint_entries(doc) -> dict:
+    """Les tracés d'affichage du plan de travail, comme les fait `Canvas._entry` ({id du tracé : (tracé,
+    QPainterPath, rectangle de tri)}), construits ici dans le fil de calcul (un QPainterPath s'y construit sans
+    risque) : le premier repeint d'un grand dessin ouvert les prend tout faits — c'était plus de la moitié de son temps,
+    dans le fil de l'interface (15/12). Formes et textes déjà tracés (le tracé tardif d'un texte demande ses
+    polices : laissé au repeint)."""
+    from ...core import progress as P
+    from ...core.document import Shape
+    from ..canvas import _cull_rect, to_qpath
+    out: dict = {}
+    for n, leaf in enumerate(doc.iter_leaves()):
+        if n % 2000 == 0:
+            P.check()
+        src = leaf.path if isinstance(leaf, Shape) else getattr(leaf, 'outline', None) if isinstance(leaf, Text) \
+            else None
+        if src and id(src) not in out:
+            q = to_qpath(src)
+            out[id(src)] = (src, q, _cull_rect(q))
+    return out
+
+
+def _remote_twin(path):
+    """Fil de calcul, un .vdz d'un partage (15/12) : le fichier est-il là — OSError sinon (partage muet : erreur
+    réseau) — et, s'il est un compagnon, le fichier qu'il accompagne (`companion.twin_of`) ; None sinon."""
+    from ...io import companion
+    os.stat(path)
+    if companion.is_companion(path):
+        return companion.twin_of(path)
+    return None
+
+
 class FilesMixin:
     """Méthodes de la fenêtre principale : ouvrir, récents, polices manquantes, enregistrement automatique, import,
     session."""
@@ -215,12 +273,15 @@ class FilesMixin:
     def _after_read(self, doc, path: str) -> None:
         """Traitements à l'ouverture selon les options : contours des DXF
         raccordés (une entité DXF par droite ou arc)."""
+        after_read(doc, path, self._chain_tol(path))
+
+    def _chain_tol(self, path: str) -> float | None:
+        """Tolérance des raccords à l'ouverture de `path` (DXF, DWG, option `import/raccord_dxf`), None sinon ; lue
+        ici, dans le fil de l'interface (réglages), pour `after_read` dans le fil de calcul."""
         if pathlib.Path(path).suffix.lower() in ('.dxf', '.dwg') and \
                 self.settings.value('import/raccord_dxf', 'true') in (True, 'true'):
-            from ...core import chain as CH
-            j, c, _ = CH.chain_layers(doc.layers, float(self.settings.value('raccord/tolerance', 0.01)))
-            if j:
-                doc.report.append(tr('{0} raccord(s), {1} contour(s) fermé(s)').format(j, c))
+            return float(self.settings.value('raccord/tolerance', 0.01))
+        return None
 
     @staticmethod
     def _program_only(path) -> bool:
@@ -243,7 +304,22 @@ class FilesMixin:
             self._add_recent(path)
             return True
         suffix = pathlib.Path(path).suffix.lower()
-        twin = companion.twin_of(path) if suffix == '.vdz' and companion.is_companion(path) else None
+        from ...core import netguard
+        if suffix == '.vdz' and preread is None and netguard.is_remote(path):
+            # un .vdz d'un partage (15/12) : son compagnon cherché dans le fil de calcul, avec Annuler — jamais une
+            # attente courte prise pour « introuvable » ; la lecture suit, dans `run` elle aussi
+            from ..progress import Cancelled, run
+            try:
+                twin = run(self, tr('Ouverture de {0}').format(pathlib.Path(path).name), _remote_twin, path)
+            except Cancelled:
+                return False
+            except OSError as ex:
+                if netguard.is_net_error(ex):            # partage muet : les onglets suivants du même partage
+                    netguard.mark_down(path)             # (session, paramètres) ne sont pas attendus un à un
+                QMessageBox.critical(self, tr('Ouverture impossible'), netguard.why(path, ex))
+                return False
+        else:
+            twin = companion.twin_of(path) if suffix == '.vdz' and companion.is_companion(path) else None
         if twin is not None:
             # compagnon d'un VND (ou d'un DXF, d'un PDF…) : on ouvre ce fichier, qui le relit — dans son onglet s'il
             # est déjà ouvert
@@ -261,16 +337,30 @@ class FilesMixin:
         try:
             if isinstance(preread, BaseException):
                 raise preread
-            doc = preread if preread is not None else \
-                run(self, tr('Ouverture de {0}').format(pathlib.Path(path).name), registry.open_document, path)
-            self._after_read(doc, path)
-            if suffix != '.vdz':
-                doc.report[:0] = companion.apply(doc, path)
+            # lecture, raccords, compagnon, cadres et tracés d'affichage dans le fil de calcul (15/12) : la fenêtre
+            # reste vivante
+            tol = self._chain_tol(path)
+
+            read_stamp: list = []
+
+            def work():
+                if netguard.is_remote(path):             # un partage (15/12) : sa date lue AVANT la lecture, dans ce
+                    st = os.stat(path)                   # fil (Ctrl+S la compare ; jamais lue après coup)
+                    read_stamp.append((st.st_mtime_ns, st.st_size))
+                d = read_ready(path, tol, True, preread)
+                return d, paint_entries(d)
+            doc, shown = run(self, tr('Ouverture de {0}').format(pathlib.Path(path).name), work)
+            again = self.tab_of(path)                    # la fenêtre a vécu pendant la lecture : onglets ouverts ou
+            if again != already:                         # fermés entre-temps (fichier reçu…), la place est revue
+                reload_at = again if again >= 0 and not self.docs[again].modified else None
         except Cancelled:
             return False
         except Exception as ex:
+            if netguard.is_net_error(ex):                # partage muet : tenu pour tel (session, paramètres : les
+                netguard.mark_down(path)                 # onglets suivants du même partage ne sont pas attendus)
             if not self._offer_oda(ex):              # DWG sans ODA File Converter
-                QMessageBox.critical(self, tr('Ouverture impossible'), f'{pathlib.Path(path).name}\n\n{ex}')
+                QMessageBox.critical(self, tr('Ouverture impossible'), netguard.why(path, ex)    # partage muet :
+                                     if netguard.is_net_error(ex) else f'{pathlib.Path(path).name}\n\n{ex}')  # dit
             return False
         self._missing_fonts(doc)
         # Ctrl+S réenregistre le VDZ, ou le VND et le dessin LaserType (sauf fichier lu en partie, GVT : « Enregistrer
@@ -282,6 +372,9 @@ class FilesMixin:
             and registry.writer_for(path) in registry.save_formats()
         self._open_in_tab(doc, path if suffix == '.vdz' or (te and not partial) or working else None,
                           at=reload_at)
+        if read_stamp and self.path:                     # la date lue avec le fichier (un partage)
+            self._stamp_file(self.path, read_stamp[0])
+        self._paint_ready(shown)
         self._cam_document_changed()
         st = doc.stats()
         from ...core import memory
@@ -292,6 +385,14 @@ class FilesMixin:
         self.statusBar().showMessage(msg, 10000)
         self._add_recent(path)
         return True
+
+    def _paint_ready(self, entries: dict) -> None:
+        """Les tracés d'affichage faits dans le fil de calcul (`paint_entries`) donnés au plan de travail, après
+        `set_document` (qui vide son cache) et avant le premier repeint ; chaque entrée y est revérifiée comme les
+        siennes (même tracé)."""
+        cache = getattr(self.canvas, '_cache', None)
+        if isinstance(cache, dict) and entries:
+            cache.update(entries)
 
     def _missing_fonts(self, doc) -> int:
         """Dessin ouvert : ses textes en police absente du poste passent en VD Géo dans une copie de leur calque,
@@ -456,11 +557,16 @@ class FilesMixin:
             if QMessageBox.question(self, title, q) != QMessageBox.StandardButton.Yes:
                 self._check_quietly('shell_thumbs', not on)
                 return not on
+        from ..progress import Cancelled, run
         try:
-            if on:
-                taken, left = TS.install(TS.all_exts())     # dessins et programmes machine
+            if on:                                       # le compilateur C# (2 à 5 s) : dans le fil de calcul ;
+                dll = run(self, title, TS.build) if TS.available() else None    # Annuler n'inscrit rien (15/12)
+                taken, left = TS.install(TS.all_exts(), dll=dll)     # dessins et programmes machine
             else:
                 TS.uninstall()
+        except Cancelled:
+            self._check_quietly('shell_thumbs', not on)
+            return not on
         except OSError as ex:
             QMessageBox.warning(self, title, str(ex))
             self._check_quietly('shell_thumbs', not on)
@@ -488,7 +594,8 @@ class FilesMixin:
             self.statusBar().showMessage(tr('Pas de fichier récent n° {0}').format(n), 4000)
             return False
         p = files[n - 1]
-        if not pathlib.Path(p).exists():
+        from ...core import netguard                    # un partage : `open_path` attend sa réponse (Annuler) et dit
+        if not netguard.is_remote(p) and not pathlib.Path(p).exists():      # s'il est muet (15/12)
             self.statusBar().showMessage(tr('Fichier introuvable : {0}').format(p), 6000)
             return False
         self.open_path(p)
@@ -580,9 +687,12 @@ class FilesMixin:
         meta = {'source': self.path or self.canvas.doc.source_path,
                 'heure': dt.datetime.now().isoformat(timespec='seconds')}
 
+        from ..progress import responsive
+
         def run():
             try:
-                native.write_atomic(snap, d / f'{self._pid}.vdz', level=1)
+                with responsive():                       # le fil de l'interface reprend vite le GIL (15/12)
+                    native.write_atomic(snap, d / f'{self._pid}.vdz', level=1)
                 (d / f'{self._pid}.json').write_text(json.dumps(meta, ensure_ascii=False), encoding='utf-8')
             except Exception as ex:                      # signalé au tour suivant (pas de Qt hors du fil principal)
                 self._autosave_error = str(ex)
@@ -604,6 +714,8 @@ class FilesMixin:
         th = getattr(self, '_autosave_thread', None)
         if th is not None and th.is_alive():
             return
+        if getattr(self, '_reopening', None) is not None:     # (15/12) session en cours de reprise : rien d'écrit
+            return                                           # (les dessins pas encore rouverts seraient effacés)
         self._store_current()
         sig = (tuple((t.uid, t.path, t.modified, len(t.undo)) for t in self.docs), self.doc_index)
         if sig == getattr(self, '_session_sig', None) and not any(t.modified for t in self.docs):
@@ -611,9 +723,12 @@ class FilesMixin:
         snap = session.snapshot(self)
         folder = self.session_dir
 
+        from ..progress import responsive
+
         def run():
             try:
-                session.write(snap, folder)
+                with responsive():                       # le fil de l'interface reprend vite le GIL (15/12)
+                    session.write(snap, folder)
             except Exception as ex:                      # signalé au tour suivant
                 self._autosave_error = str(ex)
         self._session_sig = sig
@@ -675,11 +790,12 @@ class FilesMixin:
         self._remember_dir('importer', path)
         from ..progress import Cancelled, run
         try:
-            other = run(self, tr('Import de {0}').format(pathlib.Path(path).name), registry.open_document, path)
-            self._after_read(other, path)
-            if pathlib.Path(path).suffix.lower() != '.vdz':
-                from ...io import companion
-                companion.apply(other, path)
+            tol = self._chain_tol(path)
+
+            def work():                                  # tout dans le fil de calcul (15/12)
+                d = read_ready(path, tol, False)
+                return d, paint_entries(d)
+            other, shown = run(self, tr('Import de {0}').format(pathlib.Path(path).name), work)
         except Cancelled:
             return
         except Exception as ex:
@@ -688,6 +804,7 @@ class FilesMixin:
             return
         self._import_undo_step()
         added = self._import_articles(self._adopt_layers(other), other, path)   # un article (12/12)
+        self._paint_ready(shown)
         self.canvas.invalidate()
         self.canvas.select(added)
         self._on_doc_changed()
@@ -797,15 +914,28 @@ class FilesMixin:
             self.start_session(tempfile.mkdtemp(prefix='session_', dir=parent))
 
     def restore_session(self) -> int:
-        """Onglets de la dernière session, rendus sans question ; rend leur nombre."""
+        """Onglets de la dernière session, rendus sans question ; rend leur nombre. Fenêtre montrée (le lanceur) : pas
+        à pas, l'onglet actif d'abord, la fenêtre vivante entre deux (`session.Reopen.run_steps`, 15/12)."""
         if self.session_dir is None:
             return 0
         from .. import session
         try:
+            if self.isVisible() and getattr(self, '_reopening', None) is None:
+                job = session.Reopen.of(self, self.session_dir, steps=True)
+                return job.run_steps() if job is not None else 0
             return session.restore(self, self.session_dir)
         except Exception as ex:                          # session abîmée : on repart d'un dessin vide
             self.statusBar().showMessage(tr('Session illisible : {0}').format(ex), 10000)
             return 0
+
+    def _after_reopening(self, fn) -> None:
+        """`fn` tout de suite, ou à la fin de la reprise de la session en cours (`session.Reopen.later`) : ce que le
+        démarrage lance de lui-même (nouveautés, recherche de mise à jour) n'ouvre rien pendant qu'elle tourne."""
+        job = getattr(self, '_reopening', None)
+        if job is not None:
+            job.later.append(fn)
+            return
+        fn()
 
     def restore_window(self) -> bool:
         """Place, taille et panneaux de la fenêtre de la dernière session."""
@@ -852,6 +982,9 @@ class FilesMixin:
         if self.session_dir is None:
             return None
         from .. import session
+        job = getattr(self, '_reopening', None)
+        if job is not None:                              # (15/12) session en cours de reprise : finie d'abord (les
+            job.finish_now()                             # dessins pas encore rouverts ne sont pas effacés)
         th = getattr(self, '_autosave_thread', None)
         if th is not None:
             th.join(10)                                  # pas deux écritures à la fois

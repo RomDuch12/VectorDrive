@@ -818,8 +818,7 @@ class EditingMixin:
             self.statusBar().showMessage(tr('Sélectionnez les objets à transformer.'), 5000)
             return False
         if not copy:
-            self.canvas.transform_selection(m)
-            return True
+            return self.canvas.transform_selection(m)
         self.push_undo(tr('Répéter et copier'))
         clones = []
         for L in self.canvas.doc.layers:
@@ -830,7 +829,11 @@ class EditingMixin:
                     clones.insert(0, c)
         self.canvas.invalidate()
         self.canvas.select(clones)
-        self.canvas.transform_selection(m, record=False)
+        if not self.canvas.transform_selection(m, record=False):
+            self._undo_step_back()                       # calcul annulé : ni copies, ni pas d'annulation
+            self._reselect([it.id for it in sel])        # (le dessin d'avant : ses objets, retrouvés par leur id)
+            self._on_doc_changed()
+            return False
         self._on_doc_changed()
         return True
 

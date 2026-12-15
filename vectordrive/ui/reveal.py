@@ -17,18 +17,23 @@ from ..i18n import tr
 def reveal(path) -> bool:
     """Ouvre le dossier de `path` (un fichier ou un dossier) ; sous Windows
     et macOS le fichier y est sélectionné. Rend False si rien n'existe."""
-    p = pathlib.Path(path)
-    if not p.exists():
+    from ..core import netguard                          # un partage (15/12) : 0,8 s au plus par question ; sans
+    p = pathlib.Path(path)                               # réponse (« je ne sais pas »), l'explorateur — un autre
+    if sys.platform == 'win32' and netguard.exists(p, default=netguard.UNKNOWN) is netguard.UNKNOWN:   # programme,
+        subprocess.Popen(f'explorer /select,"{p}"')      # qui attend lui-même le serveur — montre le chemin demandé
+        return True
+    if not netguard.exists(p):
         p = p.parent
-        if not p.exists():
+        if not netguard.exists(p):
             return False
-    if p.is_file() and sys.platform == 'win32':
+    is_file = netguard.isfile(p)
+    if is_file and sys.platform == 'win32':
         subprocess.Popen(f'explorer /select,"{p}"')
         return True
-    if p.is_file() and sys.platform == 'darwin':
+    if is_file and sys.platform == 'darwin':
         subprocess.Popen(['open', '-R', str(p)])
         return True
-    folder = p if p.is_dir() else p.parent
+    folder = p if netguard.isdir(p) else p.parent
     return QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
 

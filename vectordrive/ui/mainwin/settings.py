@@ -266,8 +266,11 @@ class SettingsMixin:
         from ...core import fonts
         from ..options import value as option
         st = self.settings
+        from ...core import netguard
         for d in str(st.value('polices/dossiers', '') or '').split(';'):
-            if d.strip() and pathlib.Path(d.strip()).is_dir():
+            # un partage : ajouté sans le regarder (démarrage sans attente réseau, 15/12) ; l'inventaire des polices
+            # l'interroge dans un fil à part et le reprend quand il répond (`fonts._remote_stamps`)
+            if d.strip() and (netguard.is_remote(d.strip()) or pathlib.Path(d.strip()).is_dir()):
                 fonts.add_font_dir(d.strip())
         from ...io import colors as io_colors
         io_colors.KEEP = bool(option(st, 'import/couleurs'))    # couleurs des DXF, SVG… en outils
@@ -340,6 +343,8 @@ class SettingsMixin:
         workers.set_count(option(st, 'perf/fils'))         # fils de calcul (0 : cœurs − 1)
         workers.set_processes(option(st, 'perf/processus'))  # processus des longs travaux (0 : automatique)
         _progress.LOW_PRIORITY = bool(option(st, 'perf/priorite_basse'))
+        from .. import freeze_probe
+        freeze_probe.apply(bool(option(st, 'perf/sonde_gels')))     # la sonde des gels (15/12)
         from ..symbols import _PREVIEWS
         _PREVIEWS.set_budget(option(st, 'perf/cache_vignettes'))     # mémoire des vignettes (Mo)
         from ...cam import simulate as _sim
@@ -388,6 +393,14 @@ class SettingsMixin:
             if {k: value(self.settings, k) for k in APPEARANCE} != before:
                 self.set_theme(value(self.settings, 'vue/theme'))
             self.canvas.update()
+        return dlg
+
+    def freeze_journal_dialog(self, exec_dialog: bool = True):
+        """F10 › Performances › « Journal des gels… » : les gels notés par la sonde (`ui/freeze_probe`)."""
+        from .. import freeze_probe
+        dlg = freeze_probe.journal_dialog(self)
+        if exec_dialog:
+            dlg.exec()
         return dlg
 
     def apply_gpu(self, choice: str) -> bool:

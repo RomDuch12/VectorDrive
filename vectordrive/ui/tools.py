@@ -3700,8 +3700,8 @@ class ScaleRefTool(Tool):
         k = new_len / ref
         m = geom.Affine.translation(base[0], base[1]) @ geom.Affine.scaling(k) @ \
             geom.Affine.translation(-base[0], -base[1])
-        self.c.transform_selection(m)
-        self.c.measured.emit(tr('Échelle × {0}').format(f'{k:.6g}'))
+        if self.c.transform_selection(m):                # (calcul annulé : rien n'a changé, rien n'est dit)
+            self.c.measured.emit(tr('Échelle × {0}').format(f'{k:.6g}'))
         self.c.toolFinished.emit()
 
     def key(self, ev):
@@ -3765,8 +3765,8 @@ class RotateRefTool(ScaleRefTool):
         ref = math.degrees(math.atan2(r[1] - c[1], r[0] - c[0]))
         self.pts, self.cur = [], None
         a = (new_deg - ref + 180.0) % 360.0 - 180.0
-        self.c.transform_selection(geom.Affine.rotation(a, c))
-        self.c.measured.emit(tr('Rotation de {0}°').format(f'{a:.4g}'))
+        if self.c.transform_selection(geom.Affine.rotation(a, c)):     # (calcul annulé : rien n'est dit)
+            self.c.measured.emit(tr('Rotation de {0}°').format(f'{a:.4g}'))
         self.c.toolFinished.emit()
 
     def key(self, ev):

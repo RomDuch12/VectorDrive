@@ -249,21 +249,94 @@ def _dirs() -> list[pathlib.Path]:
     return [*FONT_DIRS, user_font_dir()]
 
 
+#: dossiers de polices sur un partage réseau (15/12) : str(dossier) → dates de ses sous-dossiers (`_walk_stamps`), ou
+#: `_ABSENT` ; lus par un fil à part (`_remote_stamps`), jamais attendus plus de `netguard.REMOTE_WAIT` s ; absent de
+#: la table : pas encore de réponse — « je ne sais pas » : ses polices reprises de polices.json (pas réécrit)
+_REMOTE_SEEN: dict = {}
+_ABSENT = 'absent'
+#: str(dossier) → le fil qui interroge son partage
+_WATCH: dict = {}
+#: posé quand un partage de polices répond après coup : `rescan` refait alors l'inventaire (ses polices arrivent)
+_BACK = threading.Event()
+
+
+def _walk_stamps(d) -> list:
+    stamps = []
+    for root, dirs, files in os.walk(d):
+        try:
+            stamps.append(round(os.stat(root).st_mtime, 3))
+        except OSError:
+            pass
+        stamps.append(len(files))
+    return stamps
+
+
+def _remote_look(key: str) -> None:
+    """Fil à part : le dossier de polices `key` d'un partage, regardé sans délai ; sa réponse notée
+    (`_REMOTE_SEEN`) et dite à `rescan` (`_BACK`). Partage injoignable (erreur réseau) : rien de noté."""
+    from stat import S_ISDIR
+    from . import netguard
+    try:
+        try:
+            st = os.stat(key)
+        except OSError as ex:
+            if netguard.is_net_error(ex):
+                netguard.mark_down(key)
+                return
+            got = _ABSENT
+        else:
+            got = _walk_stamps(key) if S_ISDIR(st.st_mode) else _ABSENT
+        netguard.mark_up(key)
+        _REMOTE_SEEN[key] = got
+        _BACK.set()
+    finally:
+        _WATCH.pop(key, None)
+
+
+def _remote_stamps(d):
+    """Dates d'un dossier de polices sur un partage : celles déjà lues, sinon demandées dans un fil à part attendu
+    `netguard.REMOTE_WAIT` s au plus (une fois : un fil déjà en route n'est pas attendu de nouveau ; d'un fil de
+    calcul aussi — l'inventaire tient le verrou que le fil de l'interface attendrait). None : pas de réponse."""
+    from . import netguard
+    key = str(d)
+    if key in _REMOTE_SEEN:
+        return _REMOTE_SEEN[key]
+    th = _WATCH.get(key)
+    if th is not None or netguard.is_down(key):
+        return _REMOTE_SEEN.get(key)
+    th = _WATCH[key] = threading.Thread(target=_remote_look, args=(key,), name='polices-partage', daemon=True)
+    th.start()
+    th.join(netguard.REMOTE_WAIT)
+    if key not in _REMOTE_SEEN and th.is_alive():       # pas de réponse à temps : partage muet — ses fichiers de
+        netguard.mark_down(key)                          # police ne sont pas ouverts (`_remote_guard`) ; sa réponse
+    return _REMOTE_SEEN.get(key)                         # tardive le rend
+
+
+def _fits(old, sig) -> bool:
+    """La signature de polices.json vaut-elle `sig` ? Un dossier d'un partage qui n'a pas encore répondu
+    ([dossier, None]) : ce que polices.json en sait est repris."""
+    if old == sig:
+        return True
+    if not isinstance(old, list) or len(old) != len(sig):
+        return False
+    return all(o == n or (n[1] is None and isinstance(o, list) and len(o) == 2 and o[0] == n[0])
+               for o, n in zip(old, sig))
+
+
 def _signature() -> list:
     """Dossiers de polices et dates de leurs sous-dossiers : change dès
-    qu'une police est ajoutée ou retirée."""
+    qu'une police est ajoutée ou retirée. Un dossier d'un partage : [dossier, None] tant qu'il n'a pas répondu."""
+    from . import netguard
     sig = []
     for d in _dirs():
+        if netguard.is_remote(d):                        # jamais attendu plus de 0,8 s (15/12)
+            got = _remote_stamps(d)
+            if got != _ABSENT:
+                sig.append([str(d), got])
+            continue
         if not d.is_dir():
             continue
-        stamps = []
-        for root, dirs, files in os.walk(d):
-            try:
-                stamps.append(round(os.stat(root).st_mtime, 3))
-            except OSError:
-                pass
-            stamps.append(len(files))
-        sig.append([str(d), stamps])
+        sig.append([str(d), _walk_stamps(d)])
     from . import fontformats
     sig.append(['formats', sorted(f'{e} {f.reader}' for e, f in fontformats.FORMATS.items())])
     # un format en plus ou en moins, ou son lecteur changé (plugin mis à jour) : inventaire refait
@@ -272,6 +345,13 @@ def _signature() -> list:
     return sig
 
 
+#: ce que l'inventaire a lu dans chaque fichier TrueType / OpenType ({chemin normalisé : [taille, date en ns, lu]},
+#: `_tt_read`), gardé dans polices.json (« fichiers ») : un inventaire refait — un plugin mis à jour change la
+#: signature, une police installée aussi — ne relit que les fichiers nouveaux ou changés (15/12 : plusieurs secondes de
+#: fenêtre figée pour un millier de polices, au premier lancement après chaque mise à jour du plugin). `_TT_PREV` :
+#: celui du polices.json périmé, le temps d'un inventaire ; `_TT_FILES` : celui de l'inventaire fait
+_TT_PREV: dict = {}
+_TT_FILES: dict = {}
 # versions du cache : 6 : Type 1, .fon, registre, non lus (01/12) ; 7 : noms ; 8 : rang des styles, famille TrueType
 # non droite faible ; 9 : poids d'avant l'échelle 100-900, « Bold » sans .pfm
 CACHE_VERSION = 9
@@ -380,11 +460,12 @@ def _families(gen: int) -> dict[str, tuple[str, int]]:
     import json
     sig = _signature()
     cf = cache_file()
+    data = None
     try:
         if _norm(cf) in _DISTRUST:                       # périmé, ni effacé ni vidé : pas relu
             raise OSError
         data = json.loads(cf.read_text(encoding='utf-8'))
-        if data.get('version') == CACHE_VERSION and data.get('sig') == sig:
+        if data.get('version') == CACHE_VERSION and _fits(data.get('sig'), sig):
             PLUGIN_FONTS.clear()
             PLUGIN_FONTS.update(data.get('plugins', {}))
             SVG_FONTS.clear()
@@ -397,12 +478,20 @@ def _families(gen: int) -> dict[str, tuple[str, int]]:
             return _seen(sig, {k: (v[0], int(v[1])) for k, v in data['familles'].items()})
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         pass
-    out = _scan()
+    _TT_PREV.clear()                                     # les fichiers lus par l'inventaire périmé : pas relus
+    if isinstance(data, dict) and data.get('version') == CACHE_VERSION and isinstance(data.get('fichiers'), dict):
+        _TT_PREV.update(data['fichiers'])
+    try:
+        out = _scan()
+    finally:
+        _TT_PREV.clear()
     text = json.dumps({'version': CACHE_VERSION, 'sig': sig, 'plugins': PLUGIN_FONTS, 'svg': SVG_FONTS,
                        'systeme': sorted(SYSTEM_KEYS), 'noms': NAMES, 'non_lus': UNREAD,
-                       'familles': {k: list(v) for k, v in out.items()}}, ensure_ascii=False)
+                       'familles': {k: list(v) for k, v in out.items()}, 'fichiers': _TT_FILES}, ensure_ascii=False)
     if _CHANGES[0] != gen:                               # une police changée pendant l'inventaire : `families` le
         return out                                       # refait ; rien d'écrit sous la signature du début
+    if any(e[1] is None for e in sig):                   # un partage muet : inventaire incomplet, jamais écrit ;
+        return _seen(sig, out)                           # refait quand il répond (`_BACK`, 15/12)
     tmp = cf.with_name(f'{cf.name}.{os.getpid()}-{threading.get_ident()}.tmp')
     try:                                                 # écrit à côté, puis remplacé d'un coup : jamais un
         cf.parent.mkdir(parents=True, exist_ok=True)     # polices.json à demi écrit ou d'une génération passée
@@ -433,7 +522,9 @@ def _scan_jobs() -> tuple[list, dict]:
         for p in paths:
             got = declared.setdefault(_norm(p), [])
             got.extend(n for n in names if n not in got)
-    dirs = [d for d in _dirs() if d.is_dir()]
+    from . import netguard                               # un partage : seulement s'il a répondu (`_remote_stamps`)
+    dirs = [d for d in _dirs()
+            if (isinstance(_REMOTE_SEEN.get(str(d)), list) if netguard.is_remote(d) else d.is_dir())]
     mine = user_font_dir()
     jobs = []
     for d in dirs:
@@ -552,10 +643,73 @@ def _scan() -> dict[str, tuple[str, int]]:
         type1.listings(False)
 
 
-def _scan_all() -> dict[str, tuple[str, int]]:
+def _tt_stamp(f: pathlib.Path) -> list | None:
+    """[taille, date en ns] du fichier, None s'il est illisible."""
+    try:
+        st = os.stat(f)
+    except OSError:
+        return None
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _tt_read(f: pathlib.Path, ext: str) -> dict:
+    """Ce que l'inventaire lit d'une police TrueType / OpenType ou d'une collection .ttc : {'faces': [[famille, style,
+    nom complet, rang du style (`_tt_rank`, s'il sert : famille d'un style non droit)] — None : table « name »
+    illisible —, une par police de la collection]}, ou {'abime': message} (fichier illisible). Gardé par fichier dans
+    polices.json : relu seulement si le fichier change."""
     from fontTools.ttLib import TTCollection, TTFont
+    try:
+        fonts = TTCollection(str(f)).fonts if ext == '.ttc' else [TTFont(str(f), lazy=True)]
+    except Exception as ex:                              # noqa: BLE001
+        return {'abime': str(ex)[:200]}
+    faces: list = []
+    for ft in fonts:
+        try:
+            names = ft['name']
+        except Exception:
+            ft.close()
+            faces.append(None)
+            continue
+        fam = names.getDebugName(1) or ''
+        sub = names.getDebugName(2) or ''
+        full = names.getDebugName(4) or ''
+        upright = sub.lower() in ('regular', 'normal', 'standard', 'roman', '')
+        faces.append([fam, sub, full, list(_tt_rank(ft, sub)) if fam and not upright else None])
+        ft.close()
+    return {'faces': faces}
+
+
+def _faces_ok(faces) -> bool:
+    """Les faces d'un fichier lues dans polices.json ont la forme de `_tt_read` (sinon : relu) ; le rang : deux
+    entiers (une entrée retouchée à la main, ["x", null], ferait échouer `_claim` à chaque inventaire)."""
+    def rank_ok(r):
+        return r is None or (isinstance(r, list) and len(r) == 2
+                             and all(isinstance(x, int) and not isinstance(x, bool) for x in r))
+    return isinstance(faces, list) and all(
+        f is None or (isinstance(f, list) and len(f) == 4 and all(isinstance(x, str) for x in f[:3])
+                      and rank_ok(f[3])) for f in faces)
+
+
+def _tt_known(nf: str, f: pathlib.Path, ext: str) -> dict:
+    """`_tt_read` du fichier, repris du dernier inventaire (`_TT_PREV`) s'il n'a changé ni de taille ni de date ;
+    noté pour le prochain (`_TT_FILES`). Un fichier illisible n'est pas noté : relu à chaque inventaire, comme avant
+    (tenu un instant par un autre programme)."""
+    stamp = _tt_stamp(f)
+    old = _TT_PREV.get(nf)
+    if stamp is not None and isinstance(old, list) and len(old) == 3 and old[:2] == stamp \
+            and isinstance(old[2], dict) and _faces_ok(old[2].get('faces')):
+        got = old[2]
+    else:
+        got = _tt_read(f, ext)
+    if stamp is not None and 'faces' in got:
+        _TT_FILES[nf] = [*stamp, got]
+    return got
+
+
+def _scan_all() -> dict[str, tuple[str, int]]:
     from . import fontformats, type1
     out: dict[str, tuple[str, int]] = {}
+    _TT_FILES.clear()
     PLUGIN_FONTS.clear()
     SVG_FONTS.clear()
     SYSTEM_KEYS.clear()
@@ -585,22 +739,16 @@ def _scan_all() -> dict[str, tuple[str, int]]:
                 type1_seen.add(('^' + _norm(f.parent.parent), f.stem.lower()))
             _scan_named(f, fmt, system, diag, given, out, weak)
             continue
-        try:
-            fonts = TTCollection(str(f)).fonts if ext == '.ttc' else [TTFont(str(f), lazy=True)]
-        except Exception as ex:                          # noqa: BLE001
+        got = _tt_known(nf, f, ext)                      # lu à l'inventaire d'avant s'il n'a pas changé
+        if 'abime' in got:
             if diag:
-                UNREAD.append([str(f), 'abime', str(ex)[:200]])
+                UNREAD.append([str(f), 'abime', str(got['abime'])])
             continue
         own: dict = {}                                   # clé → indice dans la collection
-        for idx, ft in enumerate(fonts):
-            try:
-                names = ft['name']
-            except Exception:
-                ft.close()
+        for idx, face in enumerate(got['faces']):
+            if not face:                                 # table « name » illisible
                 continue
-            fam = names.getDebugName(1) or ''
-            sub = names.getDebugName(2) or ''
-            full = names.getDebugName(4) or ''
+            fam, sub, full, rank = face
             upright = sub.lower() in ('regular', 'normal', 'standard', 'roman', '')
             for n in {full, fam if upright else ''}:
                 if n:                                    # noms propres : avant l'alias d'une Type 1 lue avant
@@ -608,10 +756,9 @@ def _scan_all() -> dict[str, tuple[str, int]]:
                     own.setdefault(_key(n), idx)
             if fam:
                 if not upright:                          # famille d'un style gras / italique : faible (face d'un .pfm)
-                    _claim(out, weak, _key(fam), (str(f), idx), False, system, _tt_rank(ft, sub))
+                    _claim(out, weak, _key(fam), (str(f), idx), False, system, tuple(rank))
                 own.setdefault(_key(fam), idx)
                 NAMES.setdefault(_key(fam), fam)
-            ft.close()
         for n in given:                                  # le nom que Windows lui donne : les textes s'y réfèrent aussi
             k = _key(n)
             if k:
@@ -680,8 +827,9 @@ def rescan() -> dict | None:
         _QUICK = _quick_signature()
         return None
     quick = _quick_signature()
-    if quick == _QUICK:
+    if quick == _QUICK and not _BACK.is_set():           # un partage de polices qui a répondu après coup : refait
         return None
+    _BACK.clear()
     _QUICK = quick
     sig = _signature()
     if sig == _SIG:
@@ -767,9 +915,37 @@ def find_font(name: str) -> tuple[str, int] | None:
     return None
 
 
+#: fichiers de police d'un partage (15/12) : chemin → instant d'un échec (partage muet), pas réessayé avant
+#: `netguard.DOWN_FOR` s (lru_cache ne garde pas les erreurs : sinon redemandé à chaque glyphe) ; `_REMOTE_OK` : lus
+_REMOTE_FAILED: dict = {}
+_REMOTE_OK: set = set()
+
+
+def _remote_guard(path) -> None:
+    """Avant d'ouvrir un fichier de police d'un partage : OSError tout de suite si son partage est noté muet ou si
+    le fichier a échoué il y a moins de `DOWN_FOR` s ; sinon sa présence demandée sans gel (0,8 s au plus du fil de
+    l'interface), une fois : lu, il n'est plus regardé. Un fichier du poste : rien."""
+    key = str(path)
+    if key in _REMOTE_OK:
+        return
+    from . import netguard
+    if not netguard.is_remote(key):
+        return
+    import time
+    since = _REMOTE_FAILED.get(key)
+    if since is not None and time.monotonic() - since < netguard.DOWN_FOR:
+        raise OSError(f'police d’un partage réseau muet : {key}')
+    if netguard.is_down(key) or netguard.isfile(key, default=netguard.UNKNOWN) is not True:
+        _REMOTE_FAILED[key] = time.monotonic()
+        raise OSError(f'police d’un partage réseau muet : {key}')
+    _REMOTE_FAILED.pop(key, None)
+    _REMOTE_OK.add(key)
+
+
 @functools.lru_cache(maxsize=32)
 def load(path: str, index: int = 0):
     from fontTools.ttLib import TTFont
+    _remote_guard(path)
     return TTFont(path, fontNumber=index)
 
 
@@ -876,6 +1052,7 @@ def glyph(path: str, index: int, char: str) -> tuple[Path, float]:
     own = builtin(path)
     if own is not None:
         return own.glyph(char)
+    _remote_guard(path)                                  # un partage muet : sans gel, sans réessai à chaque glyphe
     from . import fontformats, svgfonts
     fmt = fontformats.of(path)
     if fmt is not None:
@@ -907,6 +1084,7 @@ def metrics(path: str, index: int = 0) -> dict:
     own = builtin(path)
     if own is not None:
         return own.metrics()
+    _remote_guard(path)                                  # un partage muet : sans gel (15/12)
     from . import fontformats, svgfonts
     fmt = fontformats.of(path)
     if fmt is not None:

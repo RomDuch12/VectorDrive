@@ -648,7 +648,7 @@ class QuotePageDialog(QDialog):
         self.client.blockSignals(True)
         self.client.clear()
         try:
-            book = CL.load(CL.folder(self.settings))
+            book = CL.load_quick(CL.folder(self.settings))      # un partage muet : sans gel (15/12)
         except Exception:                                # noqa: BLE001 — carnet hors d'atteinte : sans sa liste
             book = []
         for c in book:

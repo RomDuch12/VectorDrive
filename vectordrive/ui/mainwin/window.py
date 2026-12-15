@@ -37,13 +37,8 @@ class WindowMixin:
         cols = getattr(self, 'columns', None)
         if cols is not None:
             cols.dress_tabs(refresh=True)                # les icônes des onglets de panneaux : l'encre du thème
-        for a in self.findChildren(QAction):
-            name = a.property('vd_icon')
-            if name:
-                a.setIcon(icon(name))
-            elif a.property('vd_badge'):                 # un bouton IA : son icône marquée, à l'encre du thème
-                from ..assistant_buttons import badge_icon
-                a.setIcon(badge_icon(a.property('vd_badge')))
+        from PySide6.QtCore import QTimer               # les icônes des commandes (750, 0,3 s à dessiner la première
+        QTimer.singleShot(0, self, lambda: self._refresh_theme_icons())     # fois) : juste après, pas dans le même gel
         act = self.A['theme_dark']
         act.blockSignals(True)
         act.setChecked(current().dark)
@@ -54,6 +49,17 @@ class WindowMixin:
             r.update()
         self._apply_ribbon_options()
         self.apply_ribbon_layout()
+
+    def _refresh_theme_icons(self) -> None:
+        """Les icônes des commandes à l'encre du thème appliqué (`_refresh_theme`, au retour à la boucle d'évènements :
+        la bascule de thème d'un gros dessin gelait l'interface 1 à 1,5 s d'un bloc ; en deux temps, moins de 1 s)."""
+        for a in self.findChildren(QAction):
+            name = a.property('vd_icon')
+            if name:
+                a.setIcon(icon(name))
+            elif a.property('vd_badge'):                 # un bouton IA : son icône marquée, à l'encre du thème
+                from ..assistant_buttons import badge_icon
+                a.setIcon(badge_icon(a.property('vd_badge')))
 
     def _apply_style(self) -> None:
         """Feuille de style du thème (ruban, panneaux, barre d'état)."""

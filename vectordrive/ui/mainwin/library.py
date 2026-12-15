@@ -11,7 +11,6 @@ from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from ...core.document import Text
 from ...core.geom import Affine
-from ...io import registry
 from ..canvas import _leaves
 from ...i18n import tr
 
@@ -196,12 +195,14 @@ class LibraryMixin:
             self.insert_symbol(path, (x, y))             # de la bibliothèque : posé là où on le lâche
             return
         from ..progress import Cancelled, run
+        from .files import paint_entries, read_ready
+        tol = self._chain_tol(path)
+
+        def work():                                      # tout dans le fil de calcul, comme Importer (15/12)
+            d = read_ready(path, tol, False)
+            return d, paint_entries(d)
         try:
-            other = run(self, tr('Import de {0}').format(pathlib.Path(path).name), registry.open_document, path)
-            self._after_read(other, path)
-            if pathlib.Path(path).suffix.lower() != '.vdz':
-                from ...io import companion
-                companion.apply(other, path)
+            other, shown = run(self, tr('Import de {0}').format(pathlib.Path(path).name), work)
         except Cancelled:
             return
         except Exception as ex:
@@ -210,6 +211,7 @@ class LibraryMixin:
             return
         self._import_undo_step()
         added = self._import_articles(self._adopt_layers(other), other, path)   # un article (12/12)
+        self._paint_ready(shown)
         self.canvas.invalidate()
         self.canvas.select(added)
         self._on_doc_changed()

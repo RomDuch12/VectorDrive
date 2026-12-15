@@ -38,6 +38,19 @@ def folder_name(name: str) -> str:
     return MR.clean_name(str(name) + '.d')[:-2]
 
 
+def _wait_for(win, title, fn, where, default):
+    """fn(where) ; un partage (15/12) : attendu dans le fil de calcul avec Annuler (action demandée par
+    l'utilisateur : pas d'attente courte prise pour « non ») ; Annuler ou partage illisible : `default`."""
+    from ..core import netguard
+    if not netguard.is_remote(where):
+        return fn(where)
+    from .progress import Cancelled, run
+    try:
+        return run(win, title, fn, where)
+    except (Cancelled, OSError):
+        return default
+
+
 class MailBatDialog(QDialog):
     """La demande relue avant toute création : rien n'est écrit tant qu'elle n'est pas validée."""
 
@@ -289,10 +302,17 @@ def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bo
     if path and pathlib.PurePath(str(path)).suffix.lower() in ('.mailcraft', '.mbox', '.mbx'):
         from .mailcraft_dialog import import_from_mailcraft  # une boîte : ses messages listés (12/12)
         return import_from_mailcraft(win, params=dict(params, boite=str(path)), exec_dialog=exec_dialog)
+    from ..core import netguard
+    from .progress import Cancelled, run
     try:
-        req = MR.read_data(data[0], bytes(data[1])) if data is not None else MR.read_eml(path)
+        if data is None and netguard.is_remote(path):    # un partage (15/12) : lu dans le fil de calcul, Annuler
+            req = run(win, tr('Lecture de {0}').format(pathlib.PurePath(str(path)).name), MR.read_eml, path)
+        else:
+            req = MR.read_data(data[0], bytes(data[1])) if data is not None else MR.read_eml(path)
+    except Cancelled:
+        return None
     except (OSError, ValueError, RecursionError) as ex:  # .msg (MsgNotRead), trop gros, trop imbriqué, illisible
-        _say(win, str(ex), exec_dialog)
+        _say(win, netguard.why(path, ex) if netguard.is_net_error(ex) else str(ex), exec_dialog)
         return None
     except Exception as ex:                              # noqa: BLE001 — message abîmé : dit, jamais une exception
         _say(win, tr('message illisible ({0})').format(type(ex).__name__), exec_dialog)
@@ -300,13 +320,13 @@ def bat_from_mail(win, path=None, *, params: dict | None = None, exec_dialog: bo
     hints = MR.hints(req.subject + '\n' + req.text, MR.atelier(win.settings))   # jamais l'atelier (12/12)
     try:
         from ..io import clients as CL
-        clients = CL.load(CL.folder(win.settings))
+        clients = _wait_for(win, tr('Carnet de clients'), CL.load, CL.folder(win.settings), [])   # partage : Annuler
     except Exception:                                    # noqa: BLE001 — carnet hors d'atteinte : sans client
         clients = []
     name, sure = MR.client_guess(req.sender, req.sender_name, clients)
     from ..io import mail_log as MLG                     # déjà traitée ? (journal partagé, 12/12)
     journal = MLG.path_for(win.settings)
-    seen = MLG.find(MLG.read(journal), MR.identity(req))
+    seen = MLG.find(_wait_for(win, tr('Journal des demandes'), MLG.read, journal, []), MR.identity(req))
     p = pathlib.Path(path) if path else pathlib.Path(win._last_dir('mail')) / req.name    # en mémoire : dernier dossier
     dlg = MailBatDialog(win, req, hints, clients, name if sure else '',
                         str(p.parent / folder_name(p.stem + ' - ' + tr('pièces jointes'))),
@@ -391,7 +411,7 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
     entry = next((c for c in clients if MR.fold(c.get('nom')) == MR.fold(client)), None) if client else None
     if entry is not None:
         from ..io import clients as CL
-        logo = CL.logo_path(CL.folder(win.settings), entry)
+        logo = _wait_for(win, tr('Carnet de clients'), lambda w: CL.logo_path(w, entry), CL.folder(win.settings), '')
         client = str(entry['nom'])
     old = doc.extra.get(proof.DOC_KEY)
     old = dict(old) if isinstance(old, dict) else {}     # le BAT déjà édité : complété, jamais remplacé

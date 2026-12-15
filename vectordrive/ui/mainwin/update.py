@@ -300,7 +300,14 @@ class UpdateMixin:
             source = pathlib.Path(source)
         folder =pathlib.Path(p['dossier']) if p.get('dossier') else AU.versions_dir(self.settings)
         special = AU.special_dirs()                      # une fois, dans le fil de l'interface (`QStandardPaths`)
-        refused = AU.unsafe_root(folder, None if web else source, special)   # racine d'un lecteur, dossiers de
+        from ...core import netguard
+        if netguard.is_remote(folder) or (not web and netguard.is_remote(source)):
+            try:                                         # un partage : chemins résolus dans le fil de calcul (15/12)
+                refused = run(self, title, AU.unsafe_root, folder, None if web else source, special)
+            except Cancelled:
+                return {'etat': 'annule'}
+        else:
+            refused = AU.unsafe_root(folder, None if web else source, special)   # racine d'un lecteur, dossiers de
         if refused:                                          # l'utilisateur, dossier où chercher
             say(refused, True)
             return {'etat': 'erreur', 'message': refused}

@@ -155,7 +155,8 @@ class EffectsMixin:
     def new_hatch(self) -> None:
         from ...core import hatch as HT
         sel = list(self.canvas.selection)
-        if not HT.closed_path(sel).contours:
+        source = HT.closed_path(sel)
+        if not source.contours:
             QMessageBox.information(self, tr('Hachures'), tr('Sélectionnez des contours fermés.'))
             return
         s = self.settings
@@ -173,7 +174,12 @@ class EffectsMixin:
                      ('retrait', spec.inset), ('contour', spec.outline), ('motif', spec.pattern),
                      ('echelle', spec.scale), ('point', spec.dot)):
             s.setValue(f'hachures/{k}', v)
-        g = self._minimal_group(HT.build(sel, spec, sel[0].tool), tr('Hachures'))
+        from ..progress import Cancelled, run
+        try:                                             # grands dessins : l'interface reste vivante, Annuler possible
+            g = run(self, tr('Hachures'), HT.build_from, source, spec, sel[0].tool)
+        except Cancelled:
+            return
+        g = self._minimal_group(g, tr('Hachures'))
         if g is not None:
             self._replace_selection([g])
 
@@ -182,7 +188,12 @@ class EffectsMixin:
         spec = self._hatch_dialog(HT.HatchSpec.from_dict(g.extra['hatch']))
         if spec is None:
             return
-        new = self._minimal_group(HT.rebuild(g, spec), tr('Hachures'))
+        from ..progress import Cancelled, run
+        try:
+            new = run(self, tr('Hachures'), HT.rebuild, g, spec)
+        except Cancelled:
+            return
+        new = self._minimal_group(new, tr('Hachures'))
         self.push_undo()
         out = self._replace_in_layers([g], {id(g): [new]})
         self.canvas.invalidate()

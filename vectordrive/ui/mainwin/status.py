@@ -54,6 +54,8 @@ class StatusMixin:
             todo = sum(p.segment_count() for p in paths if 'length' not in p.__dict__.get('_memo', {}))
             if todo > limit:
                 return None
+            if todo > self.LENGTHS_THREAD_SEGMENTS and self._lengths_later(paths):
+                return None
         return sum(p.length() for p in paths)
 
     def selection_lengths(self, limit: int | None = None):
@@ -64,11 +66,72 @@ class StatusMixin:
             todo = sum(p.segment_count() for p in paths if 'lengths' not in p.__dict__.get('_memo', {}))
             if todo > limit:
                 return None
+            if todo > self.LENGTHS_THREAD_SEGMENTS and self._lengths_later(paths):
+                return None
         closed = opened = 0.0
         for p in paths:
             c, o = p.lengths()
             closed, opened = closed + c, opened + o
         return closed, opened
+
+    #: segments dont la longueur reste à calculer au-delà desquels la barre d'état et Cotes la calculent dans un fil
+    #: de travail : elle paraît un instant après la sélection (Ctrl+A de 20 000 objets : 0,3 à 1 s de moins de gel)
+    LENGTHS_THREAD_SEGMENTS = 30_000
+    _lengths_job = None
+
+    def _lengths_later(self, paths: list) -> bool:
+        """Longueurs (`Path.length`, `Path.lengths`, gardées avec chaque tracé) calculées dans un fil de travail, puis
+        la barre d'état et Cotes remises à jour (`_selection_info`) : les mêmes valeurs, un instant plus tard. Un seul
+        calcul à la fois ; demandé pendant un calcul, il est refait après. Rend vrai (la valeur viendra plus tard)."""
+        import threading
+        from PySide6.QtCore import QTimer
+        from .. import progress
+        if self._lengths_job is not None:
+            return True                                  # `_selection_info` refait à la fin du calcul en cours
+        if getattr(self, '_lengths_failed', False):     # le dernier calcul a échoué : celui-ci ici, comme avant
+            self._lengths_failed = False                 # (l'erreur se voit), le suivant de nouveau dans un fil
+            return False
+        job = self._lengths_job = {'done': False}
+
+        def work():
+            try:
+                for p in paths:                          # des tracés jamais modifiés en place : rien n'est partagé
+                    p.lengths()                          # qu'on écrive (leur mémo, comme dans le fil de l'interface)
+                    p.length()
+            except Exception:                            # noqa: BLE001 (refait dans le fil de l'interface)
+                self._lengths_failed = True
+            finally:
+                job['done'] = True
+
+        timer = job['timer'] = QTimer(self)
+        timer.setInterval(40)
+
+        def release():                                   # une fois : à la fin, ou la fenêtre détruite avant
+            if job.get('fast') and not job.get('released'):
+                job['released'] = True
+                progress._fast_switch(False)
+
+        def poll():
+            if 'thread' not in job:                      # parti au premier tic : la sélection est d'abord dessinée
+                progress._fast_switch(True)              # (sinon le dessin, en Python, partage le verrou de
+                job['fast'] = True                       # l'interpréteur et dure deux fois plus) ; le fil de
+                job['thread'] = threading.Thread(target=work, name='vd-longueurs', daemon=True)    # l'interface
+                job['thread'].start()                    # reprend vite la main (`progress._fast_switch`)
+                return
+            if not job['done']:
+                return
+            timer.stop()
+            timer.deleteLater()
+            release()
+            self._lengths_job = None
+            try:
+                self._selection_info()                   # les longueurs, gardées : lues tout de suite
+            except RuntimeError:                         # fenêtre fermée entre-temps
+                pass
+        timer.timeout.connect(lambda: poll())
+        timer.destroyed.connect(lambda _o=None: release())
+        timer.start()
+        return True
 
     def copy_text_format(self) -> int:
         """Reproduire la mise en forme (TypeEdit) : plusieurs textes

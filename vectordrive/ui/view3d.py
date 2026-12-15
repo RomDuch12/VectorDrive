@@ -519,6 +519,25 @@ LIGHT_DEFAULT = {'azimuth': 30.0, 'elevation': math.degrees(math.atan(1.4))}
 LIGHT = dict(LIGHT_DEFAULT)
 
 
+def ready_model(load, *args):
+    """`load(*args)` — la pièce 3D lue, dans le fil de travail de `progress.run` — et ses calculs faits une fois que
+    la vue, la liste Éléments, le sélecteur et la mesure demandent aussitôt après dans le fil de l'interface : corps,
+    faces, corps des arêtes (plusieurs corps). Avant (15/12) : 1 à 2 s de gel au premier affichage d'un STL de
+    300 000 triangles, autant au premier clic du sélecteur. Mêmes valeurs, dans le même ordre (corps d'abord, comme
+    `elements3d`)."""
+    from ..core import progress as P
+    m = load(*args)
+    if m is not None and len(m.triangles):
+        P.check()
+        m.body_ids()
+        P.check()
+        m.face_ids()
+        if m.body_count() > 1 and len(m.segments):     # un seul corps : `_part_bodies` ne les demande pas
+            P.check()
+            m.segment_bodies()
+    return m
+
+
 def light_vector(yaw: float) -> tuple[float, float, float]:
     a = math.radians(yaw - LIGHT['azimuth'])
     return math.sin(a), -math.cos(a), math.tan(math.radians(min(85.0, max(0.0, LIGHT['elevation']))))
@@ -578,6 +597,7 @@ class View3D(QOpenGLWidget):
         self.pick_filters: set = set(_PICK_DEFAULT)      # ses cases (menu F3)
         self._rect = None                   # rectangle du sélecteur en cours (x0, y0, x1, y1 à l'écran)
         self._sel_scene = None              # (clé, scène, contours du dessin, leurs objets, leur tracé) du sélecteur
+        self._sel_priming = False           # la scène du sélecteur se fait dans un fil de travail (`selector_scene`)
         self._scene_rev = 0                 # change à chaque pièce ou relief posé : la scène du sélecteur à refaire
         self._sel_bodies = None             # (scène, corps des points et arêtes de la pièce : `_part_bodies`)
         self._items_moves = ()              # déplacements des corps que les éléments choisis suivent déjà
@@ -600,6 +620,7 @@ class View3D(QOpenGLWidget):
         self.playhead = 1e12                # lecture : mouvements après ce numéro estompés
         self._tool_arr = None               # silhouette de l'outil (lecture)
         self.ok = None                      # OpenGL utilisable (après initializeGL)
+        self._bounds_memo = None            # (modèle, ses triangles, ses arêtes, bornes) : `bounds`
         self._dirty = True
         self._last = None
         self._bufs = []
@@ -642,9 +663,16 @@ class View3D(QOpenGLWidget):
             self.measure3d.changed()
 
     def bounds(self) -> tuple:
-        """(x0, y0, z0, x1, y1, z1) de ce qui est affiché."""
-        if self.model is not None:
-            return self.model.bounds()
+        """(x0, y0, z0, x1, y1, z1) de ce qui est affiché. Celles de la pièce sont gardées tant que la pièce et ses
+        tableaux sont les mêmes : la caméra les demande à chaque image, chaque survol, chaque clic (15/12 : 50 ms à
+        chaque fois sur 300 000 triangles)."""
+        m = self.model
+        if m is not None:
+            memo = self._bounds_memo
+            if memo is None or memo[0] is not m or memo[1] is not m.triangles or memo[2] is not m.segments:
+                memo = self._bounds_memo = (m, m.triangles, m.segments, m.bounds())
+            return memo[3]
+        self._bounds_memo = None
         r = self.relief
         x0, y0, x1, y1 = r.area if r is not None else (0, 0, 100, 50)
         return (x0, y0, 0.0, x1, y1, 0.0)
@@ -694,7 +722,7 @@ class View3D(QOpenGLWidget):
         plaque ; pièce : avec son brut s'il est montré — grille dessous, coupe
         sur toute sa hauteur)."""
         if self.model is not None:
-            b = self.model.bounds()
+            b = self.bounds()
             s = self.stock_lines if self.show_plate else None
             if s is not None and len(s):
                 return min(b[2], float(s[:, 2].min())), max(b[5], float(s[:, 2].max()))
@@ -1732,32 +1760,43 @@ class View3D(QOpenGLWidget):
             self.sel_items = []
             self.selectionChanged.emit()
 
-    def selector_scene(self, lazy: bool = False):
+    def selector_scene(self, lazy: bool = False, worker: bool = False):
         """(scène `core.measure3d.Scene` de ce que la vue montre — la pièce telle qu'à l'écran et, case « Contours
         fermés 2D » cochée, le dessin au plan du dessin, sans les trajectoires —, {rang: polyligne} des contours
         fermés du dessin) : faite au premier besoin (clic, rectangle, tracé du sélecteur), gardée tant que la pièce
         (`_scene_rev`), ses corps, la coupe ou le dessin ne changent pas ; refaite, la sélection est suivie
         (`_prune_items`). `lazy` (le tracé, à chaque image) : refaite seulement si la pièce ou le dessin ont changé —
-        corps déplacés (animation), masqués, coupe : au prochain clic."""
-        import numpy as np
+        corps déplacés (animation), masqués, coupe : au prochain clic. `worker` (clic relâché, rectangle : jamais
+        pendant un tracé) : une grande scène (`measure3d_mode.PRIME_MIN`) est faite dans un fil de travail
+        (`progress.run`, Annuler : lève `Cancelled`) — 15/12 : un STL fin de 130 000 triangles, 4 à 6 s de gel au
+        premier clic."""
         from ..core import pick3d as PK
         from . import measure3d_mode as MM
-        win = getattr(self._panel(), 'win', None)
-        doc = getattr(getattr(win, 'canvas', None), 'doc', None) if 'contours2d' in self.pick_filters else None
-        hist = getattr(win, 'history_signature', None)
-        moves = tuple((b, np.asarray(R).tobytes(), np.asarray(t).tobytes())
-                      for b, (R, t) in sorted(self.body_moves.items()))
-        key = (self._scene_rev, tuple(sorted(self.hidden_bodies)), moves, self.clip, self.analysis,
-               self.shown('matiere'), self.model_dz,
-               None if doc is None else (id(doc), hist() if callable(hist) else (), MM.doc_signature(doc)))
+        win, doc, key = self._selector_key()
         old = self._sel_scene[0] if self._sel_scene is not None else None
         if old == key or (lazy and old is not None and (old[0], old[-1]) == (key[0], key[-1])):
             return self._sel_scene[1], self._sel_scene[2]
+        if self._sel_priming:                            # scène en cours dans un fil de travail : une image pendant
+            if self._sel_scene is not None:              # l'attente n'en refait pas une dans le fil de l'interface
+                return self._sel_scene[1], self._sel_scene[2]
+            from ..core.measure3d import Scene
+            return Scene(), {}
         keep, self.show_paths = self.show_paths, False   # les trajectoires ne se choisissent pas ici
         try:
-            sc, _drawn = MM.build_scene(self, doc)
+            parts = MM.scene_parts(self, doc)
         finally:
             self.show_paths = keep
+        if worker and win is not None and MM.scene_weight(parts) >= MM.PRIME_MIN:
+            from .progress import Cancelled, run
+            self._sel_priming = True
+            try:
+                sc, _drawn = run(win, tr('Vue 3D'), MM.scene_of, parts)
+            finally:
+                self._sel_priming = False
+            if self._selector_key()[2] != key:           # la pièce ou le dessin ont changé pendant le calcul :
+                raise Cancelled()                        # résultat périmé, ni gardé ni utilisé
+        else:
+            sc, _drawn = MM.scene_of(parts)
         owners: list = []                                # l'objet du dessin de chaque contour
         contours = MM.drawing_contours(doc, owners) if doc is not None else []
         loops = PK.contours2d(sc, {n for n, (c, _h) in enumerate(contours) if c.closed})
@@ -1767,6 +1806,20 @@ class View3D(QOpenGLWidget):
         self.update()
         self._prune_items(sc, loops, own)
         return sc, loops
+
+    def _selector_key(self):
+        """(fenêtre, dessin offert ou None, clé de la scène du sélecteur) : ce dont elle dépend (`selector_scene`)."""
+        import numpy as np
+        from . import measure3d_mode as MM
+        win = getattr(self._panel(), 'win', None)
+        doc = getattr(getattr(win, 'canvas', None), 'doc', None) if 'contours2d' in self.pick_filters else None
+        hist = getattr(win, 'history_signature', None)
+        moves = tuple((b, np.asarray(R).tobytes(), np.asarray(t).tobytes())
+                      for b, (R, t) in sorted(self.body_moves.items()))
+        key = (self._scene_rev, tuple(sorted(self.hidden_bodies)), moves, self.clip, self.analysis,
+               self.shown('matiere'), self.model_dz,
+               None if doc is None else (id(doc), hist() if callable(hist) else (), MM.doc_signature(doc)))
+        return win, doc, key
 
     def _stable2d(self, it):
         """Un contour 2D choisi reçoit l'identité de son objet du dessin (le rang change d'une scène à l'autre)."""
@@ -1890,8 +1943,9 @@ class View3D(QOpenGLWidget):
             for it, q in zip(its, np.split(P, np.cumsum([len(it.local) for it in its])[:-1])):
                 it.pts, it.element = q, None             # la mesure le refait de ses points
 
-    def pick_filtered(self, pos):
-        """L'élément sous la souris selon les cases du menu F3 (`core.pick3d.Item`), ou None."""
+    def pick_filtered(self, pos, worker: bool = False):
+        """L'élément sous la souris selon les cases du menu F3 (`core.pick3d.Item`), ou None ; `worker` : voir
+        `selector_scene`."""
         import numpy as np
         from ..core import pick3d as PK
         ray = self.ray_at(pos)
@@ -1900,7 +1954,7 @@ class View3D(QOpenGLWidget):
         side = self.ray_at(QPointF(pos.x() + 1.0, pos.y()))     # le rayon du pixel voisin : la taille d'un pixel
         scale = (0.0, 1e-3) if side is None else (float(np.linalg.norm(side[0] - ray[0])),
                                                   float(np.linalg.norm(side[1] - ray[1])))
-        sc, loops = self.selector_scene()
+        sc, loops = self.selector_scene(worker=worker)
         it = self._stable2d(PK.pick_item(ray[0], ray[1], sc, self.pick_filters, scale=scale,
                                          through=self.display == 'filaire', closed2d=loops))
         return self._localize([it], sc)[0] if it is not None else None
@@ -1910,7 +1964,11 @@ class View3D(QOpenGLWidget):
         sélection ; `toggle` (Ctrl ou Maj) : ajouté, ou retiré s'il y est. Un clic dans le vide sans `toggle` efface
         tout. Rend l'élément (`core.pick3d.Item`) ou None."""
         from ..core import pick3d as PK
-        item = self.pick_filtered(pos)
+        from .progress import Cancelled
+        try:
+            item = self.pick_filtered(pos, worker=True)
+        except Cancelled:                                # scène annulée : la sélection reste telle quelle
+            return None
         cur = self.selector_items()
         if item is None:
             if not toggle and cur:
@@ -1923,7 +1981,11 @@ class View3D(QOpenGLWidget):
         """Rectangle du sélecteur (x0, y0, x1, y1 à l'écran) : ce qui y est entièrement, selon les cases, et vu
         (filaire : tout) remplace la sélection ; `add` (Ctrl ou Maj) : ajouté. Rend les éléments du rectangle."""
         from ..core import pick3d as PK
-        sc, loops = self.selector_scene()
+        from .progress import Cancelled
+        try:
+            sc, loops = self.selector_scene(worker=True)
+        except Cancelled:                                # scène annulée : la sélection reste telle quelle
+            return []
         items = [self._stable2d(it) for it in PK.rect_items(sc, self.pick_filters, list(self.camera().data()),
                                                              self.width(), self.height(), rect,
                                                              through=self.display == 'filaire', closed2d=loops)]
@@ -2284,6 +2346,40 @@ def _dist_to_polyline(p, L) -> float:
     return float(np.linalg.norm(q - np.asarray(p), axis=1).min()) if len(q) else float('inf')
 
 
+class MoveList:
+    """Les mouvements de plusieurs parcours à la suite, comme la liste [(parcours, mouvement)…] qu'elle remplace —
+    longueur, indice (négatif compris), tranche, parcours — sans la recopier : la lecture d'une ébauche 3D de millions
+    de mouvements ne refait plus cette liste à chaque vue refaite (15/12 : 0,3 à 0,5 s par œil basculé). Les listes de
+    mouvements sont celles du moment (un parcours recalculé en reçoit une autre : celle-ci reste)."""
+
+    def __init__(self, toolpaths):
+        import itertools
+        self.paths = list(toolpaths)
+        self.lists = [tp.moves for tp in self.paths]
+        self.ends = list(itertools.accumulate(len(L) for L in self.lists))
+
+    def __len__(self) -> int:
+        return self.ends[-1] if self.ends else 0
+
+    def __getitem__(self, k):
+        import bisect
+        n = len(self)
+        if isinstance(k, slice):
+            return [self[i] for i in range(*k.indices(n))]
+        k = int(k)
+        if k < 0:
+            k += n
+        if not 0 <= k < n:
+            raise IndexError(k)
+        j = bisect.bisect_right(self.ends, k)
+        return self.paths[j], self.lists[j][k - (self.ends[j - 1] if j else 0)]
+
+    def __iter__(self):
+        for tp, L in zip(self.paths, self.lists):
+            for m in L:
+                yield tp, m
+
+
 class Player(QWidget):
     """Lecture des parcours (comme la simulation de NeoDrive) : curseur sur
     les mouvements, lecture, pas à pas, vitesse ; l'outil est dessiné à sa
@@ -2332,7 +2428,7 @@ class Player(QWidget):
         self.label = ElideLabel('')
         self.label.setMinimumWidth(120)
         row.addWidget(self.label, 1)
-        self.times: list = []                           # temps écoulé à la fin de chaque mouvement (s)
+        self._timed = None                              # (temps de chaque mouvement, durée machine ?) : `times`
         self.timer = QTimer(self)
         self.timer.setInterval(40)
         self.timer.timeout.connect(self._tick)
@@ -2365,18 +2461,9 @@ class Player(QWidget):
         """Parcours à lire ; `relief` : relief de simulation complet (matière enlevée)."""
         self.timer.stop()
         self.toolpaths = [tp for tp in toolpaths if tp.moves]
-        self.moves = [(tp, m) for tp in self.toolpaths for m in tp.moves]
-        try:
-            from ..cam import model as _M, timing
-            setup = getattr(self.panel.view, 'setup', None) or _M.CamSetup()
-            self.times = timing.cumulative(self.toolpaths, setup)
-            mach = next((s for tp in self.toolpaths if (s := getattr(tp, 'machine_seconds', None))), None)
-            self.machine_timed = bool(mach and self.times and self.times[-1] > 0)
-            if self.machine_timed:                       # durée de la machine : l'estimation donne les proportions
-                k = mach / self.times[-1]
-                self.times = [t * k for t in self.times]
-        except Exception:                                # temps impossible : la lecture reste
-            self.times = []
+        self.moves = MoveList(self.toolpaths)            # sans recopier les mouvements (15/12)
+        self._timed = None                               # temps : au premier besoin (`times`), plus à chaque vue refaite
+        self._timed_setup = getattr(self.panel.view, 'setup', None)
         self.full = relief if relief is not None and relief.source == 'simulation' else None
         self.base = None
         self.stages = {}
@@ -2394,6 +2481,34 @@ class Player(QWidget):
         self.setVisible(n > 0)
         self.panel.view.set_playhead(1e12)
         self.label.setText(tr('{0} mouvements — curseur ou lecture pour suivre l\'usinage').format(n) if n else '')
+
+    @property
+    def times(self) -> list:
+        """Temps écoulé à la fin de chaque mouvement (s), calculé au premier besoin (curseur, lecture) et gardé
+        jusqu'au prochain `load` : avant (15/12), à chaque vue 3D refaite (un œil, une prise…), 0,4 s pour une ébauche
+        3D."""
+        return self._timing()[0]
+
+    @property
+    def machine_timed(self) -> bool:
+        """Les temps sont-ils calés sur la durée de la machine (programme relu) ?"""
+        return self._timing()[1]
+
+    def _timing(self) -> tuple:
+        if self._timed is None:
+            times, timed = [], False
+            try:
+                from ..cam import model as _M, timing
+                times = timing.cumulative(self.toolpaths, getattr(self, '_timed_setup', None) or _M.CamSetup())
+                mach = next((s for tp in self.toolpaths if (s := getattr(tp, 'machine_seconds', None))), None)
+                timed = bool(mach and times and times[-1] > 0)
+                if timed:                                # durée de la machine : l'estimation donne les proportions
+                    k = mach / times[-1]
+                    times = [t * k for t in times]
+            except Exception:                            # temps impossible : la lecture reste
+                times, timed = [], False
+            self._timed = (times, timed)
+        return self._timed
 
     def command(self, key: str) -> None:
         n = len(self.moves)
@@ -3304,7 +3419,7 @@ class Panel3D(QWidget):
         v = self.view
         if v.model is None:
             return 0.0
-        top = float(v.model.bounds()[5])
+        top = float(v.bounds()[5])
         sel = v.selected_triangles() if v.sel_faces else []
         if len(sel):
             low = float(np.asarray(v.model.triangles)[sel][:, :, 2].min())
@@ -3564,7 +3679,11 @@ class Panel3D(QWidget):
             return None
         from ..core import stock3d
         box = stock3d.box_for(self.win.canvas.doc, cp.setup(), m)
-        return stock_edges(box, float(m.bounds()[5])) if box is not None else None
+        return stock_edges(box, self._top(m)) if box is not None else None
+
+    def _top(self, m) -> float:
+        """Le haut de la pièce `m` — celui que garde la vue (`View3D.bounds`) quand c'est la sienne."""
+        return float((self.view.bounds() if m is self.view.model else m.bounds())[5])
 
     def show_stock(self) -> None:
         """Brut changé : ses arêtes redessinées autour de la pièce montrée."""
@@ -3579,7 +3698,7 @@ class Panel3D(QWidget):
             return None, None
         from ..core import workspace as WS
         ws = WS.of(self.win.canvas.doc, *self.current_setup())
-        return fixture_arrays(ws, float(m.bounds()[5])) if ws.elements else (None, None)
+        return fixture_arrays(ws, self._top(m)) if ws.elements else (None, None)
 
     def show_workspace(self) -> None:
         """Espace de travail changé : matériel redessiné."""
@@ -3898,14 +4017,18 @@ class Panel3D(QWidget):
         par outil), lues une fois par fichier et par date ; [] sinon."""
         import os
         src = getattr(self.win.canvas.doc, 'source_path', None)
-        if not src or not os.path.isfile(src):
+        if not src:
             return []
         from ..plugins import REGISTRY
         ext = os.path.splitext(src)[1].lower()
         exts = set(self.PROGRAM_EXTS) | {e.lower() for _l, es, _r, _s in REGISTRY.nc_readers for e in es}
-        if ext not in exts:
+        if ext not in exts:                              # avant toute question au disque (15/12)
             return []
-        key = (src, os.path.getmtime(src))
+        from ..core import netguard                      # un partage : 0,8 s au plus, à chaque rafraîchissement
+        mt = netguard.probe(lambda s: os.path.getmtime(s) if os.path.isfile(s) else None, src, None)
+        if mt is None:
+            return []
+        key = (src, mt)
         cache = getattr(self, '_program_cache', None)
         if cache is None or cache[0] != key:
             from ..cam import ncread
@@ -4056,7 +4179,7 @@ class Panel3D(QWidget):
         if cp is not None:                                     # volumes : une seule vue, prises recomposées
             paths = self._reassembled(paths)
         self.view.model_paths = paths
-        self.view.model_dz = float(m.bounds()[5])
+        self.view.model_dz = self._top(m)
         self.view.stock_lines = self._stock_lines(m)
         self.view.fixture = self._fixture(m)
         self.player.load(self.view.model_paths)
@@ -4514,9 +4637,10 @@ class Panel3D(QWidget):
             try:
                 if (face, body) != ('', -1):
                     from ..cam import mill3d
-                    m = run(self.win, tr('Vue 3D'), mill3d.load_model, self.win.canvas.doc, path, face, body)
+                    m = run(self.win, tr('Vue 3D'), ready_model, mill3d.load_model, self.win.canvas.doc, path, face,
+                            body)
                 else:
-                    m = run(self.win, tr('Vue 3D'), model3d.load, path, pl)
+                    m = run(self.win, tr('Vue 3D'), ready_model, model3d.load, path, pl)
             except Cancelled:
                 self.info.setText(tr('Chargement annulé'))
                 return False
@@ -4541,7 +4665,7 @@ class Panel3D(QWidget):
             paths = [t for t in paths if WS.op_setup(ops.get(t.op_id), doc) == want]   # sans opération : dessin
         self.view.model_paths = paths
         self.player.load(self.view.model_paths)
-        self.view.model_dz = float(self.model.bounds()[5])
+        self.view.model_dz = self._top(self.model)
         self.view.stock_lines = self._stock_lines(self.model)
         self.view.fixture = self._fixture(self.model)
         self.view._dirty = True

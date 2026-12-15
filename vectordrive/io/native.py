@@ -7,6 +7,7 @@ absent prend sa valeur par défaut.
 from __future__ import annotations
 
 import json
+import re
 import zipfile
 
 import base64
@@ -228,10 +229,11 @@ def write(doc: Document, path, *, level: int | None = None) -> None:
     """`level` : compression (1 rapide … 9 compacte ; défaut de zlib). Le
     JSON est compressé au fil de l'encodage, par paquets d'environ 1 Mo. Le
     VND d'origine, s'il y en a un, est joint (`SOURCE_MEMBER`)."""
+    d = to_dict(doc)
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=level) as z:
         with z.open('document.json', 'w') as f:
             buf, n = [], 0
-            for part in _chunks(to_dict(doc)):
+            for part in _chunks(d):
                 buf.append(part)
                 n += len(part)
                 if n > 1 << 20:
@@ -242,6 +244,17 @@ def write(doc: Document, path, *, level: int | None = None) -> None:
         src = vnd_source(doc)
         if src is not None:
             z.writestr(SOURCE_MEMBER, src, compresslevel=1)
+    release(d)
+
+
+def release(d) -> None:
+    """Le document en dictionnaire (`to_dict`, ou le JSON relu) libéré objet par objet : libéré d'un coup, ses
+    millions de petites valeurs l'étaient en un seul appel C, GIL tenu (0,2 à 0,5 s figées pour 20 000 objets, même
+    depuis un fil de calcul ; 15/12)."""
+    for L in (d.get('layers') if isinstance(d, dict) else None) or ():
+        items = L.get('items') if isinstance(L, dict) else None
+        while isinstance(items, list) and items:
+            items.pop()
 
 
 def snapshot(doc: Document) -> Document:
@@ -282,11 +295,74 @@ def _member(z, name: str) -> bytes:
     return z.read(name)
 
 
+#: au-delà (caractères), `loads` décode objet par objet ; en deçà, d'un coup (quelques ms)
+LOADS_CHUNKED = 1 << 18
+_DECODER = json.JSONDecoder()
+_SPACE = re.compile(r'[ \t\n\r]*')
+
+
+def loads(text: str):
+    """`json.loads(text)`, même résultat, mais le décodeur C (qui garde le GIL tout du long : 1 s pour 20 000 objets,
+    l'interface figée même quand la lecture se fait dans un fil de calcul) n'est appelé que valeur par valeur : les
+    dictionnaires et les listes des premiers niveaux (document, calques, objets, enfants des groupes) sont parcourus
+    ici, et le GIL est rendu entre deux objets (15/12). Texte mal formé : `json.loads` dit l'erreur, comme avant."""
+    if len(text) < LOADS_CHUNKED:
+        return json.loads(text)
+    try:
+        v, i = _value(text, _SPACE.match(text, 0).end(), 0, False)
+        if _SPACE.match(text, i).end() == len(text):
+            return v
+    except (ValueError, IndexError, RecursionError):
+        pass
+    return json.loads(text)                              # l'erreur exacte (ou un texte que ce parcours refuse)
+
+
+def _value(s: str, i: int, depth: int, deep: bool):
+    """(valeur, fin) de la valeur JSON qui commence en `i` : ouverte ici jusqu'au 4e niveau (objets d'un calque) et
+    dans les enfants des groupes (`deep`), décodée d'un coup en dessous."""
+    c = s[i]
+    if c == '{' and (depth < 4 or deep):
+        out: dict = {}
+        i = _SPACE.match(s, i + 1).end()
+        if s[i] == '}':
+            return out, i + 1
+        while True:
+            if s[i] != '"':
+                raise ValueError(i)
+            k, i = _DECODER.raw_decode(s, i)
+            i = _SPACE.match(s, i).end()
+            if s[i] != ':':
+                raise ValueError(i)
+            out[k], i = _value(s, _SPACE.match(s, i + 1).end(), depth + 1, k == 'children')
+            i = _SPACE.match(s, i).end()
+            if s[i] == '}':
+                return out, i + 1
+            if s[i] != ',':
+                raise ValueError(i)
+            i = _SPACE.match(s, i + 1).end()
+    if c == '[' and (depth < 4 or deep):
+        items: list = []
+        i = _SPACE.match(s, i + 1).end()
+        if s[i] == ']':
+            return items, i + 1
+        while True:
+            v, i = _value(s, i, depth + 1, deep)
+            items.append(v)
+            i = _SPACE.match(s, i).end()
+            if s[i] == ']':
+                return items, i + 1
+            if s[i] != ',':
+                raise ValueError(i)
+            i = _SPACE.match(s, i + 1).end()
+    return _DECODER.raw_decode(s, i)
+
+
 def read(path) -> Document:
     with zipfile.ZipFile(path) as z:
-        d = json.loads(_member(z, 'document.json').decode('utf-8'))
+        d = loads(_member(z, 'document.json').decode('utf-8'))
         src = _member(z, SOURCE_MEMBER) if SOURCE_MEMBER in z.namelist() else None
     doc = from_dict(d)
+    release(d)
     if src:
         attach_source(doc, src)
     doc.source_path = str(path)

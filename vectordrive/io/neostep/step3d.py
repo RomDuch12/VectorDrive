@@ -1773,7 +1773,11 @@ _RAYON = np.array([0.0127, 0.0071, 1.0]) / np.linalg.norm(
 
 def dans_la_matiere(triangles, points) -> np.ndarray:
     """Pour chaque point, est-il dans le solide? (parité des traversées
-    d'un rayon, Möller–Trumbore). Le maillage doit être fermé."""
+    d'un rayon, Möller–Trumbore). Le maillage doit être fermé. Seuls les
+    triangles dont la boîte, vue le long du rayon, contient le point (à une
+    marge près) sont essayés : les autres ne peuvent pas être traversés —
+    même calcul, mêmes réponses (15/12 : 100 corps, 2 800 sondes sur
+    100 000 triangles, 27 s auparavant)."""
     T = np.asarray(triangles, dtype=float)
     P = np.atleast_2d(np.asarray(points, dtype=float))
     if not len(T) or not len(P):
@@ -1785,14 +1789,29 @@ def dans_la_matiere(triangles, points) -> np.ndarray:
     a = (e1 * h).sum(axis=1)
     ok = np.abs(a) > 1e-14
     f = np.where(ok, 1.0 / np.where(ok, a, 1.0), 0.0)
+    ax = np.cross(d, [1.0, 0.0, 0.0])                    # repère du plan perpendiculaire au rayon
+    ax /= np.linalg.norm(ax)
+    ay = np.cross(d, ax)
+    X, Y = T @ ax, T @ ay                                # (n, 3) : les sommets vus le long du rayon
+    marge = 1e-9 * max(float(np.abs(T).max()), float(np.abs(P).max()), 1.0)
+    x0, x1 = X.min(axis=1) - marge, X.max(axis=1) + marge
+    y0, y1 = Y.min(axis=1) - marge, Y.max(axis=1) + marge
+    order = np.argsort(x0, kind='stable')                # triés par leur bord gauche : la recherche s'arrête tôt
+    x0s, x1s, y0s, y1s = x0[order], x1[order], y0[order], y1[order]
+    px, py = P @ ax, P @ ay
     sortie = np.zeros(len(P), dtype=bool)
     for i, p in enumerate(P):
-        s_ = p - v0
-        u = f * (s_ * h).sum(axis=1)
-        q = np.cross(s_, e1)
-        v = f * (q @ d)
-        t = f * (e2 * q).sum(axis=1)
-        traverse = ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-9)
+        k = int(np.searchsorted(x0s, px[i], side='right'))
+        sel = order[:k][(x1s[:k] >= px[i]) & (y0s[:k] <= py[i]) & (y1s[:k] >= py[i])]
+        if not len(sel):
+            continue
+        sel.sort()                                       # dans l'ordre des triangles, comme le calcul complet
+        s_ = p - v0[sel]
+        u = f[sel] * (s_ * h[sel]).sum(axis=1)
+        q = np.cross(s_, e1[sel])
+        v = f[sel] * (q @ d)
+        t = f[sel] * (e2[sel] * q).sum(axis=1)
+        traverse = ok[sel] & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-9)
         sortie[i] = int(traverse.sum()) % 2 == 1
     return sortie
 

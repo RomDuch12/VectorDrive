@@ -285,6 +285,29 @@ def stream_bytes(obj) -> bytes | None:
         return None
 
 
+#: tranche d'un flux passée d'un coup aux expressions régulières (octets, coupée à une fin de ligne)
+SLICE = 1 << 18
+
+
+def _slices(data: bytes, size: int | None = None):
+    """Le flux en tranches d'environ `size` octets, coupées juste avant un saut de ligne (`\\n`, qui n'appartient à
+    aucun mot du flux et n'est pas une lettre : chaque expression trouve dans les tranches ce qu'elle trouve dans le
+    tout). Le moteur d'expressions régulières garde le GIL pendant un appel : sur un flux de 7 Mo, plus d'une seconde
+    où l'interface ne se repeignait plus, même avec la lecture dans un fil de calcul (15/12)."""
+    size = SLICE if size is None else size              # lu à l'appel (réglable, essais)
+    n, a = len(data), 0
+    while a < n:
+        b = data.find(b'\n', a + size) if a + size < n else -1
+        b = n if b < 0 else b
+        yield data[a:b]
+        a = b
+
+
+def _search(rx, data: bytes) -> bool:
+    """`rx.search(data)` trouve-t-il quelque chose ? — tranche par tranche (`_slices`)."""
+    return any(rx.search(part) for part in _slices(data))
+
+
 def fast_operations(data: bytes) -> list | None:
     """[(opérandes, opérateur)] d'un flux de tracés simple, comme
     pypdf.ContentStream.operations mais 20 fois plus vite (un BAT de 10 000
@@ -293,13 +316,13 @@ def fast_operations(data: bytes) -> list | None:
     images en ligne)."""
     if data is None:
         return None
-    if _COMPLEX.search(data):
-        if b'<<' in data or _INLINE_IMAGE.search(data):
+    if _search(_COMPLEX, data):
+        if b'<<' in data or _search(_INLINE_IMAGE, data):
             return None                                  # dictionnaires, images en ligne : pypdf
         return _scan_operations(data)                    # chaînes et tableaux (pages avec du texte)
     ops: list = []
     operands: list = []
-    for tok in _TOKEN.findall(data):
+    for tok in (t for part in _slices(data) for t in _TOKEN.findall(part)):
         c = tok[:1]
         if c == b'%':
             continue

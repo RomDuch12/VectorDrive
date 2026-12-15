@@ -171,6 +171,53 @@ def _late_outline(t: Text) -> None:
         _NO_OUTLINE[id(t)] = (weakref.ref(t), t.font, t.text)
 
 
+def _transformed_shapes(items: list, m: Affine, qt: QTransform, entries: list) -> list:
+    """Fil de travail (`Canvas._transform_big`) : [(forme transformée, entrée du cache d'affichage ou None)] — le
+    chemin d'affichage d'avant transformé par Qt (QPainterPath : permis hors du fil de l'interface), comme dans
+    `transform_selection`. Ne touche ni au dessin ni à la vue."""
+    from ..core import memory
+    from ..core import progress as P
+    out = []
+    with memory.bulk():
+        for k, (it, e) in enumerate(zip(items, entries)):
+            if not k % 500:
+                P.step(k, len(items))
+            t = it.transformed(m)
+            if e is not None and t.path:
+                q = qt.map(e[1])
+                e = (t.path, q, _cull_rect(q))
+            else:
+                e = None
+            out.append((t, e))
+    return out
+
+
+def _bands_of(tp, tol: float, n: int) -> tuple:
+    """Tracés d'un parcours (`Canvas._toolpath_bands`) : ([avances par tranche de profondeur], rapides). Fonction du
+    module : bâtie aussi dans un fil de travail (QPainterPath seulement, rien de l'écran)."""
+    bands = [QPainterPath() for _ in range(n)]
+    rapid = QPainterPath()
+    lines = tp.polylines(tol)
+    deep = min((z for kind, pts in lines if kind != 'rapid' for _x, _y, z in pts), default=0.0)
+    span = -deep if deep < -1e-9 else 0.0
+    for kind, pts in lines:
+        if kind == 'rapid':
+            rapid.moveTo(pts[0][0], pts[0][1])
+            for x, y, _z in pts[1:]:
+                rapid.lineTo(x, y)
+            continue
+        cur = None
+        px, py = pts[0][0], pts[0][1]
+        for x, y, z in pts[1:]:
+            b = min(n - 1, int(-z / span * n)) if span and z < 0 else 0
+            if b != cur:
+                bands[b].moveTo(px, py)
+                cur = b
+            bands[b].lineTo(x, y)
+            px, py = x, y
+    return bands, rapid
+
+
 def _cull_rect(q: QPainterPath) -> QRectF:
     """Rectangle de tri à l'affichage, jamais plat : `QRectF.intersects` est faux pour un rectangle sans largeur ou sans
     hauteur — un trait seul horizontal ou vertical (ligne de cote, axe) n'était pas dessiné (demande du 15/11)."""
@@ -310,6 +357,7 @@ class Canvas(QWidget):
         self.show_rapids = True
         self._tp_cache: dict = {}
         self._tp_old: dict = {}        # tracés mis de côté par `set_toolpaths`, repris s'ils valent encore
+        self._tp_pending: dict = {}    # id(parcours) → tracés en cours dans un fil de travail (`_toolpath_bands`)
         #: id(tracé) → (tracé, QPainterPath, rectangle). Les tracés ne sont
         #: jamais modifiés en place (un objet modifié reçoit un nouveau
         #: tracé) : l'entrée vaut tant que le tracé existe, et sert aussi aux
@@ -608,6 +656,7 @@ class Canvas(QWidget):
     def set_document(self, doc: Document) -> None:
         self.doc = doc
         self.selection = []
+        self._bb_memo = None
         self._cache.clear()
         self._views = []                 # zoom précédent : jamais la vue d'un autre dessin
         self.fit()
@@ -853,6 +902,7 @@ class Canvas(QWidget):
         p.save()
         p.setTransform(v)
         sel_ids = {id(x) for x in _leaves(self.selection)}
+        hi_px = self._highlight_px(len(sel_ids))
         ocolors = self.orient_colors() if self.show_direction else None    # Ctrl+7 : thème lu une fois par repeint
         for L in self.doc.layers:
             if not self.layer_shown(L):
@@ -882,7 +932,8 @@ class Canvas(QWidget):
                 pen = QPen(color, 0)
                 pen.setCosmetic(True)
                 if id(leaf) in sel_ids:
-                    pen = QPen(QColor(cc['selection']), max(1, int(self.highlight_px)))
+                    big = hi_px and e[0].segment_count() > self.HIGHLIGHT_PATH_SEGMENTS
+                    pen = QPen(QColor(cc['selection']), 0 if big else hi_px)
                     pen.setCosmetic(True)
                 p.setPen(pen)
                 if isinstance(leaf.extra, dict) and 'solide' in leaf.extra:
@@ -1008,7 +1059,7 @@ class Canvas(QWidget):
     #: tranches de profondeur des trajectoires en 2.5D (de la surface au plus profond)
     DEPTH_BANDS = 4
 
-    def _toolpath_bands(self, tp):
+    def _toolpath_bands(self, tp, sync: bool = False):
         """Trajectoire en 2.5D : avances rangées par tranche de profondeur
         (une teinte par tranche, de la surface au fond), rapides à part."""
         key = id(tp)
@@ -1023,33 +1074,74 @@ class Canvas(QWidget):
             if e is not None and e[0] is tp and e[3] is moves and e[4] == count and e[5] == tol:
                 self._tp_cache[key] = e
                 return e[1:3]
-            n = self.DEPTH_BANDS
-            bands = [QPainterPath() for _ in range(n)]
-            rapid = QPainterPath()
-            lines = tp.polylines(tol)
-            deep = min((z for kind, pts in lines if kind != 'rapid' for _x, _y, z in pts), default=0.0)
-            span = -deep if deep < -1e-9 else 0.0
-            for kind, pts in lines:
-                if kind == 'rapid':
-                    rapid.moveTo(pts[0][0], pts[0][1])
-                    for x, y, _z in pts[1:]:
-                        rapid.lineTo(x, y)
-                    continue
-                cur = None
-                px, py = pts[0][0], pts[0][1]
-                for x, y, z in pts[1:]:
-                    b = min(n - 1, int(-z / span * n)) if span and z < 0 else 0
-                    if b != cur:
-                        bands[b].moveTo(px, py)
-                        cur = b
-                    bands[b].lineTo(x, y)
-                    px, py = x, y
+            if not sync and count > self.TP_THREAD_MOVES:
+                return self._toolpath_bands_later(tp, moves, count, tol)
+            bands, rapid = _bands_of(tp, tol, self.DEPTH_BANDS)
             self._tp_cache[key] = (tp, bands, rapid, moves, count, tol)
         return self._tp_cache[key][1:3]
 
+    #: parcours de plus de mouvements : leurs tracés sont bâtis dans un fil de travail, le parcours paraît une fois
+    #: prêt (4,2 millions de mouvements : 8,5 s de gel de la fenêtre après « Calculer les parcours »)
+    TP_THREAD_MOVES = 200_000
+
+    def _toolpath_bands_later(self, tp, moves, count: int, tol: float):
+        """`_toolpath_bands` d'un gros parcours : les mêmes tracés (`_bands_of`), bâtis dans un fil de travail
+        (QPainterPath : permis hors du fil de l'interface), puis gardés et le canevas repeint ; d'ici là, des tracés
+        vides (rien n'est montré pour ce parcours). Gardés seulement si le parcours est encore montré, avec la même
+        liste de mouvements et la même finesse ; sinon le prochain rendu les redemande."""
+        import threading
+        from PySide6.QtCore import QTimer
+        from . import progress
+        key = id(tp)
+        job = self._tp_pending.get(key)
+        if job is None or job['tp'] is not tp or job['moves'] is not moves or job['count'] != count \
+                or job['tol'] != tol:
+            job = {'tp': tp, 'moves': moves, 'count': count, 'tol': tol, 'done': False}
+            self._tp_pending[key] = job
+            n = self.DEPTH_BANDS
+
+            def work():
+                try:
+                    job['got'] = _bands_of(tp, tol, n)
+                except Exception:                        # noqa: BLE001 (refait dans le fil de l'interface)
+                    pass
+                finally:
+                    job['done'] = True
+
+            timer = QTimer(self)
+            timer.setInterval(40)
+
+            def release():                               # une fois : à la fin, ou le canevas détruit avant
+                if not job.get('released'):
+                    job['released'] = True
+                    progress._fast_switch(False)
+
+            def poll():
+                if not job['done']:
+                    return
+                timer.stop()
+                timer.deleteLater()
+                release()
+                if self._tp_pending.get(key) is not job:
+                    return                               # remplacé par un calcul plus récent
+                del self._tp_pending[key]
+                got = job.get('got')
+                shown = any(t is tp for t, _c in self.toolpaths)
+                if shown and key not in self._tp_cache and tp.moves is moves and len(moves) == count:
+                    if got is None:                      # en faute : ici, comme avant (l'erreur se voit)
+                        got = _bands_of(tp, tol, n)
+                    self._tp_cache[key] = (tp, got[0], got[1], moves, count, tol)
+                self.update()
+            timer.timeout.connect(lambda: poll())
+            timer.destroyed.connect(lambda _o=None: release())
+            progress._fast_switch(True)                  # le fil de l'interface reprend vite la main
+            timer.start()
+            threading.Thread(target=work, name='vd-trace-parcours', daemon=True).start()
+        return [QPainterPath() for _ in range(self.DEPTH_BANDS)], QPainterPath()
+
     def _toolpath_paths(self, tp):
         """(avances, rapides) en deux chemins (compte des segments, essais)."""
-        bands, rapid = self._toolpath_bands(tp)
+        bands, rapid = self._toolpath_bands(tp, sync=True)
         feed = QPainterPath()
         for b in bands:
             feed.addPath(b)
@@ -1062,8 +1154,9 @@ class Canvas(QWidget):
         """Beaucoup de segments à tracer : un trait de 1,2 px antialiasé coûte
         100 × plus qu'un trait fin (le contour du trait est calculé segment
         par segment — 2 millions de segments : 23 s contre 0,2 s)."""
-        return sum(b.elementCount() for tp, _c in self.toolpaths
-                   for b in self._toolpath_bands(tp)[0]) > self.HEAVY_PATHS
+        n = sum(b.elementCount() for tp, _c in self.toolpaths for b in self._toolpath_bands(tp)[0])
+        # un parcours de plus de `TP_THREAD_MOVES` mouvements, tracés en cours dans un fil : lourd aussi
+        return n > self.HEAVY_PATHS or any(self._tp_pending.get(id(tp)) is not None for tp, _c in self.toolpaths)
 
     #: couleur des zones que signalent les parcours (îles gardées malgré l'arrondi des angles…)
     ZONE_COLOR = '#f08c00'
@@ -1442,11 +1535,60 @@ class Canvas(QWidget):
             p.drawRect(QRectF(c.x() - 3.5, c.y() - 3.5, 7, 7))
         p.restore()
 
+    #: sélection d'au moins tant d'objets : l'encombrement de ses formes est gardé (`selection_bbox`)
+    BBOX_MEMO_MIN = 200
+    _bb_memo = None
+
     def selection_bbox(self):
-        return geom.bbox_union(it.bbox() for it in self.selection)
+        """Encombrement de la sélection. Celui des formes d'une grosse sélection est gardé tant que ce sont les mêmes
+        tracés (un tracé n'est jamais modifié en place : le même objet, la même liste de contours) ; les textes,
+        groupes et images sont relus à chaque fois. Le survol d'une sélection de 20 000 objets le demandait trois
+        fois par mouvement de la souris, Ctrl+A trois fois (0,1 s chaque)."""
+        sel = self.selection
+        if len(sel) < self.BBOX_MEMO_MIN:
+            self._bb_memo = None                         # les tracés d'une grosse sélection d'avant : lâchés
+            return geom.bbox_union(it.bbox() for it in sel)
+        key, others = [], []
+        for it in sel:
+            if type(it) is Shape:
+                p = it.path
+                key.append((p, p.contours, len(p.contours)))
+            else:
+                others.append(it)
+        memo = self._bb_memo
+        if memo is not None and len(memo[0]) == len(key) and \
+                all(a[0] is b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(memo[0], key)):
+            part = memo[1]
+        else:
+            part = geom.bbox_union(it.bbox() for it in sel if type(it) is Shape)
+            self._bb_memo = (key, part)
+        if not others:
+            return part
+        return geom.bbox_union([part] + [it.bbox() for it in others])
 
     #: au-delà, pas de cadre par objet (une sélection de tout un gros dessin)
     FRAMES_MAX = 400
+    #: au-delà de tant d'objets choisis, ou de tant de segments, la surbrillance est un trait fin (`_highlight_px`) ;
+    #: de même pour un seul tracé de plus de `HIGHLIGHT_PATH_SEGMENTS` segments
+    HIGHLIGHT_MAX = 5000
+    HIGHLIGHT_SEGMENTS = 50_000
+    HIGHLIGHT_PATH_SEGMENTS = 2000
+
+    def _highlight_px(self, leaves: int) -> int:
+        """Épaisseur du trait des objets choisis : celle des options ; 0 (trait fin, à la couleur de la sélection)
+        pour une très grosse sélection — un trait épais coûte quatre fois un trait fin à tracer (20 000 objets
+        choisis : 0,3 s de plus à chaque repeint), et bien plus sur un seul gros tracé (3 000 formes combinées,
+        ou le contour d'une hachure : 1 s au lieu de 15 ms)."""
+        if leaves > self.HIGHLIGHT_MAX:
+            return 0
+        n = 0
+        for leaf in _leaves(self.selection):
+            p = leaf.path if type(leaf) is Shape else (leaf.outline if type(leaf) is Text else None)
+            if p:
+                n += p.segment_count()
+                if n > self.HIGHLIGHT_SEGMENTS:
+                    return 0
+        return max(1, int(self.highlight_px))
 
     def selection_frames(self) -> list:
         """Plusieurs objets choisis : le cadre de chacun, à l'écran (un groupe en a un, ses objets non) ; un seul
@@ -1965,9 +2107,19 @@ class Canvas(QWidget):
     #: dernière transformation faite sur la sélection (Répéter la transformation)
     last_transform: Affine | None = None
 
-    def transform_selection(self, m: Affine, *, record: bool = True) -> None:
+    #: une sélection de formes de plus de segments est transformée dans un fil de travail (Déplacer 20 000 formes :
+    #: 230 000 segments, environ 1 s de calcul) ; l'interface reste vivante, Annuler ne change rien
+    TRANSFORM_THREAD_SEGMENTS = 100_000
+
+    def transform_selection(self, m: Affine, *, record: bool = True) -> bool:
+        """La sélection transformée par `m` ; rend vrai si c'est fait, faux sinon (rien de choisi, ou calcul d'une
+        grosse sélection annulé : rien n'a changé). `record=False` : l'appelant tient son pas d'annulation — s'il a
+        déjà changé le dessin (copies…), à lui de le défaire quand c'est faux."""
         if not self.selection:
-            return
+            return False
+        done = self._transform_big(m, record)
+        if done is not None:
+            return done
         if record:
             self.last_transform = m
         if record and self.undo_push:
@@ -1975,23 +2127,67 @@ class Canvas(QWidget):
         ids = {id(s): s for s in self.selection}
         new_sel = []
         qt = QTransform(m.a, m.b, m.c, m.d, m.e, m.f)
-        for L in self.doc.layers:
-            for i, it in enumerate(L.items):
-                if id(it) in ids:
-                    t = it.transformed(m)
-                    L.items[i] = t
-                    new_sel.append(t)
-                    # chemins d'affichage : transformés par Qt plutôt que reconstruits
-                    for old, new in zip(_leaves([it]), _leaves([t])):
-                        src = item_path(new)
-                        e = self._entry(old) if src else None
-                        if e is not None:
-                            q = qt.map(e[1])
-                            self._cache[id(src)] = (src, q, _cull_rect(q))
+        from ..core import memory
+        with memory.bulk():                              # des centaines de milliers de segments neufs : une collecte
+            for L in self.doc.layers:                    # après, pas trois pendant
+                for i, it in enumerate(L.items):
+                    if id(it) in ids:
+                        t = it.transformed(m)
+                        L.items[i] = t
+                        new_sel.append(t)
+                        # chemins d'affichage : transformés par Qt plutôt que reconstruits
+                        for old, new in zip(_leaves([it]), _leaves([t])):
+                            src = item_path(new)
+                            e = self._entry(old) if src else None
+                            if e is not None:
+                                q = qt.map(e[1])
+                                self._cache[id(src)] = (src, q, _cull_rect(q))
         self.selection = new_sel
         self.documentChanged.emit()
         self.selectionChanged.emit()
         self.update()
+        return True
+
+    def _transform_big(self, m: Affine, record: bool) -> bool | None:
+        """Une grosse sélection de formes seules (ni texte, ni groupe, ni image) : les formes transformées et leurs
+        chemins d'affichage calculés dans un fil de travail (`_transformed_shapes`), puis posées ici comme le fait
+        `transform_selection` — le même résultat, le même pas d'annulation (pris après le calcul, avant le moindre
+        changement). Rend None si la sélection n'est pas de ce genre (rien n'est fait), True si c'est fait, False si
+        le calcul est annulé ou si le dessin a changé entre-temps (rien n'est posé)."""
+        sel = self.selection
+        if not all(type(it) is Shape for it in sel) or \
+                sum(it.path.segment_count() for it in sel) <= self.TRANSFORM_THREAD_SEGMENTS:
+            return None
+        from ..i18n import tr
+        from .progress import Cancelled, run
+        doc = self.doc
+        ids = {id(s) for s in sel}
+        spots = [(L, i, it) for L in doc.layers for i, it in enumerate(L.items) if id(it) in ids]
+        entries = [self._entry(it) if it.path else None for _L, _i, it in spots]      # le cache : lu dans ce fil
+        qt = QTransform(m.a, m.b, m.c, m.d, m.e, m.f)
+        try:
+            got = run(self.window(), tr('Transformer la sélection'), _transformed_shapes,
+                      [it for _L, _i, it in spots], m, qt, entries)
+        except Cancelled:
+            return False
+        if self.doc is not doc or any(not any(L is x for x in doc.layers) or i >= len(L.items) or L.items[i] is not it
+                                      for L, i, it in spots):
+            return False                                 # le dessin a changé pendant le calcul : rien n'est posé
+        if record:
+            self.last_transform = m
+        if record and self.undo_push:
+            self.undo_push()
+        new_sel = []
+        for (L, i, _it), (t, e) in zip(spots, got):
+            L.items[i] = t
+            new_sel.append(t)
+            if e is not None:
+                self._cache[id(e[0])] = e
+        self.selection = new_sel
+        self.documentChanged.emit()
+        self.selectionChanged.emit()
+        self.update()
+        return True
 
     #: rayon du raccord et taille du chanfrein entre deux traits (mm), réglés par la fenêtre principale
     fillet_radius = 2.0

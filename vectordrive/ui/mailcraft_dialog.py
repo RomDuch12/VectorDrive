@@ -661,7 +661,7 @@ def _client_address(win, client: str) -> str:
         return ''
     try:
         from ..io import clients as CL
-        book = CL.load(CL.folder(win.settings))
+        book = CL.load_quick(CL.folder(win.settings))    # un partage muet : sans gel (15/12)
     except Exception:                                    # noqa: BLE001 — carnet hors d'atteinte : sans adresse
         return ''
     entry = next((c for c in book if isinstance(c, dict) and MR.fold(c.get('nom')) == MR.fold(client)), None)

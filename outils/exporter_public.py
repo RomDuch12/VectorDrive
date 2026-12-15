@@ -70,24 +70,33 @@ def _text(path: pathlib.Path) -> str | None:
         return data.decode('latin-1')
 
 
+def _pattern(word: str) -> re.Pattern:
+    """Motif d'un mot interdit. Un mot fait de chiffres (numéro de dossier) n'est cherché que seul : pas collé
+    à d'autres chiffres ni dans les décimales d'un nombre (« 123456 » n'est pas vu dans -5.792809925123456 ni
+    dans 0.123456), mais l'est dans « 123456.vdz », « dossier_123456 » ou « 123456-2 »."""
+    if word.isdigit():
+        return re.compile(r'(?<!\d)(?<!\d[.,])' + re.escape(word) + r'(?!\d)')
+    return re.compile(re.escape(word), re.I)
+
+
 def scan(files: list[str], words: list[str]) -> list[str]:
     """Fichiers (nom ou contenu) où paraît un mot interdit, et fichiers de
     production (programmes, parcours, dessins) qui n'ont rien à publier."""
-    pats = [re.compile(re.escape(w), re.I) for w in words if w.strip()]
+    pats = [(w.strip(), _pattern(w.strip())) for w in words if w.strip()]
     hits = [f'{f} : fichier de production (programme, parcours ou dessin)' for f in production_files(files)]
     for f in files:
-        for p in pats:
+        for w, p in pats:
             if p.search(f):
-                hits.append(f'{f} : nom ({p.pattern})')
+                hits.append(f'{f} : nom ({w})')
         if f.startswith(TIERS):
             continue
         text = _text(ROOT / f)
         if text is None:
             continue
-        for p in pats:
+        for w, p in pats:
             for m in p.finditer(text):
                 line = text.count('\n', 0, m.start()) + 1
-                hits.append(f'{f}:{line} : {p.pattern}')
+                hits.append(f'{f}:{line} : {w}')
     return hits
 
 

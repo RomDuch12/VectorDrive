@@ -610,7 +610,7 @@ class BatDialog(QDialog):
         self.client_book.blockSignals(True)
         self.client_book.clear()
         self.client_book.addItem(tr('— choisir un client —'), '')
-        for c in CL.load(self._clients_dir()):
+        for c in CL.load_quick(self._clients_dir()):      # carnet sur un partage muet : vide, sans gel (15/12)
             self.client_book.addItem(str(c['nom']), str(c['nom']))
         self.client_book.setCurrentIndex(max(0, self.client_book.findData(select)) if select else 0)
         self.client_book.blockSignals(False)
@@ -621,11 +621,12 @@ class BatDialog(QDialog):
         from ..io import clients as CL
         name = self.client_book.itemData(index)
         self.client_del.setEnabled(bool(name))
-        c = CL.find(self._clients_dir(), name) if name else None
+        from ..core import netguard                      # carnet sur un partage : sans gel (15/12)
+        c = netguard.probe(lambda w: CL.find(w, name), self._clients_dir(), None) if name else None
         if c is None:
             return
         self.edits['client'].setText(str(c['nom']))
-        self.set_logo(self.logo2, CL.logo_path(self._clients_dir(), c))
+        self.set_logo(self.logo2, netguard.probe(lambda w: CL.logo_path(w, c), self._clients_dir(), ''))
         if isinstance(c.get('dos'), dict):               # son dos de gravure gardé (le brut du dessin prime)
             self.load_back(self._with_drawing_brut(c['dos']))
             self._back_from_client = True

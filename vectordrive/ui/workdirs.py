@@ -138,9 +138,9 @@ def _remote(path) -> bool:
 
 _isdir = os.path.isdir
 #: partages qui n'ont pas répondu à temps : racine du partage (`share_root`) → instant ; lu et écrit sous `_LOCK` (le
-#: fil la retire s'il finit par trouver le dossier)
-_DOWN: dict = {}
-_LOCK = threading.Lock()
+#: fil la retire s'il finit par trouver le dossier) ; le registre commun à `core.netguard` (15/12) : un partage muet
+#: pour un dossier de travail l'est aussi pour les autres questions, et réciproquement
+from ..core.netguard import _DOWN, _LOCK  # noqa: E402
 
 
 def share_root(path) -> str:

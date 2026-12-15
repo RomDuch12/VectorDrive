@@ -378,7 +378,9 @@ def sync(doc: Document, vnd_path, mode: str = 'besoin') -> tuple[pathlib.Path | 
     if te_native(vnd_path):                              # l'ordre des calques écrits (0.956.0) : `_in_vnd_order`
         from .vnd_write import first_shown_of
         link['ordre'] = 'premier' if first_shown_of(doc) else 'dessin'
-    data = json.dumps(native.to_dict(doc), ensure_ascii=False, separators=(',', ':'))
+    whole = native.to_dict(doc)
+    data = native.dumps(whole)                           # même texte, encodé objet par objet (GIL rendu, 15/12)
+    native.release(whole)
     tmp = cp.with_suffix('.vdz.tmp')
     with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('document.json', data)
@@ -398,7 +400,7 @@ def apply(doc: Document, vnd_path, plates: bool = True) -> list[str]:
     try:
         with zipfile.ZipFile(cp) as z:
             link = json.loads(z.read(LINK).decode('utf-8'))
-            comp = native.from_dict(json.loads(z.read('document.json').decode('utf-8')))
+            comp = native.from_dict(native.loads(z.read('document.json').decode('utf-8')))
     except (OSError, ValueError, KeyError, zipfile.BadZipFile) as ex:
         return [f'compagnon {cp.name} illisible ({ex}) : ignoré']
     if link.get('fichier', '').lower() != pathlib.Path(vnd_path).name.lower():

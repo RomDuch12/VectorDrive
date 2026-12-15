@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from . import progress
 from .document import Group, Shape, Text
 from .geom import Contour, Line, Path
 
@@ -67,7 +68,9 @@ def closed_path(items) -> Path:
 
 
 def _lines(polys: list[np.ndarray], spacing: float, angle: float) -> list[tuple]:
-    """Segments des traits (repère du dessin) pour une série d'angle donné."""
+    """Segments des traits (repère du dessin) pour une série d'angle donné. Toutes les coupures arête × trait d'un
+    coup (numpy) : chaque arête ne croise que les traits de sa hauteur — avant, chaque trait relisait toutes les
+    arêtes (3 000 lettres au pas de 0,3 : 2 s). Mêmes traits, mêmes nombres, même ordre qu'avant."""
     a = math.radians(angle)
     ca, sa = math.cos(a), math.sin(a)
     # repère tourné : les traits deviennent horizontaux
@@ -84,24 +87,47 @@ def _lines(polys: list[np.ndarray], spacing: float, angle: float) -> list[tuple]
     E = np.concatenate(edges)                 # (n, 4) : x0 y0 x1 y1
     y0, y1 = E[:, 1], E[:, 3]
     lo, hi = float(min(y0.min(), y1.min())), float(max(y0.max(), y1.max()))
-    out = []
-    k0 = math.floor(lo / spacing) + 1
+    k0, k1 = math.floor(lo / spacing) + 1, int(math.ceil(hi / spacing))      # traits k0 … k1 - 1
+    if k1 <= k0:
+        return []
+    # traits que chaque arête peut croiser (un trait de marge de part et d'autre : l'arrondi), puis le test d'avant
+    ka = np.clip(np.floor(np.minimum(y0, y1) / spacing) - 1, k0, k1).astype(np.int64)
+    kb = np.clip(np.ceil(np.maximum(y0, y1) / spacing) + 1, k0 - 1, k1 - 1).astype(np.int64)
+    cnt = np.maximum(kb - ka + 1, 0)
+    total = int(cnt.sum())
+    if not total:
+        return []
+    progress.check()
+    ei = np.repeat(np.arange(len(E)), cnt)
+    ks = np.repeat(ka, cnt) + (np.arange(total) - np.repeat(np.cumsum(cnt) - cnt, cnt))
+    ys = ks * spacing                         # le même flottant que `k * spacing`
+    e0, e1 = y0[ei], y1[ei]
+    m = ((e0 <= ys) & (e1 > ys)) | ((e1 <= ys) & (e0 > ys))
+    ei, ks, ys = ei[m], ks[m], ys[m]
+    if not len(ks):
+        return []
+    e = E[ei]
+    t = (ys - e[:, 1]) / (e[:, 3] - e[:, 1])
+    xs = e[:, 0] + t * (e[:, 2] - e[:, 0])
+    order = np.lexsort((xs, ks))              # par trait, puis de gauche à droite
+    xs, ks = xs[order], ks[order]
+    starts = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
+    ends = np.r_[starts[1:], len(ks)]
+    As, Bs, Ys = [], [], []
     flip = False
-    for k in range(k0, int(math.ceil(hi / spacing))):
-        y = k * spacing
-        m = ((y0 <= y) & (y1 > y)) | ((y1 <= y) & (y0 > y))
-        if not m.any():
-            continue
-        e = E[m]
-        t = (y - e[:, 1]) / (e[:, 3] - e[:, 1])
-        xs = np.sort(e[:, 0] + t * (e[:, 2] - e[:, 0]))
-        segs = [(xs[i], xs[i + 1]) for i in range(0, len(xs) - 1, 2) if xs[i + 1] - xs[i] > 1e-9]
+    for s0, s1 in zip(starts.tolist(), ends.tolist()):
+        g = xs[s0:s1]
+        A, B = g[0:len(g) - 1:2], g[1:len(g):2]
+        keep = B - A > 1e-9
+        A, B = A[keep], B[keep]
         if flip:
-            segs = [(b, a_) for a_, b in reversed(segs)]
+            A, B = B[::-1], A[::-1]
         flip = not flip
-        for xa, xb in segs:
-            out.append(((xa * ca - y * sa, xa * sa + y * ca), (xb * ca - y * sa, xb * sa + y * ca)))
-    return out
+        As.append(A)
+        Bs.append(B)
+        Ys.append(np.full(len(A), int(ks[s0]) * spacing))
+    A, B, Y = np.concatenate(As), np.concatenate(Bs), np.concatenate(Ys)
+    return list(zip(zip(A * ca - Y * sa, A * sa + Y * ca), zip(B * ca - Y * sa, B * sa + Y * ca)))
 
 
 def _motif(bounds, s: float, pattern: str) -> list[list[tuple[float, float]]]:
@@ -213,7 +239,11 @@ def hatch_path(source: Path, spec: HatchSpec) -> Path:
     if getattr(spec, 'pattern', 'lignes') not in ('lignes', ''):
         return _pattern_path(region, spec)
     tol = min(0.01, spec.spacing / 20)
-    polys = [np.asarray(c.flatten(tol), float) for c in region.contours if c.closed]
+    shut = [c for c in region.contours if c.closed]
+    polys = []
+    for i, c in enumerate(shut):
+        progress.step(i, len(shut))                  # dans un fil de travail : Annuler entre deux contours
+        polys.append(np.asarray(c.flatten(tol), float))
     segs = _lines(polys, spec.spacing, spec.angle)
     if spec.cross:
         segs += _lines(polys, spec.spacing, spec.angle + 90)
@@ -221,13 +251,24 @@ def hatch_path(source: Path, spec: HatchSpec) -> Path:
 
 
 def build(items, spec: HatchSpec, tool: int = 0) -> Group | None:
-    source = closed_path(items)
+    return build_from(closed_path(items), spec, tool)
+
+
+def build_from(source: Path, spec: HatchSpec, tool: int = 0) -> Group | None:
+    """`build` depuis les contours fermés déjà relevés (`closed_path`) : calculable dans un fil de travail, le dessin
+    n'est pas touché ; l'encombrement du résultat y est déjà calculé (gardé avec le tracé)."""
     if not source.contours:
         return None
     src = Shape(path=source, tool=tool, name='Contour')
     src.visible = spec.outline
     src.extra['hatch_source'] = True
-    lines = Shape(path=hatch_path(source, spec), tool=tool, name='Hachures')
+    from .memory import bulk
+    with bulk():                                     # des dizaines de milliers de traits : le ramasse-miettes attend
+        lines = Shape(path=hatch_path(source, spec), tool=tool, name='Hachures')
+    lines.path.bbox()                                # encombrement et longueurs (barre d'état, Cotes) : calculés ici
+    for p in (source, lines.path):                   # (fil de travail), gardés avec les tracés neufs — rien n'est
+        p.length()                                   # écrit dans les contours du dessin
+        p.lengths()
     g = Group(children=[src, lines], tool=tool, name='Hachures')
     g.extra['hatch'] = spec.to_dict()
     return g

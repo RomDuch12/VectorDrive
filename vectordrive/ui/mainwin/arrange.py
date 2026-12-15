@@ -600,7 +600,9 @@ class ArrangeMixin:
             elif kind == 'bottom_out':
                 dy = ref[1] - bb[3]
             self.canvas.selection = [it]
-            self.canvas.transform_selection(Affine.translation(dx, dy), record=False)
+            if not self.canvas.transform_selection(Affine.translation(dx, dy), record=False):
+                self._undo_step_back()                   # calcul annulé : les objets déjà alignés reviennent
+                break
         # resélectionner tout ce qui a bougé (et la référence), dans le même ordre
         self._reselect(([keep.id] if keep is not None else []) + [s.id for s in sel])
 

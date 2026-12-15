@@ -140,6 +140,16 @@ def _paths_from_json(data) -> list:
 
 
 # --- écriture ------------------------------------------------------------------------------
+def _kept_on_disk(path) -> bool:
+    """Le fichier d'un onglet non modifié est-il sur le disque (sinon son dessin est gardé dans la session) ? Un
+    partage (15/12) : attendu 0,8 s au plus du fil de l'interface (la sauvegarde de fond), rien s'il est noté muet ;
+    sans réponse, « je ne sais pas » : le dessin est gardé, jamais perdu."""
+    from ..core import netguard
+    if netguard.is_remote(path):
+        return netguard.exists(path, default=netguard.UNKNOWN) is True
+    return pathlib.Path(path).exists()
+
+
 def snapshot(win) -> dict:
     """État de la fenêtre à garder (rapide, dans le fil principal) :
     {'docs': [(entrée, instantané du dessin ou None, parcours ou None)], 'written': {…}}.
@@ -151,7 +161,7 @@ def snapshot(win) -> dict:
     for i, t in enumerate(win.docs):
         if t.pristine() and len(win.docs) > 1:
             continue                                     # onglet vide : rien à garder
-        keep_doc = t.modified or not t.path or not pathlib.Path(t.path).exists()
+        keep_doc = t.modified or not t.path or not _kept_on_disk(t.path)
         entry = {'path': t.path, 'modified': bool(t.modified), 'view': list(t.view) if t.view else None,
                  'source': getattr(t.doc, 'source_path', None) or None, 'file': None, 'paths': None,
                  'current': i == win.doc_index, 'uid': t.uid, 'title': t.title, 'pinned': bool(t.pinned)}
@@ -166,9 +176,38 @@ def snapshot(win) -> dict:
         docs.append((entry, snap, list(t.toolpaths) if t.toolpaths else None))
     r = win.ribbon
     return {'docs': docs, 'written': dict(getattr(win, '_session_written', {}) or {}), 'win': win,
+            'pending': [dict(p['e'], rank=p['k']) for p in getattr(win, '_session_pending', ())],  # (15/12)
             'ribbon': r.tabText(r.currentIndex()) if r.currentIndex() >= 0 else '',
             'geometry': bytes(win.saveGeometry().toBase64()).decode('ascii'),
             'state': bytes(win.saveState().toBase64()).decode('ascii')}
+
+
+def _there(path) -> bool:
+    """Le fichier d'un onglet de la session est-il là ? Un partage (15/12) : noté muet → non, sans question (une
+    erreur réseau sur un onglet : les suivants du même partage ne sont pas attendus un à un) ; du fil de l'interface
+    → oui sans question (`open_path` attend sa réponse avec Annuler, dit « ne répond pas » et note le partage muet) ;
+    d'un fil de lecture → demandé (`os.stat` : une erreur réseau note le partage muet, une réponse tardive le rend)."""
+    from ..core import netguard
+    if not path:
+        return False
+    if not netguard.is_remote(path):
+        return pathlib.Path(path).exists()
+    if netguard.is_down(path):
+        return False
+    import threading
+    if threading.current_thread() is threading.main_thread():
+        return True
+    return netguard.probe(os.stat, path, None) is not None
+
+
+def _stamp_seen(win, path):
+    """L'empreinte du fichier rouvert : un partage (15/12), celle lue avec lui par `open_path` (fil de lecture) —
+    jamais demandée du fil de l'interface ; sinon `_stamp`."""
+    from ..core import netguard
+    if path and netguard.is_remote(path):
+        seen = getattr(win, '_file_stamps', {}).get(os.path.normcase(os.path.abspath(path)))
+        return list(seen) if seen else None
+    return _stamp(path)
 
 
 def _stamp(path):
@@ -224,11 +263,13 @@ def write(snap: dict, folder: pathlib.Path) -> pathlib.Path:
     entries, keep = [], {INDEX, 'session.lock'}
     written, done = snap.get('written') or {}, {}
     names: dict = {}
+    pending = snap.get('pending') or []                  # (15/12) entrées de la session encore en lecture : gardées
+    taken = {p['file'] for p in pending if p.get('file')}               # telles quelles, leurs fichiers aussi
     for n, (entry, doc_snap, paths) in enumerate(snap['docs']):
         e = dict(entry)
         uid = e.pop('uid', None) or str(n)
         if doc_snap is not None:
-            e['file'] = f'dessin_{n}.vdz'
+            e['file'] = f'dessin_{n}.vdz' if f'dessin_{n}.vdz' not in taken else f'dessin_{n}_{uid}.vdz'
             src = native.vnd_source(doc_snap)
             if src is not None:
                 data = doc_snap.extra['vnd_source']
@@ -250,6 +291,11 @@ def write(snap: dict, folder: pathlib.Path) -> pathlib.Path:
             keep.add(e['paths'])
             done[uid] = (key, e['paths'])
         entries.append(e)
+    for p in sorted(pending, key=lambda p: p['rank']):
+        e = dict(p)
+        e['current'] = bool(e.get('current')) and not any(x.get('current') for x in entries)
+        entries.insert(min(e.pop('rank'), len(entries)), e)
+        keep.update(e[x] for x in ('file', 'paths', 'vnd_source') if e.get(x))
     _SOURCE_NAMES = names
     win = snap.get('win')
     if win is not None:
@@ -282,68 +328,430 @@ def load_index(folder) -> dict | None:
 def restore(win, folder) -> int:
     """Rouvre la session (sans question) ; rend le nombre d'onglets rendus.
     Un dessin introuvable ou illisible est signalé dans la barre d'état et
-    laissé de côté."""
-    from ..io import registry
-    folder = pathlib.Path(folder)
-    index = load_index(folder)
-    if not index or not index.get('docs'):
+    laissé de côté. D'un tenant, dans l'ordre des onglets ; fenêtre montrée (lanceur) : `Reopen.run_steps`."""
+    job = Reopen.of(win, folder)
+    if job is None:
         return 0
-    restored, missing, current = 0, [], None
-    for e in index['docs']:
-        doc, path = None, e.get('path')
+    while job.todo:
+        k, e = job.todo.pop(0)
+        job.place(k, e, job.read(e))
+    return job.finish()
+
+
+class Reopen:
+    """La session rouverte. D'un tenant (`steps` faux : comme avant, chaque onglet affiché à son tour) ou pas à pas
+    (`steps`, `run_steps` : fenêtre montrée au lancement — 15/12, 8 onglets de 20 000 objets = 6,8 s d'un seul
+    tenant, « ne répond pas ») : l'onglet actif d'abord, affiché ; chaque dessin lu dans un fil de travail (`read`,
+    sans Qt), l'onglet fait dans le fil de l'interface, rangé à sa place sans être affiché ; la boucle d'événements
+    tourne entre deux. Ordre des onglets, onglet actif, épinglés, noms, chemins, vues, parcours et ce qu'on savait
+    de leur calcul, dessins introuvables : comme d'un tenant."""
+
+    POLL_MS = 10                                         # coup d'œil au fil de lecture (pas à pas)
+    WAIT_TYPING_S = 5.0                                  # un texte en cours de frappe : attendu au plus (`_busy`)
+    GUARD_S = 120.0                                      # un fil de lecture muet plus longtemps : mis en attente
+    CLOSE_WAIT_S = 5.0                                   # fenêtre fermée ou session enregistrée : attendu au plus
+
+    def __init__(self, win, folder, index: dict, steps: bool = False):
+        self.win, self.folder, self.index, self.steps = win, pathlib.Path(folder), index, steps
+        docs = list(enumerate(index['docs']))
+        cur = next((k for k, e in docs if e.get('current')), None) if steps else None
+        self.todo = docs if cur is None else [docs[cur]] + [x for x in docs if x[0] != cur]   # [(rang, entrée)]
+        self.restored, self.missing, self.current = 0, [], None
+        self.shown = None                                # (pas à pas) l'onglet affiché, celui que l'on garde devant
+        self.mine: list = []                             # [(rang dans la session, onglet)] rouverts
+        self.ribbon_done = False
+        self.close_after = False                         # fenêtre fermée pendant la reprise : fermée après
+        self.poll = self.loop = None
+        self.level = 0                                   # niveau de notre boucle d'événements (`run_steps`)
+        self.later: list = []                            # remis à la fin de la reprise (`_after_reopening`)
+        self.box: dict = {}
+        self.waited = 0.0
+        self.pending: list = []                          # [{'k', 'e', 'box'}] lectures qui traînent (`_wait_for`)
+        self.late = None                                 # minuteur qui les pose quand leur fil répond (`_late`)
+
+    @classmethod
+    def of(cls, win, folder, steps: bool = False):
+        """La reprise de la session de `folder`, None si elle n'a pas d'onglet."""
+        index = load_index(folder)
+        if not index or not index.get('docs'):
+            return None
+        return cls(win, folder, index, steps)
+
+    def read(self, e: dict) -> tuple:
+        """L'entrée `e` lue, sans Qt (fil de travail permis) : ('doc', dessin, parcours) — dessin gardé dans la
+        session ; ('path', fichier, parcours) — rouvert de son fichier par `open_path` (fil de l'interface) ;
+        ('missing', nom, None). Parcours : None s'il n'y en a pas ou s'ils sont illisibles."""
+        from ..io import registry
+        path = e.get('path')
         try:
-            if e.get('file') and (folder / e['file']).exists():
-                doc = registry.open_document(str(folder / e['file']))
-                _attach_source(doc, folder, e)
+            if e.get('file') and (self.folder / e['file']).exists():
+                doc = registry.open_document(str(self.folder / e['file']))
+                _attach_source(doc, self.folder, e)
                 doc.source_path = e.get('source') or path or ''
-                win._open_in_tab(doc, path, modified=bool(e.get('modified')))
-            elif path and pathlib.Path(path).exists():
-                if not win.open_path(path):
-                    raise OSError(path)
+                got = ('doc', doc)
+            elif _there(path):
+                got = ('path', path)
             else:
-                missing.append(path or e.get('source') or '?')
-                continue
+                return ('missing', path or e.get('source') or '?', None)
         except Exception:                                  # un dessin abîmé n'empêche pas les autres
-            missing.append(path or e.get('file') or '?')
-            continue
-        t = win.docs[win.doc_index]
-        t.title, t.pinned = str(e.get('title') or ''), bool(e.get('pinned'))     # son nom donné, son épingle
-        if e.get('view') and len(e['view']) == 3:
-            win.canvas.scale, win.canvas.ox, win.canvas.oy = e['view']
-            win.canvas.viewChanged.emit()
-            win.canvas.update()
-        if e.get('paths') and (folder / e['paths']).exists():
+            return ('missing', path or e.get('file') or '?', None)
+        tps = None
+        if e.get('paths') and (self.folder / e['paths']).exists():
             try:
-                tps = paths_from_bytes((folder / e['paths']).read_bytes())
-                win.cam_panel.display(tps)
-                memo = e.get('cam')
-                if memo is not None and 'stamp' in e and _stamp(path) != e['stamp']:
-                    memo = None                            # fichier changé depuis : calcul d'alors inconnu
-                win.cam_panel.restore_memo(memo)           # sinon : « Calculer » avant la première écriture
-            except (OSError, ValueError, TypeError, KeyError, struct.error):
-                pass
-        t.view = (win.canvas.scale, win.canvas.ox, win.canvas.oy)
+                tps = paths_from_bytes((self.folder / e['paths']).read_bytes())
+            except Exception:                              # noqa: BLE001 — fichier abîmé (zlib, index…) : l'onglet
+                tps = None                                 # revient sans ses parcours (avant : session illisible)
+        return (*got, tps)
+
+    def _memo(self, e: dict):
+        memo = e.get('cam')
+        if memo is not None and 'stamp' in e and _stamp_seen(self.win, e.get('path')) != e['stamp']:
+            memo = None                                    # fichier changé depuis : calcul d'alors inconnu
+        return memo                                        # sinon : « Calculer » avant la première écriture
+
+    def place(self, k: int, e: dict, got: tuple, late: bool = False) -> None:
+        """L'entrée `e` (rang `k`), lue par `read`, en onglet (fil de l'interface) ; `late` : une lecture qui a traîné
+        (`_late`), rangée derrière l'onglet de devant quel qu'il soit."""
+        kind, val, tps = got
+        if kind == 'missing':
+            self.missing.append(val)
+            return
+        win, path = self.win, e.get('path')
+        aside = (self.steps and any(t is self.shown for t in win.docs)) or (late and bool(win.docs))   # rangé derrière
+        try:
+            if kind == 'doc' and aside:
+                t = self._aside_doc(val, path, bool(e.get('modified')))
+            elif kind == 'doc':
+                win._open_in_tab(val, path, modified=bool(e.get('modified')))
+            elif aside:
+                t = self._aside_path(path)
+            elif not win.open_path(path):
+                raise OSError(path)
+        except Exception:                                  # un dessin abîmé n'empêche pas les autres
+            self.missing.append(path or e.get('file') or '?')
+            return
+        if not aside:
+            t = win.docs[win.doc_index]
+        if self.steps:
+            self._put(k, t)
+        t.title, t.pinned = str(e.get('title') or ''), bool(e.get('pinned'))     # son nom donné, son épingle
+        if aside:
+            self._dress_aside(t, e, tps)
+        else:
+            if e.get('view') and len(e['view']) == 3:
+                win.canvas.scale, win.canvas.ox, win.canvas.oy = e['view']
+                win.canvas.viewChanged.emit()
+                win.canvas.update()
+            if tps is not None:
+                try:
+                    win.cam_panel.display(tps)
+                    win.cam_panel.restore_memo(self._memo(e))
+                except (OSError, ValueError, TypeError, KeyError, struct.error):
+                    pass
+            t.view = (win.canvas.scale, win.canvas.ox, win.canvas.oy)
+            if self.steps:
+                self.shown = t
         if e.get('current'):
-            current = t
-        restored += 1
-    if restored:
-        win._rank_pinned()                               # les épinglés à gauche (un dessin introuvable entre eux)
-        win.switch_tab(next((k for k, x in enumerate(win.docs) if x is current), 0))
-        win._title()                                     # le nom donné : dans le titre de la fenêtre aussi
-    if index.get('ribbon'):
+            self.current = t
+        self.restored += 1
+        self.mine.append((k, t))
+        if self.steps:
+            win._sync_tabs()
+            if not self.ribbon_done:                       # le ruban de la session avec l'onglet actif, pas après
+                self._ribbon()
+
+    def _aside_doc(self, doc, path, modified: bool):
+        """Un dessin gardé dans la session, en onglet sans être affiché (pas à pas)."""
+        from .doctabs import DocTab
+        t = DocTab(doc, path, modified)
+        self.win.docs.append(t)                            # rangé à sa place par `_put`
+        self.win._stamp_file(path)                         # état du fichier tel qu'il vient d'être lu
+        return t
+
+    def _aside_path(self, path):
+        """Un dessin rouvert de son fichier (`open_path` : affiché), l'onglet de devant remis aussitôt, avec sa
+        sélection (pas de dessin de la fenêtre entre les deux)."""
+        win = self.win
+        back = win.docs[win.doc_index]
+        sel = list(win.canvas.selection)
+        if not win.open_path(path):
+            raise OSError(path)
+        t = win.docs[win.doc_index]
+        if t is not back:
+            k = next((i for i, x in enumerate(win.docs) if x is back), -1)
+            if k >= 0:
+                win.switch_tab(k)
+                alive = {id(it) for it in win.canvas.doc.iter_items()}
+                win.canvas.select([it for it in sel if id(it) in alive])
+        return t
+
+    def _dress_aside(self, t, e: dict, tps) -> None:
+        """La vue et les parcours d'un onglet rangé derrière ; les parcours (et ce qu'on savait de leur calcul) remis le
+        temps d'un passage discret dans l'onglet (`agent_visit` : l'onglet de devant revient tel quel)."""
+        win = self.win
+        c = win.canvas
+        t.view = tuple(e['view']) if e.get('view') and len(e['view']) == 3 else (c.scale, c.ox, c.oy)
+        if tps is None:
+            return
+        had, keep = '_agent_sel' in win.__dict__, win.__dict__.get('_agent_sel')  # celle de l'assistant : gardée
+        try:
+            with win.agent_visit(t):
+                win.cam_panel.display(tps)
+                win.cam_panel.restore_memo(self._memo(e))
+        except (OSError, ValueError, TypeError, KeyError, struct.error, LookupError):
+            pass
+        finally:
+            if had:
+                win._agent_sel = keep
+            else:
+                win.__dict__.pop('_agent_sel', None)
+
+    def _put(self, k: int, t) -> None:
+        """L'onglet `t` (rang `k` dans la session) à sa place parmi ceux déjà rouverts — avant le premier de rang plus
+        grand, sinon après le dernier ; un onglet ouvert entre-temps par l'utilisateur reste après eux. L'onglet
+        affiché ne change pas."""
+        win = self.win
+        docs = win.docs
+        i = next((n for n, x in enumerate(docs) if x is t), -1)
+        if i < 0 or any(x is t for _k, x in self.mine):
+            return
+        cur = docs[win.doc_index] if 0 <= win.doc_index < len(docs) else None
+        del docs[i]
+        ranks = [(n, kk) for n, x in enumerate(docs) for kk, y in self.mine if y is x]
+        later = [n for n, kk in ranks if kk > k]
+        at = min(later) if later else (max(n for n, _kk in ranks) + 1 if ranks else len(docs))
+        docs.insert(at, t)
+        if cur is not None:
+            win.doc_index = next(n for n, x in enumerate(docs) if x is cur)
+
+    def _ribbon(self) -> None:
+        self.ribbon_done = True
+        if self.index.get('ribbon'):
+            from ..i18n import tr
+            win = self.win
+            r = win.ribbon
+            title = self.index['ribbon']
+            if title in (tr('FAO 2D'), tr('FAO 3D')):        # l'onglet FAO suit le mode du dessin rouvert
+                title = tr('FAO 3D') if win.view_mode() == '3d' else tr('FAO 2D')
+            i = next((k for k in range(r.count()) if r.tabText(k) == title and r.isTabVisible(k)), -1)
+            if i >= 0:
+                r.setCurrentIndex(i)
+
+    def finish(self) -> int:
+        """Après le dernier : épinglés à gauche, onglet actif affiché (pas à pas : celui que l'utilisateur a pris
+        entre-temps reste devant), ruban, dessins introuvables dits ; rend le nombre d'onglets rendus."""
+        win = self.win
+        if self.restored:
+            target = self.current
+            now = win.docs[win.doc_index] if 0 <= win.doc_index < len(win.docs) else None
+            if self.steps and now is not None and now is not self.shown:
+                target = now
+            win._rank_pinned()                               # les épinglés à gauche (un dessin introuvable entre eux)
+            win.switch_tab(next((k for k, x in enumerate(win.docs) if x is target), 0))
+            win._title()                                     # le nom donné : dans le titre de la fenêtre aussi
+        if not self.ribbon_done:
+            self._ribbon()
+        self._say()
+        return self.restored
+
+    def _say(self) -> None:
+        """Dessins introuvables et lectures qui traînent, dans la barre d'état (l'attente y reste jusqu'à la fin)."""
         from ..i18n import tr
-        r = win.ribbon
-        title = index['ribbon']
-        if title in (tr('FAO 2D'), tr('FAO 3D')):        # l'onglet FAO suit le mode du dessin rouvert
-            title = tr('FAO 3D') if win.view_mode() == '3d' else tr('FAO 2D')
-        i = next((k for k in range(r.count()) if r.tabText(k) == title and r.isTabVisible(k)), -1)
-        if i >= 0:
-            r.setCurrentIndex(i)
-    if missing:
-        from ..i18n import tr
-        win.statusBar().showMessage(tr('Session : {0} dessin(s) introuvable(s) — {1}').format(
-            len(missing), ', '.join(pathlib.Path(m).name for m in missing[:3])), 10000)
-    return restored
+        said = []
+        if self.missing:
+            said.append(tr('Session : {0} dessin(s) introuvable(s) — {1}').format(
+                len(self.missing), ', '.join(pathlib.Path(m).name for m in self.missing[:3])))
+        if self.pending:
+            said.append(tr('Session : {0} encore en lecture — son onglet viendra dès qu’il sera lu').format(
+                ', '.join(str(p['e'].get('title') or pathlib.Path(p['e'].get('path') or p['e'].get('file') or '?').name)
+                          for p in self.pending[:3])))
+        if said:
+            self.win.statusBar().showMessage(' ; '.join(said), 0 if self.pending else 10000)
+
+    def _busy(self, kind: str) -> bool:
+        """Souris enfoncée, menu ouvert, fenêtre modale, calcul suivi en cours (`progress.run`), ou toute boucle
+        d'événements ouverte dans la nôtre (question, menu, glisser : `loopLevel`, comme `agent/server.busy`) — le code
+        qui l'a ouverte peut tenir un indice de `win.docs` (`close_tab` le garde pendant sa question) : les onglets ne
+        bougent pas sous lui ; pour un dessin rouvert de son fichier (il passe devant un instant), texte en cours de
+        frappe aussi (au plus WAIT_TYPING_S) : l'onglet suivant attend."""
+        from PySide6.QtCore import QThread, Qt
+        from PySide6.QtWidgets import QApplication
+        from . import progress
+        if (QApplication.mouseButtons() != Qt.MouseButton.NoButton or progress.busy()
+                or QApplication.activePopupWidget() is not None or QApplication.activeModalWidget() is not None
+                or QThread.currentThread().loopLevel() > self.level):
+            return True
+        if kind != 'path' or self.waited >= self.WAIT_TYPING_S or self.win.typing_tool() is None:
+            return False
+        self.waited += self.POLL_MS / 1000
+        return True
+
+    def run_steps(self) -> int:
+        """Pas à pas (fil de l'interface) : une boucle d'événements locale tourne jusqu'au dernier onglet ; chaque
+        dessin est lu dans un fil de travail, puis mis en onglet entre deux tours de boucle. La session n'est pas écrite
+        pendant ce temps (`_reopening` : sauvegarde de fond sautée, `save_session` finit d'abord la reprise, la
+        fenêtre fermée l'est juste après). Ramasse-miettes arrêté le temps de la reprise : ses collectes complètes,
+        faites dans le fil de lecture (0,3 à 0,8 s chacune, de plus en plus longues à mesure que les dessins
+        s'ajoutent), tenaient le verrou de l'interpréteur et figeaient la fenêtre d'autant (la lecture ne laisse pas
+        de cycles : une collecte après chaque onglet n'en trouvait qu'une centaine d'objets) ; à la fin, une grosse
+        session collectée puis gelée comme après l'ouverture d'un gros dessin (`memory.settle` : une collecte
+        complète, 0,4 s pour 8 onglets de 20 000 objets, et aucun déchet gelé). Ce que le démarrage de la fenêtre a
+        remis à la fin de la reprise (nouveautés, recherche de mise à jour : `later`) part ensuite. Rend le nombre
+        d'onglets rendus."""
+        import gc
+        import threading
+        import time
+        from PySide6.QtCore import QEventLoop, QThread, QTimer
+        from ..core import memory
+        from .progress import responsive                 # (rgelio) le GIL rendu vite au fil de l'interface
+        win = self.win
+        loop = self.loop = QEventLoop()
+        self.poll = QTimer()
+        self.poll.setInterval(self.POLL_MS)
+        self.level = QThread.currentThread().loopLevel() + 1       # celui de notre boucle, quand elle tourne
+        segments = [0]
+
+        def start():
+            if not self.todo:
+                loop.quit()
+                return
+            k, e = self.todo[0]
+            box = self.box = {'since': time.monotonic(), 'k': k}
+
+            def work():
+                try:
+                    with responsive():                     # le fil de l'interface reprend vite le GIL
+                        got = self.read(e)
+                        if got[0] == 'doc':
+                            segments[0] += got[1].stats()['segments']
+                except BaseException:                    # noqa: BLE001 — jamais un fil mort sans réponse : le dessin
+                    got = ('missing', e.get('path') or e.get('file') or '?', None)     # est dit introuvable
+                box['got'] = got
+            box['thread'] = threading.Thread(target=work, name='session', daemon=True)
+            box['thread'].start()
+            self.poll.start()
+
+        def tick():
+            if not self.todo:
+                return
+            k, e = self.todo[0]
+            if self.box.get('k') != k:                     # sa lecture pas encore lancée
+                return
+            if 'got' not in self.box:
+                if self._overdue():                        # muet trop longtemps : gardé en attente, rien de perdu
+                    self.poll.stop()
+                    self._wait_for(*self.todo.pop(0))
+                    QTimer.singleShot(0, start)
+                return
+            if self._busy(self.box['got'][0]):
+                return
+            self.poll.stop()
+            self.todo.pop(0)
+            got = self.box.pop('got')
+            self.waited = 0.0
+            try:
+                self.place(k, e, got)
+            except Exception:                              # noqa: BLE001 — les autres onglets reviennent quand même
+                self.missing.append(e.get('path') or e.get('file') or '?')
+            finally:
+                QTimer.singleShot(0, start)
+        self.poll.timeout.connect(tick)
+        win._reopening = self
+        collecting = gc.isenabled()
+        gc.disable()
+        try:
+            QTimer.singleShot(0, start)
+            loop.exec()
+            self.finish_now()                              # boucle quittée avant la fin (application arrêtée)
+        finally:
+            self.poll.stop()
+            win._reopening = None
+            self.level = QThread.currentThread().loopLevel()   # lectures en attente (`_late`) : celui d'ici
+            if segments[0] >= memory.LARGE:
+                memory.settle(segments[0])                 # collecte complète puis gel : aucun déchet gelé
+            if collecting:
+                gc.enable()
+        n = self.finish()
+        for fn in self.later:                              # remis à la fin de la reprise
+            QTimer.singleShot(0, fn)
+        if self.close_after:
+            QTimer.singleShot(0, win.close)
+        return n
+
+    def _overdue(self) -> bool:
+        """Le fil de lecture fini sans réponse, ou muet plus de GUARD_S (CLOSE_WAIT_S si la fenêtre a été fermée)."""
+        import time
+        th = self.box.get('thread')
+        if th is not None and not th.is_alive() and 'got' not in self.box:
+            return True
+        limit = self.CLOSE_WAIT_S if self.close_after else self.GUARD_S
+        return time.monotonic() - self.box.get('since', time.monotonic()) > limit
+
+    def _wait_for(self, k: int, e: dict) -> None:
+        """L'entrée `e` (rang `k`) dont la lecture traîne : jamais perdue. Gardée telle quelle dans la session tant
+        qu'elle attend (`win._session_pending` → `session.write` : son entrée et ses fichiers intacts, son nom de
+        fichier jamais repris par un autre dessin) ; son onglet posé quand le fil répond (`_late`) ; l'attente dite
+        dans la barre d'état. La reprise continue avec les autres."""
+        from PySide6.QtCore import QTimer
+        win = self.win
+        self.pending.append({'k': k, 'e': e, 'box': self.box})
+        self.box = {}
+        win._session_pending = self.pending
+        if self.late is None:
+            self.late = QTimer(win)
+            self.late.setInterval(100)
+            self.late.timeout.connect(lambda: self._late())
+            self.late.start()
+        self._say()
+
+    def _late(self) -> None:
+        """Une lecture qui a traîné et dont le fil a répondu : son onglet posé derrière celui de devant (pas pendant
+        une question, un menu, un calcul : `_busy`), puis retirée des entrées en attente."""
+        ready = next((p for p in self.pending if 'got' in p['box']), None)
+        if ready is None or self._busy(ready['box']['got'][0]):
+            return
+        win = self.win
+        k, e = ready['k'], ready['e']
+        try:
+            self.place(k, dict(e, current=False), ready['box']['got'], late=True)
+        except Exception:                                  # noqa: BLE001
+            self.missing.append(e.get('path') or e.get('file') or '?')
+        self.pending.remove(ready)                         # posé (ou illisible, dit) : n'attend plus
+        if getattr(win, '_reopening', None) is None:       # reprise finie : épinglés à gauche, onglets redessinés
+            win._rank_pinned()
+            win._sync_tabs()
+            if self.pending or self.missing:
+                self._say()
+            else:
+                win.statusBar().clearMessage()             # l'attente dite n'a plus lieu d'être
+        if not self.pending:
+            self.late.stop()
+            self.late.deleteLater()
+            self.late = None
+
+    def finish_now(self) -> None:
+        """Le reste d'un tenant, dans l'ordre (session à écrire pendant la reprise, boucle quittée avant la fin) :
+        jamais une session écrite avec des onglets pas encore rouverts (leurs dessins seraient effacés) ; une lecture
+        en cours attendue au plus CLOSE_WAIT_S, puis gardée en attente (`_wait_for` : son entrée reste dans la
+        session telle qu'elle était)."""
+        import time
+        if self.poll is not None:
+            self.poll.stop()
+        th = self.box.get('thread')
+        mine = bool(self.todo) and self.box.get('k') == self.todo[0][0]  # la boîte est celle de l'entrée suivante
+        if mine and th is not None and 'got' not in self.box:
+            th.join(max(0.0, self.CLOSE_WAIT_S - (time.monotonic() - self.box['since'])))
+            if 'got' not in self.box:                      # toujours muet : en attente, l'entrée gardée
+                self._wait_for(*self.todo.pop(0))
+                mine = False
+        if mine and 'got' in self.box:
+            k, e = self.todo.pop(0)
+            self.place(k, e, self.box.pop('got'))
+        while self.todo:
+            k, e = self.todo.pop(0)
+            self.place(k, e, self.read(e))
+        if self.loop is not None:                          # plus rien à lire : la boucle locale s'arrête (le fil de
+            self.loop.quit()                               # lecture n'est plus suivi par `poll`)
 
 
 def restore_window(win, folder, geometry: bool = True) -> bool:

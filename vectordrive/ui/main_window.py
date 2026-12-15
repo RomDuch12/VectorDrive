@@ -267,7 +267,8 @@ class DimensionsPanel(QWidget):
             self.fields['w'].setValue(bb[2] - bb[0])
             self.fields['h'].setValue(bb[3] - bb[1])
             L = self.win.selection_length(limit=PERIMETER_LIVE_LIMIT)
-            self.perim.setText(f'{L:.3f} mm' if L is not None else tr('— (Mesure → Périmètre)'))
+            self.perim.setText(f'{L:.3f} mm' if L is not None else tr('… (calcul en cours)')
+                               if getattr(self.win, '_lengths_job', None) is not None else tr('— (Mesure → Périmètre)'))
         else:
             self.perim.setText('—')
         self._loading = False
@@ -373,6 +374,10 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self._test_session()
         from .. import plugins
         plugins.load()
+        if plugins.UNANSWERED:                     # un dossier de plugins sur un partage muet au lancement (15/12)
+            QTimer.singleShot(0, self, lambda: self.statusBar().showMessage(tr(
+                'Plugins non chargés : le partage réseau de {0} n’a pas répondu au lancement. Relancez '
+                'VectorDrive quand il sera joignable.').format(' ; '.join(plugins.UNANSWERED)), 30000))
         self._build_actions()
         from . import assistant_buttons
         assistant_buttons.install(self)            # les boutons IA personnalisés : leurs commandes (favoris)
@@ -495,8 +500,8 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self._upd.failed.connect(self._update_failed)
         self._upd_silent = True
         if self.settings.value('maj/auto', 'false') in (True, 'true'):
-            QTimer.singleShot(4000, self._startup_update_check)
-        QTimer.singleShot(1500, self._auto_news)
+            QTimer.singleShot(4000, self, lambda: self._after_reopening(self._startup_update_check))
+        QTimer.singleShot(1500, self, lambda: self._after_reopening(self._auto_news))     # (15/12) après la reprise
 
     def _effect_probe(self) -> tuple:
         """Ce qu'une commande peut changer de visible : dessin et annulation,
@@ -719,6 +724,11 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
             QTimer.singleShot(0, self.fonts_rescan)         # retour dans VectorDrive : une police installée entre-temps
 
     def closeEvent(self, ev) -> None:
+        job = getattr(self, '_reopening', None)
+        if job is not None:                              # (15/12) session en cours de reprise : fermée juste après,
+            job.close_after = True                       # rien d'écrit à moitié
+            ev.ignore()
+            return
         box = getattr(self, '_font_editor_box', None)
         if box is not None and not box.ask_discard():    # le dessin se garde avec la session, pas la police en cours
             ev.ignore()

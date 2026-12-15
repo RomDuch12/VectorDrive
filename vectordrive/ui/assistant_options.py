@@ -178,7 +178,7 @@ def _local_box(dlg, form, parent=None) -> None:
     import tempfile
     import threading
     from PySide6.QtCore import Qt, QTimer
-    from PySide6.QtWidgets import QApplication, QComboBox, QMessageBox, QProgressBar
+    from PySide6.QtWidgets import QComboBox, QMessageBox, QProgressBar
     from ..agent import local_models as LM
     from ..i18n import decimal_sep
     st = dlg.settings
@@ -401,11 +401,11 @@ def _local_box(dlg, form, parent=None) -> None:
                                      'petit palier tourne aussi sur le processeur, lentement'))
 
     def do_detect(_=False) -> float | None:
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            gb = LM.gpu_memory_gb()
-        finally:
-            QApplication.restoreOverrideCursor()
+        from .progress import Cancelled, run
+        try:                                             # nvidia-smi (jusqu'à 5 s) : dans le fil de calcul (15/12)
+            gb = run(dlg, tr('Détection de la carte graphique'), LM.gpu_memory_gb)
+        except Cancelled:
+            return None
         st.setValue(KEY_GPU, gb or 0)
         show_gpu(gb)
         i = dlg.local_tier.findData(LM.recommend(gb).model)

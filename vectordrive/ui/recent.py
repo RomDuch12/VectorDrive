@@ -209,10 +209,12 @@ class RecentPanel(QWidget):
         return it.data(0, Qt.ItemDataRole.UserRole) if it is not None else None
 
     def _current_changed(self) -> None:
+        from .symbols import is_remote
         p = self.current_path()
-        ok = p is not None and pathlib.Path(p).is_file()
+        remote = p is not None and is_remote(p)          # réseau : rien demandé au partage (hors d'atteinte ?), 15/12
+        ok = p is not None and (remote or pathlib.Path(p).is_file())
         self.b_open.setEnabled(ok)
-        self.b_reveal.setEnabled(p is not None and pathlib.Path(p).parent.exists())
+        self.b_reveal.setEnabled(p is not None and (remote or pathlib.Path(p).parent.exists()))
         self.b_remove.setEnabled(p is not None)
         self.b_clear.setEnabled(bool(self.files))
         self.preview.setVisible(previews_on())
@@ -226,7 +228,7 @@ class RecentPanel(QWidget):
             self._show_preview(pm, p)
             return
         try:
-            small = pathlib.Path(p).stat().st_size < SYNC_MAX
+            small = not remote and pathlib.Path(p).stat().st_size < SYNC_MAX     # un partage : toujours dans le fil
         except OSError:
             small = True
         if small:                                        # petit fichier : aussitôt (quelques centièmes)

@@ -111,7 +111,8 @@ def sharp_edges(tris: np.ndarray, angle_deg: float = 30.0) -> np.ndarray:
     if not n:
         return np.zeros((0, 2, 3), np.float32)
     v = np.round(tris.reshape(-1, 3) * 1000).astype(np.int64)
-    uniq, idx = np.unique(v, axis=0, return_inverse=True)
+    from ..core.faces3d import unique_rows       # même résultat que np.unique(axis=0), sans geler l'interface (15/12)
+    uniq, idx = unique_rows(v)
     idx = idx.reshape(n, 3)
     nrm = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     ln = np.linalg.norm(nrm, axis=1)

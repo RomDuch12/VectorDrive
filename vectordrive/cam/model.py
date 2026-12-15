@@ -571,6 +571,9 @@ class Move:
         return self.kind in ('arc_cw', 'arc_ccw')
 
 
+_ARC_KINDS = ('arc_cw', 'arc_ccw')                       # `Move.is_arc`
+
+
 def arc_sweep(start, m: Move) -> tuple[float, float, float]:
     """(rayon, angle de départ, balayage signé) d'un arc partant de `start`."""
     x0, y0 = start[0], start[1]
@@ -665,17 +668,28 @@ class Toolpath:
         'feed' (avance, plongée et arcs aplatis)."""
         out: list[tuple[str, list]] = []
         prev = None
+        last, cur = None, None                           # le dernier tracé : sa nature, ses points (15/12)
         for m in self.moves:
-            kind = 'rapid' if m.kind == 'rapid' else 'feed'
+            mk = m.kind
+            kind = 'rapid' if mk == 'rapid' else 'feed'
+            here = (m.x, m.y, m.z)
             if prev is None:
-                prev = (m.x, m.y, m.z)
+                prev = here
                 continue
-            pts = arc_points(prev, m, tol) if m.is_arc else [(m.x, m.y, m.z)]
-            if out and out[-1][0] == kind:
-                out[-1][1].extend(pts)
+            if (mk in _ARC_KINDS) if type(m) is Move else m.is_arc:
+                pts = arc_points(prev, m, tol)
+                if kind == last:
+                    cur.extend(pts)
+                else:
+                    cur = [prev] + pts
+                    out.append((kind, cur))
+            elif kind == last:
+                cur.append(here)
             else:
-                out.append((kind, [prev] + pts))
-            prev = (m.x, m.y, m.z)
+                cur = [prev, here]
+                out.append((kind, cur))
+            last = kind
+            prev = here
         return out
 
     def drawing(self, tol: float = 0.01, simplify: float = 0.001) -> list[list[tuple[float, float]]]:

@@ -175,13 +175,25 @@ def _keep(cache: dict, key, value):
     return value
 
 
+def _mtime(path):
+    """Date du fichier `path` ; sur un partage réseau, du fil de l'interface (aperçu), demandée sans gel
+    (`core.netguard`, 0,8 s au plus ; 15/12) — None sans réponse ; d'un fil de calcul (écriture du BAT), attendue.
+    OSError si le fichier d'un disque du poste manque."""
+    import os
+    from ..core import netguard
+    if not netguard.is_remote(str(path)):
+        return os.path.getmtime(path)
+    return netguard.probe(os.path.getmtime, str(path), None)
+
+
 def logo_image(path: str):
     """Logo de l'en-tête en objet Image (PNG), gardé tant que le fichier ne change pas ; None si
-    absent ou illisible."""
-    import os
+    absent ou illisible (ou sur un partage qui ne répond pas à temps à l'aperçu)."""
     try:
-        key = (str(path), os.path.getmtime(path))
+        key = (str(path), _mtime(path))
     except (OSError, TypeError, ValueError):
+        return None
+    if key[1] is None:
         return None
     if key in _LOGOS:
         return _LOGOS[key]
@@ -234,12 +246,13 @@ def preset_of(info: 'ProofInfo') -> dict:
 def logo_vector(path: str):
     """Logo dessiné : ([(contour, couleur)], [contours ouverts et leur couleur], boîte) gardés tant que le fichier ne
     change pas ; None s'il est absent, illisible ou vide."""
-    import os
     if not is_vector_logo(path):
         return None
     try:
-        key = (str(path), os.path.getmtime(path))
+        key = (str(path), _mtime(path))
     except (OSError, TypeError, ValueError):
+        return None
+    if key[1] is None:                                   # un partage qui ne répond pas à temps (aperçu) : sans gel
         return None
     if key in _VECTOR_LOGOS:
         return _VECTOR_LOGOS[key]

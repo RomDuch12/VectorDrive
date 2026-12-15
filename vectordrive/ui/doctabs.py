@@ -62,7 +62,10 @@ class DocTab:
 def same_file(a: str | None, b: str | None) -> bool:
     if not a or not b:
         return False
-    try:
+    from ..core import netguard
+    if netguard.is_remote(a) or netguard.is_remote(b):  # un partage : comparé sans question au serveur (resolve
+        return netguard.path_key(a) == netguard.path_key(b)     # l'interrogeait à chaque onglet) ; P:\… et
+    try:                                                 # \\serveur\partage\… : le même fichier (15/12)
         return pathlib.Path(a).resolve() == pathlib.Path(b).resolve()
     except OSError:
         return str(a).lower() == str(b).lower()

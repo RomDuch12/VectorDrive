@@ -355,7 +355,9 @@ class ClipboardMixin:
         self.push_undo()
         for it, dx, dy in moves:
             self.canvas.selection = [it]
-            self.canvas.transform_selection(Affine.translation(dx, dy), record=False)
+            if not self.canvas.transform_selection(Affine.translation(dx, dy), record=False):
+                self._undo_step_back()                   # calcul annulé : les objets déjà alignés reviennent
+                break
         self._reselect([it.id for it in sel])
 
     def _reselect(self, ids: list) -> None:

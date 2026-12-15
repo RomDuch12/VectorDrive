@@ -16,6 +16,7 @@ ni au dessin affiché : il rend un résultat, appliqué ensuite par l'appelant.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
@@ -34,6 +35,39 @@ LOW_PRIORITY = False
 _LOW_DEPTH = 0                  # calculs imbriqués : la priorité revient à la fin du dernier
 #: calculs suivis (`run`) en cours, imbriqués compris : un minuteur qui en lancerait un autre attend (`busy`)
 RUNNING = 0
+
+
+#: pendant un calcul suivi, le GIL passe du fil de calcul au fil de l'interface au bout de 0,5 ms au plus (5 ms
+#: d'office, que Windows arrondit à son pas de 15,6 ms) : l'interface le reprend à chaque appel de Qt et à chaque
+#: évènement, elle n'attend plus le calcul à chaque fois (15/12 : une lecture de STEP dans un fil de travail gelait
+#: l'interface 0,5 à 1,5 s par à-coups ; 0,1 à 0,2 s ainsi, durée du calcul inchangée)
+SWITCH_S = 0.0005
+_SWITCH: list = []                  # l'intervalle d'avant, le temps des calculs suivis (imbriqués compris)
+
+
+def _fast_switch(on: bool) -> None:
+    """Intervalle de bascule du GIL court (`SWITCH_S`) pendant les calculs suivis, rendu après le dernier. Seul point
+    d'entrée de ce réglage : `_fast_switch(True)` / `_fast_switch(False)` vont par paires (pile `_SWITCH`), un autre
+    calcul en fond qui veut l'interface vive l'appelle de même plutôt que `sys.setswitchinterval`."""
+    import sys
+    if on:
+        _SWITCH.append(sys.getswitchinterval())
+        sys.setswitchinterval(min(_SWITCH[0], SWITCH_S))
+    elif _SWITCH:
+        old = _SWITCH.pop()
+        if not _SWITCH:
+            sys.setswitchinterval(old)
+
+
+@contextlib.contextmanager
+def responsive():
+    """Dans un fil de fond qui n'est pas un calcul suivi (récupération automatique, session) : `with responsive():`
+    autour du travail — l'interface reprend le GIL aussi vite que pendant `run` (même `_fast_switch`, 15/12)."""
+    _fast_switch(True)
+    try:
+        yield
+    finally:
+        _fast_switch(False)
 
 
 def busy() -> bool:
@@ -131,7 +165,12 @@ def run(parent, title: str, fn, *args, **kwargs):
     low = LOW_PRIORITY
     if low:
         _set_low_priority(True)
-    th.start()
+    _fast_switch(True)                               # avant le départ du calcul : dès son premier instant
+    try:
+        th.start()
+    except BaseException:                            # le fil ne part pas : l'intervalle est rendu
+        _fast_switch(False)
+        raise
     dlg = None
     loop = QEventLoop()
     t0 = time.monotonic()
@@ -175,6 +214,7 @@ def run(parent, title: str, fn, *args, **kwargs):
             loop.exec()
     finally:
         RUNNING -= 1
+        _fast_switch(False)
         timer.stop()
         if dlg is not None:
             _DIALOGS.remove(dlg)

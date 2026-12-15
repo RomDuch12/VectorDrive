@@ -133,7 +133,7 @@ class ContoursMixin:
             return out
         try:
             fit = self.points_tolerance()                # points minimaux (F10 › Dessin)
-            res = run(self, tr('Booléens'), lambda: curvefit.minimal_path(work(), fit))
+            res = run(self, tr('Booléens'), lambda: curvefit.minimal_path_split(work(), fit))
         except Cancelled:
             return
         except Exception as ex:

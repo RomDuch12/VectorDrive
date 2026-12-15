@@ -889,7 +889,8 @@ class FileBrowserPanel(SymbolPanel):
     def show_folder(self, path: pathlib.Path) -> None:
         self._clear_search()                             # comme l'explorateur : la recherche ne suit pas
         super().show_folder(path)
-        if os.path.isdir(path):
+        from .symbols import is_remote                   # un partage : lu (ou non) par `show_folder`, dans le fil de
+        if (self._folder is not None) if is_remote(path) else os.path.isdir(path):     # calcul ; pas regardé ici
             self._visit(path)
 
     def show_favorites(self) -> None:
@@ -1387,9 +1388,14 @@ class FileBrowser(QDialog):
             full = self.settings.value(FULL_KEY, False) in (True, 'true')
             self.setWindowState(Qt.WindowState.WindowFullScreen if full else Qt.WindowState.WindowMaximized)
         start = pathlib.Path(folder) if folder else None
-        if start is not None and os.path.isfile(start):
+        from .symbols import is_remote
+        if start is not None and is_remote(start):       # un partage : lu par `show_folder` dans le fil de calcul
+            if start.suffix.lower() in BROWSER_EXT:      # (Annuler s'il tarde), jamais ici (15/12)
+                start = start.parent
+            self.panel.show_folder(start)
+        elif start is not None and os.path.isfile(start):
             start = start.parent
-        if start is not None and os.path.isdir(start):
+        if start is not None and not is_remote(start) and os.path.isdir(start):
             self.panel.show_folder(start)
         else:
             self.panel.show_recents()

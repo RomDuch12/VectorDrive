@@ -1149,9 +1149,18 @@ class SymbolPanel(QWidget):
 
     def _initial_roots(self, settings) -> list[pathlib.Path]:
         roots = settings.value(self.ROOTS_KEY, None)
-        out = [pathlib.Path(r) for r in (roots or []) if r] or [r for r in default_roots() if r.is_dir()]
+        # un partage (dossier de symboles sur P:…) : gardé sans le regarder — hôte éteint, le démarrage
+        # attendait 20 à 60 s ; il est lu au dépliage, dans le fil de calcul (15/12)
+        out = [pathlib.Path(r) for r in (roots or []) if r] or \
+            [r for r in default_roots() if is_remote(r) or r.is_dir()]
         lib = library_root()                       # la bibliothèque de l'atelier (B) toujours en tête
-        if lib.is_dir() and all(r.resolve() != lib.resolve() for r in out if r.exists()):
+        from ..core import netguard
+
+        def same(r) -> bool:                       # un partage : comparé sans question au serveur (P:\… et
+            if is_remote(r) or is_remote(lib):     # \\serveur\… : le même ; le programme lancé de P: n'a pas
+                return netguard.path_key(r) == netguard.path_key(lib)     # deux fois sa bibliothèque)
+            return r.exists() and r.resolve() == lib.resolve()
+        if lib.is_dir() and not any(same(r) for r in out):
             out.insert(0, lib)
         return out
 

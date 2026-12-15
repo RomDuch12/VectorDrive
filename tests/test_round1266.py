@@ -221,7 +221,14 @@ class Window(unittest.TestCase):
     def test_cancel_with_blocking_setting_abandons_output(self):
         from vectordrive.core.progress import Cancelled
         cp = self.cp
-        with mock.patch('vectordrive.ui.progress.run', side_effect=Cancelled()):
+        from vectordrive.ui import progress as UP
+        real = UP.run
+
+        def rapids_cancelled(parent, title, fn, *a, **k):                          # celle des rapides seulement
+            if fn is RC.check_output:
+                raise Cancelled()
+            return real(parent, title, fn, *a, **k)
+        with mock.patch('vectordrive.ui.progress.run', side_effect=rapids_cancelled):
             self.assertTrue(cp.preflight(self.tps(), exec_dialog=False))            # « non » : avertir seulement
             self.assertEqual(kinds(cp.last_preflight.report.rapids), ['annule'])
             self.w.settings.setValue('fao/rapides_bloquer', 'matiere')

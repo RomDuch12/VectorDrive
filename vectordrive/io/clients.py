@@ -50,6 +50,14 @@ def load(where) -> list[dict]:
     return sorted(out, key=lambda c: str(c['nom']).lower())
 
 
+def load_quick(where) -> list[dict]:
+    """`load` sans gel, pour MONTRER le carnet dans une liste (jamais avant de l'écrire : un carnet muet serait vu
+    vide) : sur un partage réseau, lu dans un fil à part (`core.netguard`, 0,8 s au plus) ; sans réponse à temps :
+    aucun client à choisir (15/12)."""
+    from ..core import netguard
+    return netguard.probe(load, where, [])
+
+
 def _save(where, clients: list[dict]) -> None:
     d = pathlib.Path(where)
     d.mkdir(parents=True, exist_ok=True)

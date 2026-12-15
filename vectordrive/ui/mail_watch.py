@@ -30,10 +30,10 @@ def downloads_dir() -> str:
     return d or str(pathlib.Path.home() / 'Downloads')
 
 
-def emls(folder) -> dict:
-    """{nom : taille} de tous les .eml du dossier (sans sous-dossiers) ; dossier hors d'atteinte : {}. Seul le suffixe
-    est regardé avant de lire la taille (que Windows donne avec la liste du dossier) : aucune borne d'entrées qui
-    ferait manquer un .eml neuf ou reproposer un ancien."""
+def emls(folder, strict: bool = False) -> dict | None:
+    """{nom : taille} de tous les .eml du dossier (sans sous-dossiers) ; dossier hors d'atteinte : {} (`strict` :
+    None). Seul le suffixe est regardé avant de lire la taille (que Windows donne avec la liste du dossier) : aucune
+    borne d'entrées qui ferait manquer un .eml neuf ou reproposer un ancien."""
     out = {}
     try:
         with os.scandir(folder) as it:
@@ -41,8 +41,13 @@ def emls(folder) -> dict:
                 if e.name.lower().endswith('.eml') and e.is_file(follow_symlinks=False):
                     out[e.name] = e.stat(follow_symlinks=False).st_size
     except OSError:
-        pass
+        if strict:
+            return None
     return out
+
+
+#: un dossier suivi sur un partage réseau : relu toutes les POLL_MS ms, dans un fil à part (15/12)
+POLL_MS = 10000
 
 
 class MailWatch(QObject):
@@ -52,15 +57,40 @@ class MailWatch(QObject):
     def __init__(self, win, folder: str):
         super().__init__(win)
         self.win, self.folder = win, str(folder)
-        self.known = set(emls(self.folder))              # déjà là : jamais proposés
+        from ..core import netguard
+        # un partage (15/12) : jamais lu du fil de l'interface — un fil à part le relit (`_remote_scan`), et ce qu'il
+        # aura à sa première réponse était déjà là ; pas de QFileSystemWatcher (il interroge le serveur dans ce fil,
+        # et se tait quand le partage revient) : relu toutes les `POLL_MS`
+        self.remote = netguard.is_remote(self.folder)
+        self._late, self._reader = None, None
+        self.known = None if self.remote else set(emls(self.folder))     # déjà là : jamais proposés
+        if self.remote:
+            self._remote_scan()
         self.sizes, self.since, self.dropped, self.bar, self.path = {}, {}, {}, None, ''
         self.clock = time.monotonic                      # remplaçable dans les essais
         self.timer = QTimer(self)
         self.timer.setSingleShot(True)
         self.timer.setInterval(SETTLE_MS)
         self.timer.timeout.connect(lambda: self.check())
-        self.watcher = QFileSystemWatcher([self.folder], self)
+        self.watcher = QFileSystemWatcher(self) if self.remote else QFileSystemWatcher([self.folder], self)
         self.watcher.directoryChanged.connect(lambda _p='': self.timer.start())
+        if self.remote:
+            self.poll = QTimer(self)
+            self.poll.setInterval(POLL_MS)
+            self.poll.timeout.connect(lambda: self.timer.start())
+            self.poll.start()
+
+    def _remote_scan(self) -> dict | None:
+        """Un partage : la dernière liste lue par le fil à part (None : pas encore, ou partage muet — « je ne sais
+        pas » : rien d'oublié ni de proposé), et une nouvelle lecture lancée s'il n'y en a pas en cours."""
+        import threading
+        got, self._late = self._late, None
+        if self._reader is None or not self._reader.is_alive():
+            def read():
+                self._late = emls(self.folder, strict=True)
+            self._reader = threading.Thread(target=read, name='mails-partage', daemon=True)
+            self._reader.start()
+        return got
 
     def check(self) -> list:
         """Les .eml proposés à ce passage (le dernier est montré) ; ceux qui s'écrivent encore : au suivant. Un .eml
@@ -68,7 +98,12 @@ class MailWatch(QObject):
         que sa taille change : un long téléchargement (Firefox remplit un « .part » puis le renomme) n'est pas perdu.
         Un nom disparu du dossier est oublié : téléchargé à nouveau, il est reproposé."""
         new, waiting = [], False
-        now = emls(self.folder)
+        now = self._remote_scan() if self.remote else emls(self.folder)
+        if now is None:                                  # partage pas encore lu, ou muet : au passage suivant
+            return []
+        if self.known is None:                           # sa première réponse : ce qui y est était déjà là
+            self.known = set(now)
+            return []
         self.known &= set(now)
         for gone in [n for n in self.sizes if n not in now]:    # disparus (renommés, effacés) : oubliés
             self.sizes.pop(gone, None)
@@ -135,7 +170,8 @@ class MailWatch(QObject):
     def open(self) -> None:
         path = self.path
         self.dismiss()
-        if path and pathlib.Path(path).is_file():
+        from ..core import netguard                      # un partage : `bat_from_mail` attend sa réponse, avec
+        if path and (netguard.is_remote(path) or pathlib.Path(path).is_file()):   # Annuler, et dit s'il est muet
             self.win.bat_from_mail(path)
 
     def dismiss(self) -> None:
@@ -146,7 +182,10 @@ class MailWatch(QObject):
 
     def stop(self) -> None:
         self.timer.stop()
-        self.watcher.removePaths(self.watcher.directories())
+        if self.remote:
+            self.poll.stop()
+        if self.watcher.directories():
+            self.watcher.removePaths(self.watcher.directories())
         self.dismiss()
         self.deleteLater()
 
@@ -160,7 +199,8 @@ def sync(win) -> MailWatch | None:
     if cur is not None and (not on or os.path.normcase(cur.folder) != os.path.normcase(folder)):
         cur.stop()
         cur = None
-    if cur is None and on and os.path.isdir(folder):
+    from ..core import netguard                          # un partage : pas regardé ici (démarrage, F10) ; lu par
+    if cur is None and on and (netguard.is_remote(folder) or os.path.isdir(folder)):     # le suivi, en fond (15/12)
         cur = MailWatch(win, folder)
     win._mail_watch = cur
     return cur
