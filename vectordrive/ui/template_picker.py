@@ -6,7 +6,10 @@ une ligne par modèle, avec son dossier, son outil, son diamètre, sa profondeur
 laser, son origine et sa description. Un champ filtre la liste à la frappe : tous les mots, sans casse ni accents, le
 point valant la virgule, dans toutes les colonnes — ou dans une seule, « colonne:valeur » (« outil:cyl »). Un clic sur
 un en-tête trie ; les colonnes se déplacent à la souris, se montrent ou se cachent par le clic droit sur l'en-tête
-(« Colonnes par défaut » les remet). Tri, ordre, largeurs, colonnes montrées et taille donnée à la liste sont retenus.
+(« Colonnes par défaut » les remet). Tri, ordre, largeurs, colonnes montrées et largeur donnée à la liste sont retenus.
+
+Sa hauteur (demande du 16/12 : « liste descend jusqu'à la taskbar ») : celle de ses modèles, au plus toute la place de
+l'écran sous le champ, jusqu'à la barre des tâches ; au-dessus du champ s'il y en a davantage (`drop_rect`).
 """
 from __future__ import annotations
 
@@ -40,6 +43,24 @@ SIZE_KEY = 'fao/modeles_liste_taille'
 ROLE = Qt.ItemDataRole.UserRole
 
 
+def drop_rect(area: QRect, field: QRect, width: int, height: int, least: int = 160) -> QRect:
+    """La place d'une liste déroulée du champ `field` dans `area` (l'écran sans la barre des tâches, où qu'elle soit) :
+    la hauteur voulue dessous si elle y tient, sinon du côté qui a le plus de place, et toute cette place ; jamais hors
+    de `area`. Moins de `least` px des deux côtés (écran très bas) : par-dessus le champ."""
+    end = area.y() + area.height()                       # première ligne de la barre des tâches
+    foot, head = field.y() + field.height(), field.y()
+    below, above = end - max(foot, area.y()), min(head, end) - area.y()
+    w = min(width, area.width())
+    x = max(area.x(), min(field.x(), area.x() + area.width() - w))
+    if max(below, above) < min(least, height):
+        h = min(least, height, area.height())
+        return QRect(x, max(area.y(), min(foot, end - h)), w, h)
+    if height <= below or below >= above:
+        return QRect(x, max(foot, area.y()), w, min(height, below))
+    h = min(height, above)
+    return QRect(x, min(head, end) - h, w, h)
+
+
 def fold(s) -> str:
     """Pour la recherche et le tri : sans casse ni accents."""
     return ''.join(c for c in unicodedata.normalize('NFKD', str(s).casefold()) if not unicodedata.combining(c))
@@ -61,15 +82,19 @@ def _number(v) -> float | None:
 def row_of(name: str, origin: str, tpl: dict) -> dict:
     """Ce que la liste montre du modèle `name` : son premier parcours et l'outil que le formulaire chargera (le premier
     du modèle, comme `FieldsDialog.load_template`)."""
-    from ..cam import templates as TPL
+    from ..cam import model, templates as TPL
     ops = [o for o in tpl.get('operations') or [] if isinstance(o, dict)]
     op = ops[0] if ops else {}
     tools = [t for t in tpl.get('tools') or [] if isinstance(t, dict)]
     tool = tools[0] if tools else {}
+    if model.step_field(str(op.get('kind') or '')) == 'step_down':
+        step = _number(op.get('step_down')) or _number(tool.get('step_down'))
+    else:                                                # gravure : sa propre passe en Z ; vide : en une fois
+        step = _number(op.get('vcarve_step')) or None
     return {'name': TPL.label_of(tpl) or name, 'folder': str(tpl.get('dossier') or ''),
             'tool': str(tool.get('name') or ''), 'diameter': _number(tool.get('diameter')),
             'depth': _number(op.get('depth')),
-            'step_down': _number(op.get('step_down')) or _number(tool.get('step_down')),
+            'step_down': step,
             'feed': _number(op.get('feed')) or _number(tool.get('feed')),
             'power': _number(op.get('power')) or None,
             'origin': ORIGINS.get(origin, origin), 'description': str(tpl.get('description') or ''),
@@ -368,8 +393,8 @@ class TemplatePopup(QFrame):
             return
         self.settings.setValue(STATE_KEY, self.tree.header().saveState())
         self.settings.setValue(STATE_COLUMNS_KEY, len(COLUMNS))
-        if self._user_size is not None:
-            self.settings.setValue(SIZE_KEY, list(self._user_size))
+        if self._user_size is not None:                  # la largeur seule : la hauteur suit les modèles
+            self.settings.setValue(SIZE_KEY, int(self._user_size[0]))
 
     def restore_state(self) -> None:
         h = self.tree.header()
@@ -387,13 +412,31 @@ class TemplatePopup(QFrame):
         h.setSortIndicatorShown(True)
 
     def wanted_size(self, least_width: int) -> tuple:
+        """(largeur retenue, hauteur par défaut) : la hauteur à l'ouverture est celle des modèles (`wanted_height`)."""
         w, h = max(least_width, SIZE[0]), SIZE[1]
         got = self.settings.value(SIZE_KEY, None) if self.settings is not None else None
-        try:
-            w, h = max(least_width, int(got[0])), max(160, int(got[1]))
+        try:                                             # une largeur ; avant le 16/12 : [largeur, hauteur]
+            w = max(least_width, int(got[0] if isinstance(got, (list, tuple)) else got))
         except (TypeError, ValueError, IndexError):
             pass
         return w, h
+
+    def wanted_height(self, width: int) -> int:
+        """La hauteur qui montre tous les modèles sans défilement : filtre, en-têtes, lignes, pied."""
+        self.ensurePolished()
+        for w in (self.filter, self.tree, self.tree.header(), self.none_button, self.status):
+            w.ensurePolished()
+        t, h, lay = self.tree, self.tree.header(), self.layout()
+        m, f = lay.contentsMargins(), 2 * self.frameWidth()
+        line = max(t.sizeHintForRow(0), t.fontMetrics().height())
+        rows = line * t.topLevelItemCount() + h.sizeHint().height() + 2 * t.frameWidth()
+        cols = sorted((h.visualIndex(c), c) for c in range(h.count()) if not h.isSectionHidden(c))
+        wide = sum(h.sectionSize(c) for _v, c in cols[:-1]) + h.sectionSizeHint(cols[-1][1]) + 2 * line
+        if wide > width - f - m.left() - m.right() - 2 * t.frameWidth():
+            rows += t.horizontalScrollBar().sizeHint().height()         # colonnes (presque) plus larges que la liste
+        foot = max(self.status.sizeHint().height(),
+                   0 if self.none_button.isHidden() else self.none_button.sizeHint().height())
+        return rows + self.filter.sizeHint().height() + foot + 2 * lay.spacing() + m.top() + m.bottom() + f
 
     def place(self, x: int, y: int, w: int, h: int) -> None:
         """Pose la liste (taille d'ouverture : pas une taille voulue par l'utilisateur)."""
@@ -466,17 +509,19 @@ class TemplateCombo(QComboBox):
             super().showPopup()
             return
         p = self.popup()
-        w, h = p.wanted_size(self.width())
-        screen = self._screen()
-        area = screen.availableGeometry() if screen is not None else None
-        at = self.mapToGlobal(QPoint(0, self.height()))
-        if area is not None:
-            w, h = min(w, area.width() - 16), min(h, area.height() - 16)
-            at.setX(max(area.left() + 8, min(at.x(), area.right() - w - 8)))
-            if at.y() + h > area.bottom() - 8:             # pas la place dessous : au-dessus
-                at.setY(max(area.top() + 8, self.mapToGlobal(QPoint(0, 0)).y() - h))
         p.filter.clear()
-        p.place(at.x(), at.y(), w, h)
+        w, h = p.wanted_size(self.width())                 # la largeur retenue ; la hauteur : celle des modèles
+        screen = self._screen()
+        field = QRect(self.mapToGlobal(QPoint(0, 0)), self.size())
+        if screen is not None:
+            area = screen.availableGeometry()              # sans la barre des tâches, en points de cet écran (125 %…)
+            if p.screen() is not screen:
+                p.setScreen(screen)
+            w = min(w, area.width())
+            r = drop_rect(area, field, w, p.wanted_height(w))
+        else:
+            r = QRect(field.bottomLeft() + QPoint(0, 1), QSize(w, h))
+        p.place(r.x(), r.y(), r.width(), r.height())
         p.show()
         p.filter.setFocus()
         it = p.tree.currentItem()

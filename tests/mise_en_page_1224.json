@@ -1,0 +1,81 @@
+{
+ "origine": "écrit par VectorDrive 1.224.0 (disposition fabriquée), passé comme par le bouton de mise à jour",
+ "reglages": "[fenetre]\nplein_ecran=false\ngeometrie=AdnQywADAAAAAAAAAAAAAAAABqMAAAO1AAAAAAAAAAAAAAajAAADtQAAAAAAAAAAB4AAAAAAAAAAAAAABqMAAAO1\n\n[ruban]\ncao3d_repris=true\n\n[vue]\ncompteur=false\nmode=expert\nregles=true\nonglets_calques=false\norigine=true\n\n[panneaux_colonnes]\nmodele=2\nfao_onglets_cles=true\nf2_rangement=onglet\nregroupes=true\nplace\\symbols=droite\nplace\\layers=gauche\nplace\\dims=gauche\nplace\\historique=droite\nplace\\couleur=droite\nplace\\polices=droite\nordre=\"symbols,couleur,historique,polices,dims,layers\"\npartage\\couleur=symbols|dessus\n\n[options]\ndelai_deplacement_929=1\naccrochage=true\naccrochage_986=1\n\n[vnd]\ntextes_vivants=true\ntextes_vivants_988=1\n\n[symboles]\ntextes_vivants=true\ntextes_vivants_1000=1\n",
+ "session": {
+  "version": 1,
+  "saved": "2026-12-16T19:30:33",
+  "docs": [],
+  "ribbon": "CAD",
+  "geometry": "AdnQywADAAAAAAAAAAAAAAAABqMAAAO1AAAAAAAAAAAAAAajAAADtQAAAAAAAAAAB4AAAAAAAAAAAAAABqMAAAO1",
+  "state": "AAAA/wAAAAD9AAAAAgAAAAAAAAGkAAADAPwCAAAAAfwAAACgAAADAAAAAHUBAAAZ+gAAAAECAAAAA/sAAAAGAGYAYQBvAAAAAAD/////AAABCgD////7AAAACABkAGkAbQBzAQAAAAD/////AAAAWwD////7AAAADABsAGEAeQBlAHIAcwEAAAAA/////wAAAFsA////AAAAAQAAAUoAAAMA/AIAAAAG+wAAABYAYQBjAGMAcgBvAGMAaABhAGcAZQBzAwAAASwAAADIAAABGAAAAWj7AAAAEgBwAHIAbwBnAHIAYQBtAG0AZQIAAAACAAAAAgAAA2AAAALQ+wAAAB4AcAByAG8AZwByAGEAbQBtAGUAXwB0AGUAeAB0AGUAAAAAAP////8AAAAXAP////sAAAAOAGMAbwB1AGwAZQB1AHIBAAAAoAAAAR0AAAEdAP////sAAAAOAHMAeQBtAGIAbwBsAHMBAAABwwAAAVgAAAGIAP////wAAAMhAAAAfwAAAH8BAAAZ+gAAAAECAAAABvsAAAAUAGgAaQBzAHQAbwByAGkAcQB1AGUBAAAAAP////8AAABlAP////sAAAAOAHAAbwBsAGkAYwBlAHMBAAAAAP////8AAABbAP////sAAAASAGYAYQBvAF8AbABpAHMAdABlAAAAAAD/////AAAAtwD////7AAAAEgBhAHMAcwBpAHMAdABhAG4AdAAAAAAA/////wAAABcA////+wAAAAwAZgBvAHIAbQBlAHMAAAAAAP////8AAAAXAP////sAAAAWAG0AbwBkAGUAbABlAHMAXwBmAGEAbwAAAAAA/////wAAABcA////AAADqgAAAwAAAAAEAAAABAAAAAgAAAAI/AAAAAA="
+ },
+ "disposition": {
+  "gauche": [
+   {
+    "onglets": [
+     "dims",
+     "layers"
+    ],
+    "devant": [
+     "dims"
+    ],
+    "taille": [
+     420,
+     742
+    ]
+   }
+  ],
+  "droite": [
+   {
+    "onglets": [
+     "couleur"
+    ],
+    "devant": [
+     "couleur"
+    ],
+    "taille": [
+     330,
+     285
+    ]
+   },
+   {
+    "onglets": [
+     "symbols"
+    ],
+    "devant": [
+     "symbols"
+    ],
+    "taille": [
+     330,
+     392
+    ]
+   },
+   {
+    "onglets": [
+     "historique",
+     "polices"
+    ],
+    "devant": [
+     "polices"
+    ],
+    "taille": [
+     330,
+     101
+    ]
+   }
+  ],
+  "groupes": {},
+  "detaches": [
+   "accrochages"
+  ],
+  "masques": [
+   "assistant",
+   "fao",
+   "fao_liste",
+   "formes",
+   "modeles_fao",
+   "programme",
+   "programme_texte"
+  ]
+ }
+}

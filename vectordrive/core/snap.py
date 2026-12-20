@@ -25,8 +25,10 @@ LABELS = {'node': 'Nœud', 'intersection': 'Intersection', 'middle': 'Milieu', '
           'extension': 'Prolongement', 'parallel': 'Parallèle',
           'quadrant': 'Quadrant', 'guide': 'Guide', 'nearest': 'Sur le contour', 'grid': 'Grille',
           'tracking': 'Repérage'}
-#: points acquis par le repérage (les plus récents)
+#: marqueurs du repérage posés tout seuls au survol (les plus récents), si l'utilisateur l'a choisi
 TRACK_MAX = 4
+#: marqueurs posés à la main (d'office) : au plus ; aucun ne part tout seul pour laisser sa place à un autre
+MARK_MAX = 8
 #: natures de points qu'acquiert le repérage
 TRACK_KINDS = ('node', 'intersection', 'middle', 'center', 'centroid', 'quadrant')
 #: précision de l'aplatissement pour les intersections et le point le plus proche (mm)
@@ -254,8 +256,10 @@ class Snap:
     guides: list = field(default_factory=list)
     #: lignes de construction (guides obliques) : [(x, y, angle°)] (mises à jour par le canevas)
     obliques: list = field(default_factory=list)
-    #: repérage (F11) : verticales et horizontales des points survolés
+    #: repérage (F11) : verticales et horizontales des marqueurs (`tracked`), posés à la main (`toggle_mark`) ou, si
+    #: `auto_marks`, au survol des points accrochés (demande du 19/12 : à la main d'office)
     tracking: bool = False
+    auto_marks: bool = False
     tracked: list = field(default_factory=list)
     track_lines: list = field(default_factory=list)
     #: repérage polaire : angles multiples de `polar_step` depuis `anchor` (dernier point cliqué)
@@ -307,6 +311,8 @@ class Snap:
             if not tb or not (tb[0] - tol <= x <= tb[2] + tol and tb[1] - tol <= y <= tb[3] + tol):
                 continue
             for leaf in _leaves([top]):
+                if id(leaf) in excl:
+                    continue
                 b = leaf.bbox()
                 if not b or not (b[0] - tol <= x <= b[2] + tol and b[1] - tol <= y <= b[3] + tol):
                     continue
@@ -459,6 +465,8 @@ class Snap:
                 if not tb or not (tb[0] - tol <= x <= tb[2] + tol and tb[1] - tol <= y <= tb[3] + tol):
                     continue
                 for leaf in _leaves([top]):
+                    if id(leaf) in excl:
+                        continue
                     b = leaf.bbox()
                     if not b or not (b[0] - tol <= x <= b[2] + tol and b[1] - tol <= y <= b[3] + tol):
                         continue
@@ -529,7 +537,8 @@ class Snap:
             best.kind in ('extension', 'parallel') else []
         if self.tracking:
             if best is not None and best.kind in TRACK_KINDS:
-                self.acquire(best.x, best.y)
+                if self.auto_marks:
+                    self.acquire(best.x, best.y)
             elif best is None or best.kind in ('grid', 'nearest'):
                 hit, lines = track(x, y, tol, self.tracked)
                 if hit is not None:
@@ -561,6 +570,8 @@ class Snap:
             if not tb or not (tb[0] - tol <= x <= tb[2] + tol and tb[1] - tol <= y <= tb[3] + tol):
                 continue
             for leaf in _leaves([top]):
+                if id(leaf) in excl:
+                    continue
                 b = leaf.bbox()
                 if not b or not (b[0] - tol <= x <= b[2] + tol and b[1] - tol <= y <= b[3] + tol):
                     continue
@@ -608,5 +619,46 @@ class Snap:
         self.tracked = [(x, y)] + [p for p in self.tracked if math.hypot(p[0] - x, p[1] - y) > 1e-9]
         del self.tracked[TRACK_MAX:]
 
+    def is_point(self, hit: SnapHit | None) -> bool:
+        """`hit`, le dernier point que `query` a rendu, est-il un point précis (nœud, centre, croisement…) ? Le long
+        d'un contour, d'un guide ou d'un seul alignement, il suit le curseur : un marqueur y serait posé au jugé."""
+        if hit is None:
+            return False
+        if hit.kind == 'tracking':
+            return len(self.track_lines) == 2
+        if hit.kind == 'guide':
+            near = [a for a, g in self.guides if abs((hit.x if a == 'v' else hit.y) - g) < 1e-6]
+            for gx, gy, a in self.obliques:
+                t = math.radians(a)
+                if abs((hit.y - gy) * math.cos(t) - (hit.x - gx) * math.sin(t)) < 1e-6:
+                    near.append(a)
+            return len(set(near)) > 1
+        return hit.kind in TRACK_KINDS + ('perpendicular', 'tangent', 'grid')
+
+    def mark_near(self, x: float, y: float, tol: float) -> tuple | None:
+        """Le marqueur posé le plus proche de (x, y), à moins de `tol`."""
+        d, p = min(((math.hypot(p[0] - x, p[1] - y), p) for p in self.tracked), default=(math.inf, None))
+        return p if d <= tol else None
+
+    def toggle_mark(self, x: float, y: float) -> str:
+        """Marqueur posé en (x, y), ou retiré s'il y est : 'pose', 'retire', ou 'plein' (`MARK_MAX` déjà posés)."""
+        old = self.mark_near(x, y, 1e-6)
+        if old is not None:
+            self.tracked.remove(old)
+            return 'retire'
+        if len(self.tracked) >= MARK_MAX:
+            return 'plein'
+        self.tracked.append((x, y))
+        return 'pose'
+
+    def clear_marks(self) -> int:
+        """Tous les marqueurs retirés (le dernier point cliqué et le reste du repérage ne bougent pas) ; leur nombre."""
+        n = len(self.tracked)
+        self.tracked, self.track_lines = [], []
+        return n
+
     def clear_tracking(self) -> None:
-        self.tracked, self.track_lines, self.anchor, self.ext_ends, self.par_dir = [], [], None, [], None
+        """Un outil commence : le repérage repart de rien, sauf les marqueurs posés à la main, que l'outil reprend (ils
+        s'oublient à sa fin : `Canvas.forget_marks`)."""
+        marks = [] if self.auto_marks else self.tracked
+        self.tracked, self.track_lines, self.anchor, self.ext_ends, self.par_dir = marks, [], None, [], None

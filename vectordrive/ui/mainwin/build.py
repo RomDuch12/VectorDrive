@@ -177,7 +177,7 @@ class BuildMixin:
         for k in ('snap_node', 'snap_intersection', 'snap_middle', 'snap_center', 'snap_centroid', 'snap_quadrant',
                   'snap_perpendicular', 'snap_tangent', 'snap_extension', 'snap_parallel', 'snap_guide',
                   'point_m2p', 'point_from', 'snap_intuitive',
-                  'snap_nearest', 'snap_grid', 'snap_tracking', 'snap_polar'):
+                  'snap_nearest', 'snap_grid', 'snap_tracking', 'snap_mark', 'snap_marks_clear', 'snap_polar'):
             g.add(A[k], big=False)
         t = r.add_tab(tr('Vue'))
         # (Animation, commande 3D : CAO 3D › Vues 3D, 12/12)
@@ -409,7 +409,7 @@ class BuildMixin:
         g.add(A['tool_node'])
         for k in ('node_delete', 'node_break', 'join', 'node_line', 'node_curve', 'node_on_curve',
                   'node_off_curve', 'node_smooth',
-                  'node_symmetric', 'node_align_h', 'node_align_v', 'node_average', 'node_start',
+                  'node_symmetric', 'node_align_h', 'node_align_v', 'node_align_line', 'node_average', 'node_start',
                   'tool_start_point', 'node_refine',
                   'node_add', 'node_simplify', 'node_segment', 'node_arc', 'node_angle', 'tool_contour_move', 'node_project_v', 'node_project_h',
                   'node_project_perp'):
@@ -445,6 +445,8 @@ class BuildMixin:
         g.add(A['texture_create'], big=False)
         g.add(A['trace'])
         g.add(A['image_edit'], big=False)
+        for k in ('image_panel', 'image_compare', 'image_fit', 'image_gap', 'image_crop'):     # image sous les contours (19/12)
+            g.add(A[k], big=False)
         g.add(A['hatch'])
         g.add(A['scribble'], big=False)
         for k in ('braille', 'halftone', 'dial', 'graduation', 'holes', 'stamp', 'equation_curve', 'guilloche'):
@@ -648,7 +650,7 @@ class BuildMixin:
         self.lbl_view = QLabel(tr('Vue XY'))
         self.lbl_snap = QLabel('')
         self.lbl_layer = QLabel('')
-        sb.addPermanentWidget(self.lbl_sel, 1)
+        sb.addPermanentWidget(self.lbl_sel)               # (pas étirée : elle couvrait les messages, 19/12)
         sb.addPermanentWidget(self.lbl_layer)
         sb.addPermanentWidget(self.lbl_snap)
         sb.addPermanentWidget(self.lbl_pos)

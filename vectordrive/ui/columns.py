@@ -153,6 +153,7 @@ from PySide6.QtWidgets import (QApplication, QDockWidget, QFrame, QGraphicsView,
                                QWidget)
 
 from ..i18n import tr
+from .column_tabs import TabGlow
 
 SIDES = ('gauche', 'droite')
 #: les onglets des panneaux d'une colonne : 'court' (une icône et un libellé court ; d'office) ou 'entier' (le titre du
@@ -162,7 +163,8 @@ TAB_MODES = ('court', 'entier')
 TAB_ICONS = {'dims': 'tab_dims', 'layers': 'tab_layers', 'symbols': 'tab_library', 'fao': 'tab_paths',
              'fao_liste': 'tab_ops', 'programme': 'tab_program', 'polices': 'tab_fonts',
              'assistant': 'tab_assistant', 'couleur': 'contour_color', 'programme_texte': 'tab_program_text',
-             'formes': 'command_search', 'modeles_fao': 'tab_templates'}
+             'formes': 'command_search', 'modeles_fao': 'tab_templates', 'accrochages': 'tab_snap',
+             'historique': 'tab_history'}
 #: mots de liaison jamais laissés au bout d'un libellé court tiré d'un titre
 LINK_WORDS = frozenset(('et', 'de', 'du', 'des', 'la', 'le', 'les', 'à', 'au', 'aux', 'en', 'pour', 'sur', 'ou',
                         '—', '-', '&', 'and', 'of', 'the', 'or', 'for'))
@@ -201,10 +203,34 @@ def short_title(dock) -> str:
     return short if len(short) <= 14 else short[:13].rstrip() + '…'
 
 
-def tab_icon(dock):
-    """L'icône de l'onglet du panneau (une fenêtre et sa barre pour un panneau sans icône à lui)."""
+def tab_icon(dock, mark: str = ''):
+    """L'icône de l'onglet du panneau ; sans icône à lui (plugin, onglet groupe) : une fenêtre et sa barre, marquée
+    `mark` (`tab_marks`) pour qu'on le reconnaisse sans son titre."""
     from . import icons
-    return icons.icon(TAB_ICONS.get(dock.objectName(), 'tab_panel'))
+    name = TAB_ICONS.get(dock.objectName())
+    return icons.panel_icon(mark) if mark and name is None else icons.icon(name or 'tab_panel')
+
+
+def tab_marks(docks) -> dict:
+    """{id(panneau) : une ou deux lettres} pour ceux de `docks` sans icône à eux : les initiales des deux premiers mots
+    de leur libellé court, ou sa première lettre, sans accent ; jamais deux fois la même marque (la lettre suivante du
+    libellé, puis un chiffre). Les premiers de `docks` sont servis d'abord."""
+    import re
+    import unicodedata
+    out, used = {}, set()
+    for n, d in enumerate(d for d in docks if d.objectName() not in TAB_ICONS):
+        plain = unicodedata.normalize('NFKD', short_title(d).replace('œ', 'oe').replace('Œ', 'OE'))
+        words = re.findall('[A-Z0-9]+', ''.join(c for c in plain if not unicodedata.combining(c)).upper())
+        rest = ''.join(words)
+        first = rest[:1]
+        wanted = ([words[0][0] + words[1][0]] if len(words) > 1 else []) + [first] \
+            + [first + c for c in rest[1:] + '23456789'] + [str(k) for k in range(n + 1, n + 100)]
+        mark = next((m for m in wanted if m and m not in used), '')
+        used.add(mark)
+        out[id(d)] = mark
+    return out
+
+
 AREAS = {'gauche': Qt.DockWidgetArea.LeftDockWidgetArea, 'droite': Qt.DockWidgetArea.RightDockWidgetArea}
 #: panneaux montrés seulement à la demande (F3, le tableau des panneaux, leur commande) : une colonne rouverte sans
 #: rien de retenu pour elle ne les fait pas paraître ; montrés puis cachés avec leur colonne, ils reviennent avec elle
@@ -316,6 +342,7 @@ class Columns(QObject):
         self.win = win
         self._busy = False
         self._docks: list = []                           # les panneaux pris en charge (leur objet Python gardé)
+        self._bars: list = []                            # les barres d'onglets des panneaux (19/12)
         self._panels: dict = {}                          # fenêtres des colonnes ouvertes (clic droit des boutons)
         self._scan_due = False
         self._titling = False                            # le titre court posé par nous : pas un nouveau titre
@@ -421,18 +448,23 @@ class Columns(QObject):
         except RuntimeError:                             # fenêtre détruite entre-temps
             return
         self.order_tabs(bars)                            # l'ordre du tableau (29/11), s'il a été choisi
+        marks = tab_marks(sorted(self.docks(), key=self.is_group)) if short else {}   # (les groupes après)
         for bar in bars:
             for i in range(bar.count()):
                 d = self.dock_at(bar, i)
                 if d is None:
                     continue
-                if short and (refresh or bar.tabIcon(i).isNull()):
-                    bar.setTabIcon(i, tab_icon(d))
+                want = tab_icon(d, marks.get(id(d), '')) if short else None
+                if short and (refresh or bar.tabIcon(i).cacheKey() != want.cacheKey()):   # (renommé : sa marque)
+                    bar.setTabIcon(i, want)
                 elif not short and not bar.tabIcon(i).isNull():
                     from PySide6.QtGui import QIcon
                     bar.setTabIcon(i, QIcon())
                 if bar.tabToolTip(i) != full_title(d):
                     bar.setTabToolTip(i, full_title(d))
+            glow = getattr(bar, '_vd_glow', None)
+            if glow is not None:
+                glow.fit()                               # marges serrées ou icônes seules si la colonne est étroite
 
     # --- l'ordre des panneaux : le tableau et ses flèches, les onglets (demande du 29/11) -----------------------------
     def order(self) -> list:
@@ -499,6 +531,9 @@ class Columns(QObject):
         self._ordering = True                            # nos échanges : pas un onglet glissé (`_tab_dragged`)
         try:
             for bar in bars:
+                if any(d is not None and d.isHidden() for d in (self.dock_at(bar, i) for i in range(bar.count()))):
+                    continue                             # un onglet que Qt n'a pas encore retiré (colonne cachée) : les
+                #                                          échanger plantait (16/12) ; refait au tour suivant
                 for _round in range(bar.count()):
                     swapped = False
                     for i in range(bar.count() - 1):
@@ -3632,6 +3667,8 @@ class Columns(QObject):
                                       parent=box))
             table.setDefaultWidget(box)
             sub.addAction(table)
+            from . import layout_keep                    # d'office, ou une mise en page gardée (16/12)
+            layout_keep.add_menu(sub, self.win)
         return m
 
     def show_menu(self, dock, at, table: bool = True, parent=None):
@@ -3646,6 +3683,8 @@ class Columns(QObject):
         for bar in self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly):
             if not bar.property('vd_columns'):
                 bar.setProperty('vd_columns', True)
+                bar._vd_glow = TabGlow(bar, self)        # leur taille, leur dessin, leur survol (19/12)
+                self._bars.append(bar)                   # (l'objet Python gardé : il porte `_vd_glow`)
                 bar.installEventFilter(self)
                 bar.tabMoved.connect(lambda _a, _b, bar=bar: self._tab_dragged(bar))   # glissé : retenu (29/11)
 
@@ -3784,7 +3823,8 @@ class Columns(QObject):
             if dock is not None:
                 self.show_menu(dock, ev.globalPos())
                 return True
-        return False
+        glow = getattr(obj, '_vd_glow', None)
+        return glow is not None and glow.event(ev)
 
     def _background_menu(self, dock, ev) -> bool:
         """Un clic droit sur le fond du contenu de `dock`, qu'aucun élément n'a pris (demande du 27/11) : son menu.
@@ -3811,6 +3851,7 @@ class Columns(QObject):
             if not self._started:                        # passés dans l'autre colonne à la session d'avant : au
                 self._adopt()                            # lancement seulement (05/12)
                 self._exiled_tabs()                      # (une colonne à part laissée là : leur onglet, 06/12)
+                self._newcomers()                        # (un panneau neuf, un plugin de plus : son onglet, 16/12)
             for g in self.groups():                      # les groupes suivent leurs panneaux, cachés avant que la
                 self.group_follow(g)                     # fenêtre soit montrée (la machine, la FAO ; relecture du 1277)
             self._regroup_once()
@@ -3827,6 +3868,24 @@ class Columns(QObject):
             self._program_check_soon()                   # elle cachée : les passés en face reviennent (05/12)
         except RuntimeError:                             # fenêtre détruite entre-temps
             pass
+
+    def _newcomers(self) -> None:
+        """Au lancement (16/12) : les panneaux montrés que la disposition remise ne connaissait pas (une nouvelle
+        version, un plugin de plus ; `layout_keep.restored`) prennent leur onglet dans le groupe de leur colonne,
+        derrière celui de devant — avant, un panneau de gauche s'empilait au-dessus du groupe et lui prenait sa
+        hauteur."""
+        if not self.win.isVisible() or self.win.isMinimized():
+            return                                       # (la fenêtre réduite : à la première fois montrée en grand)
+        new = set(getattr(self.win, '_panels_unknown', ()))
+        self.win._panels_unknown = ()
+        for d in self.docks():
+            side = self.side(d)
+            if d.objectName() not in new or side is None or d.isHidden() or d.isFloating() or self._datron(d) \
+                    or self.is_group(d) or self.group_of(d) is not None:
+                continue
+            main = self.main_group(side, without=d)
+            if main and d not in self.win.tabifiedDockWidgets(main[0]):
+                self.move(d, side, remember=False, show=False)
 
     def _regroup_once(self) -> None:
         """Une fois par poste, à la première fenêtre montrée (round 1162) : les panneaux montrés restés seuls hors

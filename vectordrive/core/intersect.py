@@ -394,6 +394,19 @@ def outer_only(path: Path) -> Path:
     return Path(keep)
 
 
+def normalized(path: Path, evenodd: bool = True) -> Path:
+    """`pathops.normalize` des contours fermés ; un contour ouvert reste tel quel : il était refermé, ou vidé s'il était
+    droit (19/12). Des contours fermés sans surface restent aussi."""
+    from . import pathops
+    shut = [c for c in path.contours if c.closed]
+    if not shut:
+        return path
+    if len(shut) == len(path.contours):
+        return pathops.normalize(path, evenodd=evenodd) or path
+    return Path(list((pathops.normalize(Path(shut), evenodd=evenodd) or Path(shut)).contours)
+                + [c for c in path.contours if not c.closed])
+
+
 def apply(method: str, shapes: list, *, limit: float = LOOP) -> list:
     """Nouvelles formes (Shape) des formes `shapes` selon `method` (METHODS).
     `union` / `outer` : une forme par groupe d'objets qui se croisent."""
@@ -402,7 +415,7 @@ def apply(method: str, shapes: list, *, limit: float = LOOP) -> list:
     if method == 'loops':
         return [Shape(path=Path([remove_loops(c, limit) for c in s.path.contours]), tool=s.tool) for s in shapes]
     if method in ('normalize', 'nonzero'):
-        return [Shape(path=pathops.normalize(s.path, evenodd=method == 'normalize'), tool=s.tool) for s in shapes]
+        return [Shape(path=normalized(s.path, method == 'normalize'), tool=s.tool) for s in shapes]
     if method == 'dedupe':
         return dedupe(shapes)
     if method == 'split':

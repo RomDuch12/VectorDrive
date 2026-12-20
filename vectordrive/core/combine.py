@@ -13,21 +13,84 @@
 """
 from __future__ import annotations
 
+from typing import NamedTuple
 
 import numpy as np
 
-from .document import Group, Item, Shape, Text
+from .document import OWN_COLOR, Group, Item, Shape, Text, own_color, struct_copy
 from .geom import Affine, Contour, Path
 
 
-def _leaf_paths(items):
-    for it in items:
+#: repères FAO posés à la main sur une forme (points du dessin) : chacun va au morceau qui porte son contour
+MARKS = ('tabs_xy', 'start_xy', 'lead_xy', 'open_start')
+
+
+def in_state(it: Item, visible: bool, locked: bool) -> Item:
+    """`it` sorti d'un groupe : masqué ou verrouillé si le groupe l'était (une copie, même identifiant) ; lui-même s'il
+    n'y a rien à changer."""
+    visible, locked = it.visible and visible, it.locked or locked
+    if (it.visible, it.locked) == (visible, locked):
+        return it
+    c = struct_copy(it)
+    c.visible, c.locked = visible, locked
+    return c
+
+
+def freed(group: Group) -> list[Item]:
+    """Le contenu d'un groupe qu'on dégroupe."""
+    return [in_state(ch, group.visible, group.locked) for ch in group.children]
+
+
+class Leaf(NamedTuple):
+    """Un objet terminal et d'où il vient : `item`, masqué ou verrouillé avec ses groupes ; `source`, l'objet du
+    dessin ; `ids`, les identifiants de ses groupes puis le sien ; `top`, l'objet de premier niveau qui le porte."""
+    item: Item
+    source: Item
+    ids: tuple
+    top: Item
+
+
+def traced(items) -> list[Leaf]:
+    """Les objets terminaux, groupes dépliés."""
+    out = []
+
+    def walk(it, visible, locked, ids, top):
+        ids += (it.id,)
         if isinstance(it, Group):
-            yield from _leaf_paths(it.children)
-        elif isinstance(it, Shape) and it.path:
-            yield it, it.path
-        elif isinstance(it, Text) and it.outline:
-            yield it, it.outline
+            for ch in it.children:
+                walk(ch, visible and it.visible, locked or it.locked, ids, top)
+        else:
+            out.append(Leaf(in_state(it, visible, locked), it, ids, top))
+    for it in items:
+        walk(it, True, False, (), it)
+    return out
+
+
+def _outline(it: Item) -> Path | None:
+    return it.path if isinstance(it, Shape) else it.outline if isinstance(it, Text) else None
+
+
+def _traced_paths(items) -> list:
+    """[(objet terminal, son tracé)] de ceux qui en ont un."""
+    return [(leaf, _outline(leaf.item)) for leaf in traced(items) if _outline(leaf.item)]
+
+
+def _leaf_paths(items):
+    for leaf, path in _traced_paths(items):
+        yield leaf.item, path
+
+
+def without_path(items) -> list[Item]:
+    """Ce que Combiner et Englobants ne peuvent pas prendre (images, textes sans tracé), groupes dépliés : à garder."""
+    return [leaf.item for leaf in traced(items) if not _outline(leaf.item)]
+
+
+def _kept(items, made: dict) -> dict:
+    """`made` et ce que `without_path` garde : chacun vient de lui-même."""
+    for leaf in traced(items):
+        if not _outline(leaf.item):
+            made.setdefault(leaf.item.id, []).append(leaf)
+    return made
 
 
 def _filled(pairs) -> bool:
@@ -37,23 +100,87 @@ def _filled(pairs) -> bool:
     return bool(pairs) and all(getattr(it, 'filled', False) or isinstance(it, Text) for it, _p in pairs)
 
 
-def combine(items: list[Item]) -> Shape | None:
-    pairs = list(_leaf_paths(items))
+def _part(it: Item, path: Path, filled: bool) -> Shape:
+    """Un morceau de `it` : son nom, son outil, sa couleur propre, sa visibilité, son verrou."""
+    sh = Shape(path=path, name=it.name, tool=it.tool, filled=filled, visible=it.visible, locked=it.locked)
+    color = own_color(it)
+    if color:
+        sh.extra[OWN_COLOR] = color
+    return sh
+
+
+def _away(path: Path, x: float, y: float) -> float:
+    """Distance (au carré) d'un point au tracé."""
+    best = float('inf')
+    for c in path.contours:
+        if c.segments:
+            p = np.asarray(c.flatten(0.01), dtype=float)[:, :2]
+            if c.closed:
+                p = np.vstack((p, p[:1]))
+            a, d = p[:-1], np.diff(p, axis=0)
+            n = np.maximum((d * d).sum(axis=1), 1e-18)
+            t = np.clip(((np.array((x, y)) - a) * d).sum(axis=1) / n, 0.0, 1.0)
+            q = a + d * t[:, None] - (x, y)
+            best = min(best, float((q * q).sum(axis=1).min()))
+    return best
+
+
+def _share_marks(it: Item, parts: list) -> None:
+    """Les pontets et points de départ posés à la main sur `it`, chacun au morceau dont le contour le porte."""
+    for key in MARKS:
+        for m in it.extra.get(key) or []:
+            to = parts[0] if len(parts) == 1 else min(parts, key=lambda sh: _away(sh.path, float(m[0]), float(m[1])))
+            to.extra.setdefault(key, []).append(list(m))
+
+
+def combined(items: list[Item]) -> tuple[Shape | None, dict]:
+    """(la forme de `combine`, {identifiant d'un objet rendu : les `Leaf` qui y sont fondus})"""
+    pairs = _traced_paths(items)
     if not pairs:
-        return None
-    first = pairs[0][0]
-    return Shape(path=Path([c for _it, p in pairs for c in p.contours]), tool=first.tool, filled=_filled(pairs))
+        return None, {}
+    first = [(leaf.item, path) for leaf, path in pairs]
+    sh = _part(first[0][0], Path([c for _leaf, path in pairs for c in path.contours]), _filled(first))
+    sh.visible, sh.locked = any(it.visible for it, _p in first), all(it.locked for it, _p in first)
+    for it, _p in first:
+        _share_marks(it, [sh])
+    return sh, _kept(items, {sh.id: [leaf for leaf, _path in pairs]})
 
 
-def uncombine(item: Item) -> list[Shape]:
-    """Une forme par contour ; un contour ouvert n'est jamais plein."""
-    out = []
-    for it, p in _leaf_paths([item]):
-        for c in p.contours:
-            if c.segments:
-                full = (getattr(it, 'filled', False) or isinstance(it, Text)) and c.closed
-                out.append(Shape(path=Path([c]), tool=it.tool, filled=full))
-    return out
+def combine(items: list[Item]) -> Shape | None:
+    """Tous les contours dans une forme : outil, couleur et nom du premier objet."""
+    return combined(items)[0]
+
+
+def separate(item: Item) -> tuple[list[Item], dict]:
+    """(`uncombine`, {identifiant d'un objet rendu : le `Leaf` d'où il vient})."""
+    out, made = [], {}
+    for leaf in traced([item]):
+        it = leaf.item
+        path = _outline(it)
+        cs = [c for c in path.contours if c.segments] if path else []
+        if not cs or (len(cs) == 1 and isinstance(it, Shape)):
+            parts = [it]                                 # image, texte sans tracé, un seul contour : lui-même
+        else:
+            full = getattr(it, 'filled', False) or isinstance(it, Text)
+            parts = [_part(it, Path([c]), full and c.closed) for c in cs]
+            _share_marks(it, parts)
+        out += parts
+        for sh in parts:
+            made.setdefault(sh.id, []).append(leaf)
+    return out, made
+
+
+def uncombine(item: Item) -> list[Item]:
+    """Une forme par contour ; un contour ouvert n'est jamais plein. Ce qui n'a pas de contour (image, texte sans
+    tracé) est rendu tel quel : séparer ne retire rien du dessin (19/12)."""
+    return separate(item)[0]
+
+
+def pieces(shape: Shape) -> list[Shape]:
+    """Les pièces d'une forme : chaque contour extérieur avec ses trous, chaque contour ouvert ; [la forme elle-même]
+    s'il n'y en a qu'une."""
+    parts = combine_nested([shape])
+    return parts if len(parts) > 1 else [shape]
 
 
 # --- englobants / englobés ---------------------------------------------------------
@@ -84,8 +211,14 @@ def _probe(c: Contour, poly: np.ndarray):
 def nest(contours: list[Contour]) -> list[tuple[Contour, list[Contour]]]:
     """[(extérieur, [trous])] pour des contours fermés ; un contour ouvert
     forme seul son groupe (sans trou)."""
-    closed = [c for c in contours if c.closed and c.segments]
-    opened = [c for c in contours if not c.closed and c.segments]
+    return [(outer, holes) for outer, holes, _ranks in _nest_ranks(contours)]
+
+
+def _nest_ranks(contours: list[Contour]) -> list[tuple[Contour, list[Contour], list[int]]]:
+    """`nest`, avec le rang dans `contours` de l'extérieur puis des trous."""
+    at = [i for i, c in enumerate(contours) if c.closed and c.segments]
+    closed = [contours[i] for i in at]
+    opened = [(i, c) for i, c in enumerate(contours) if not c.closed and c.segments]
     polys = [_polygon(c) for c in closed]
     areas = [abs(c.signed_area()) for c in closed]
     boxes = [c.bbox() for c in closed]
@@ -110,24 +243,40 @@ def nest(contours: list[Contour]) -> list[tuple[Contour, list[Contour]]]:
             outer = closed[i]
             if outer.signed_area() < 0:
                 outer = outer.reversed()
-            holes = []
+            holes, ranks = [], [at[i]]
             for k in order:
                 if parent.get(k) == i:
                     h = closed[k]
                     holes.append(h.reversed() if h.signed_area() > 0 else h)
-            groups.append((outer, holes))
-    groups += [(c, []) for c in opened]
+                    ranks.append(at[k])
+            groups.append((outer, holes, ranks))
+    groups += [(c, [], [i]) for i, c in opened]
     return groups
 
 
+def nested(items: list[Item]) -> tuple[list[tuple[Shape, Leaf]], dict]:
+    """([(forme, objet d'où vient son contour extérieur)], {identifiant d'un objet rendu : les `Leaf` qui y sont
+    fondus}) : chaque forme garde l'outil, la couleur propre, le nom, l'état de cet objet (19/12)."""
+    pairs = _traced_paths(items)
+    filled = _filled([(leaf.item, path) for leaf, path in pairs])
+    owners = [leaf for leaf, path in pairs for _c in path.contours]
+    out, parts, made = [], {}, {}
+    for outer, holes, ranks in _nest_ranks([c for _leaf, path in pairs for c in path.contours]):
+        src = owners[ranks[0]]
+        sh = _part(src.item, Path([outer] + holes), filled and outer.closed)
+        sh.visible = any(owners[r].item.visible for r in ranks)  # un trou montré ne disparaît pas dans un cadre masqué
+        out.append((sh, src))
+        made[sh.id] = list({id(owners[r]): owners[r] for r in ranks}.values())
+        for leaf in made[sh.id]:
+            parts.setdefault(id(leaf), []).append(sh)
+    for leaf, _path in pairs:
+        if id(leaf) in parts:
+            _share_marks(leaf.item, parts[id(leaf)])
+    return out, _kept(items, made)
+
+
 def combine_nested(items: list[Item]) -> list[Shape]:
-    pairs = list(_leaf_paths(items))
-    if not pairs:
-        return []
-    tool = pairs[0][0].tool
-    filled = _filled(pairs)
-    contours = [c for _it, p in pairs for c in p.contours]
-    return [Shape(path=Path([o] + h), tool=tool, filled=filled and o.closed) for o, h in nest(contours)]
+    return [sh for sh, _src in nested(items)[0]]
 
 
 # --- répartir ------------------------------------------------------------------

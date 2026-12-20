@@ -561,7 +561,10 @@ FIXED_KEYS = (
     ('Sélection', 'Flèches', 'Déplacer la sélection d’un pas (le pas de l’onglet)'),
     ('Sélection', 'Maj + flèches', 'Déplacer la sélection de dix pas'),
     ('Sélection', 'Ctrl + flèche', 'Demander le pas, puis déplacer la sélection dans ce sens'),
+    ('Rectangle de sélection', 'E (bouton de la souris tenu)', 'Objets touchés ou entièrement inclus ; gardé pour les '
+                                                               'suivants'),
     ('Plan de travail', 'Échap', 'Abandonner l’outil en cours ; sans outil : vider la sélection'),
+    ('Repérage (F11)', 'Échap', 'Avec la flèche : effacer les marqueurs posés ; avec un outil : le finir, et eux avec'),
     ('Plan de travail', 'Alt', 'Accrochage : le point suivant sous le curseur (multi-accrochage de TypeEdit)'),
     ('Tracé (polyligne, Bézier, courbes…)', 'Entrée', 'Terminer le tracé'),
     ('Tracé (polyligne, Bézier, courbes…)', 'Retour arrière', 'Retirer le dernier point posé'),
@@ -570,6 +573,8 @@ FIXED_KEYS = (
     ('Texte en cours d’écriture', 'Ctrl + Entrée, Échap', 'Finir le texte'),
     ('Texte en cours d’écriture', 'Ctrl + V', 'Coller dans le texte'),
     ('Mode Point', '+', 'Ajouter un point au point rouge'),
+    ('Mode Point', 'Maj + clic, Maj + rectangle', 'Ajouter des points au choix ; Aligner sur 2 points prend la '
+                                                  'direction des deux premiers'),
     ('Vue 3D', 'F6, F, Début', 'Tout voir (F6 comme dans SolidCraft)'),
     ('Vue 3D', 'Flèches', 'Tourner la vue de 15°'),
     ('Vue 3D', 'Maj + flèches', 'Tourner la vue d’un quart de tour (comme dans SolidCraft)'),

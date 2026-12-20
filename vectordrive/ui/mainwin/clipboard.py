@@ -115,6 +115,17 @@ class ClipboardMixin:
             return t.encode('utf-8')
         return None
 
+    def _copied_files(self) -> list:
+        """Dessins et mails copiés dans l'explorateur de Windows (Ctrl+C sur le fichier) ; avant, Ctrl+V ne faisait
+        rien, sans rien dire."""
+        from PySide6.QtWidgets import QApplication
+        from ...io import registry
+        md = QApplication.clipboard().mimeData()
+        if md is None or self._own_copy(md):
+            return []
+        return [p for p in self._local_files(md) if registry.by_extension(p) is not None
+                or p.lower().endswith(('.eml', '.msg'))]
+
     def paste(self) -> None:
         got = self._take_te_copy()
         if got is False:
@@ -122,6 +133,10 @@ class ClipboardMixin:
         ext = None if got else self._external_svg()
         if ext is not None:
             self.paste_svg(ext)
+            return
+        files = [] if got else self._copied_files()
+        if files:                                        # copiés dans l'explorateur (16/12) : importés ensemble,
+            self._files_dropped(files, *self._view_center(), ask=True)   # dans le fil de calcul, un pas (17/12)
             return
         if not self._clipboard:
             return
@@ -227,6 +242,7 @@ class ClipboardMixin:
         if not sel:
             return
         self.push_undo()
+        follow = self._ops_guard(self.canvas.selection, soft=True)
         gone = []                                        # pour Rappeler l'effacement : objet, calque, voisins
         for L in self.canvas.doc.layers:
             for i, it in enumerate(L.items):
@@ -235,6 +251,7 @@ class ClipboardMixin:
                                  L.items[i + 1].id if i + 1 < len(L.items) else None, i))
             L.items = [it for it in L.items if id(it) not in sel]
         self.canvas.doc._oops = (self._undo[-1], gone)  # seul le dernier effacement compte
+        follow()                                         # une poche dont l'îlot est effacé : nommée
         self.canvas.selection = []
         self.canvas.invalidate()
         self._on_selection()
@@ -294,17 +311,23 @@ class ClipboardMixin:
         groups = [s for s in self.canvas.selection if isinstance(s, Group)]
         if not groups:
             return
+        from ...core.combine import Leaf, freed
         self.push_undo()
-        out = []
+        before = self._ops_before(groups)
+        out, made = [], {}
         for L in self.canvas.doc.layers:
             new_items = []
             for it in L.items:
                 if any(it is g for g in groups):
-                    new_items += it.children
-                    out += it.children
+                    kids = freed(it)                     # masqués, verrouillés s'il l'était (19/12)
+                    for ch, kid in zip(it.children, kids):
+                        made.setdefault(kid.id, []).append(Leaf(kid, ch, (it.id, ch.id), it))
+                    new_items += kids
+                    out += kids
                 else:
                     new_items.append(it)
             L.items = new_items
+        self._ops_follow(before, made)                   # une opération faite sur le groupe : sur son contenu
         self.canvas.select(out)
         self._on_doc_changed()
 

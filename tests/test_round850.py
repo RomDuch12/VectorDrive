@@ -209,6 +209,7 @@ class TestShiftOnTheRectangle(Base):
         super().setUp()
         self.disc = self.add(geom.circle((10, 10), 10.0))
         self.inside = self.add(geom.rect(30, 30, 2, 2))
+        self.c.band_touch = False                        # objets entièrement inclus (touche E, 19/12)
 
     def band(self, mods=Qt.KeyboardModifier.NoModifier):
         a, b = self.screen(19.5, 19.5), self.screen(35, 35)

@@ -101,7 +101,10 @@ class LibraryMixin:
         except Cancelled:
             return None
         except Exception as ex:
-            if not self._offer_oda(ex):              # DWG sans ODA File Converter
+            near = self._real_file(tr('Symbole illisible'), path, ex)        # fiche de Mac : le vrai fichier (16/12)
+            if near:
+                return self._read_symbol(near)
+            if near is None and not self._offer_oda(ex):              # DWG sans ODA File Converter
                 QMessageBox.critical(self, tr('Symbole illisible'), f'{pathlib.Path(path).name}\n\n{ex}')
             return None
 
@@ -179,7 +182,7 @@ class LibraryMixin:
                 continue
         return False
 
-    def _file_dropped(self, path: str, x: float, y: float) -> None:
+    def _file_dropped(self, path: str, x: float, y: float, ask: bool = False) -> None:
         if pathlib.Path(path).suffix.lower() in ('.eml', '.msg'):     # un mail glissé : BAT depuis un mail (08/12)
             self.bat_from_mail(path)
             return
@@ -194,27 +197,7 @@ class LibraryMixin:
         if path.lower().endswith('.smb') or self._from_library(path):
             self.insert_symbol(path, (x, y))             # de la bibliothèque : posé là où on le lâche
             return
-        from ..progress import Cancelled, run
-        from .files import paint_entries, read_ready
-        tol = self._chain_tol(path)
-
-        def work():                                      # tout dans le fil de calcul, comme Importer (15/12)
-            d = read_ready(path, tol, False)
-            return d, paint_entries(d)
-        try:
-            other, shown = run(self, tr('Import de {0}').format(pathlib.Path(path).name), work)
-        except Cancelled:
-            return
-        except Exception as ex:
-            if not self._offer_oda(ex):              # DWG sans ODA File Converter
-                QMessageBox.critical(self, tr('Import impossible'), str(ex))
-            return
-        self._import_undo_step()
-        added = self._import_articles(self._adopt_layers(other), other, path)   # un article (12/12)
-        self._paint_ready(shown)
-        self.canvas.invalidate()
-        self.canvas.select(added)
-        self._on_doc_changed()
+        self._import_file(path, ask=ask)                 # comme Importer
 
     # --- symboles ----------------------------------------------------------------
     def save_as_symbol(self) -> None:

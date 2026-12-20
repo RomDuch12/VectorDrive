@@ -94,7 +94,11 @@ def check(toolpaths, setup) -> list[str]:
         tool = setup.tool(tp.tool_id)
         if tp.source == 'vectordrive' and op is not None:
             lowest = min((m.z for m in tp.moves), default=0.0)
-            if lowest < -abs(op.depth) - 1e-6:
+            floor = abs(op.depth)
+            if str(op.kind).startswith('laser'):         # passages laser descendus : le dernier, −(n − 1) × descente
+                from ..strategies import _passes, pass_z
+                floor = max(floor, -pass_z(op, _passes(op) - 1))
+            if lowest < -floor - 1e-6:
                 out.append(f'« {tp.name} » descend à {lowest:.3f} mm, sous la profondeur prévue')
         if tool is not None and tool.kind != 'laser' and not tool.spindle:
             out.append(f'outil « {tool.name} » sans régime de broche')
@@ -237,7 +241,7 @@ def shifted(toolpaths, origin) -> list:
     leurs palpages) dont l'origine `origin` (x, y en mm, celle du dessin)
     devient le zéro ; les mêmes parcours si l'origine est absente ou au zéro."""
     import copy
-    from ..model import Move
+    from ..model import Move, keep_pass
     try:
         dx, dy = float(origin[0]), float(origin[1])
     except (TypeError, ValueError, IndexError):
@@ -247,8 +251,8 @@ def shifted(toolpaths, origin) -> list:
     out = []
     for tp in toolpaths:
         c = copy.copy(tp)                                # attributs ajoutés en route (parts, brut…) gardés
-        c.moves = [Move(m.kind, m.x - dx, m.y - dy, m.z, m.cx - dx, m.cy - dy, fin=m.fin) if m.is_arc else
-                   Move(m.kind, m.x - dx, m.y - dy, m.z, fin=m.fin) for m in tp.moves]
+        c.moves = [keep_pass(m, Move(m.kind, m.x - dx, m.y - dy, m.z, m.cx - dx, m.cy - dy, fin=m.fin)) if m.is_arc
+                   else keep_pass(m, Move(m.kind, m.x - dx, m.y - dy, m.z, fin=m.fin)) for m in tp.moves]
         c.cycles = [dict(cy, x=float(cy['x']) - dx, y=float(cy['y']) - dy)
                     if isinstance(cy, dict) and 'x' in cy and 'y' in cy else
                     _shift_instruction(cy, dx, dy) if isinstance(cy, dict) and cy.get('kind') == 'instruction'
@@ -447,7 +451,7 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
     if fn is None or how == 'normal' or rect is None:
         return list(toolpaths), origin, box_mm
     import copy
-    from ..model import Move
+    from ..model import Move, keep_pass
     x0, y0, x1, y1 = [float(v) for v in rect]
     W, H = x1 - x0, y1 - y0
     if W <= 0 or H <= 0:
@@ -466,9 +470,9 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
             x, y = at(m.x, m.y)
             if m.is_arc:
                 cx, cy = at(m.cx, m.cy)
-                moves.append(Move(swap.get(m.kind, m.kind), x, y, m.z, cx, cy, fin=m.fin))
+                moves.append(keep_pass(m, Move(swap.get(m.kind, m.kind), x, y, m.z, cx, cy, fin=m.fin)))
             else:
-                moves.append(Move(m.kind, x, y, m.z, fin=m.fin))
+                moves.append(keep_pass(m, Move(m.kind, x, y, m.z, fin=m.fin)))
         c.moves = moves
         cycles = []
         for cy in tp.cycles or []:
@@ -613,7 +617,8 @@ def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str 
         extra['preview'] = True
     if attach and not preview and _named(fn, 'attach'):
         extra['attach'] = True
-    res = fn(toolpaths, setup, title=title, machine=machine, stem=stem, box_mm=box_mm, **extra)
+    from ..model import cut_setup                      # une passe de finition demandée mais absente du parcours : pas
+    res = fn(toolpaths, cut_setup(setup, toolpaths), title=title, machine=machine, stem=stem, box_mm=box_mm, **extra)
     if not res.files and res.text:                     # texte vide : export refusé ou rien à écrire
         res.files = [(stem + res.extension, res.text)]
     res.warnings = check(toolpaths, setup) + skipped + res.warnings

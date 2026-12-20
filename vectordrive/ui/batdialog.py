@@ -1,16 +1,20 @@
-"""BAT : cartouche et mise en page réglables, avec aperçu de la page."""
+"""BAT : cartouche et mise en page réglables, avec aperçu de la page.
+
+Les réglages sont rangés en modules (`module_board.ModuleBoard`, demande du 15/12 : « BaT : Formulaire par modules
+graphiques, organisation user+mémoire ») que l'utilisateur déplace, élargit, replie ou masque ; l'aperçu reste là."""
 from __future__ import annotations
 
 import dataclasses
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap, QTransform
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
-                               QSpinBox, QVBoxLayout, QWidget)
+                               QSizePolicy, QSpinBox, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from ..i18n import tr
 from ..io import proof
+from .module_board import GAP, ModuleBoard
 
 PREVIEW_W, PREVIEW_H = 520, 400
 
@@ -23,6 +27,29 @@ def render_page(doc, info: proof.ProofInfo, w: int = PREVIEW_W, h: int = PREVIEW
 
 #: au-delà de ce nombre d'objets, la page de l'aperçu est calculée dans un fil (fenêtre sans gel)
 ASYNC_ITEMS = 2000
+
+
+def held_quote(fn=None, *, windows: bool = False):
+    """Méthode de la fenêtre du BAT (ou de son `dlg`) faite avec le devis gardé par ce BAT (19/12, `io.quote_hold`) ;
+    `windows` : les fenêtres qu'elle ouvre aussi."""
+    import functools
+    if fn is None:
+        return functools.partial(held_quote, windows=windows)
+
+    @functools.wraps(fn)
+    def held(self, *args, **kw):
+        dlg = getattr(self, 'dlg', self)
+        if not windows or dlg.quote is None:
+            with dlg.quote_held():
+                return fn(self, *args, **kw)
+        from .quote_keep import FirstGesture             # ce qu'elle écrit en s'ouvrant n'est pas de lui
+        first = FirstGesture(dlg.quote.opened_up)
+        try:
+            with dlg.quote_held(True), dlg.quote.opening():
+                return fn(self, *args, **kw)
+        finally:
+            first.stop()
+    return held
 
 
 def page_job(doc, info, items):
@@ -87,6 +114,37 @@ def store_logo_copies(settings, copies: dict) -> None:
                                                        ensure_ascii=False))
 
 
+class Notes(QPlainTextEdit):
+    """Les remarques : trois lignes d'office ; le module allongé, elles prennent la place."""
+
+    def sizeHint(self) -> QSize:                          # noqa: N802 (API Qt)
+        return QSize(160, 64)
+
+
+class PagePreview(QLabel):
+    """L'aperçu de la page : il prend la place qu'on lui donne ; `resized` est rappelé une fois qu'elle ne change plus
+    (une grande page ne se repeint pas à chaque pas du séparateur)."""
+
+    def __init__(self, resized):
+        super().__init__()
+        self._resized = resized
+        self._late = QTimer(self)
+        self._late.setSingleShot(True)
+        self._late.setInterval(80)
+        self._late.timeout.connect(resized)
+        self.setMinimumSize(280, 220)
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+    def resizeEvent(self, ev) -> None:                    # noqa: N802 (API Qt)
+        super().resizeEvent(ev)
+        self._late.start()
+
+    def showEvent(self, ev) -> None:                      # noqa: N802
+        super().showEvent(ev)
+        self._resized()
+
+
 class BatDialog(QDialog):
     """Cartouche (client, référence…) et mise en page (format, orientation,
     échelle, marge, éléments affichés) ; aperçu mis à jour en direct."""
@@ -98,6 +156,7 @@ class BatDialog(QDialog):
     COPIES_KEY = 'bat/logos_copies'                      # {logo d'origine : nom de sa copie de « Logos BAT »}, en JSON
     LOGOS_MAX = 12
     PRESETS_KEY = 'bat/presets'                          # préréglages de l'utilisateur : {nom: réglages}, en JSON
+    MODULES_KEY = 'bat/modules'                          # l'organisation des modules, la taille de la fenêtre
 
     def __init__(self, parent, doc, info: proof.ProofInfo, items=None):
         super().__init__(parent)
@@ -107,64 +166,74 @@ class BatDialog(QDialog):
         self.doc = doc
         self.items = list(items or [])
         self.info = dataclasses.replace(info)
-        lay = QHBoxLayout(self)
-        left = QVBoxLayout()
-        lay.addLayout(left)
-        # cartouche et mise en page : dans un volet qui défile quand l'écran est plus petit qu'eux ; les boutons, eux,
-        # restent sous le volet, toujours visibles
-        col = QWidget()
-        options = QVBoxLayout(col)
-        options.setContentsMargins(0, 0, 0, 0)
-        g1 = QGroupBox(tr('Cartouche'))
-        f1 = QFormLayout(g1)
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint)
+        lay = QVBoxLayout(self)
+        bar = QHBoxLayout()
+        lay.addLayout(bar)
+        # les réglages, en modules, dans un volet qui défile quand l'écran est plus petit qu'eux ; l'aperçu à côté et
+        # les boutons dessous restent toujours visibles
+        self.board = ModuleBoard(getattr(parent, 'settings', None), self.MODULES_KEY)
+        form = self.board.form
+        f_client = form('client', tr('Client'), 'group')
+        f1 = form('cartouche', tr('Cartouche'), 'text_box')
+        f_page = form('page', tr('Mise en page'), 'plate')
+        f_views = form('vues', tr('Échelle et vues'), 'zoom_fit')
+        f_dims = form('cotes', tr('Cotes'), 'tab_dims')
+        f_head = form('entete', tr('En-tête et logos'), 'bbox_frame')
+        f_colors = form('couleurs', tr('Couleurs'), 'color_brush')
+        f_quote = form('devis', tr('Devis et prix'), 'quote')
+        back_body = QWidget()
+        self.board.add('dos', tr('Dos de la gravure'), 'holes', back_body)
+        f3 = form('filigrane', tr('Filigrane'), 'texture')
+        f_pdf = form('pdf', tr('PDF'), 'pdf')
         self.edits = {}
         for key, label in self.TEXT:
             e = QLineEdit(str(getattr(info, key)))
             e.textChanged.connect(self._later)
-            f1.addRow(tr(label), e)
+            {'client': f_client, 'company': f_head}.get(key, f1).addRow(tr(label) if key != 'company' else
+                                                                        tr('Entreprise'), e)
             self.edits[key] = e
         # round 1160 : un dessin sans BAT ouvre un cartouche vide ; le client se choisit dans le carnet
         self.edits['client'].setPlaceholderText(tr('Choisir dans le carnet de clients'))
-        self.notes = QPlainTextEdit(info.notes)
-        self.notes.setFixedHeight(64)
+        self.notes = Notes(info.notes)
+        self.notes.setMinimumHeight(64)                  # (le module allongé : elles prennent la place)
+        self.notes.setTabChangesFocus(True)
         self.notes.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self.notes.setToolTip(tr('Le texte passe à la ligne tout seul, ici comme sur le BAT ; Entrée commence une '
                                  'nouvelle ligne'))
         self.notes.textChanged.connect(self._later)
         f1.addRow(tr('Remarques'), self.notes)
-        options.addWidget(g1)
-        g2 = QGroupBox(tr('Mise en page'))
-        f2 = QFormLayout(g2)
         n = len(self.items)
         self.content = self._combo([('auto', tr('La sélection ({0} objet(s))').format(n) if n
                                      else tr('Tout le dessin (rien n\'est sélectionné)')),
                                     ('tout', tr('Tout le dessin, sur sa plaque'))],
                                    'tout' if info.content == 'tout' else 'auto')
         self.content.setEnabled(bool(n))
-        f2.addRow(tr('Contenu'), self.content)
+        f_page.addRow(tr('Contenu'), self.content)
         self.fit = QCheckBox(tr('Sélection ajustée à la page'))
         self.fit.setChecked(bool(info.fit_selection))
         self.fit.setToolTip(tr('La sélection remplit la feuille (l\'échelle est écrite sur le BAT)'))
         self.fit.toggled.connect(self._later)
-        f2.addRow(self.fit)
+        f_page.addRow(self.fit)
         self.page = self._combo([(k, k) for k in proof.PAGES], info.page)
-        f2.addRow(tr('Format'), self.page)
+        f_page.addRow(tr('Format'), self.page)
         self.orient = self._combo([('auto', tr('Selon le dessin')), ('portrait', tr('Portrait')),
                                    ('paysage', tr('Paysage'))], info.orientation)
-        f2.addRow(tr('Orientation'), self.orient)
+        f_page.addRow(tr('Orientation'), self.orient)
         self.mode = self._combo([('vues', tr('1:1 cotée + agrandissement ou réduction')),
                                  ('reelle', tr('Taille réelle (réduite si besoin)')),
                                  ('normalisee', tr('Échelle normalisée (agrandit les petits dessins)')),
                                  ('ajuster', tr('Ajustée à la page')),
                                  ('imposee', tr('Imposée'))], info.scale_mode)
-        f2.addRow(tr('Échelle'), self.mode)
+        self.mode.setToolTip(tr('Échelle du dessin sur la page'))
+        f_views.addRow(self.mode)
         self.scale = QDoubleSpinBox()
         self.scale.setRange(0.001, 1000)
         self.scale.setDecimals(3)
         self.scale.setValue(float(info.scale))
         self.scale.setToolTip(tr('Facteur page / réel : 2 = 2:1, 1 = 1:1, 0,5 = 1:2'))
         self.scale.valueChanged.connect(self._later)
-        f2.addRow(tr('Échelle imposée'), self.scale)
+        f_views.addRow(tr('Échelle imposée'), self.scale)
         self.enlarge_below = QDoubleSpinBox()
         self.enlarge_below.setRange(0, 1000)
         self.enlarge_below.setDecimals(1)
@@ -172,17 +241,17 @@ class BatDialog(QDialog):
         self.enlarge_below.setValue(float(info.enlarge_below))
         self.enlarge_below.setToolTip(tr('Une pièce plus petite reçoit aussi une vue agrandie'))
         self.enlarge_below.valueChanged.connect(self._later)
-        f2.addRow(tr('Agrandissement sous'), self.enlarge_below)
+        f_views.addRow(tr('Agrandissement sous'), self.enlarge_below)
         self.enlarge = QCheckBox(tr('Toujours ajouter une vue agrandie'))
         self.enlarge.setChecked(bool(info.enlarge))
         self.enlarge.toggled.connect(self._later)
-        f2.addRow(self.enlarge)
+        f_views.addRow(self.enlarge)
         self.margin = QDoubleSpinBox()
         self.margin.setRange(0, 60)
         self.margin.setSuffix(' mm')
         self.margin.setValue(float(info.margin))
         self.margin.valueChanged.connect(self._later)
-        f2.addRow(tr('Marge'), self.margin)
+        f_page.addRow(tr('Marge'), self.margin)
         self.checks = {}
         for key, label in (('title_block', 'Cartouche'), ('dims', 'Cotes d\'encombrement'),
                            ('legend', 'Légende des outils'), ('mono', 'Noir et blanc'),
@@ -193,7 +262,8 @@ class BatDialog(QDialog):
             c = QCheckBox(tr(label))
             c.setChecked(bool(getattr(info, key)))
             c.toggled.connect(self._later)
-            f2.addRow(c)
+            {'title_block': f_head, 'dims': f_dims, 'dims_each': f_dims, 'show_bruts': f_views, 'prices': f_quote,
+             'price_page': f_quote, 'quote_page': f_quote}.get(key, f_colors).addRow(c)
             self.checks[key] = c
         self.checks['dims'].setToolTip(tr('Plusieurs gravures cotées une à une (« Une cote par gravure ») : '
                                           'pas de cote de l\'ensemble'))
@@ -212,12 +282,21 @@ class BatDialog(QDialog):
         self.quote_btn.setToolTip(tr('En-tête, colonnes, totaux, TVA, conditions, police, couleurs, marges… de la '
                                      'page du devis ; modèles enregistrés'))
         self.quote_btn.clicked.connect(lambda _=False: self.quote_layout())
-        f2.addRow(self.quote_btn)
+        f_quote.addRow(self.quote_btn)
         self.quote_note = QLabel()
         self.quote_note.setWordWrap(True)
-        f2.addRow(self.quote_note)
+        f_quote.addRow(self.quote_note)
+        #: montré quand un réglage du devis a été changé depuis ce BAT ouvert dans son onglet (19/12)
+        self.keep_btn = QPushButton()
+        self.keep_btn.setToolTip(tr('Les tarifs changés depuis ce BAT ne valent que pour lui : les montre, et les garde '
+                                    'sur ce poste si vous le voulez'))
+        self.keep_btn.clicked.connect(lambda _=False: self.keep_quote())
+        self.keep_btn.setVisible(False)
+        f_quote.addRow(self.keep_btn)
         #: le devis calculé pour « Mise en page du devis… » (une seule fois : le plugin mesure les gravures)
         self.quote_data, self._quote_done = None, False
+        from .page2_choice import Page2Choice             # 16/12 : « Page 2 : aucune / devis détaillé / … »
+        self.page2 = Page2Choice(self, f_quote)          # (sans plugin qui donne une page : la case, comme avant)
         self.checks['quote_page'].toggled.connect(lambda _on: self.check_quote())
         self.fill_mode = self._combo([('contour', tr('Couleur des contours (pleins et vides alternés)')),
                                       ('noir', tr('Logo en noir (contours fermés : pleins et vides alternés)')),
@@ -225,7 +304,7 @@ class BatDialog(QDialog):
                                      getattr(info, 'fill_mode', 'contour'))
         self.fill_mode.setToolTip(tr('Un contour fermé dans un autre est vide, le suivant plein… Les traits ouverts '
                                      'ne sont pas remplis'))
-        f2.addRow(tr('Coloriage'), self.fill_mode)
+        f_colors.addRow(tr('Coloriage'), self.fill_mode)
         self.decimals = QSpinBox()
         self.decimals.setRange(0, 4)
         try:
@@ -234,11 +313,11 @@ class BatDialog(QDialog):
             self.decimals.setValue(2)
         self.decimals.setSuffix(tr(' décimale(s)'))
         self.decimals.valueChanged.connect(self._later)
-        f2.addRow(tr('Précision des cotes'), self.decimals)
+        f_dims.addRow(tr('Précision des cotes'), self.decimals)
         self.keep_zeros = QCheckBox(tr('Garder les zéros de la fin (12,50)'))
         self.keep_zeros.setChecked(bool(info.keep_zeros))
         self.keep_zeros.toggled.connect(self._later)
-        f2.addRow(self.keep_zeros)
+        f_dims.addRow(self.keep_zeros)
         cur = getattr(info, 'title_color', '') or ''
         choices = [('', tr('Noir')), ('logo', tr('Prise sur le logo')), ('#1f4e9c', tr('Bleu')), ('#b22222', tr('Rouge')),
                    ('#2e7d32', tr('Vert')), ('#d46a00', tr('Orange')), ('#6b6b6b', tr('Gris'))]
@@ -246,34 +325,39 @@ class BatDialog(QDialog):
             choices.append((cur, cur))
         self.title_color = self._combo(choices + [('?', tr('Autre couleur…'))], cur)
         self.title_color.activated.connect(self._pick_title_color)
-        f2.addRow(tr('Couleur du cartouche'), self.title_color)
-        self.theme_all = QCheckBox(tr('Thème : cette couleur aussi pour le cadre, l\'en-tête et les cotes'))
+        f_head.addRow(tr('Couleur du cartouche'), self.title_color)
+        self.theme_all = QCheckBox(tr('Aussi pour le cadre, l’en-tête et les cotes'))
         self.theme_all.setChecked(bool(info.theme_all))
         self.theme_all.toggled.connect(self._later)
-        f2.addRow(self.theme_all)
+        f_head.addRow(self.theme_all)
         self.logo = self._logo_combo(info.logo)
-        f2.addRow(tr('Logo (à gauche)'), self.logo)
+        f_head.addRow(tr('Logo (à gauche)'), self.logo)
         self.logo2 = self._logo_combo(info.logo2)
-        f2.addRow(tr('Second logo (à droite)'), self.logo2)
-        options.addWidget(g2)
-        options.addWidget(self._back_group(info))       # le dos de la gravure (demande du 27/11)
+        f_head.addRow(tr('Second logo (à droite)'), self.logo2)
+        back = QVBoxLayout(back_body)                    # le dos de la gravure (demande du 27/11)
+        back.setContentsMargins(10, 6, 10, 6)
+        back.addWidget(self._back_group(info))
         from .fit import VScroll
-        self.options_scroll = VScroll(col)
-        left.addWidget(self.options_scroll, 1)
+        self.options_scroll = VScroll(self.board)        # (barre toujours là : son arrivée changerait les colonnes)
+        self.options_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
+        self.options_scroll.setFocusPolicy(Qt.FocusPolicy.ClickFocus)        # (Tab va de champ en champ)
+        self.split = QSplitter(Qt.Orientation.Horizontal)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.options_scroll)
+        lay.addWidget(self.split, 1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
+        self.buttons = bb
         #: « Imprimer… » : ce BAT envoyé à l'imprimante (aperçu d'abord) au lieu du PDF
         self.print_requested = False
         self.print_btn = bb.addButton(tr('Imprimer…'), QDialogButtonBox.ButtonRole.ActionRole)
         self.print_btn.setToolTip(tr('Imprimer ce BAT (F10 › Impression : aperçu, imprimante retenue)'))
         self.print_btn.clicked.connect(self.request_print)
-        left.addWidget(bb)
-        right = QVBoxLayout()
-        lay.addLayout(right)
-        g0 = QGroupBox(tr('Préréglages et clients'))
-        f0 = QFormLayout(g0)
-        row = QHBoxLayout()
+        lay.addWidget(bb)
+        bar.addWidget(self.board.button())
+        bar.addSpacing(12)
+        bar.addWidget(QLabel(tr('Préréglage')))
         self.preset = QComboBox()
         self.preset.setToolTip(tr('Mise en page, couleurs, entreprise et logo, filigrane… gardés sous un nom et repris '
                                   'd\'un clic'))
@@ -282,36 +366,74 @@ class BatDialog(QDialog):
         self.preset_save.clicked.connect(lambda: self.save_preset())
         self.preset_del = QPushButton(tr('Supprimer'))
         self.preset_del.clicked.connect(self.remove_preset)
-        row.addWidget(self.preset, 1)
-        row.addWidget(self.preset_save)
-        row.addWidget(self.preset_del)
-        f0.addRow(tr('Préréglage'), row)
-        row = QHBoxLayout()
-        self.client_book = QComboBox()
+        bar.addWidget(self.preset, 1)
+        bar.addWidget(self.preset_save)
+        bar.addWidget(self.preset_del)
+        bar.addStretch(2)
+        # le carnet : sa recherche, ses favoris (demande du 15/12), puis la liste — un clic choisit le client
+        from .client_book import ClientList, ClientSearch, star_icon
+        self._clients, self._book_why = [], ''           # ses clients ; ce qui empêche de le lire
+        self.client_book = ClientList()
         self.client_book.setToolTip(tr('Choisir un client écrit son nom dans le cartouche et pose son logo à droite de '
                                        'l\'en-tête'))
-        self.client_book.activated.connect(self._client_chosen)
+        self.client_book.chosen.connect(self._client_chosen)
+        self.client_book.starred.connect(self.star_client)
+        self.client_book.currentRowChanged.connect(
+            lambda _k: self.client_del.setEnabled(bool(self.client_book.currentData())))
+        self.client_search = ClientSearch(self.client_book)
+        self.client_search.asked.connect(lambda: self._show_clients())
+        self.client_stars = QToolButton()
+        self.client_stars.setCheckable(True)
+        self.client_stars.setIcon(star_icon(True))
+        self.client_stars.setToolTip(tr('Favoris seulement ; ils sont gardés dans le carnet, donc communs aux postes '
+                                        'qui le partagent'))
+        self.client_stars.toggled.connect(lambda _on: self._show_clients())
+        row = QHBoxLayout()
+        row.addWidget(self.client_search, 1)
+        row.addWidget(self.client_stars)
+        f_client.addRow(row)
+        f_client.addRow(self.client_book)
+        self.edits['client'].textChanged.connect(self._client_typed)
+        self.client_note = QLabel()                      # le carnet ne répond pas, ou n'est pas lisible
+        self.client_note.setWordWrap(True)
+        self.client_note.hide()
+        f_client.addRow(self.client_note)
+        self.client_rescue = QPushButton()               # carnet abîmé : sa copie de secours
+        self.client_rescue.clicked.connect(lambda _=False: self.restore_book())
+        self.client_rescue.hide()
+        f_client.addRow(self.client_rescue)
+        row = QHBoxLayout()
         self.client_save = QPushButton(tr('Garder ce client'))
-        self.client_save.setToolTip(tr('Le client du cartouche, le second logo et le dos de la gravure sont gardés '
-                                       'dans le carnet ; le logo y est copié, quel que soit son format'))
+        self.client_save.setToolTip(tr('Le client du cartouche, le second logo, le dos de la gravure et la référence '
+                                       '(pour la recherche) sont gardés dans le carnet ; le logo y est copié, quel que '
+                                       'soit son format'))
         self.client_save.clicked.connect(self.save_client)
         self.client_del = QPushButton(tr('Retirer'))
-        self.client_del.clicked.connect(self.remove_client)
-        row.addWidget(self.client_book, 1)
-        row.addWidget(self.client_save)
+        self.client_del.clicked.connect(lambda _=False: self.ask_remove_client())
+        row.addWidget(self.client_save, 1)
         row.addWidget(self.client_del)
-        f0.addRow(tr('Carnet de clients'), row)
-        right.addWidget(g0)
+        f_client.addRow(row)
         self._mem_presets: dict = {}
         self._fill_presets()
         self._fill_clients(str(info.client or ''))         # le client du dessin, s'il est au carnet
-        self.preview = QLabel()
-        self.preview.setFixedSize(PREVIEW_W, PREVIEW_H)
-        right.addWidget(self.preview)
+        right = QWidget()
+        side = QVBoxLayout(right)
+        side.setContentsMargins(4, 0, 0, 0)
+        self._page = None                                # la page calculée, repeinte si l'aperçu change de taille
+        self.preview = PagePreview(self._preview_resized)
+        side.addWidget(self.preview, 1)
+        self.alerts = QLabel()                           # ce que dit un module masqué ou replié (`_alerts`)
+        self.alerts.setWordWrap(True)
+        self.alerts.setStyleSheet('color: #b22222')
+        self.alerts.hide()
+        self.board.changed.connect(self._alerts)
+        side.addWidget(self.alerts)
         self.scale_info = QLabel()
-        right.addWidget(self.scale_info)
-        g3 = QGroupBox(tr('Filigrane et PDF'))
-        f3 = QFormLayout(g3)
+        self.scale_info.setWordWrap(True)
+        side.addWidget(self.scale_info)
+        self.split.addWidget(right)
+        self.split.setStretchFactor(0, 0)
+        self.split.setStretchFactor(1, 1)
         self.watermark = QCheckBox(tr('Filigrane en fond du dessin'))
         self.watermark.setChecked(bool(getattr(info, 'watermark', False)))
         self.watermark.setToolTip(tr('Un texte ou un logo, clair, sous le dessin — répété en biais ou un seul au '
@@ -321,7 +443,7 @@ class BatDialog(QDialog):
         self.watermark_text = QLineEdit(str(getattr(info, 'watermark_text', '') or ''))
         self.watermark_text.setPlaceholderText(tr('Le nom de l\'entreprise'))
         self.watermark_text.textChanged.connect(self._later)
-        f3.addRow(tr('Texte du filigrane'), self.watermark_text)
+        f3.addRow(tr('Texte'), self.watermark_text)
         wcur = str(getattr(info, 'watermark_color', '') or '')
         wchoices = [('', tr('Celle du cartouche')), ('#1f4e9c', tr('Bleu')), ('#b22222', tr('Rouge')),
                     ('#2e7d32', tr('Vert')), ('#d46a00', tr('Orange')), ('#6b6b6b', tr('Gris'))]
@@ -329,15 +451,15 @@ class BatDialog(QDialog):
             wchoices.append((wcur, wcur))
         self.watermark_color = self._combo(wchoices + [('?', tr('Autre couleur…'))], wcur)
         self.watermark_color.activated.connect(self._pick_watermark_color)
-        f3.addRow(tr('Couleur du filigrane'), self.watermark_color)
+        f3.addRow(tr('Couleur'), self.watermark_color)
         self.watermark_kind = self._combo([('texte', tr('Le texte')), ('logo', tr('Un logo'))],
                                           getattr(info, 'watermark_kind', 'texte') or 'texte')
-        f3.addRow(tr('Motif du filigrane'), self.watermark_kind)
+        f3.addRow(tr('Motif'), self.watermark_kind)
         self.watermark_logo = self._logo_combo(str(getattr(info, 'watermark_logo', '') or ''))
         self.watermark_logo.setItemText(0, tr('Celui de l’en-tête'))
         self.watermark_logo.setToolTip(tr('Image ou dessin, tout entier dans la couleur du filigrane (le blanc d’une '
                                           'image disparaît)'))
-        f3.addRow(tr('Logo du filigrane'), self.watermark_logo)
+        f3.addRow(tr('Logo'), self.watermark_logo)
 
         def spin(value, lo, hi, suffix, dec, tip):
             s = QDoubleSpinBox()
@@ -353,13 +475,13 @@ class BatDialog(QDialog):
             return s
         self.watermark_size = spin(getattr(info, 'watermark_size', 9.0), *proof.WATERMARK_SIZE, ' mm', 1,
                                    tr('Hauteur du texte ; un logo : le double'))
-        f3.addRow(tr('Taille du filigrane'), self.watermark_size)
+        f3.addRow(tr('Taille'), self.watermark_size)
         self.watermark_angle = spin(getattr(info, 'watermark_angle', 30.0), *proof.WATERMARK_ANGLE, ' °', 1,
                                     tr('0 : à l’horizontale ; négatif : penché vers le bas'))
-        f3.addRow(tr('Angle du filigrane'), self.watermark_angle)
+        f3.addRow(tr('Angle'), self.watermark_angle)
         self.watermark_gap = spin(getattr(info, 'watermark_gap', 10.0), *proof.WATERMARK_GAP, ' mm', 1,
                                   tr('Entre deux motifs d’une rangée ; entre deux rangées : 0,4 fois autant'))
-        f3.addRow(tr('Écart du filigrane'), self.watermark_gap)
+        f3.addRow(tr('Écart'), self.watermark_gap)
         self.watermark_strength = QSpinBox()
         self.watermark_strength.setRange(*proof.WATERMARK_STRENGTH)
         self.watermark_strength.setSuffix(' %')
@@ -369,10 +491,10 @@ class BatDialog(QDialog):
         except (TypeError, ValueError):
             self.watermark_strength.setValue(20)
         self.watermark_strength.valueChanged.connect(self._later)
-        f3.addRow(tr('Intensité du filigrane'), self.watermark_strength)
+        f3.addRow(tr('Intensité'), self.watermark_strength)
         self.watermark_layout = self._combo([('trame', tr('Répété en quinconce')), ('centre', tr('Un seul, au milieu'))],
                                             getattr(info, 'watermark_layout', 'trame') or 'trame')
-        f3.addRow(tr('Disposition du filigrane'), self.watermark_layout)
+        f3.addRow(tr('Disposition'), self.watermark_layout)
         self.as_image = QCheckBox(tr('PDF : dessin en image (tracé non récupérable)'))
         self.as_image.setChecked(bool(getattr(info, 'as_image', False)))
         self.as_image.setToolTip(tr('Les vues, les cotes et le filigrane sont écrits en image : le client voit le '
@@ -380,7 +502,7 @@ class BatDialog(QDialog):
         self.as_image.toggled.connect(self._later)
         # cocher le filigrane coche l'image : c'est elle qui retire le tracé du PDF (on peut la décocher ensuite)
         self.watermark.toggled.connect(lambda on: self.as_image.setChecked(True) if on else None)
-        f3.addRow(self.as_image)
+        f_pdf.addRow(self.as_image)
         self.image_dpi = QSpinBox()
         self.image_dpi.setRange(*proof.IMAGE_DPI)
         self.image_dpi.setSingleStep(50)
@@ -389,19 +511,23 @@ class BatDialog(QDialog):
             self.image_dpi.setValue(int(getattr(info, 'image_dpi', 300)))
         except (TypeError, ValueError):
             self.image_dpi.setValue(300)
-        f3.addRow(tr('Résolution de l\'image'), self.image_dpi)
-        self.open_folder = QCheckBox(tr('Ouvrir le dossier du PDF une fois écrit'))
-        self.open_folder.setChecked(bool(getattr(info, 'open_folder', False)))
-        f3.addRow(self.open_folder)
-        right.addWidget(g3)
-        right.addStretch(1)
+        f_pdf.addRow(tr('Résolution de l\'image'), self.image_dpi)
+        # ce qui s'ouvre une fois le PDF écrit (15/12) : le réglage de F10 › BAT, changé ici comme là-bas
+        mode = getattr(info, 'after_pdf', '') or ('dossier' if getattr(info, 'open_folder', False) else 'ouvrir')
+        self.after_pdf = self._combo([('ouvrir', tr('Ouvrir le PDF')), ('dossier', tr('Ouvrir le dossier contenant')),
+                                      ('rien', tr('Ne rien ouvrir'))], mode)
+        self.after_pdf.setToolTip(tr('Aussi dans F10 › BAT ; vaut pour les BAT et la page du devis'))
+        f_pdf.addRow(tr('Une fois écrit'), self.after_pdf)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self.refresh)
         self.check_quote()
         self.refresh()
+        self.board.restore()                             # l'organisation gardée, ou celle d'office
         self.fit_to_screen()
+        self.edits['client'].setFocus()
 
+    @held_quote
     def check_quote(self):
         """« Joindre le devis en page 2 » coché : un devis est-il réglé ? Le dit sous la case, sans calculer le devis
         (sondes des plugins, `quote_page.quote_ready`) ; sans devis, le BAT se fait quand même, sans cette page. Rend
@@ -418,10 +544,14 @@ class BatDialog(QDialog):
             self.quote_note.setText(tr('Un devis est réglé : il sera la page 2 du PDF.'))
         else:
             self.quote_note.setText(tr('Le devis sera la page 2 du PDF s’il est réglé (vu à l’écriture du BAT).'))
-        self.quote_note.setStyleSheet('color: #c92a2a;' if on and ready is False else '')
+        bad = ready is False or self.page2.note()        # 16/12 : la page d'un plugin dit ce qui lui manque
+        self.quote_note.setStyleSheet('color: #c92a2a;' if on and bad else '')
         self.quote_note.setVisible(on)
+        self._say_keep()
+        self._alerts()
         return ready
 
+    @held_quote(windows=True)
     def quote_layout(self, exec_dialog: bool = True):
         """La fenêtre de mise en page du devis, sur le devis du dessin (calculé une seule fois, avec avancement ;
         sans devis : un exemple). Numéro, date, référence et client qu'on y règle sont gardés dans le dessin et repris
@@ -429,6 +559,9 @@ class BatDialog(QDialog):
         from ..io import quote_page as QP
         from .progress import Cancelled, run
         from .quote_page_dialog import open_quote_page
+        got = self.page2.open_layout(exec_dialog)        # 16/12 : celle de la page qui sera imprimée
+        if got is not None:
+            return got
         if not self._quote_done:
             errors: list = []
             try:
@@ -439,6 +572,8 @@ class BatDialog(QDialog):
             if errors:                                   # devis d'un plugin illisible : dit, la fenêtre s'ouvre
                 self.quote_note.setText('\n'.join(errors))
                 self.quote_note.setVisible(True)
+                self.quote_note.setStyleSheet('color: #c92a2a;')
+                self._alerts()
         win = self.parent()
         dlg = open_quote_page(self, self.quote_data, getattr(win, 'settings', None), exec_dialog=exec_dialog,
                               doc=self.doc)
@@ -454,22 +589,215 @@ class BatDialog(QDialog):
             self.quote_data.update({k: v for k, v in QP.doc_fields(self.doc).items() if v.strip()})
         win = self.parent()
         if getattr(dlg, 'doc_changed', False) and win is not None and hasattr(win, 'modified'):
-            win.modified = True
+            if self._owned:                              # 19/12 : l'onglet de ce BAT, affiché ou non
+                win.bat_modified(self)
+            else:
+                win.modified = True
             if hasattr(win, '_title'):
                 win._title()
         self.check_quote()
 
     def fit_to_screen(self) -> tuple:
-        """Taille de la fenêtre à l'ouverture : celle de tous ses réglages quand l'écran les contient ; sinon la
-        hauteur de sa zone de travail — les réglages défilent alors, les boutons restent visibles. Rend (l, h)."""
+        """Taille de la fenêtre à l'ouverture : celle de la dernière fois si l'écran la contient ; sinon le moins de
+        colonnes qui montrent tous les modules, à côté de l'aperçu — sur un écran trop petit, les modules défilent, les
+        boutons et l'aperçu restent visibles. Rend (l, h)."""
         from PySide6.QtWidgets import QApplication
+        from .fit import SCREEN_MARGIN
         parent = self.parentWidget()
         screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
-        hint = self.sizeHint()
-        room = screen.availableGeometry().height() - 48 if screen is not None else hint.height()   # titre et cadre
-        size = (hint.width(), max(240, min(hint.height(), room)))
+        area = screen.availableGeometry() if screen is not None else None
+        wide = area.width() - 2 * SCREEN_MARGIN if area is not None else 1280
+        room = area.height() - 48 if area is not None else 900                # titre et cadre
+        col, least = self.board.column_width(), self.minimumSizeHint()
+        bar = self.options_scroll.verticalScrollBar().sizeHint().width()
+        m = self.layout().contentsMargins()
+        edges = m.left() + m.right() + self.split.handleWidth()
+        best = max(self.preview.minimumWidth(), min(680, int(wide * 0.36)))  # la largeur voulue de l'aperçu…
+        page, small = best, min(best, 400)               # … cédée aux modules jusqu'à celle-ci
+        chrome = self.layout().sizeHint().height() - self.split.sizeHint().height()      # barre, boutons, marges
+        left, high = col + bar, room
+        for n in range(1, len(self.board.cards) + 1):
+            w = n * col + (n - 1) * GAP
+            if n > 1 and w + bar + small + edges > wide:
+                break
+            page = max(small, min(best, wide - w - bar - edges))
+            left, high = w + bar, self.board.places(w)[1] + chrome
+            if high <= room:
+                break
+        size, panes = [left + page + edges, high], [left, page]
+        self._place = f'{wide}x{room}'                   # une taille gardée par taille d'écran
+        kept = {k: self.board.window_state.get(f'{k} {self._place}', []) for k in ('taille', 'volets', 'plein')}
+        if len(kept['taille']) == 2:
+            size = list(kept['taille'])
+        if len(kept['volets']) == 2 and min(kept['volets']) > 0:
+            panes = list(kept['volets'])
+        size = (max(least.width(), min(size[0], wide)), max(min(420, room), min(size[1], room)))
         self.resize(*size)
+        self.split.setSizes(panes)
+        if kept['plein'] == [1]:
+            self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         return size
+
+    def done(self, result: int) -> None:
+        """La taille de la fenêtre et la place de l'aperçu gardées avec l'organisation des modules."""
+        if self.isVisible():
+            g = self.normalGeometry() if self.isMaximized() else self.geometry()
+            for k, v in (('taille', [g.width(), g.height()]), ('volets', list(self.split.sizes())),
+                         ('plein', [int(self.isMaximized())])):
+                self.board.window_state[f'{k} {self._place}'] = v
+            self.board.keep()
+        self._ended = True
+        super().done(result)
+
+    # --- ouverte dans l'onglet de son dessin (19/12, `mainwin.bat`) ---------------------------------------------------
+    #: pas détruite d'office une fois finie (`ui.fit.release`) : sa suite peut attendre la fin d'un calcul
+    vd_keep = True
+    #: ce qui serait perdu avec la fenêtre, en plus de sa saisie ; `dropped()` : elle part avec son onglet
+    keeps, dropped = '', None
+    _owned = _ended = False                              # ouverte par `open_bat` ; validée ou annulée
+    _aside, _place_kept = False, None                    # masquée avec son onglet ; sa place à l'écran
+    #: le devis de ce BAT, relevé à son ouverture (`io.quote_hold`) ; None : fenêtre attendue, celui du poste
+    quote = None
+
+    def quote_held(self, windows: bool = False):
+        """Le temps d'un bloc, les réglages du devis sont ceux de ce BAT."""
+        import contextlib
+        if self.quote is None:
+            return contextlib.nullcontext()
+        return self.quote.active(self.parent() if windows else None)
+
+    def _say_keep(self) -> None:
+        """« Garder pour les prochains devis (n)… », tant que des réglages changés ici ne sont pas sur le poste."""
+        from .quote_keep import lines
+        n = len(lines(self.quote.changes())) if self.quote is not None else 0
+        self.keep_btn.setText(tr('Garder pour les prochains devis ({0})…').format(n))
+        self.keep_btn.setVisible(n > 0)
+
+    def keep_quote(self, ask=None) -> bool:
+        """Montre les réglages du devis changés depuis ce BAT et écrit sur le poste ceux que l'utilisateur confirme, eux
+        seuls. `ask(changements, pourquoi)` → ceux à garder (essais). Rend vrai si c'est fait."""
+        from .quote_keep import ask as window
+        why, done = '', False
+        while not done:                                  # refusé (le poste vient de changer…) : la liste revient
+            rows = self.quote.changes() if self.quote is not None else []
+            got = (ask(rows, why) if ask is not None else window(self, rows, why)) if rows else []
+            if not got:
+                break
+            why = self.quote.keep(got)
+            done = not why
+        self.check_quote()
+        return done
+
+    def own_tab(self, fill_menu, keeps: str = '', dropped=None) -> None:
+        """La fenêtre n'arrête plus le reste : elle va et vient avec son onglet. `fill_menu(menu)` : ce que propose
+        « Autres onglets », pour y aller même quand elle couvre la barre des onglets."""
+        from PySide6.QtWidgets import QMenu
+        from ..io.quote_hold import QuoteHold
+        self.setModal(False)
+        self._owned, self.keeps, self.dropped = True, keeps, dropped
+        self.quote, self._ids = QuoteHold(), [getattr(it, 'id', None) for it in self.items]
+        self.tabs_btn = QPushButton(tr('Autres onglets'))
+        self.tabs_btn.setAutoDefault(False)
+        self.tabs_btn.setToolTip(tr('Travailler dans un autre onglet : ce BAT attend dans le sien, saisie intacte'))
+        menu = QMenu(self.tabs_btn)
+        menu.aboutToShow.connect(lambda: fill_menu(menu))
+        self.tabs_btn.setMenu(menu)
+        self.buttons.addButton(self.tabs_btn, QDialogButtonBox.ButtonRole.ResetRole)
+        self._seen = dataclasses.asdict(self.result_info())
+
+    def unsaved(self) -> bool:
+        """Quelque chose a été saisi depuis l'ouverture (ou attend cette fenêtre : `keeps`)."""
+        return self._owned and (bool(self.keeps) or dataclasses.asdict(self.result_info()) != self._seen)
+
+    def step_aside(self) -> None:
+        """Un autre onglet est affiché : masquée telle quelle."""
+        if not self.isVisible():
+            return
+        self._aside, self._place_kept = True, None if self.isMaximized() else self.pos()
+        self.hide()
+
+    def step_in(self) -> bool:
+        """Son onglet est affiché : montrée, à la même place. Rend vrai si elle ne l'était pas."""
+        if self.isVisible() or self._ended:
+            return False
+        if self._place_kept is not None:
+            self.move(self._place_kept)
+        self.show()
+        self.come_back()
+        return True
+
+    def come_back(self) -> None:
+        """Après avoir été masquée : le devis, les préréglages et l'aperçu sont refaits."""
+        if not self._aside:
+            return
+        self._aside = False
+        self._quote_done = False
+        self._fill_presets(str(self.preset.currentData() or ''))
+        self.check_quote()
+        self._later()                                    # l'aperçu et le PDF : toujours le même prix
+
+    def drawing_changed(self, here) -> None:
+        """Le dessin a changé malgré la fenêtre : sa sélection retrouvée dans `here` (les objets de maintenant),
+        l'aperçu refait. Un de ses objets n'y est plus : dit, et rien ne s'écrit — jamais le dessin entier à la place,
+        ni la sélection amputée."""
+        by_id = {getattr(it, 'id', None): it for it in here}
+        lost = [i for i in self._ids if i not in by_id]
+        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(not lost)
+        self.print_btn.setEnabled(not lost)
+        if self.lost_note is None:
+            self.lost_note = QLabel(tr('Des objets de ce BAT ne sont plus dans le dessin : il ne peut pas être écrit. '
+                                       'Annulez-le, puis refaites-le sur le dessin d’aujourd’hui.'))
+            self.lost_note.setWordWrap(True)
+            self.lost_note.setStyleSheet('color: #c92a2a; font-weight: bold;')
+            self.layout().insertWidget(self.layout().count() - 1, self.lost_note)
+        self.lost_note.setVisible(bool(lost))
+        if not lost:
+            self.items, self._quote_done = [by_id[i] for i in self._ids], False
+            self._later()
+
+    lost_note = None                                     # le message ci-dessus, la première fois
+
+    def accept(self) -> None:
+        if self.lost_note is None or self.lost_note.isHidden():
+            super().accept()
+
+    def let_go(self) -> None:
+        """Fini : plus d'aperçu à calculer."""
+        self._timer.stop()
+        if getattr(self, '_ppool', None) is not None:
+            self._ptimer.stop()
+            self._ppool.shutdown(wait=False, cancel_futures=True)
+
+    def closeEvent(self, ev) -> None:                     # noqa: N802 (API Qt)
+        if self._owned and not self._ended and not ev.spontaneous():     # VectorDrive se ferme, fenêtre par fenêtre :
+            ev.accept()                                  # masquée sans répondre ; s'il reste ouvert, elle revient
+            return
+        super().closeEvent(ev)
+
+    def _alerts(self) -> None:
+        """Ce que signalent les modules masqués ou repliés, sous l'aperçu : un taraudage hors du brut, un devis absent,
+        un carnet qui ne répond pas ne passent jamais inaperçus."""
+        if not hasattr(self, 'alerts'):                  # (la fenêtre se construit)
+            return
+        out = [f'{self.board.cards[k].title} : {note.text()}' for k, note in (
+            ('dos', self.back_note), ('devis', self.quote_note), ('client', self.client_note))
+            if k in self.board.hidden | self.board.folded and note.text() and not note.isHidden()
+            and (k != 'devis' or note.styleSheet())]     # (en rouge : « un devis est réglé » n'alerte pas)
+        self.alerts.setText('\n'.join(out))
+        self.alerts.setVisible(bool(out))
+
+    def _preview_size(self) -> tuple:
+        """La taille de la page peinte : la place de l'aperçu ; avant que la fenêtre soit montrée, celle d'office."""
+        return (self.preview.width(), self.preview.height()) if self.preview.isVisible() else (PREVIEW_W, PREVIEW_H)
+
+    def _show_page(self, page) -> None:
+        """La page `page` (primitives, largeur, hauteur) peinte dans l'aperçu."""
+        self._page = page
+        self.preview.setPixmap(paint_page(*page, *self._preview_size()))
+
+    def _preview_resized(self) -> None:
+        if self._page is not None and self.preview.isVisible():
+            self.preview.setPixmap(paint_page(*self._page, *self._preview_size()))      # (pas recalculée)
 
     def _pick_title_color(self, index: int) -> None:
         """« Autre couleur… » : couleur choisie, ajoutée à la liste."""
@@ -590,7 +918,7 @@ class BatDialog(QDialog):
                 except (TypeError, ValueError):
                     pass
         boxes = dict(self.checks, enlarge=self.enlarge, keep_zeros=self.keep_zeros, theme_all=self.theme_all,
-                     watermark=self.watermark, as_image=self.as_image, open_folder=self.open_folder)
+                     watermark=self.watermark, as_image=self.as_image)
         for key, c in boxes.items():
             if key in values:
                 c.setChecked(values[key] in (True, 'true', 1))
@@ -607,14 +935,92 @@ class BatDialog(QDialog):
 
     def _fill_clients(self, select: str = '') -> None:
         from ..io import clients as CL
+        from ..core import netguard
+        self._clients, self._book_why = CL.look(self._clients_dir())       # muet ou illisible : dit, sans gel (15/12)
+        spare = 0
+        if self._book_why:
+            self._client_said(tr('Carnet de clients : {0}').format(self._book_why))
+            spare = netguard.probe(CL.rescue, self._clients_dir(), 0)
+        self.client_rescue.setText(tr('Reprendre la copie de secours ({0} client(s))…').format(spare))
+        self.client_rescue.setVisible(bool(spare))
+        if select and CL.fold(select) not in {CL.fold(c['nom']) for c in CL.search(
+                self._clients, self.client_search.text(), self.client_stars.isChecked())}:
+            self.client_search.forget()                  # le client à montrer, hors de la recherche
+            self.client_stars.blockSignals(True)
+            self.client_stars.setChecked(False)
+            self.client_stars.blockSignals(False)
+        self._show_clients(select)
+
+    def _show_clients(self, select: str = '') -> None:
+        """Les clients du carnet qui répondent à la recherche, les favoris en tête ; choisi : `select`, sinon celui du
+        cartouche."""
+        from ..io import clients as CL
+        asked, stars = self.client_search.text(), self.client_stars.isChecked()
+        found = CL.search(self._clients, asked, stars)
+        if self._book_why:
+            first = tr('— carnet : {0} —').format(self._book_why)
+        elif not self._clients:
+            first = tr('— carnet vide : « Garder ce client » —')
+        elif not found:
+            first = tr('— aucun favori : cliquer l’étoile d’un client —') if stars and not asked.strip() else \
+                tr('— aucun client trouvé —')
+        else:
+            first = tr('— choisir un client —')
         self.client_book.blockSignals(True)
-        self.client_book.clear()
-        self.client_book.addItem(tr('— choisir un client —'), '')
-        for c in CL.load_quick(self._clients_dir()):      # carnet sur un partage muet : vide, sans gel (15/12)
-            self.client_book.addItem(str(c['nom']), str(c['nom']))
-        self.client_book.setCurrentIndex(max(0, self.client_book.findData(select)) if select else 0)
+        self.client_book.fill(found, first)
+        self.client_book.blockSignals(False)
+        self._client_typed(select or self.edits['client'].text())
+
+    def _client_typed(self, name: str) -> None:
+        """Le client de ce nom choisi dans la liste, s'il y est montré : « Retirer » vise toujours celui qu'on voit."""
+        self.client_book.blockSignals(True)
+        self.client_book.setCurrentIndex(max(0, self.client_book.row_of(name)))
         self.client_book.blockSignals(False)
         self.client_del.setEnabled(bool(self.client_book.currentData()))
+
+    def _client_said(self, text: str) -> None:
+        self.client_note.setText(text)
+        self.client_note.setVisible(bool(text))
+        self._alerts()
+
+    def _book_write(self, fn, *args, then=None) -> bool | None:
+        """Le carnet écrit par `fn(dossier, *args)`, dans sa file. Rend vrai : écrit ; faux : refusé (dit, rien n'est
+        écrit) ; None : en cours — la fenêtre le dit, puis `then(ce que rend fn)`."""
+        from ..io import clients as CL
+        from .client_book import follow
+        if self._book_why:                               # muet ou illisible à l'instant : relu, sinon rien d'écrit
+            self._fill_clients()
+            if self._book_why:
+                return False
+        return follow(CL.enqueue(fn, self._clients_dir(), *args), self, self._client_said, then)
+
+    def restore_book(self, ask=None) -> None:
+        """Un carnet abîmé remplacé par sa copie de secours, après confirmation (`ask(question)` → vrai : essais)."""
+        from PySide6.QtWidgets import QMessageBox
+        from ..io import clients as CL
+        from .client_book import follow
+        q = tr('Le carnet de clients est illisible. Remettre à sa place la copie de secours du dernier carnet bon ? Le '
+               'fichier abîmé est gardé à côté ; ce qui a été changé depuis cette copie est à refaire.')
+        if ask(q) if ask is not None else QMessageBox.question(
+                self, tr('Carnet de clients'), q) == QMessageBox.StandardButton.Yes:
+            follow(CL.enqueue(CL.restore, self._clients_dir()), self, self._client_said,
+                   lambda _n: self._fill_clients())
+
+    def star_client(self, name: str, on: bool) -> bool:
+        """Le client `name` favori ou non, gardé dans le carnet (donc pour tous les postes d'un carnet partagé). Rend
+        vrai une fois écrit."""
+        from ..io import clients as CL
+
+        def then(found):
+            if not found:
+                self._client_said(tr('Carnet de clients : {0}').format(tr('ce client n’y est plus')))
+            for c in self._clients if found else ():
+                if CL._key(c) == CL._key(name):
+                    c.pop('favori', None)
+                    if on:
+                        c['favori'] = True
+            self._show_clients()
+        return bool(self._book_write(CL.set_favorite, name, on, then=then))
 
     def _client_chosen(self, index: int) -> None:
         """Le client choisi : son nom dans le cartouche, son logo à droite de l'en-tête."""
@@ -644,24 +1050,23 @@ class BatDialog(QDialog):
             return ''
         logo = self.logo2.currentData()
         back = self.back_values()
-        old = CL.find(self._clients_dir(), name)
-        kept = old.get('dos') if old is not None and isinstance(old.get('dos'), dict) else None
-        if back['on']:                                   # représenté : ce dos-là est gardé pour le client
-            more = {'dos': back}
-        elif kept is not None:                           # décoché : seule la case change, le dos gardé reste
-            more = {'dos': dict(kept, on=False)}
-        else:
-            more = {}
-        try:
-            c = CL.add(self._clients_dir(), name, '' if logo in (None, '?') else str(logo), **more)
-        except (OSError, ValueError) as ex:
-            self.scale_info.setText(tr('Carnet de clients : {0}').format(ex))
-            return ''
-        self._fill_clients(str(c['nom']))
-        kept = CL.logo_path(self._clients_dir(), c)
-        if kept:
-            self.set_logo(self.logo2, kept)              # le BAT emploie désormais la copie du carnet
-        return str(c['nom'])
+        more: dict = {'dos': back}                       # représenté : ce dos-là est gardé pour le client
+        if not back['on']:                               # décoché : seule la case change, le dos gardé reste
+            more['dos'] = lambda kept: dict(kept, on=False) if isinstance(kept, dict) else None
+        ref = self.edits['reference'].text().strip()     # la recherche du carnet retrouve le client par ses références
+        if ref:
+            more['references'] = [ref]
+        src = '' if logo in (None, '?') else str(logo)
+
+        def keep(where):
+            c = CL.add(where, name, src, **more)
+            return str(c['nom']), CL.logo_path(where, c)
+
+        def then(got):
+            self._fill_clients(got[0])
+            if got[1] and (self.logo2.currentData() or '') == (logo or ''):
+                self.set_logo(self.logo2, got[1])        # le BAT emploie désormais la copie du carnet
+        return '' if self._book_write(keep, then=then) is False else name
 
     # --- dos de la gravure (demande du 27/11) ---------------------------------------------------------------------
     def _back_group(self, info) -> QGroupBox:
@@ -680,6 +1085,7 @@ class BatDialog(QDialog):
             s.setRange(lo, 10000.0)
             s.setDecimals(2)
             s.setSuffix(' mm')
+            s.setMinimumWidth(84)                        # (deux par ligne : le module tient dans une colonne)
             return s
 
         def pair(a, b, sep):
@@ -786,12 +1192,23 @@ class BatDialog(QDialog):
                 'x': self.back_x.value(), 'y': self.back_y.value(), 'dx': self.back_dx.value(),
                 'dy': self.back_dy.value()}
 
+    def ask_remove_client(self, ask=None) -> None:
+        """« Retirer » : le client choisi dans la liste, nommé, après confirmation (`ask(question)` → vrai : essais)."""
+        from PySide6.QtWidgets import QMessageBox
+        name = self.client_book.currentData()
+        if not name:
+            return
+        q = tr('Retirer « {0} » du carnet de clients, avec son logo et ses données ?').format(name)
+        if ask(q) if ask is not None else QMessageBox.question(
+                self, tr('Carnet de clients'), q) == QMessageBox.StandardButton.Yes:
+            self.remove_client()
+
     def remove_client(self) -> None:
+        """Le client choisi dans la liste, retiré du carnet (sans question)."""
         from ..io import clients as CL
         name = self.client_book.currentData()
         if name:
-            CL.remove(self._clients_dir(), name)
-            self._fill_clients()
+            self._book_write(CL.remove, name, then=lambda _ok: self._fill_clients())
 
     def _recent_logos(self) -> list:
         s = getattr(self.parent(), 'settings', None)
@@ -904,7 +1321,9 @@ class BatDialog(QDialog):
         self.accept()
 
     def _combo(self, items, current) -> QComboBox:
-        c = QComboBox()
+        c = QComboBox()                                  # un texte long n'élargit pas sa colonne : la liste dépliée
+        c.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)          # le montre
+        c.setMinimumContentsLength(14)
         for value, text in items:
             c.addItem(text, value)
         c.setCurrentIndex(max(0, c.findData(current)))
@@ -941,10 +1360,12 @@ class BatDialog(QDialog):
         i.watermark_size, i.watermark_angle = self.watermark_size.value(), self.watermark_angle.value()
         i.watermark_gap, i.watermark_strength = self.watermark_gap.value(), int(self.watermark_strength.value())
         i.as_image, i.image_dpi = self.as_image.isChecked(), int(self.image_dpi.value())
-        i.open_folder = self.open_folder.isChecked()
+        i.after_pdf = self.after_pdf.currentData() or 'ouvrir'
+        i.open_folder = i.after_pdf == 'dossier'
         i.back = self.back_values()
         return i
 
+    @held_quote
     def refresh(self) -> None:
         info = self.result_info()
         sel = proof.uses_selection(info, self.items)
@@ -974,6 +1395,7 @@ class BatDialog(QDialog):
         notes = proof.back_warnings(info, self.doc)      # jamais un trou qui disparaît sans le dire
         self.back_note.setText('\n'.join(notes))
         self.back_note.setVisible(bool(notes))
+        self._alerts()
         self.mode.setEnabled(not (sel and info.fit_selection))
         self.scale.setEnabled(info.scale_mode == 'imposee' and self.mode.isEnabled())
         vues = info.scale_mode == 'vues' and self.mode.isEnabled()
@@ -983,12 +1405,13 @@ class BatDialog(QDialog):
             self._refresh_later(info)                 # gros dessin : page calculée dans un fil
             return
         try:
-            self.preview.setPixmap(render_page(self.doc, info, items=self.items))
+            self._show_page(proof.build(self.doc, info, self.items))
             self.scale_info.setText(tr('Échelle du dessin sur la page : {0}').format(self.current_scale(info)))
         except Exception as ex:                       # aperçu seulement : jamais bloquant
             self.scale_info.setText(str(ex))
 
     def _refresh_later(self, info) -> None:
+        import contextvars
         import copy
         from concurrent.futures import ThreadPoolExecutor
         from PySide6.QtCore import QTimer
@@ -999,7 +1422,8 @@ class BatDialog(QDialog):
             self._ptimer.timeout.connect(self._page_ready)
         self._pgen = getattr(self, '_pgen', 0) + 1
         self.scale_info.setText(tr('Aperçu en cours…'))
-        self._pjob = (self._pgen, self._ppool.submit(page_job, self.doc, copy.copy(info), self.items))
+        self._pjob = (self._pgen, self._ppool.submit(contextvars.copy_context().run, page_job, self.doc,
+                                                     copy.copy(info), self.items))   # (devis gardé)
         self._ptimer.start()
 
     def _page_ready(self) -> None:
@@ -1013,7 +1437,7 @@ class BatDialog(QDialog):
             return
         try:
             prims, PW, PH, scale = fut.result()
-            self.preview.setPixmap(paint_page(prims, PW, PH))
+            self._show_page((prims, PW, PH))
             self.scale_info.setText(tr('Échelle du dessin sur la page : {0}').format(scale))
         except Exception as ex:                       # aperçu seulement : jamais bloquant
             self.scale_info.setText(str(ex))

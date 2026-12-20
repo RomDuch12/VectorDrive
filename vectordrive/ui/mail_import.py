@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pathlib
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout)
 
@@ -176,6 +176,7 @@ class MailLogDialog(QDialog):
         self.entries = MLG.read(path) if not netguard.is_remote(path) else self._remote_entries(parent, path)
         lay = QVBoxLayout(self)
         self.where = QLabel()
+        self.where.setTextFormat(Qt.TextFormat.PlainText)
         self.where.setWordWrap(True)
         lay.addWidget(self.where)
         self._count()
@@ -184,6 +185,7 @@ class MailLogDialog(QDialog):
         ok, bad = MLG.dropped_counts()
         if ok or bad:                                    # lignes jamais arrivées au journal : dit, avec leur fichier
             self.dropped = QLabel()
+            self.dropped.setTextFormat(Qt.TextFormat.PlainText)
             self.dropped.setWordWrap(True)
             self.dropped.setStyleSheet('color: #c0392b')
             lay.addWidget(self.dropped)

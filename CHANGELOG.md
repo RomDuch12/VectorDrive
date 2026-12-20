@@ -8849,3 +8849,343 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 ### v1.235.0 — Carte de maintenance
 
 - Rien de changé pour l'utilisateur : la carte des modules de la documentation de maintenance cite la garde des partages réseau et la sonde des gels.
+### v1.236.0 — Fenêtres de fichiers sans gel
+
+- **Ouvrir, aperçus allumés** : la fenêtre ne se fige plus sur un dossier du réseau ou un très grand dossier. Les fichiers n'étaient pas seulement listés, ils étaient ouverts un par un, et de nouveau à chaque fichier ajouté au dossier.
+- **Aperçu d'un fichier du réseau, ou d'un gros dessin** : calculé en fond (« Aperçu… »), la fenêtre reste utilisable.
+- **Colonne Type** : le nom du format de VectorDrive (« VectorDrive », « AutoCAD DXF », « Programme NC »…), comme dans le navigateur, au lieu de « text/plain ».
+- **Dossiers à indexer** (recherche de formes) : même correction.
+- **Dernier dossier sur un partage lent** : sa réponse est attendue, avec Annuler, au lieu de figer la fenêtre. Annulée, ou partage injoignable : ces deux fenêtres s'ouvrent sur le dossier personnel et nomment le partage ; le dernier dossier reste retenu pour la fois suivante.
+### v1.237.0 — BAT en modules, carnet de clients cherché, PDF ouvert d’office
+
+- La fenêtre du BAT est rangée en **modules** (Client, Cartouche, Mise en page, Échelle et vues, Cotes, En-tête et logos, Couleurs, Devis et prix, Dos de la gravure, Filigrane, PDF), en grille : en 1920 × 1080, tout est visible d’un coup ; l’aperçu de la page, agrandi, reste toujours à côté. Le BAT lui-même ne change pas.
+- Chaque module se **déplace** en glissant son titre, s’**élargit** ou s’**allonge** par ses bords, se **replie** (double clic sur le titre) et se **masque** ; le bouton « Modules » les remontre et rend la **disposition d’office**. L’organisation, la taille de la fenêtre et la place de l’aperçu sont gardées d’une séance à l’autre.
+- **Carnet de clients** : une barre de recherche (accents et majuscules sans importance, plusieurs mots ou leur début, référence) et des **favoris** (l’étoile de chaque client ; ils viennent en tête, un bouton ne montre qu’eux). Les favoris sont gardés dans le carnet, donc communs aux postes qui le partagent. « Garder ce client » retient aussi les dernières références de ses BAT, pour le retrouver par elles ; « Retirer » nomme le client et demande confirmation.
+- Un PDF écrit (BAT, page du devis) **s’ouvre tout seul** ; F10 › BAT (ou le module PDF) : ouvrir le PDF, ouvrir le dossier contenant, ou ne rien ouvrir. Ce choix remplace la case « Ouvrir le dossier du PDF une fois écrit » : cochée, elle devient « ouvrir le dossier ». Un devis déjà ouvert dans le lecteur de PDF s’enregistre sous « (2) », comme un BAT.
+- Un avertissement (taraudage hors du brut, devis absent, carnet muet) dont le module est masqué ou replié se lit sous l’aperçu.
+- **Aucune écriture du carnet ne peut plus en perdre un client** : il est relu juste avant, une seule écriture à la fois, entre fenêtres et entre postes ; illisible ou muet, il est dit tel (plus « vide ») et rien n’y est écrit. Une copie de secours du dernier carnet bon est gardée à côté ; si le carnet est abîmé, la fenêtre du BAT propose de la reprendre.
+- Deux postes dont les horloges diffèrent ne se prennent plus le carnet ni le journal des demandes l’un à l’autre ; un verrou laissé par un poste coupé se libère en une demi-minute.
+### v1.238.0 — Import EPS : plus de lettre ni de trait de cadre perdus
+
+- **EPS d’Illustrator** : le premier tracé peint après chaque détourage n’était pas importé. Il manquait ainsi la première lettre d’un texte, le premier chiffre d’une cote ou un trait de cadre. Tous les tracés peints sont maintenant repris, et un détourage seul n’apparaît toujours pas. **Les EPS déjà importés sont à réimporter** si une lettre ou un trait y manque.
+- **Autres EPS et PostScript** : les raccourcis que chaque logiciel définit en tête de son fichier sont lus (Inkscape, Poppler, ReportLab…). Les rectangles, les cercles et les arcs sont repris, ainsi qu’une forme qui sert à la fois de détourage et de tracé. Une forme remplie puis tirée ne se grave qu’une fois.
+- **Dessin après une image** : il n’est plus perdu dans les EPS d’Inkscape et de Photoshop.
+- **Ce qui n’est pas repris est dit** à l’ouverture : textes non vectorisés, images, dégradés, dessins faits par une procédure du fichier et données d’image non reconnues.
+- **Fichier abîmé ou piégé** : un EPS fait de milliers de signes répétés ne fige plus l’application. Si la lecture s’arrête avant la fin, le dessin déjà lu est gardé et c’est dit.
+### v1.239.0 — Demande depuis un mail : grande fenêtre, blocs à sa main, vue d’ensemble
+
+- « BAT depuis un mail… » et « Demande depuis MailCraft… » s’ouvrent dans une grande fenêtre (une large part de l’écran, utilisable en 1366 × 768), avec « Agrandir » et « Plein écran » (F11 ; Échap en sort sans fermer).
+- La disposition est à vous : message, vue d’ensemble, aperçu, pièces jointes, client, article, commentaires et création sont des blocs à redimensionner, déplacer (glisser leur titre), replier, masquer ou agrandir pour un moment. Tout est retenu d’une fois sur l’autre, taille et plein écran compris ; « Disposition d’office » remet tout en place.
+- Vue d’ensemble : chaque champ est trouvé, douteux (une autre valeur est citée dans le mail), manquant ou corrigé, avec le passage d’où il vient. Ce passage est surligné dans le mail, à la couleur du champ : un clic sur le champ, sa marque ou sa ligne y mène, un clic sur le passage désigne le champ.
+- Recherche dans le mail (Ctrl+F, F3), sans tenir compte des accents. Un passage choisi à la souris se met dans le champ voulu par clic droit › « Mettre dans ».
+- Aperçu de la pièce jointe à côté du mail : dessin avec ses dimensions, comparées à celles demandées (« Prendre ces dimensions »), image, PDF page par page, texte ; zoom à la molette. Rien n’est exécuté, rien n’est chargé d’Internet, et rien n’est créé avant « Créer le brouillon ». Une pièce trop longue à montrer ne bloque plus rien : « Annuler », ou choisir une autre pièce.
+- Corrigé : les nombres d’un mail. « 1 200 x 800 mm » donnait 200 × 800 et « Quantité : 1 000 » donnait 1 ; les milliers, les cm et les m sont lus juste. Une écriture ambiguë (« 1.200 », « 10 à 20 pièces », « environ 25 ») est proposée « à vérifier », comme un nombre de lots, une quantité par an, une commande passée ou annulée, une référence qui ressemble à des cotes ; « pas en inox » ne donne plus Inox.
+- Les lignes du relevé dans les commentaires suivent vos corrections (quantité, dimensions, matière…) ; ce que vous avez écrit n’est jamais touché. Échap ou la croix demande avant de perdre des saisies.
+- Sécurité : une image jointe ou rangée dans un document ne peut plus faire ouvrir un autre fichier (un SVG renommé en .tif, .bmp ou .webp), ni épuiser la mémoire par une taille annoncée démesurée. Une très grande image est montrée réduite (le document garde l’originale) ; au-delà de 500 millions de pixels, c’est dit, avec ses cotes.
+### v1.240.0 — Imports PDF, Illustrator et EPS : plus d’échec sans explication
+
+- Fichiers venus d’un Mac : à côté de « logo.ai », le Mac ajoute une fiche « _logo.ai » ou « ._logo.ai » de quelques Ko, sans dessin. VectorDrive la reconnaît, le dit et propose le vrai fichier voisin. Ces fiches ne figurent plus dans l’explorateur ni dans la bibliothèque, et n’arrêtent plus l’ouverture ou le glisser-déposer de plusieurs fichiers.
+- Un dessin importé se voit toujours : s’il tombe tout entier hors de la vue, ou n’y serait qu’un point, la vue se porte dessus, une fois par lot ; Ctrl+Z retire l’import et rend la vue d’avant. Un import qui touche la vue la laisse telle quelle. S’il est dans un calque masqué, ou si le fichier est vide, c’est dit.
+- Ctrl+V importe les fichiers copiés dans l’explorateur de Windows : lus en arrière-plan avec Annuler, un seul pas d’annulation pour le lot, un seul message pour les fichiers refusés. Un fichier lâché sur le ruban, les onglets ou un panneau s’ouvre dans un nouvel onglet (jamais un glisser parti de VectorDrive lui-même).
+- Messages qui disent quoi faire : fichier vide, encore en téléchargement ou coupé, page web enregistrée à sa place, PDF protégé, PDF qui ne contient qu’une image, Illustrator enregistré sans PDF compatible. Un fichier dont l’extension est fausse s’ouvre d’après son contenu.
+- Un logo entièrement blanc n’arrive plus invisible.
+- DXF d’Illustrator : chaque contour y est écrit deux fois (remplissage et tracé) ; il n’est plus lu qu’une fois, et ne s’usine plus deux fois. Seul le même tracé, à 0,01 mm près (quels que soient le point de départ et le sens), est retiré : deux formes voisines de même cadre restent deux.
+- Un DXF de lignes de construction seules le dit au lieu de « Rien à importer » sans explication ; un dossier nommé « x.pdf » est dit dossier.
+### v1.241.0 — Page 2 du BAT donnée par un module
+
+- BAT : un module de devis peut donner sa propre page 2, au choix dans la fenêtre du BAT (« Page 2 : aucune / devis détaillé / … »), avec son bouton de mise en page. Si elle ne peut pas être écrite, le BAT part sans page 2 et la barre d'état dit quoi faire ; jamais une autre page de prix à sa place. Sans module, la case « Joindre le devis en page 2 » reste, comme avant.
+- PDF : une case de la page d'un module peut être cochée d'office (toujours décochable dans le lecteur PDF, cochée à l'impression).
+- Modèles de dessin : ils ne portent plus le devis (numéro, date, client) du dessin dont ils viennent.
+### v1.242.0 — F10 en grille, un onglet de réglages par plugin
+
+- **F10 plus grand et en grille** : les pages se choisissent par des boutons à icône, les réglages sont rangés en cartes aux couleurs du thème, sur deux à quatre colonnes selon la largeur de l'écran. Les cases deviennent des interrupteurs, les choix courts des boutons. Tous les réglages, leurs bulles, la recherche, Réinitialiser, OK et Annuler sont toujours là.
+- **Taille gardée** : la fenêtre se rouvre comme on l'a laissée (maximisée la première fois) ; bouton « Plein écran » et F11.
+- **Un onglet par plugin** : nom, version, licence, état, dépendances, et un gros interrupteur. F10 dit que l'effet vient au prochain démarrage, et prévient quand un autre plugin dépend de celui qu'on éteint. Un plugin désactivé garde son onglet pour être rallumé ; un plugin en erreur ou refusé porte une pastille rouge, sa raison est écrite en rouge.
+- **Pour les auteurs de plugins** : `api.add_options_page` ajoute à cet onglet des réglages simples ou un widget (docs/plugins_api.md, § 5.4). Une erreur du plugin s'écrit dans sa carte, F10 s'ouvre quand même.
+- **Échap** en plein écran en sort d'abord. Annuler, Échap et la croix demandent une confirmation quand des réglages ont été changés, et seulement alors.
+- **Ouverture plus rapide** : chaque page est faite quand on la montre.
+### v1.243.0 — Déplacements hors matière en pointillé gris, liste des modèles plus haute
+
+- **FAO** : les déplacements qui n'enlèvent pas de matière (rapides, remontées, approches et liaisons au-dessus du brut, même en avance de travail) se tracent partout en pointillé gris fin : dessin, vue 3D, simulation, aperçu d'un programme, fiche de réglage. Seul l'usinage garde sa couleur. Une avance n'est grise que si elle est sûrement au-dessus du brut connu au calcul du parcours ; au moindre doute (brut changé depuis, parcours importé ou relu), elle garde la couleur de l'usinage.
+- **FAO** : un rapide de travers sous le haut du brut se trace en orange plein, même quand les rapides sont cachés ; la légende 3D le nomme. Les programmes ne changent pas.
+- **FAO** : la case « Rapides » montre ou cache tous les déplacements gris ; défaire un changement de brut remet le tracé d'avant, en 2D comme en 3D.
+- **Liste des modèles de parcours** : elle descend jusqu'à la barre des tâches quand il y a assez de modèles, s'ouvre au-dessus du champ s'il y a plus de place, et prend juste sa hauteur quand il y en a peu. Seule sa largeur tirée à la poignée est retenue. Dans l'usinage par lots, la liste n'est plus limitée à dix lignes.
+### v1.244.0 — Parcours laser : couples F-T, contour, échange d'outils avec TauDrive
+
+- Outil laser : le formulaire d'opération et la fiche d'outil ne montrent plus la rotation de broche, l'ébauche, les Z de sécurité ni les autres réglages sans effet sur un laser. Un réglage de fraisage qui agit encore dans un dessin d'avant (surépaisseur, finition…) reste montré. Les programmes existants ne changent pas. Une fraise garde tous ses réglages, même dans un dessin réglé pour une machine laser.
+- Section « Laser » en tête du formulaire : puissance, durée T, fréquence F, chacune réglée à un seul endroit ; la flèche du champ ouvre les valeurs de la table, une autre valeur peut être tapée et porte « hors table ». Juste dessous : le couple, l'énergie par tir, et un bandeau de couleur si la source ne le suit pas (sous la coupure, durée hors table, plus de 400 kHz à partir de 80 ns). Rien n'est corrigé. Sources de 30 W et de 20 W.
+- La durée n'est pas écrite dans le programme : la machine la prend dans son magasin laser. Le formulaire le dit, avec l'entrée lue et la durée qu'elle doit valoir. Le numéro de l'outil laser n'est plus dans les listes ni les titres ; il se règle dans sa fiche, « Entrée du magasin laser (T) », sous la durée. Un numéro donné d'office est signalé dans le formulaire et à la vérification.
+- Un laser de Mes outils réglé autrement que son homonyme du dessin est ajouté au dessin avec ses réglages. Avant, le formulaire montrait une puissance et le programme en écrivait une autre.
+- Une entrée du magasin laser n'a qu'une durée d'impulsion : deux lasers du programme à la même entrée avec deux durées bloquent le programme, même vérification coupée. Changer la durée dans le formulaire quand un autre laser du dessin a cette entrée donne à l'outil une entrée libre, dite avant OK.
+- **À savoir, dessins existants** : un dessin qui a deux lasers à la même entrée T avec des durées d'impulsion différentes est maintenant refusé à l'écriture du programme, tant qu'une des deux entrées n'est pas changée. La vérification le dit par un message bloquant : changer l'entrée d'un des outils dans sa fiche (« Entrée du magasin laser (T) »).
+- Opération laser ajoutée sans formulaire (par l'assistant) dans un dessin sans outil laser : l'outil créé d'office porte « Laser à régler : puissance, fréquence et vitesse d'office », et la vérification bloque le programme tant que sa fiche ou son opération n'est pas validée, ou un process choisi.
+- Gravure laser : « Graver le contour » est maintenant coché pour toute nouvelle opération ; décoché, le remplissage seul. Attention : une opération de bord ajoutée à part graverait le contour deux fois — décochez la case ou retirez cette opération. Un process de TauDrive donne sa valeur quand on le choisit comme outil.
+- Formulaires d'opération, toutes machines : la section « Autres », qui montrait des réglages internes (`gravure_rule`, `link_group`…), n'existe plus. Leurs valeurs sont gardées.
+- Mes outils : bouton « Process TauDrive » pour importer des fichiers, exporter la sélection, un dossier ou toute la bibliothèque ; les fichiers et dossiers se déposent aussi à la souris. Dossiers et réglages sont gardés dans les deux sens, y compris ceux que VectorDrive n'emploie pas. Un process qui revient retrouve son outil, même si son dossier ou son nom a changé en route ; s'il est réglé autrement, la différence est écrite et vous choisissez : remplacer, ou garder les deux. Importé sans aperçu (un fichier, un dossier), la même question est posée, dans une seule fenêtre pour tout le lot : la différence de chaque process, Remplacer ou Garder les deux, process par process ou pour tous ; Échap n'importe rien. La question est posée aussi pour un process revenu à sa place, réglé autrement (avant, il remplaçait l'ancien sans rien demander). Remplacer garde la note écrite dans VectorDrive ; Garder les deux range l'outil du fichier à côté de l'ancien, dans le même dossier, son nom suivi de « (2) ».
+### v1.245.0 — Contours superposés : un rapport avant de les retirer
+
+- **Superposés** (à, ruban, menu, et « Corriger » dans Vérifier le dessin) ne supprime plus d’emblée : les contours superposés trouvés sont surlignés dans le dessin (en rouge ceux qui partent, en violet ceux à vérifier) et une fenêtre dit combien, calque par calque, avec à part les cas à vérifier (double sur un autre outil, écart proche de la tolérance ; une case les laisse en place).
+- Trois choix : **OK (supprimer)** (Entrée), **Déplacer dans un nouveau calque** — un calque « Contours superposés » (numéroté s’il existe déjà), masqué pour que rien ne soit gravé deux fois, avec les formes intactes —, ou **Annuler** (Échap : rien ne change). Ctrl+Z défait tout d’un coup. Le calque neuf prend l’outil de la plupart des formes déplacées ; seuls des cas à vérifier, laissés en place : un message le dit.
+- Rien trouvé : un simple message, sans fenêtre. Sur un grand dessin (20 000 formes), la recherche se fait avec la barre d’avancement et Annuler, sans geler la fenêtre.
+### v1.246.0 — Mise en page gardée à la mise à jour
+
+- Version portable : la mise à jour garde la mise en page des panneaux (panneaux montrés, onglet devant, largeurs, hauteurs, piles, panneaux détachés). Avant, seule la colonne de chaque panneau était gardée.
+- Un panneau neuf prend son onglet derrière les autres. Un panneau de plugin absent retrouve sa place quand le plugin revient.
+- Clic droit sur un panneau › « Tous les panneaux » › « Mise en page des panneaux » : reprendre la mise en page d’avant l’une des trois dernières versions, celle d’une ancienne version encore à côté, ou la disposition d’office. Elle est remise au prochain lancement ; celle de maintenant est gardée.
+- Mise en page illisible : elle est gardée de côté, et c’est dit.
+- Corrigé : un arrêt brutal possible quand on cachait une colonne juste après avoir ouvert la FAO.
+### v1.247.0 — Décaler : plusieurs décalages enchaînés, gardés comme boutons
+
+- **Décaler** (A) : nouvelle case « Enchaîner plusieurs décalages ». Chaque étape a un nombre de fois et une distance, et part du résultat de la précédente : « 1x+8 puis 1x−5 » arrondit les coins et bouche les creux étroits. Les étapes s’ajoutent, se retirent, montent et descendent.
+- D’office, seul le dernier contour est gardé ; « Garder les contours intermédiaires » les garde tous.
+- **Enregistrer comme bouton** : la suite, la jonction et les cases deviennent un bouton à votre nom, dans cette fenêtre seulement. Un clic l’applique ; un clic droit le renomme, le modifie, le déplace ou le supprime. Les boutons restent d’une séance à l’autre.
+- Une étape qui ne laisse rien d’une forme est dite (son numéro, sa distance, le passage) et rien n’est modifié. Une petite pièce perdue dans une forme qui en compte plusieurs (le point d’un i) est signalée dans la barre d’état.
+- Chaque contour reste au calque de sa forme, avec son outil, sa couleur et son remplissage. Un seul Ctrl+Z défait toute la suite.
+- Chaque passage est allégé comme par le décalage simple (points minimaux, F10 › Dessin) : le résultat est celui de décalages simples enchaînés à la main, et une forme à trous ne ralentit plus d’étape en étape.
+- Le décalage simple ne change pas : A, la distance, Entrée.
+### v1.248.0 — Mode Point : aligner et supprimer les points hors courbe
+
+- **Alt+H et Alt+V (Aligner H, Aligner V) marchent aussi avec les points hors courbe** : poignées de tangente et contrôles d’arc, à plusieurs ou mêlés à des points en courbe. Le premier point cliqué donne la valeur, qu’il soit en ou hors courbe ; sans lui (rectangle de sélection), c’est la moyenne.
+- **Une poignée seule**, ou les deux poignées d’un même point : elles se mettent à la hauteur (Alt+H) ou à l’abscisse (Alt+V) de ce point. Sa tangente devient horizontale ou verticale d’un coup.
+- Sur un point lisse, la poignée d’en face tourne sans changer de longueur : la tangente reste alignée. Une poignée qui se retrouverait sous son point reste en place, et la barre d’état le dit.
+- **Supprimer un point hors courbe n’enlève que lui** : l’autre poignée du segment reste où elle est. Si elle était rentrée dans son point, le segment devient une droite franche.
+- **Supprimer un point en courbe ne retire que lui** : ses points hors courbe voisins restent à leur place, rattachés au point en courbe le plus proche (à égalité, celui d’avant), et tirent toujours la courbe. Entre deux points en courbe, il peut maintenant y en avoir plus de deux : on les retrouve tous à l’écran, on les déplace, on les supprime un par un. Ceux choisis avec le point partent avec lui.
+- Les points en courbe choisis partent toujours, tous, même en longue série (150 points d’un tracé de 300 : un instant). La courbe est la plus fidèle possible à ce que dessinent les points hors courbe qui restent ; quand ils sont nombreux, elle les suit de moins près, mais aucun n’est perdu.
+- Alt+H, Alt+V : le premier point cliqué donne la valeur ; un rectangle de sélection tracé ensuite (sans Maj) repart de zéro : la moyenne. Deux points proches à l’écran : le clic prend le plus proche.
+- Au bout d’un contour ouvert, le dernier segment part avec ses points hors courbe : il n’y a plus de point en courbe pour les tenir ; la barre d’état dit combien. Un contour qui garderait moins de deux points part, comme avant.
+- **F10 › Dessin**, « Mode Point : supprimer un point en courbe garde ses points hors courbe voisins » : cochée d’office. Décochée, les voisins partent avec le point (règle du 09/12).
+- Les fichiers gardent ces points. Une version précédente lit la même courbe, avec deux poignées seulement.
+### v1.249.0 — Gomme : Maj+G, réglages au clic droit, courbes gardées lisses
+
+- **Gomme** (outil du ruban Dessin) : raccourci **Maj+G** dans tous les jeux de raccourcis (VectorDrive, Façon TypeEdit, TypeEdit) ; Exporter garde Maj+E. La bulle d’aide montre la touche du jeu actif.
+- **Clic droit sur son bouton** : diamètre (mm), forme du bout (rondeur en %, angle en degrés : une gomme plate en biais), précision des courbes obtenues (mm) et ce qu’elle gomme : la sélection s’il y en a une, sinon tout (d’office, comme VectorCraft), la sélection seulement, ou tout ce qu’elle touche. Réglages retenus d’une session à l’autre, la taille changée par [ et ] aussi.
+- **Alt+glisser** : gomme un rectangle (aperçu pendant le glisser) ; un rectangle plat ou minuscule ne gomme rien.
+- Les **courbes restent des courbes** : une forme fermée perd la zone gommée par l’opération booléenne sur les courbes (comme Différence) au lieu d’être aplatie en polyligne de centaines de points ; seuls les contours entamés changent, les autres restent tels quels (sens, départ, arcs, rang) ; une gomme qui ne fait que frôler une forme la laisse intacte (ni Ctrl+Z, ni avis). Un trait ouvert garde tels quels ses segments hors de la gomme. Le tremblement de la main (moins d’un pixel) est effacé du bord gommé.
+- Le curseur montre le bout de la gomme à sa taille réelle (et son angle) ; un geste = un seul Ctrl+Z.
+- **Textes** non vectorisés : jamais détruits, ils sont épargnés et la barre d’état le dit. Calques masqués ou verrouillés, objets cachés ou verrouillés : jamais touchés. Une forme à la base d’un parcours gommée : même avis que les autres modifications.
+- Gros geste sur un gros dessin : calculé hors du fil de l’interface, avec la barre d’attente (Annuler) ; 5 000 formes, gribouillis de 3 600 points : 3,1 s (gomme d’avant : 3,4 s), trait de 1 000 mm : 0,3 s (0,9 s).
+### v1.250.0 — Illustrator et PDF : les contours fermés des traits à l’import
+
+- Nouveau réglage F10 › Fichiers › Importer › « Traits des PDF et AI » : « Filaire seul » (d’office, comme avant), « Filaire + contours fermés des traits » ou « Contours fermés des traits seuls ».
+- Avec les contours : chaque tracé peint d’un trait donne les contours fermés de ce trait, comme « Vectoriser le contour » d’Illustrator ou de VectorCraft : épaisseur réelle du fichier (agrandissements et déformations compris), bouts plats, ronds ou carrés, jointures en angle, arrondies ou en biseau, limite d’angle, tirets. Ils vont dans un calque à part « … · contours des traits » (le filaire reste dans son calque), ou à la place du tracé ; un tracé rempli et tracé garde sa surface.
+- Deux traits qui se touchent restent deux formes, comme dans VectorCraft ; un tracé qui se recoupe donne un seul contour.
+- Les parties masquées du dessin (détourage, aplats blancs posés dessus) ne deviennent pas des contours ; un pointillé rond donne des points.
+- Le calcul se fait pendant la lecture, en arrière-plan, sur plusieurs fils : environ 6 à 7 s pour 9 000 traits.
+### v1.251.0 — Gravures à paliers : la mémoire ne sature plus
+
+- **Gravure 2,5D avec une passe en Z, sur beaucoup de gravures** : le calcul prenait de plus en plus de mémoire, jusqu'à saturer le poste puis la rendre, opération après opération (28 gravures découpées : plus de 12 Go, calcul arrêté). Il en prend désormais environ 2 Go, et va au bout en 3 minutes.
+- **Calculs simultanés réglés sur la mémoire disponible** : sur un poste chargé, ou pour une très grosse région, moins de calculs à la fois, au lieu de faire saturer le poste. Sur un petit dessin, rien ne change.
+- **Annuler** un gros calcul de poche ou de gravure s'arrête plus vite, entre deux formes.
+- Les parcours sont les mêmes qu'avant, au mouvement près.
+### v1.252.0 — Fraise de Mes outils réglée autrement que son homonyme du dessin
+
+- Une fraise choisie dans Mes outils, réglée autrement qu'une fraise du même nom et du même Ø déjà dans le dessin (vitesse de broche, avances, passe en Z, recouvrement), est ajoutée au dessin comme un outil à part, avec ses réglages et le premier numéro libre. Avant, le formulaire montrait les réglages de Mes outils et le programme écrivait ceux de la fraise du dessin. Le formulaire le dit avant OK : les réglages qui diffèrent et le numéro donné. Le programme écrit les valeurs que montre le formulaire. Une fraise aux mêmes réglages reprend celle du dessin, comme avant ; une différence sans effet (avance en rampe à 0 = plongée, avance de finition à 0 = avance, pointe ou angle d'une fraise droite) ne compte pas.
+- Modèles d'opération : même règle pour la fraise d'un modèle. Les dernières valeurs d'un formulaire de ce dessin reprennent sa fraise, même si ses réglages ont changé depuis. La copie faite par les dernières valeurs d'un autre dessin est dite dans le formulaire ; si un autre outil est choisi, ou le formulaire annulé, elle n'est pas ajoutée au dessin.
+- Schéma de la coupe du formulaire : « Passe en Z » à 0, il compte les passes avec la passe de l'outil choisi, comme le calcul, pour les parcours qui descendent par passes (gravure, détourage, poche, surfaçage, reprise, découpe 3D) ; les autres restent à une passe. Avant, il montrait toujours une seule passe.
+- Les programmes des dessins existants ne changent pas.
+### v1.253.0 — Laser : les process de TauDrive gravés comme dans TauDrive
+
+- **Opérations laser, section Laser** : quatre réglages neufs, d’office comme avant (les programmes des dessins existants ne changent pas) :
+  - « Descente à chaque passage (mm) » : le passage k est gravé k fois plus bas (Z = −k × descente), comme dans TauDrive ; réglage au millionième de millimètre (0,004673 mm n’est pas arrondi) ;
+  - « Un programme par passage » : chaque passage est marqué dans le parcours ; le post laser Cielle (plugin Tau) en écrit un .ISO chacun, à son Z, listés dans le .CLJOB ;
+  - « Contour d’abord (avant le remplissage) » (gravure laser) : le contour, tel que dessiné (sens et départ), est gravé en tête de chaque passage ;
+  - « Première ligne sur le bord (sinon au milieu de son pas) » (gravure laser) : les lignes du remplissage partent du bord de la surface.
+- **Modèles tirés des process TauDrive** (plugin Tau) : ils posent ces quatre réglages. Une découpe à plusieurs passages descend désormais à chaque passage, comme dans TauDrive (6 des process livrés) ; contour en tête et lignes au bord partout. Sur les 33 process livrés et un carré de 5 × 5 mm, les .ISO de VectorDrive sont ceux de TauDrive, ligne pour ligne, Z compris. Un modèle déjà appliqué à un dessin garde ses réglages : l’appliquer de nouveau pour en profiter.
+### v1.254.0 — Carte des modules à jour
+
+- La carte des modules de docs/maintenance.md nomme les modules ajoutés depuis la version précédente.
+### v1.255.0 — Corrections du contrôle final
+
+- F10 s'ouvre de nouveau maximisé (il revenait en petite fenêtre, et restait ainsi aux ouvertures suivantes).
+- Défaire après un renommage d'opération ne s'arrête plus sur une erreur quand un parcours n'a jamais été montré ni caché.
+- Enregistrer en VND ne dit plus « Enregistrement impossible » quand la fenêtre se redessine pendant l'écriture.
+- Icônes de F10 redessinées : densité aérée (une flèche d'écart) et origine au coin (axes le long des bords) ne ressemblent plus à leur voisine.
+### v1.256.0 — Assistant IA : marqueurs sur le dessin, cités par @nom dans la demande
+
+- Panneau **Assistant IA**, onglet **Marqueurs** à côté de la discussion : **Ajouter ▾** pose un marqueur — un **point** (un clic, accroché), une **zone ronde** (le centre, puis le rayon à la souris), une **zone rectangle** (glisser, ou deux clics), un **contour** (un clic sur le trait d’une forme : l’objet et ce contour retenus), la **sélection** actuelle (figée : ses objets retenus), une **surface** (un clic dans une région fermée : la forme pleine avec ses trous). Échap ou clic droit : abandon.
+- Chaque marqueur est **nommé** (M1, M2… proposé ; double clic dans la liste pour renommer), a sa **couleur** (clic droit › Couleur…) et se **montre ou se cache** (case). **Focus** : la vue cadrée dessus, ses objets sélectionnés. **Supprimer** (ou Suppr) retire le marqueur seulement.
+- Les marqueurs sont dessinés **par-dessus** le plan de travail, avec leur nom : ils ne font pas partie du dessin — jamais usinés, exportés ni imprimés, pas dans un modèle ni dans un onglet dupliqué. Ils sont **gardés dans le .vdz** (avec la conversation de l’onglet) et sont **hors de l’historique du dessin** : Ctrl+Z ne les touche pas.
+- Dans la demande, **@nom** cite un marqueur (par exemple « perce un trou de 3 mm en @M1 ») ; après @, les noms sont proposés à la frappe (Entrée ou Tab pour choisir, Échap pour fermer la liste). À l’envoi, la définition géométrique exacte de chaque marqueur cité part avec la demande (coordonnées en mm, objets concernés, points du contour, aire — trous déduits) ; la discussion dit « Marqueurs joints : … ».
+- L’assistant a deux outils de plus : lister les marqueurs (et la géométrie de l’un d’eux) et faire le focus sur l’un d’eux.
+- Un objet supprimé (ou un contour retiré de sa forme) rend son marqueur **orphelin** : signalé en rouge dans la liste et dans ce qui part chez le modèle, gardé, jamais une erreur ; Ctrl+Z qui rend l’objet le rend valide.
+- Les marqueurs cités comptent dans « Prévenir avant une grosse demande ».
+### v1.257.0 — Gravure 2,5D liée : un peu plus rapide
+
+- **Finition au cône liée au parcours précédent** (gravure 2,5D en « contours seuls ») : le graphe de chaque passe se construit plus vite (recherche des nœuds voisins, bouts d'axe sans issue) — environ 3,5 s de moins sur un calcul de 40 gravures de 97 s, et 130 Mo de moins au plus fort de la gravure. Les parcours sont les mêmes qu'avant, au mouvement près.
+### v1.258.0 — Calcul des parcours : moins de temps perdu par le ramasse-miettes
+
+- **Calcul des parcours un peu plus rapide** sur les gros dessins : pendant un calcul, Python ne reparcourt plus sans cesse les millions de mouvements déjà calculés pour chercher des objets à libérer (il n'en trouvait aucun). Environ 4 à 5 s de moins sur un calcul de 40 gravures liées de 95 s, sans mémoire de plus. Les parcours sont les mêmes qu'avant, au mouvement près.
+### v1.259.0 — Parcours liés : moins de mémoire, étape liée deux fois plus rapide
+
+- **« Lier au parcours précédent » prend moins de mémoire et de temps** : la mise de côté de ce que les parcours d'avant ont déjà enlevé ne garde plus en mémoire le parcours entier découpé en morceaux sous une forme lourde. Sur un calcul de 40 gravures liées : pointe de mémoire 2,1 Go → 1,55 à 1,6 Go, étape liée 23 s → 12,5 s, calcul entier 91 s → 80 s. Les parcours sont les mêmes qu'avant, au mouvement près.
+### v1.260.0 — Onglets des panneaux 50 % plus grands, survol animé
+
+- Les **onglets des colonnes de panneaux** (Calques, Biblio, Opérations, F2…) sont **50 % plus grands** : hauteur, icône et texte. La taille se règle dans F10 › Apparence › **Taille des onglets des panneaux** : 100, 125, 150 (d'office) ou 175 %.
+- **L'onglet courant se voit d'un coup d'œil** : fond teinté de la couleur d'accent du thème, texte gras, trait d'accent dessous.
+- **Survol animé** : la teinte monte en fondu, le trait d'accent s'étend depuis le milieu et l'icône grandit un peu, en 0,15 s, sans déplacer les autres onglets. Les « Effets d'animation » éteints dans Windows : pas d'animation.
+- **Colonne étroite** : les marges des onglets se resserrent, puis les onglets autres que le courant ne montrent que leur icône (leur titre reste en bulle). Tous restent visibles, là où il fallait souvent les faire défiler.
+- **Icônes d'onglet** : Accrochages et Défaire ont la leur ; les panneaux de plugin et les onglets groupes portent une ou deux lettres de leur nom, jamais deux fois les mêmes.
+- Un double clic sur un onglet n'ouvre plus par mégarde le voisin venu sous la souris.
+- Les dispositions gardées, l'ordre des onglets et leur glisser-déposer ne changent pas.
+### v1.261.0 — S (Éclater pas à pas) ne fait plus disparaître de contours
+
+- Corrigé : avec plusieurs formes choisies, S retirait du dessin celles qui n'ont qu'une pièce (un O, un A, un cadre et son trou) dès qu'une autre se séparait en plusieurs pièces. Les logos à lettres trouées y étaient les plus exposés ; Ctrl+Z les rendait. Elles restent maintenant en place, au même rang ; l'appui suivant met leurs trous à part.
+- Décombiner garde les images et les textes sans tracé de la sélection (ils étaient supprimés), et laisse telle quelle une forme d'un seul contour.
+- Les morceaux gardent la couleur propre, la visibilité et le verrou de leur forme.
+### v1.262.0 — Comparer un dessin à une photo : images sous les contours, filaire, calage
+
+- Une **image** (PNG, JPEG, BMP, TIFF, GIF, HEIC, et maintenant **WebP**) ne cache plus les contours : elle est dessinée **sous tous les contours**, quel que soit son calque, et un clic prend le contour avant elle. Pour revenir à l’ordre du dessin : F10 › Affichage, ou « Sous les contours » décoché pour une seule image. À l’écran seulement : les exports, le BAT et l’impression gardent l’ordre du dessin.
+- **Comparer à l’image** (ruban CAD, groupe Métiers) : les contours en filaire, sans remplissage, d’une couleur qui tranche (magenta d’office, au choix) avec un liseré, au-dessus des images.
+- Fenêtre **Images du dessin**, à côté du dessin : **opacité** de chaque image, **sous les contours**, **verrou** (un clic ne la prend plus et elle ne se cale plus, mais son affichage se règle encore), couleur de la comparaison. Ces réglages sont gardés dans le fichier et s’annulent.
+- **Caler l’image** : un repère cliqué sur l’image, sa place sur le dessin (accrochage F3), deux fois : l’image est déplacée, tournée et mise à l’échelle. Des points à moins de 5 pixels l’un de l’autre sont refusés, une image ou un calque verrouillé aussi. Entrée après la première paire : déplacée seulement ; Maj au dernier clic : sans changer l’échelle.
+- Importer deux fois le même dessin : chaque image a maintenant son propre identifiant, une commande ne peut plus en toucher une autre.
+### v1.263.0 — Outils d’image : luminosité, seuil, rogner, écarts avec les contours
+
+- **Images du dessin** : **luminosité**, **contraste**, **seuil** (noir et blanc) et **négatif** de chaque image, pour mieux voir les contours par-dessus. Seul l’affichage change, jamais les pixels ; « Image d’origine » remet tout à zéro. Vectoriser, les exports et le BAT prennent toujours l’image d’origine.
+- **Écarts image / contours** : en **rouge**, le sombre de l’image qu’aucun contour fermé ne couvre ; en **bleu**, les contours fermés sans rien de sombre dessous ; leurs parts en %. La carte suit le dessin quand on corrige un contour. Le seuil est automatique, ou celui choisi pour l’image ; image claire sur fond sombre : cocher « Inversée ».
+- **Rogner l’image** : glisser un rectangle, l’image ne garde que ce qu’il couvre, à la même place (annulable). Une grande photo se rogne avec l’avancement et Annuler. Verrouillée, elle ne se rogne pas ; ouverte dans l’éditeur d’images, son fichier n’est plus suivi, et c’est dit.
+- Chaque onglet de dessin a ses propres écarts : le bouton suit l’onglet.
+### v1.264.0 — Répartir à x mm, aligner des points sur une droite, référence désélectionnée
+
+- **Répartir H, Répartir V** : clic droit sur le bouton (ou F10 › Dessin) pour choisir « Entre le premier et le dernier », comme avant et d’office, ou **« À un espace de x mm »** : le premier (le plus à gauche, le plus bas) reste en place, les suivants se suivent à cet espace, de bord à bord. Le choix et la valeur sont gardés.
+- **Répartir et Espacer marchent aussi sur les points choisis du Mode Point**, en et hors courbe : de point à point.
+- **Alt+H, Alt+V** (jeux de raccourcis TypeEdit) : en Mode Point ils alignent les points, comme avant ; hors du Mode Point, où ils ne faisaient rien, ils répartissent les objets choisis. Maj+H, Maj+V répartissent dans les deux cas.
+- **Mode Point, nouveau : Aligner sur 2 points (Alt+J)**. Les deux premiers points choisis donnent la direction et ne bougent pas ; les suivants, pris par Maj+clic ou Maj+rectangle, viennent sur leur droite à angle droit. Leurs points hors courbe les suivent.
+- **Aligner et centrer sur un objet** (gauche, droite, haut, bas, centres, extérieurs) : l’objet de référence n’est plus sélectionné ensuite, les objets placés le restent. Un second alignement (H puis V) reprend la même référence tant que la sélection ne change pas ; recliquer un objet aligné l’oublie. Répartir et Espacer, lancés juste après, la comptent dans l’ensemble ; Même taille la prend pour modèle. Défaire rend la position et la sélection d’avant.
+- Maj + aligner (garder l’original) ne pose plus de copie de la référence sur elle-même : elle aurait été gravée deux fois.
+- **Corrigé, perte d’objets** : « Reproduire les propriétés » avec un seul objet choisi, puis Défaire, puis un clic sur un autre objet : celui-ci partait dans un calque qui n’était plus dans le dessin, et disparaissait. Il va maintenant dans le même calque du dessin affiché, ou garde le sien si ce calque n’existe plus.
+- Les messages de la barre d’état se voient : l’étiquette de la sélection prenait toute leur place. Ils s’écrivent à sa gauche ; la taille et le périmètre restent visibles.
+### v1.265.0 — Repérage (F11) : vous choisissez vos marqueurs
+
+- **F11 allumé ne pose plus aucun marqueur tout seul.** Le curseur ne s’aligne que sur les marqueurs que vous posez.
+- **W** pose un marqueur sur le point accroché sous le curseur (nœud, intersection, milieu, centre, croisement de deux alignements…) ; **W** de nouveau au même endroit le retire. **Maj+W** les efface tous. Les deux marchent aussi pendant un tracé, un déplacement ou une mise à l’échelle, bouton de la souris enfoncé.
+- Les marqueurs posés avec la flèche passent à l’outil choisi ensuite. Ils restent d’un clic à l’autre et s’effacent à la fin de l’outil (retour à la flèche), par Échap avec la flèche ou par Maj+W. Chaque onglet garde les siens. Huit au plus : aucun ne part tout seul, la barre d’état le dit quand il n’y a plus de place.
+- Un marqueur posé se voit mieux : une croix entourée. La barre d’état dit la touche, puis le nombre de marqueurs.
+- La pose automatique au survol reste au choix : **F10 › Dessin › Marqueurs du repérage**, le panneau des accrochages (F3), ou un clic droit sur Repérage.
+- W et Maj+W se changent comme les autres touches (F10 › Raccourcis) ; l’aide et la barre d’état suivent.
+### v1.266.0 — Assistant IA : plus jamais bloqué par une fenêtre ouverte
+
+- Une fenêtre ouverte dans un **autre onglet** (BAT, devis, F10, une question…) n’arrête plus l’assistant : il continue dans l’onglet de sa discussion, et votre fenêtre, votre sélection et votre dessin restent tels quels.
+- Une fenêtre ouverte sur **son** dessin ne retient que ce qui le modifie : il peut continuer à le lire, il sait quelle fenêtre est ouverte et le dit, au lieu de s’arrêter. F10, les nouveautés et les choix de fichier à ouvrir ne retiennent rien.
+- Une commande lancée par l’assistant qui ouvre une fenêtre (formulaire, question, menu, fichier) n’attend plus personne : la fenêtre est refermée **sans réponse**, comme Annuler, et l’assistant apprend ce qu’elle demandait pour prendre une autre voie. Une confirmation n’est **jamais** acceptée à votre place : la question paraît dans la discussion.
+- Pendant un **calcul** en cours, l’assistant attend sa fin (jusqu’à 15 minutes, « Arrêter » marche toujours) au lieu de renoncer après 5 secondes ; la ligne d’état du panneau dit ce qu’il attend.
+- Ce que vous **tapez ou cliquez** dans votre fenêtre (un prix dans un devis…) pendant un calcul de l’assistant n’est plus perdu : gardé, puis rendu dans l’ordre dès qu’il a fini ; avant un calcul, il attend une pause dans votre frappe.
+- Les **avis** qui restent ouverts (« À vérifier avant de lancer la machine », îles gardées, chutes à risque) ne sont jamais fermés par l’assistant, qui en reçoit aussi le texte ; les questions de VectorDrive lui-même (mise à jour, fichier ouvert d’un double clic) restent à vous.
+- Pendant la question d’enregistrement à la **fermeture**, l’assistant ne change plus aucun dessin : un onglet déjà passé en revue ne peut plus perdre son travail.
+### v1.267.0 — Rectangle de sélection : touché ou entièrement inclus, avec la touche E
+
+- **Le sens du glissé ne compte plus.** Avant, un rectangle commencé par le bas prenait les objets touchés, commencé par le haut les objets entièrement inclus. Maintenant, vous le tirez comme vous voulez.
+- **Bouton tenu, une petite notification près du curseur** dit ce que le rectangle prend : « Objets touchés — E : entièrement inclus ». **La touche E** bascule de l’un à l’autre, sans lâcher la souris ; le rectangle change de couleur (vert : touchés, bleu : inclus).
+- Le choix est **gardé** d’un rectangle à l’autre et d’une session à l’autre. D’office : objets touchés. Il se règle aussi dans F10 › Dessin, « Rectangle de sélection ».
+- Pendant le rectangle, E ne lance aucun autre raccourci (en jeu de touches façon TypeEdit, E fait un cadre englobant), même si vous gardez la touche enfoncée après avoir lâché la souris.
+- **Une image tournée** n’est prise par « objets touchés » que si le rectangle touche son cadre tourné, plus les coins vides autour.
+- **Geste interrompu** (autre fenêtre, autre onglet, autre outil, bouton relâché ailleurs) : le rectangle et sa notification disparaissent, rien n’est choisi, et E retrouve son raccourci.
+- Inchangé : Maj au départ prend les objets dont le cadre englobant est touché (la notification le dit), Ctrl ajoute à la sélection, et le coin de départ donne toujours l’ordre du classement demandé d’avance.
+### v1.268.0 — Remplissage (Ctrl+9) : un mode pair-impair, sans teintes qui s’ajoutent
+
+- **Deux modes** pour le remplissage des contours (Ctrl+9, la touche « ç ») :
+  - **Densité**, celui d’avant : chaque contour est rempli de sa couleur, et les teintes s’ajoutent là où ils se recouvrent.
+  - **Pair-impair**, nouveau : une surface est colorée ou ne l’est pas. Dans un groupe, un contour inclus dans un autre y fait un trou : seule la surface entre le grand et le petit est colorée. Un troisième contour dans le trou est de nouveau plein. La teinte est unie partout, même là où des objets non groupés se recouvrent.
+- **Le mode se choisit au clic droit sur le bouton Remplissage**, ou dans F10 › Affichage. Il est gardé d’une session à l’autre ; d’office : Densité.
+- **Ctrl+9 allume et éteint comme avant**, dans le mode choisi.
+- **Deux contours identiques superposés** dans un même groupe s’annulent : la surface reste vide. « Superposés » (touche à) les trouve et les retire, ou les met dans un calque « Contours superposés ».
+- Une image posée sous les contours ne change rien aux teintes. Pendant une comparaison à une image, les contours restent au trait seul, sans remplissage.
+- L’export d’image et le BAT gardent leurs propres coloriages.
+### v1.269.0 — Images sous les contours : exports, PDF et BAT aussi
+
+- **Attention, des BAT changent** : dans l’image exportée (PNG, JPEG, TIFF…), le **PDF**, l’**AI** et le **BAT** (aperçu, PDF, impression), une image placée **au-dessus** de contours dans le dessin passe maintenant **dessous**, comme à l’écran : les contours qu’elle cachait se voient. Cela vaut aussi pour les dessins déjà enregistrés : relire un BAT refait à partir d’un ancien dessin.
+- **Une image posée sur une surface pleine reste au-dessus d’elle** : un logo ou une photo sur un fond plein s’y voit comme avant. Elle reste alors aussi au-dessus de ce qui est placé **avant ce fond** dans le dessin : un contour dessiné avant le fond y est caché par elle, comme avant cette version (à l’écran, il se voit). Pour le voir dans le fichier, le placer après le fond. De même, deux images qui se recouvrent gardent leur ordre.
+- **Garder l’ancien ordre** : pour une seule image, décocher « Sous les contours » dans **Images du dessin** (c’est gardé avec le dessin) ; pour tous les dessins, décocher **F10 › Affichage › « Images toujours sous les contours »** (ce réglage est celui du poste). Décoché, l’ordre est exactement celui d’avant.
+- L’**opacité** d’une image est celle de l’écran dans tous ces fichiers, fond transparent compris.
+- **Luminosité, contraste, seuil et négatif** restent une aide à l’écran : les fichiers gardent l’image d’origine, et un message le dit après l’écriture, dans un traitement par lots et à l’assistant aussi.
+- « Comparer » et la carte des écarts ne vont jamais dans un fichier. Un BAT de la sélection qui contient une image suit l’ordre du dessin, plus celui des clics. La page 2 du BAT (devis) ne change pas.
+### v1.270.0 — Très longs segments : la mémoire ne suit plus leur longueur
+
+- **« Lier au parcours précédent » sur de très longs segments** (passes de plusieurs mètres) : les segments sont découpés par petits paquets au lieu d'être découpés tous à la fois. Sur 2 000 passes de 3 m : 1,9 Go de mémoire en plus avant, 0,2 Go maintenant. Les parcours sont les mêmes qu'avant, au mouvement près.
+- **Contrôle des boucles intérieures et contrôle du programme par relecture** : même correction, mêmes résultats.
+- **Coordonnée impossible** (plus de 500 km de coupe) dans un parcours lié : le calcul s'arrête et le panneau FAO dit quoi chercher, au lieu d'un message technique ou d'un calcul sans fin.
+### v1.271.0 — Illustrator et PDF : les versions à importer sont demandées
+
+- Quand un fichier Illustrator ou PDF s'importe de plusieurs façons, une petite fenêtre le demande, avec un aperçu : le filaire, les contours de l'épaisseur du trait, ou les deux à la fois (chacun dans son calque, à la même place). S'il a plusieurs pages ou plans de travail, une case par page.
+- Elle ne vient que s'il y a vraiment le choix, et seulement pour un fichier ouvert, importé, lâché ou collé seul. Plusieurs fichiers ensemble, l'assistant, les mails et les traitements automatiques ne demandent rien : ils suivent le réglage, ou le filaire.
+- « Ne plus demander » garde le choix dans F10 › Fichiers › Importer › « Traits des PDF et AI », qui a une valeur de plus : « Demander quand le fichier offre le choix », d'office. Un réglage resté sur « Filaire seul » repasse une fois à « Demander » ; les deux autres sont gardés.
+- Double clic dans l'explorateur : le fichier est reçu tout de suite, la question vient après ; « Ouvrir avec » sur plusieurs fichiers les ouvre ensemble, sans question.
+- Un import va toujours dans le dessin d'où il a été demandé, même si un autre fichier s'ouvre entre-temps.
+- Corrigé : plusieurs fichiers ouverts ensemble pouvaient ignorer ce réglage.
+### v1.272.0 — Assistant IA : une bulle d’aide qui disparaît pendant un calcul
+
+- Quand une bulle d’aide ou un avis disparaissait **pendant un calcul de l’assistant**, la barre d’état affichait « Erreur inattendue » et un clic fait dans une fenêtre ouverte (devis, BAT) pouvait se perdre : corrigé.
+### v1.273.0 — Combiner, Englobants, Décombiner, Dégrouper : rien ne se perd
+
+- Corrigé : Combiner et Englobants supprimaient les images et les textes sans tracé de la sélection. Ils restent, chacun dans son calque.
+- Englobants : chaque pièce garde le calque, l'outil, la couleur et le nom de la forme d'où vient son contour extérieur, au lieu de ceux de la première forme choisie. Combiner garde la couleur propre de la première forme.
+- Une opération FAO faite sur des objets choisis suit ces objets quand ils sont combinés, séparés, éclatés (S) ou dégroupés ; son parcours est à recalculer. Avant, elle n'avait plus rien à usiner. Ctrl+Z et Ctrl+Y lui rendent ses objets, sans toucher au travail fait ensuite dans la FAO.
+- Elle n'usine jamais plus que ce qu'elle visait : si un de ses objets est fondu avec un autre qu'elle ne visait pas (ou masqué), elle ne prend pas la nouvelle forme, et la barre d'état le dit : « Poche 2 : contours à rechoisir ». De même pour Raccordement, Raccord en courbe et Enveloppe par courbes.
+- Perçage, perçage à la fraise, taraudage, ébavurage des trous : dès que leurs trous changent (deux cercles combinés ne sont plus des trous, un anneau décombiné en donne deux), l'opération est nommée : « Perçage 1 : trous changés, à vérifier ».
+- La vérification avant l'usinage redit les opérations actives dont des objets choisis ne sont plus dans le dessin ; c'est bloquant si elles n'usinent plus rien.
+- Surfaçage : deux plaques combinées en une forme ne sont plus suivies, l'espace entre elles aurait été surfacé aussi. Si les objets choisis ne sont plus là, la plaque entière n'est plus surfacée à leur place.
+- Dégrouper un groupe masqué ou verrouillé laisse son contenu masqué ou verrouillé ; Décombiner aussi.
+- Les pontets et points de départ posés à la main vont avec le contour qui les porte.
+### v1.274.0 — BAT : travailler dans un autre onglet pendant qu’il est ouvert
+
+- La fenêtre du **BAT n’arrête plus VectorDrive** : elle appartient à l’onglet de son dessin. Changez d’onglet, dessinez, calculez, enregistrez, ouvrez un autre fichier : elle se range avec son onglet (« BAT · » devant son nom) et revient avec lui, à la même place, saisie intacte. Chaque onglet peut avoir **le sien**.
+- Dans la fenêtre du BAT, le bouton **« Autres onglets »** mène aux autres dessins, à un nouveau ou à un fichier à ouvrir ; les raccourcis d’onglets marchent aussi depuis elle.
+- Tant que son BAT est ouvert, un dessin **ne change pas** : le BAT montre toujours ce qui sera écrit. La barre d’état le dit, avec « Revenir au BAT » ; enregistrer et copier restent possibles. Les fenêtres déjà ouvertes à côté (vérification, réglages FAO, images, caractères, bibliothèque…) sont grisées devant lui.
+- Chaque BAT **garde son devis** : les réglages du devis relevés à son ouverture, et ce que vous y changez depuis lui. Un devis refait dans un autre onglet ne change plus ses prix, ni dans l’aperçu ni dans le PDF ; et un tarif changé depuis un BAT **ne vaut que pour lui** : ceux du poste ne bougent pas. La page 2 choisie et la mise en page restent retenues d’un BAT à l’autre, comme avant.
+- Pour qu’un tarif ou un montant changé depuis un BAT serve aux suivants : **« Garder pour les prochains devis »**, sous « Mise en page du devis… » ; si le BAT se ferme sans, la barre d’état le rappelle. La liste montre chaque valeur avant et après, et celle du poste si elle a changé entre-temps ; seul ce qui reste coché est écrit.
+- **Mise en page du devis…** est aussi une commande (Ctrl+K), hors d’un BAT. C’est par là que s’ouvre le mode direction : depuis un BAT, il est refusé.
+- Le PDF, l’impression, le devis en page 2 et le mail de réponse se font toujours dans le **bon dessin**. « Écrire le BAT… » dans une réponse par mail met la réponse de côté et la rend, PDF joint, une fois le BAT validé.
+- Fermer un onglet, fermer VectorDrive ou le mettre à jour avec un BAT **commencé** le demande : « Revenir au BAT » ou « Fermer sans le BAT ».
+- L’**assistant IA** et « Arrêter » restent utilisables pendant qu’un BAT est ouvert.
+### v1.275.0 — Gravure 2,5D : les très petites poches ne sont plus sautées
+
+- **L'intérieur des petites lettres (P, R, A, o…) est gravé** : une poche trop étroite pour que le cône y fasse un tour complet au fond, aux coins arrondis et d'un demi-millimètre environ, pouvait être sautée sans message par la finition au cône ; l'outil suivant devait tout y faire. De même pour une poche derrière un passage étroit (un e, un c presque fermé). Le cône y descend maintenant aussi bas que sa pointe le permet.
+- **Descente dans un rond ou une poche presque ronde** : droite, à l'avance de plongée, par paliers d'au plus la « Passe en Z de la gravure » (0,25 mm si elle est à 0), l'outil dégagé de 0,1 mm entre deux. Avant, un chemin trop court pour la plongée angulaire faisait des dizaines d'allers-retours sur quelques centièmes. Les autres formes ont le même parcours qu'avant.
+- **Poches trop petites pour l'outil** : le calcul dit maintenant combien il en laisse pleines, et où.
+- **Opération dont les formes ne sont plus dans le dessin** (supprimées, dégroupées, éclatées, combinées) : avertissement bloquant avant l'écriture du programme, même en série ou par l'assistant, et ligne signalée en orange dans la liste. Il nomme la gravure au cône qui passerait ensuite en pleine matière.
+- **« Finition 3D uniquement » liée, en plusieurs passes** : calcul plus rapide (124 s → 92 s sur une gravure en deux passes), même parcours.
+- **Gravure 2,5D : un seul champ pour les passes en profondeur.** « Passe en Z » et « Profondeurs des passes » n'avaient aucun effet sur ce parcours : réglé à 0,25 mm, il descendait quand même en une fois. Elles ne sont plus proposées dans son formulaire ; les paliers se règlent dans « Passe en Z de la gravure ». Pour les opérations déjà enregistrées, le contrôle avant usinage signale celle qui est restée sans effet. Les parcours existants ne changent pas.
+### v1.276.0 — Gravure 2,5D : la passe en Z mise en valeur
+
+- **« Passe en Z de la gravure » est juste sous la Profondeur**, dans un cadre de la couleur d'accent, visible sans défiler. Avant, elle était onze lignes plus bas.
+- **Une icône montre la descente** : le cône et un palier par passe, d'après la valeur saisie (une passe, deux passes… jusqu'à cinq dessinées). Elle reste nette sur un écran à 125, 150 ou 200 %.
+- **Le résultat est écrit à côté, pendant la frappe** : « 2 passes de 0,25 mm → 0,50 mm », « 1 seule passe de 0,50 mm ». Quand la profondeur ne se partage pas juste, le calcul fait des passes égales plus fines, et le formulaire le dit : « 3 passes de 0,167 mm → 0,50 mm (0,20 mm au plus, en passes égales) ».
+- **La profondeur annoncée est celle que l'outil atteint** : arrêtée par le corps de l'outil (modes « contour » et « ligne médiane ») ou par « Nombre de passes limité », elle est donnée avec sa raison : « 2 passes de 0,475 mm → 0,95 mm — limité par l'outil (3,00 mm demandés) ». Opération liée au parcours précédent : « 3 passes au plus », une passe pouvant n'avoir rien à enlever.
+- Le schéma du formulaire compte les passes comme le calcul (2 mm par 0,3333 : 6, il en montrait 7).
+- Les valeurs enregistrées, les parcours et la disposition des cases du formulaire ne changent pas.
+### v1.277.0 — Poches trop petites pour l’outil : dites et montrées
+
+- **Un avis après le calcul**, sans bloquer : « 12 poches trop petites pour cet outil (3006) : non gravées ». Avant, elles étaient sautées sans un mot. Le nombre reste devant le nom de l’opération (⚠ 12), dans le compte rendu et dans la vérification avant l’écriture du programme.
+- **« Montrer »** (dans l’avis, ou au clic droit sur l’opération) : les poches sont en surbrillance sur le dessin, entourées d’un anneau quand elles sont trop petites pour se voir. Une petite fenêtre les liste, de la plus grande à la plus petite, avec leur taille et le motif ; **Précédente et Suivante** cadrent le dessin sur chacune. Échap, un nouveau calcul ou des formes déplacées éteignent ; la liste suit les opérations mises en marche ou à l’arrêt. Rien n’est ajouté au dessin ni aux fichiers.
+- **« Sélectionner les contours concernés »** : pour créer aussitôt une opération avec un outil plus fin.
+- **Pas de fausse alerte** : si une autre opération active les grave, c’est dit simplement (« reprises par l’opération suivante »), sans avertissement. C’est mesuré : son outil doit passer sur presque toute la surface de la poche (80 %, îles déduites), et assez bas. Sinon l’alerte reste, plus discrète, avec ce qui est fait : « reprises en partie (40 % de la surface) » ou « (0,3 mm sur 1,5) ». Une opération à l’arrêt, à recalculer, enroulée ou d’une autre prise ne compte pas : dans le doute, la poche est dite non gravée.
+### v1.278.0 — Remplacer des formes : rien d'autre ne part, l'opération FAO suit ou est nommée
+
+- Corrigé : Joindre, Coins, les opérations booléennes, Pathfinder, Décaler, Simplifier, Pointillés, Hachures, Tampon, Ombrage, Enveloppe et les déformations supprimaient aussi l'image ou le texte sans tracé choisis avec les formes. Seuls les objets vraiment remplacés partent : un trait ouvert choisi avec des formes à hachurer reste aussi.
+- Corrigé : unir l'îlot d'une poche à une autre forme faisait vider l'îlot, sans message. La poche n'usine plus rien et la barre d'état la nomme : « Poche 2 : contours à rechoisir ». Même règle pour Joindre, Réunir les textes, Pathfinder, Pointillés, Hachures, Largeur variable, Contour du trait, Décaler quand des formes sont réunies, le pinceau, Rogner, Superposés, Raccorder, Multicopie, un texte posé sur sa courbe, et l'assistant.
+- Quand une forme en donne une autre sans rien fondre (congé, chanfrein, suppression des croisements, un seul décalage, zigzag, dilater, texte en courbes, couper au couteau…), l'opération suit d'elle-même : arrondir l'îlot d'une poche n'arrête plus la poche.
+- Trait double, trous retirés : l'opération suit et elle est nommée : « Gravure 1 : contour changé, à vérifier ». De même pour une poche ou un détourage dont on efface un des contours.
+- Corrigé : Intersections (« Normaliser », « Surface remplie ») refermait un trait ouvert, gravé alors sans message, et vidait un trait droit. Un trait ouvert reste tel quel, ses propres croisements aussi : les retirer avec « Gomme à boucles ».
+- Corrigé : Ctrl+Z après Raccorder ou Superposés rend aussi leurs formes aux opérations FAO.
+- En courbes : un texte choisi dans un groupe y est remplacé ; avant, il restait et ses contours s'ajoutaient par-dessus.
+- Une instruction, un texte machine ne sont plus nommés « à rechoisir » : ils n'usinent pas les objets qu'ils gardent. Un groupe vide ou une forme vide partis non plus.
+- Programmer un lot : un dessin ancien dont une opération a perdu tous ses objets est refusé en entier, avec le nom de l'opération ; aucun programme partiel n'est écrit. Rechoisir ses contours ou la décocher.
+### v1.279.0 — Passe de finition : l'ébauche garde son avance
+
+- **L'ébauche d'une opération à passe de finition n'est plus faite à l'avance de finition.** Avec le cadre de vitesses « Finition » actif, une gravure au cône, des lettres prismatiques, un détourage ou une poche réglés avec une surépaisseur et leur « Passe de finition » faisaient tout à l'avance de finition, dès la première passe en pleine matière. Les passes d'ébauche prennent maintenant l'avance d'ébauche ; seule la passe de finition prend celle de finition.
+- **L'avance de chaque passe est écrite dans le formulaire**, à côté de « Passe en Z de la gravure » et sous les cadres Ébauche et Finition ; la fiche de réglage et le rapport du parcours donnent aussi les deux.
+- **Dessins existants** : changent seulement les opérations qui ont à la fois le cadre Finition actif, une surépaisseur et la passe de finition, avec une avance d'ébauche différente de celle de finition. Leur parcours reste le même ; leur avance et leur temps estimé changent : programme à refaire. **Si l'avance d'ébauche est plus vive que celle de finition (1600 et 800, par exemple), l'ébauche de ces dessins va plus vite qu'avant** : le contrôle avant usinage le signale, « vérifier ». Une gravure sans passe de finition (le cône fin d'une reprise, par exemple) garde l'avance du cadre actif pour toutes ses passes.
+- **Poche en relief limitée au passage de l'outil** : son tour de finition prend maintenant l'avance de finition, cadre « Ébauche » actif compris : son programme change aussi.
+- **Un morceau va à l'avance du programme entier** : une reprise d'usinage arrêtée avant la finition, ou un panneau du milieu, garde l'avance d'ébauche.
+- Datron, avec les cycles de la machine (rectangles et ronds d'un détourage ou d'une poche) : le cycle fait aussi sa passe de finition à l'avance d'ébauche ; le formulaire et la fiche de réglage préviennent, et le programme le dit.
+- **Gravure au cône : la bonne passe en Z partout.** La fiche de réglage, la liste des modèles et les résumés de l'assistant montraient « Passe en Z », que ce parcours ne lit pas ; ils montrent « Passe en Z de la gravure », ou « en une fois ».
+### v1.280.0 — Très petites lettres : la marche à suivre
+
+- **Une fiche de réglage, `docs/petites_lettres.md`** : les quatre outils d'un logo à très petites lettres (Ø 2, puis cônes de 0,6, 0,2 et 0,1), leurs réglages, leurs avances, et les temps des deux façons de régler les pointes fines.
+- **Petites poches entre un motif et le cadre** : avec le cadre englobant laissé de côté, un creux fermé par un motif collé au cadre restait plein ; il est gravé.
+- **Pointe de 0,1 ou moins : elle ne descend droit que par paliers de 0,1 mm au plus** (0,25 avant), même avec une « Passe en Z de la gravure » plus grande ; l'entrée en rampe reste préférée dès qu'elle a la place.
+- Contrôle avant usinage : un texte machine ne demande plus de contours à rechoisir.
+- « Finition 3D uniquement » liée : moins de mémoire sur les très longs contours, même parcours.
+### v1.281.0 — Contrôle final
+
+- Tableau des opérations : le réglage FAO n'est plus relu une fois de plus à chaque mise à jour pour la mention des poches non gravées.

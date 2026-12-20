@@ -49,7 +49,7 @@ def _readable() -> tuple:
 #: dessins que le navigateur montre : tous ceux que VectorDrive lit, comme Importer
 BROWSER_EXT = _readable()
 TYPEEDIT_EXT = ('.vnd', '.vnl', '.vnm', '.gvt')
-IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif', '.heic', '.heif', '.avif')
+IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif', '.webp', '.heic', '.heif', '.avif')
 SOLID_EXT = ('.stp', '.step', '.igs', '.iges', '.stl', '.3dxml', '.catpart', '.catproduct', '.cgr', '.catdrawing',
              '.3mf', '.obj', '.sc', '.solidcraft', '.solvecraft')
 _KNOWN = ('.dxf', '.dwg', '.smb', '.svg', '.ai', '.eps', '.pdf', '.vdz') + TYPEEDIT_EXT + IMAGE_EXT + SOLID_EXT
@@ -492,15 +492,8 @@ class FileBrowserPanel(SymbolPanel):
         ext = f.suffix.lower()
         cache = self.__dict__.setdefault('_types', {})
         if ext not in cache:
-            from ..io import registry
-            from .nc_preview import is_program
-            fmt = registry.by_extension(f)
-            if is_program(f):
-                cache[ext] = tr('Programme {0}').format(ext.lstrip('.').upper())
-            elif fmt is not None:
-                cache[ext] = tr(fmt.label)
-            else:
-                cache[ext] = tr('Fichier {0}').format(ext.lstrip('.').upper())
+            from .filetypes import type_name
+            cache[ext] = type_name(f)
         return cache[ext]
 
     def _icon_of(self, f: pathlib.Path) -> QIcon:

@@ -677,8 +677,10 @@ class Mode3dMixin:
             new = step.read(src, pl)                       # vue de dessus de la face choisie
             if not any(L.items for L in new.layers) and P3.normal_of(pl.face) is not None:
                 new = self._placed_mesh_view(src, pl) or new   # posée en biais : aucune face horizontale lue
+            before = self._ops_before(it for L in doc.layers for it in L.items) if undo else []
             for L in doc.layers:
                 L.items = self._without_view(L.items)
+            self._ops_follow(before, {}, lost=True)
             keep = [L for L in doc.layers if L.items or not L.name.startswith('STEP')]
             doc.layers = keep + [L for L in new.layers if L.items]
             if not doc.layers:

@@ -492,6 +492,75 @@ def _entity_color(e, d, layer: str, block_color: str | None) -> str | None:
 INSERT_MAX = 500_000
 
 
+#: écart au-delà duquel le contour d'un remplissage n'est pas le même tracé que le contour dessiné (mm)
+FILL_TOL = 0.01
+
+
+def _drop_fills(doc: Document, hatched: set, tol: float = FILL_TOL) -> None:
+    """Illustrator écrit une forme pleine deux fois : son remplissage (HATCH) et son contour ; chaque contour
+    s'usinait deux fois (16/12). Le contour d'un remplissage (`hatched` : id des formes) est retiré quand le même
+    tracé, du même outil, est dans le calque : chaque point de l'un (sommets et milieux, courbes aplaties) à moins de
+    `tol` (mm, le dessin est déjà en mm) de l'autre, et inversement — quels que soient le point de départ et le sens.
+    Les candidats viennent d'une grille sur le coin du cadre : jamais toutes les paires (17/12). Au moindre doute
+    (cadre, nombre de contours, ouvert ou fermé, un seul point trop loin), les deux restent ; un remplissage sans
+    contour reste."""
+    import numpy as np
+    import shapely
+    n, cell, flat = 0, 4 * tol, {}
+
+    def line(it):                                        # (tracé aplati, bande de ± tol autour), une fois par forme
+        got = flat.get(id(it))
+        if got is None:
+            pts = np.asarray(it.path.contours[0].flatten(tol / 4), dtype=float).reshape(-1, 2)
+            geo = shapely.linestrings(pts) if len(pts) > 1 else shapely.points(pts[0])
+            band = shapely.buffer(geo, tol, quad_segs=16)
+            shapely.prepare(band)
+            got = flat[id(it)] = (pts, band)
+        return got
+
+    def one(it):
+        cs = getattr(getattr(it, 'path', None), 'contours', None)
+        return isinstance(it, Shape) and cs is not None and len(cs) == 1 and len(cs[0].segments) > 0
+
+    for L in doc.layers:
+        drawn: dict = {}
+        for it in L.items:
+            if id(it) not in hatched and one(it) and (b := it.path.bbox()):
+                drawn.setdefault((it.tool, round(b[0] / cell), round(b[1] / cell)), []).append((b, it))
+
+        def twin(it) -> bool:
+            b = it.path.bbox() if one(it) else None
+            if not b:
+                return False
+            i, j = round(b[0] / cell), round(b[1] / cell)
+            for di in (-1, 0, 1):
+                for dj in (-1, 0, 1):
+                    for o, other in drawn.get((it.tool, i + di, j + dj), ()):
+                        if (max(abs(p - q) for p, q in zip(b, o)) <= 2 * tol
+                                and it.path.contours[0].closed == other.path.contours[0].closed
+                                and not _far(line(it)[0], line(other)[1]) and not _far(line(other)[0], line(it)[1])):
+                            return True
+            return False
+        kept = [it for it in L.items if id(it) not in hatched or not twin(it)]
+        n += len(L.items) - len(kept)
+        L.items = kept
+    if n:
+        from ..i18n import tr
+        doc.report.append(
+            tr('{0} contour(s) de remplissage écrits deux fois dans le DXF : lus une seule fois').format(n))
+
+
+def _far(a, band) -> bool:
+    """Un sommet ou un milieu de segment de la ligne `a` (points n × 2) est hors de `band` (bande de ± tol autour de
+    l'autre ligne, préparée : un index, pas toutes les paires point-segment)."""
+    import numpy as np
+    import shapely
+    if len(a) == 0:
+        return True
+    p = np.concatenate([a, (a[1:] + a[:-1]) / 2]) if len(a) > 1 else a
+    return not bool(shapely.contains_xy(band, p[:, 0], p[:, 1]).all())
+
+
 def read(path) -> Document:
     try:
         d = ezdxf.readfile(str(path))
@@ -528,6 +597,10 @@ def read(path) -> Document:
                 L = layers[layer_name] = Layer(name=layer_name)
                 doc.layers.append(L)
             L.items.append(Shape(path=Path([c]), tool=tool))
+            if e.dxftype() == 'HATCH':
+                hatched.add(id(L.items[-1]))
+
+    hatched: set = set()                                 # contours lus d'un remplissage (HATCH)
 
     def walk(entities, layer_override=None, depth=0, block_color=None):
         for e in entities:
@@ -631,10 +704,17 @@ def read(path) -> Document:
         # pour une pièce à graver ; on garde les cotes telles qu'écrites.
         if bb and max(abs(v) for v in bb) > 10_000:
             inv = Affine.scaling(1 / scale)
+            fills = set()                                # les remplissages suivent leurs formes ramenées (17/12)
             for L in doc.layers:
-                L.items = [it.transformed(inv) for it in L.items]
+                moved = [it.transformed(inv) for it in L.items]
+                fills.update(id(b) for a, b in zip(L.items, moved) if id(a) in hatched)
+                L.items = moved
+            hatched.clear()
+            hatched.update(fills)
             doc.report.append('$INSUNITS ignoré (cotes déjà en mm)')
             scale = 1.0
+    if hatched:                                          # en mm, l'unité du fichier retenue ou non (17/12)
+        _drop_fills(doc, hatched)
     import numpy as np                                   # maillages 3D : à l'échelle retenue, en mm
     meshes += [(lay, tool, np.concatenate(parts)) for (lay, tool), parts in faces3d.items()]
     got = [0, 0]

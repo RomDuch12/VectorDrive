@@ -134,14 +134,20 @@ def toolpath_html(doc, setup, op, paths, opts: ReportOptions, *, spec=None, file
             out.append(_lines([(tr('Nom de l\'outil'), tool.name), (tr('Référence'), tool.ref), (tr('Fournisseur'), tool.vendor)]))
         if opts.tool_geometry:
             out.append(_h3(tr('Géométrie')))
-            out.append(_lines([(tr('Numéro'), tool.number), (tr('Forme'), tr(M.TOOL_KINDS.get(tool.kind, tool.kind))),
+            out.append(_lines([(tr(M.tool_field_label('number', tool.kind, 'Numéro')), tool.number),
+                               (tr('Forme'), tr(M.TOOL_KINDS.get(tool.kind, tool.kind))),
                                (tr('Angle'), f'{tool.angle:g}°'.replace('.', ',') if tool.angle else ''),
                                (tr('Troncature'), _mm(tool.tip) if tool.tip else ''), (tr('Diamètre de l\'outil'), _mm(tool.diameter))]))
     if tool is not None and (opts.feeds or opts.spindle):
         out.append(_h2(tr('Vitesse')))
         if opts.feeds:
+            rough, fin = M.pass_feeds(op, tool, paths)
             out.append(_lines([(tr('Vitesse de plongée'), f'{(op.plunge or tool.plunge):g} mm/min'.replace('.', ',')),
-                               (tr('Vitesse d\'avance'), f'{M.op_feed(op, tool):g} mm/min'.replace('.', ','))]))
+                               (tr('Vitesse d\'avance'), f'{rough:g} mm/min'.replace('.', ','))] +
+                              ([(tr('Avance de la passe de finition'), f'{fin:g} mm/min'.replace('.', ',') + (
+                                  ' ' + tr('(rectangle ou rond fait par le cycle de la machine : une seule avance, {0} '
+                                           'mm/min)').format(f'{rough:g}'.replace('.', ','))
+                                  if M.may_cycle(op, paths) else ''))] if fin and fin != rough else [])))
         if opts.spindle:
             out.append(_lines([(tr('Vitesse de la broche'), f'{(op.spindle or tool.spindle):g} tr/min'.replace('.', ','))]))
     if opts.duration or opts.length:

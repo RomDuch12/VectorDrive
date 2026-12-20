@@ -408,7 +408,9 @@ def sections(settings=None) -> dict | None:
             raise Missing(tr('Boîte noire du devis sans emplacement sur ce poste : devis refusé. Demandez à la '
                              'direction.'))
         return None
-    return json.loads(json.dumps(_load(path, s)[1]))
+    fresh = json.loads(json.dumps(_load(path, s)[1]))
+    held = getattr(s, 'box_sections', None)              # 19/12 : un BAT ouvert garde le contenu de son ouverture
+    return held(fresh) if held is not None else fresh
 
 
 def section(name: str, settings=None):
@@ -447,9 +449,25 @@ def info(settings=None) -> dict:
 _SESSION: dict = {}
 
 
+def from_bat(settings=None) -> bool:
+    """Ces réglages sont-ils ceux, gardés, d'un BAT ouvert (`io.quote_hold`, 19/12) ? Rien ne s'y programme."""
+    return getattr(_settings(settings), 'held_for_bat', False) is True
+
+
+def bat_refusal() -> str:
+    return tr('Le mode direction ne s’ouvre pas depuis un BAT : la boîte noire sert à tous les postes, et ce BAT garde '
+              'le devis de son ouverture. Allez sur un dessin sans BAT ouvert, puis « Mise en page du devis… » '
+              '(Ctrl+K pour la chercher) et « Direction… ».')
+
+
+def _not_from_bat(settings) -> None:
+    if from_bat(settings):
+        raise BlackBoxError(bat_refusal())
+
+
 def is_direction(settings=None) -> bool:
-    """Le mode direction est-il ouvert pour la boîte noire de ce poste ?"""
-    if not _SESSION:
+    """Le mode direction est-il ouvert pour la boîte noire de ce poste ? Jamais depuis un BAT ouvert."""
+    if not _SESSION or from_bat(settings):
         return False
     pin = _pin(settings).get('cle')
     return bool(pin) and pin == _SESSION.get('cle')
@@ -468,6 +486,7 @@ def unlock(password: str, settings=None, previous_password: str | None = None) -
     retenus par le poste, jamais ceux du fichier ; pas un fichier à la clé abîmée. Lève `WrongPassword`, `Missing`,
     `Tampered`."""
     s = _settings(settings)
+    _not_from_bat(s)
     path = location(s)
     if path is None:
         raise Missing(tr('Aucune boîte noire du devis sur ce poste.'))
@@ -535,6 +554,7 @@ def replaced(settings=None) -> bool:
 
 
 def _need_direction(settings) -> None:
+    _not_from_bat(settings)
     if not is_direction(settings):
         raise BlackBoxError(tr('Réservé à la direction : ouvrez d’abord le mode direction.'))
 
@@ -577,6 +597,7 @@ def create(path, password: str, secs: dict, settings=None) -> pathlib.Path:
     mode direction est ouvert. Lève `BlackBoxError` (mot de passe trop court, boîte déjà là, dossier hors
     d'atteinte)."""
     s = _settings(settings)
+    _not_from_bat(s)
     if active(s):
         raise BlackBoxError(tr('Ce poste a déjà une boîte noire du devis : reprogrammez-la en mode direction.'))
     if len(str(password or '')) < MIN_PASSWORD:
@@ -680,6 +701,7 @@ def join(path, settings=None, notes: list | None = None) -> pathlib.Path:
     `….vdbn.ancien` — jamais effacé — pour que les postes qui le lisaient rejoignent le nouveau). Un renommage
     impossible est ajouté à `notes` (à montrer à la direction). Lève `BlackBoxError`."""
     s = _settings(settings)
+    _not_from_bat(s)
     path = target(path)
     moved_from = None
     if active(s) and not is_direction(s):
@@ -775,6 +797,7 @@ def forget(settings=None, password: str | None = None) -> None:
     garde déjà (`PIN_KEY`), sans le fichier. Le poste peut ensuite recevoir une nouvelle boîte (`create`, `join`).
     Lève `BlackBoxError`, `WrongPassword`."""
     s = _settings(settings)
+    _not_from_bat(s)
     if not is_direction(s):
         if password is None:
             _need_direction(s)

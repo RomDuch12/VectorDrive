@@ -6,3 +6,8 @@ option (see LICENSE, LICENSE-MIT, LICENSE-APACHE).
 
 This product includes third-party software; see THIRD_PARTY_NOTICES.md and
 the "licences" folder.
+
+VectorDrive is independent software. It is not developed, endorsed or
+supported by JPT. JPT is a trademark or name of its owner, mentioned only to
+state which laser source the table of pulse durations and frequencies
+describes.

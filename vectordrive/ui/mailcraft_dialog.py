@@ -38,6 +38,7 @@ from ..i18n import tr
 from ..io import mail_clients as MCL
 from ..io import mail_request as MR
 from ..io import mailcraft as MC
+from .mail_review import plain_tip
 
 #: la dernière boîte choisie (retenue, pas une option)
 BOX_KEY = 'mailcraft/boite'
@@ -69,7 +70,7 @@ def background(parent, title: str, fn, *args):
 def _say(win, title: str, text: str, exec_dialog: bool) -> None:
     win.statusBar().showMessage(f'{title} : {text}', 15000)
     if exec_dialog:
-        QMessageBox.warning(win, title, text)
+        QMessageBox.warning(win, title, plain_tip(text))
 
 
 # --- import -------------------------------------------------------------------------------------------------------
@@ -200,6 +201,7 @@ class InboxDialog(QDialog):
         self.preview.setReadOnly(True)                   # texte seul : jamais de HTML, d'image distante ni de lien
         lay.addWidget(self.preview, 1)
         self.state = QLabel('')
+        self.state.setTextFormat(Qt.TextFormat.PlainText)
         self.state.setWordWrap(True)
         self.state.setTextFormat(Qt.TextFormat.PlainText)
         lay.addWidget(self.state)
@@ -307,7 +309,7 @@ class InboxDialog(QDialog):
             it = _Row([m['date'], m['de'], m['objet'], ', '.join(m['pieces']), ', '.join(m.get('categories') or ())])
             it.setData(0, Qt.ItemDataRole.UserRole, m['id'])
             it.setData(0, SORT_ROLE, m.get('quand') or '')
-            it.setToolTip(2, m['extrait'] or m['objet'])
+            it.setToolTip(2, plain_tip(m['extrait'] or m['objet']))
             if not m.get('lu', True):                    # non lu : en gras, comme dans MailCraft
                 font = it.font(0)
                 font.setBold(True)
@@ -505,12 +507,16 @@ def proposed_files(win, fields: dict, limit: int = 6) -> list:
 def make_bat(win) -> str:
     """« Écrire le BAT… » : la fenêtre du BAT (réglages, aperçu), puis le PDF écrit dans le dossier des BAT sous un
     nom libre ; rend son chemin ('' : annulé)."""
-    from ..io import proof
     info = win._proof_info()
-    if info is None:
-        return ''
+    return bat_file(win, info) if info is not None else ''
+
+
+def bat_file(win, info) -> str:
+    """Le PDF du BAT validé `info`, dans le dossier des BAT, sous un nom libre ; son chemin ('' : pas écrit)."""
+    from ..io import proof
     default = f'BAT {info.reference or pathlib.Path(win.path or "dessin").stem} n{info.bat_number}.pdf'
-    return win.write_proof(str(proof.free_name(pathlib.Path(win._last_dir('bat')) / default)), info) or ''
+    return win.write_proof(str(proof.free_name(pathlib.Path(win._last_dir('bat')) / default)), info,
+                           show=False) or ''     # joint au mail : la fenêtre du mail reste devant
 
 
 class ReplyDialog(QDialog):
@@ -623,8 +629,17 @@ class ReplyDialog(QDialog):
         if paths:
             self.fill_text()
 
+    BAT = 2                                              # fermée pour faire le BAT : elle revient ensuite (19/12)
+    bat_after = False                                    # `reply_by_mail` s'en charge
+
     def _write_bat(self) -> None:
-        got = self.make_bat() if self.make_bat else ''
+        if self.bat_after:
+            self.done(self.BAT)
+            return
+        self.add_bat(self.make_bat() if self.make_bat else '')
+
+    def add_bat(self, got: str) -> None:
+        """Le BAT écrit (son chemin, '' : pas écrit) joint au mail."""
         if got:
             self.add_file(got)
             self.fill_text()
@@ -685,8 +700,23 @@ def reply_by_mail(win, *, params: dict | None = None, exec_dialog: bool = True, 
                       signature=sig, make_bat=lambda: make_bat(win))
     if target and dlg.target.findData(target) >= 0:      # « Ouvrir dans MailCraft… » (13/12) : cible choisie
         dlg.target.setCurrentIndex(dlg.target.findData(target))
+    return _reply_asked(win, dlg, fields, params, exec_dialog, mc)
+
+
+def _reply_asked(win, dlg, fields: dict, params, exec_dialog: bool, mc):
+    """La réponse relue dans `dlg`, puis écrite. « Écrire le BAT… » la met de côté telle quelle et ouvre le BAT dans
+    son onglet, sans arrêter les autres (19/12) ; validé (joint au mail) ou annulé, la réponse revient."""
+    dlg.bat_after = exec_dialog
+    code = dlg.exec() if exec_dialog else QDialog.DialogCode.Accepted
+    if code == ReplyDialog.BAT:
+        def back(info=None):
+            if info is not None:
+                dlg.add_bat(bat_file(win, info))
+            _reply_asked(win, dlg, fields, params, exec_dialog, mc)
+        win.open_bat(back, cancelled=back, dropped=dlg.deleteLater, keeps=tr('et le mail de réponse commencé'))
+        return None
     try:
-        if exec_dialog and dlg.exec() != QDialog.DialogCode.Accepted:
+        if code != QDialog.DialogCode.Accepted:
             return None
         v = dlg.values()
     finally:

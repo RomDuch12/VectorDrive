@@ -272,6 +272,7 @@ def _tile_marks(p: QPainter, printer: QPrinter, pw: float, ph: float, m: float, 
 def paint_prims(p: QPainter, prims, base: QTransform, min_pen: float = 0.0) -> None:
     """Primitives d'une page BAT (mm, y vers le haut) peintes avec `base`
     (mm → appareil) ; les images à leur pleine résolution."""
+    from ..core.underlay import view_of
     from ..io.raster import qimage_of
     seen: dict = {}                                      # la même image (filigrane répété) : décodée une fois
     for pr in prims:
@@ -284,7 +285,9 @@ def paint_prims(p: QPainter, prims, base: QTransform, min_pen: float = 0.0) -> N
             m = pr.matrix
             p.setTransform(QTransform(m.a / q.width(), m.b / q.width(), m.c / q.height(), m.d / q.height(),
                                       m.e, m.f) * base)
+            p.setOpacity(view_of(pr.image)['opacite'])
             p.drawImage(0, 0, q)
+            p.setOpacity(1.0)
             continue
         p.setTransform(base)
         q = to_qpath(pr.path)
@@ -300,10 +303,10 @@ def paint_prims(p: QPainter, prims, base: QTransform, min_pen: float = 0.0) -> N
 ASK_QUOTE = object()
 
 
-def print_proof(doc, info, printer: QPrinter, items=None, quote=ASK_QUOTE) -> None:
+def print_proof(doc, info, printer: QPrinter, items=None, quote=ASK_QUOTE, refused: bool = False) -> None:
     """Page BAT (format et orientation choisis) : mêmes primitives que l'épreuve PDF. `quote` : la page du devis
     (`proof.quote_page_of`, calculée une fois par l'appelant : l'aperçu repeint souvent) ou None ; non donnée, elle
-    est calculée ici."""
+    est calculée ici. `refused` : elle a été refusée (16/12), et les prix ne sont pas imprimés à sa place."""
     from ..io import proof
     prims, PW, PH = proof.build(doc, info, items)
     from PySide6.QtCore import QSizeF
@@ -319,7 +322,9 @@ def print_proof(doc, info, printer: QPrinter, items=None, quote=ASK_QUOTE) -> No
     tf = _mm_transform(printer, PW, PH)
     paint_prims(p, prims, tf)
     if quote is ASK_QUOTE:                                       # 28/11 : la page du devis en page 2, à son format
-        quote = proof.quote_page_of(doc, info, items)
+        why: list = []
+        quote = proof.quote_page_of(doc, info, items, why)
+        refused = bool(why)
     if quote is not None:
         qid = {(round(w), round(h)): v for v, (w, h) in
                (('A4', (210, 297)), ('A3', (297, 420)), ('A5', (148, 210)), ('Letter', (216, 279)))}
@@ -329,8 +334,10 @@ def print_proof(doc, info, printer: QPrinter, items=None, quote=ASK_QUOTE) -> No
         printer.setPageOrientation(QPageLayout.Orientation.Landscape if quote.width > quote.height
                                    else QPageLayout.Orientation.Portrait)
         printer.newPage()
-        paint_prims(p, quote.prims, _mm_transform(printer, quote.width, quote.height))
-    for title, lines in ([] if quote is not None else proof.price_pages(doc, info, items)):   # question 29
+        paint_prims(p, list(quote.prims) + proof.checked_prims(getattr(quote, 'fields', None)),   # 17/12
+                    _mm_transform(printer, quote.width, quote.height))
+    for title, lines in ([] if quote is not None or refused
+                         else proof.price_pages(doc, info, items)):   # question 29
         for page in proof.price_page_prims(info, title, lines, PW, PH):
             printer.newPage()
             paint_prims(p, page, tf)

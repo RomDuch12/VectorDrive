@@ -141,7 +141,8 @@ class ToolPrefsDialog(QDialog):
         ranked = toolprefs.ordered(self.library, self.kind(), {self.kind(): p})
         for t in ranked[:200]:
             ok = toolprefs.suits(t, self.kind(), {self.kind(): p})
-            it = QListWidgetItem(f'{"✓" if ok else "·"}  T{t.number} {t.name} — Ø {t.diameter:g}  '
+            num = '' if t.kind == 'laser' else f'T{t.number} '
+            it = QListWidgetItem(f'{"✓" if ok else "·"}  {num}{t.name} — Ø {t.diameter:g}  '
                                  f'({toollib.folder_of(t)})')
             if not ok:
                 it.setForeground(Qt.GlobalColor.gray)

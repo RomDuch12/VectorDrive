@@ -540,26 +540,74 @@ def order_folder_renamed(old: str, new: str, prefix: str = ORDER_FOLDER) -> None
 # --- application -------------------------------------------------------------------------------------
 def _match(setup: model.CamSetup, t: model.CamTool, settings: bool = False) -> model.CamTool | None:
     """L'outil du réglage qui vaut l'outil `t` d'un modèle, ou None ; `settings` (modèle de TauDrive,
-    `from_taudrive`) ou laser repris de TauDrive : un laser seulement aux mêmes réglages (`_same_laser`)."""
-    settings = settings or model.from_taudrive(t)  # (les lasers de TauDrive portent presque tous le même T)
+    `from_taudrive`) ou laser : seulement aux mêmes réglages (`_same_laser` ; tout laser depuis le 15/12 — un
+    homonyme réglé autrement graverait à sa puissance, pas à celle que montre le formulaire). Une fraise homonyme :
+    aussi aux mêmes réglages de coupe (`same_settings`), sauf si c'est le même outil (même identifiant : les
+    dernières valeurs d'un formulaire de ce dessin) — 17/12."""
+    strict = t.kind == 'laser' and not settings and not model.from_taudrive(t)
+    settings = settings or t.kind == 'laser'      # (les lasers de TauDrive portent presque tous le même T)
     for s in setup.tools:
         if s.number == t.number and s.kind == t.kind and abs(s.diameter - t.diameter) <= 0.01 \
-                and (s.kind != 'conique' or abs(s.angle - t.angle) <= 0.01) and (not settings or _same_laser(s, t)):
+                and (s.kind != 'conique' or abs(s.angle - t.angle) <= 0.01) \
+                and (not settings or _same_laser(s, t, strict)) and _same_namesake(s, t):
             return s
     for s in setup.tools:                       # même nom : aussi la même sorte et la même taille (deux fiches TypeEdit
         if t.name and s.name == t.name and s.kind == t.kind and _same_size(s, t):     # peuvent porter le même nom)
-            if not settings or _same_laser(s, t):
+            if (not settings or _same_laser(s, t, strict)) and _same_namesake(s, t):
                 return s
     return None
 
 
-def _same_laser(a: model.CamTool, b: model.CamTool) -> bool:
+#: réglages de coupe d'une fraise (tout outil autre qu'un laser) que le programme écrit ou que le calcul suit : deux
+#: homonymes ne se valent qu'aux mêmes (17/12 : « pour les fraises outil à part et affiche la valeur d'usinage, idem
+#: laser »)
+CUT_SETTINGS = ('spindle', 'feed', 'plunge', 'ramp_feed', 'finish_feed', 'step_down', 'stepover', 'tip', 'angle')
+
+
+def setting_changes(a: model.CamTool, b: model.CamTool) -> list:
+    """Les réglages de coupe (`CUT_SETTINGS`) de la fraise `a` que la fraise `b` règle autrement ; deux lasers, ou un
+    laser : [] (leurs réglages : `_same_laser`)."""
+    if a.kind == 'laser' or b.kind == 'laser':
+        return []
+    keys = [k for k in CUT_SETTINGS if k not in ('tip', 'angle') or a.kind not in FLAT_KINDS]
+    return [k for k in keys
+            if abs(round(cut_value(a, k), FEED_DECIMALS) - round(cut_value(b, k), FEED_DECIMALS)) > 1e-6]
+
+
+#: natures d'outil sans pointe ni angle au sommet : ces deux cotes n'y font rien
+FLAT_KINDS = ('fraise', 'boule')
+
+
+def cut_value(t: model.CamTool, k: str) -> float:
+    """Le réglage `k` avec lequel la fraise `t` usine : avance en rampe à 0, celle de plongée ; avance de finition
+    à 0, celle de coupe."""
+    v = model.as_number(getattr(t, k))
+    if v <= 0 and k in ('ramp_feed', 'finish_feed'):
+        v = model.as_number(t.plunge if k == 'ramp_feed' else t.feed)
+    return v
+
+
+def same_settings(a: model.CamTool, b: model.CamTool) -> bool:
+    """Deux fraises aux mêmes réglages de coupe : l'une vaut l'autre ; un laser : vrai (`_same_laser`)."""
+    return not setting_changes(a, b)
+
+
+def _same_namesake(s: model.CamTool, t: model.CamTool) -> bool:
+    """L'outil `s` du dessin vaut-il l'outil `t` d'un modèle, à son nom ? Un homonyme réglé autrement : non — il
+    usinerait à ses vitesses, pas à celles que montre le formulaire (17/12) ; le même outil (même identifiant) : oui."""
+    return s.name != t.name or s.id == t.id or same_settings(s, t)
+
+
+def _same_laser(a: model.CamTool, b: model.CamTool, strict: bool = False) -> bool:
     """Deux lasers ne se valent qu'aux mêmes réglages : puissance, couple F-T et vitesse sont sur l'outil, et les
     process de TauDrive ont presque tous le même numéro T (01/12) ; les autres outils : vrai. L'impulsion n'est
     comparée que si les deux en ont une : l'outil d'un modèle de la 1.86.0 n'en a pas, et vaut le laser réimporté
-    du même process."""
+    du même process. `strict` : l'impulsion toujours, et l'entrée du magasin (le numéro) si `b` en a une."""
     if a.kind != 'laser' or b.kind != 'laser':
         return True
+    if strict and (model.as_number(a.pulse) != model.as_number(b.pulse) or b.number > 0 and a.number != b.number
+                   or model.to_set(a) != model.to_set(b)):
+        return False
     keys = ['power', 'frequency']
     if model.as_number(a.pulse) > 0 and model.as_number(b.pulse) > 0:
         keys.append('pulse')
@@ -634,7 +682,7 @@ def apply(setup: model.CamSetup, tpl: dict, *, sources: list | None = None,
         taken.add(new.number)
         s.tools.append(new)
         ids[t.id] = new.id
-        report.append(f'outil ajouté : T{new.number} {new.name}')
+        report.append('outil ajouté : ' + ('' if new.kind == 'laser' else f'T{new.number} ') + new.name)
     n = 0
     groups: dict = {}                            # ensembles faits à la main du modèle : neufs à chaque application
     old = _version(tpl) < VERSION                # avant la version 2 : reprises de gamme non liées d'office

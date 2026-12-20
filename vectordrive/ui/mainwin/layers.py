@@ -31,6 +31,7 @@ class LayersMixin:
             tabs.addTab(drawing, tr('Dessin'))
             tabs.tabBar().setTabButton(0, tabs.tabBar().ButtonPosition.RightSide, None)
             tabs.tabCloseRequested.connect(self.close_workspace)
+            tabs.currentChanged.connect(lambda _i: self._bats_follow())      # le BAT reste avec le dessin (19/12)
             self.setCentralWidget(tabs)
             if docks:                                    # les panneaux gardent leur largeur
                 self.resizeDocks(docks, widths, Qt.Orientation.Horizontal)

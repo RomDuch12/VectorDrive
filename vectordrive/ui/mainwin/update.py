@@ -259,7 +259,11 @@ class UpdateMixin:
         else:
             update.launch_installer(path)
         self.modified = False
-        QApplication.quit()
+        self._bats_settled = True                        # (demandé plus haut, `_confirm_discard`)
+        try:
+            QApplication.quit()
+        finally:
+            self._bats_settled = False
 
     # --- mise à jour de l'application par dossier (demande du 24/11 : « Bouton maj App ») ---------------------
     def app_update(self, params=None, exec_dialog: bool = True) -> dict:
@@ -423,6 +427,8 @@ class UpdateMixin:
         stop = busy()                                    # (l'assistant a pu reprendre pendant la confirmation)
         if stop:
             return stop
+        if not self._bat_leave(self.docs):               # un BAT commencé ne passe pas à la mise à jour
+            return {'etat': 'annule', 'version': found.version}
         self.finish_typing()                             # le texte qui s'écrit est fini avant d'être passé
         # aucun dessin n'est proposé à l'enregistrement : tous les onglets passent à la nouvelle version, tels quels
         # (demande du 26/11 : « attention à récupérer tous les onglets »)

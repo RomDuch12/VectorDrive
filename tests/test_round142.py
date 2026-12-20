@@ -1,5 +1,5 @@
-"""Round 142 : rectangle de sélection tiré du bas vers le haut (objets
-touchés), cercles complets écrits en CIRCLE dans les DXF (trous pour
+"""Round 142 : rectangle de sélection (objets touchés ou inclus, touche E
+depuis le 19/12), cercles complets écrits en CIRCLE dans les DXF (trous pour
 NeoDrive), logiciel encastré : ni l'écran d'accueil ni une fenêtre de
 passage, reprise si la fenêtre logée disparaît, message si le logiciel a
 passé la main à un exemplaire déjà ouvert."""
@@ -45,21 +45,21 @@ class TestCrossing(unittest.TestCase):
         self.c.set_document(d)
         self.c.fit() if hasattr(self.c, 'fit') else None
 
-    def pts(self, x0, y0, x1, y1, upward):
-        """Coins à l'écran d'un rectangle du document, tiré vers le haut ou vers le bas."""
-        top, bottom = self.c.to_screen(x0, y1), self.c.to_screen(x1, y0)   # y du document vers le haut
-        return (bottom, top) if upward else (top, bottom)
+    def pts(self, x0, y0, x1, y1, touch):
+        """Coins à l'écran d'un rectangle du document ; `touch` : objets touchés, sinon entièrement inclus."""
+        self.c.band_touch = touch
+        return self.c.to_screen(x0, y1), self.c.to_screen(x1, y0)
 
     def ids(self, items):
         return {id(i) for i in items}
 
     def test_window_only_inside(self):
-        s, n = self.pts(40, 40, 60, 85, upward=False)                     # vers le bas : contenus seulement
+        s, n = self.pts(40, 40, 60, 85, touch=False)                      # contenus seulement
         got = self.ids(self.c.band_items(s, n))
         self.assertEqual(got, {id(self.circle)})
 
     def test_crossing_touched(self):
-        s, n = self.pts(40, 40, 60, 85, upward=True)                      # vers le haut : touchés aussi
+        s, n = self.pts(40, 40, 60, 85, touch=True)                       # touchés aussi
         got = self.ids(self.c.band_items(s, n))
         self.assertIn(id(self.circle), got)
         self.assertIn(id(self.line), got)                                 # la ligne traverse le rectangle
@@ -67,23 +67,26 @@ class TestCrossing(unittest.TestCase):
         self.assertNotIn(id(self.group), got)
 
     def test_group_taken_whole(self):
-        s, n = self.pts(22, 10, 30, 30, upward=True)                      # touche un seul carré du groupe
+        s, n = self.pts(22, 10, 30, 30, touch=True)                       # touche un seul carré du groupe
         got = self.c.band_items(s, n)
         self.assertIn(id(self.group), self.ids(got))                      # l'ensemble entier
         self.assertNotIn(id(self.group.children[0]), self.ids(got))
 
     def test_frame_edge_and_filled(self):
-        s, n = self.pts(95, 40, 105, 60, upward=True)                     # sur le bord droit du cadre
+        s, n = self.pts(95, 40, 105, 60, touch=True)                      # sur le bord droit du cadre
         self.assertIn(id(self.frame), self.ids(self.c.band_items(s, n)))
-        s, n = self.pts(130, 10, 140, 20, upward=True)                    # dans un objet plein
+        s, n = self.pts(130, 10, 140, 20, touch=True)                     # dans un objet plein
         self.assertIn(id(self.filled), self.ids(self.c.band_items(s, n)))
-        s, n = self.pts(130, 10, 140, 20, upward=False)
+        s, n = self.pts(130, 10, 140, 20, touch=False)
         self.assertNotIn(id(self.filled), self.ids(self.c.band_items(s, n)))
 
-    def test_flag(self):
-        from vectordrive.ui.canvas import Canvas
-        self.assertTrue(Canvas.band_is_crossing({'start': QPointF(10, 100), 'now': QPointF(50, 20)}))
-        self.assertFalse(Canvas.band_is_crossing({'start': QPointF(10, 20), 'now': QPointF(50, 100)}))
+    def test_direction_does_not_matter(self):
+        for touch in (True, False):
+            a, b = self.pts(40, 40, 60, 85, touch)
+            c, d = QPointF(a.x(), b.y()), QPointF(b.x(), a.y())
+            got = [self.ids(self.c.band_items(s, n)) for s, n in ((a, b), (b, a), (c, d), (d, c))]
+            self.assertEqual(got, [got[0]] * 4)
+            self.assertEqual(id(self.line) in got[0], touch)
 
     def test_touches_rect_curves(self):
         from vectordrive.ui.canvas import touches_rect

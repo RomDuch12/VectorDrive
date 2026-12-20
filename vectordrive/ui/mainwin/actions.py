@@ -51,6 +51,9 @@ class ActionsMixin:
         a('import', tr('Importer'), self.import_dialog, 'Ctrl+I', 'import')
         a('export', tr('Exporter'), self.export_dialog, 'Ctrl+E', 'export')
         a('proof', tr('BAT PDF'), self.export_proof, 'Ctrl+Shift+P', 'pdf', tip=tr('Épreuve PDF (bon à tirer)'))
+        a('quote_page_layout', tr('Mise en page du devis…'), lambda _=False: self.quote_page_layout(), None, 'pdf',
+          tip=tr('La page du devis de ce poste, hors d’un BAT : en-tête, colonnes, TVA, conditions, couleurs ; et la '
+                 'boîte noire de la direction (« Direction… »)'))
         a('bat_mail', tr('BAT depuis un mail…'), lambda _=False: self.bat_from_mail(), None, 'import',
           tip=tr('Un message enregistré en .eml ou .msg (ou glissé sur le plan de travail, aussi depuis Outlook ou '
                  'Thunderbird) : client, quantité, dimensions, matière, délai et pièces jointes relevés, relus avant '
@@ -315,7 +318,8 @@ class ActionsMixin:
           tip=tr('Traits et remplissages à leur couleur : celle donnée à l\'objet (Édition › Couleur…), sinon celle '
                  'de son outil (table des outils) ; décoché : tous à l\'encre'))
         a('fill', tr('Remplissage'), self._toggle_fill, 'Ctrl+9', 'fill', checkable=True,
-          tip=tr('Contours fermés remplis de la couleur de leur outil'))
+          tip=tr('Contours fermés remplis de la couleur de leur outil. Clic droit : densité (les teintes s’ajoutent) '
+                 'ou pair-impair (un contour groupé dans un autre y fait un trou, teinte unie)'))
         for digit in ReferenceGrid.KEYS:                 # Ctrl + pavé numérique : le point de référence (F2)
             name = next(lb for p, lb in ReferenceGrid.POINTS if p == ReferenceGrid.point_of_key(digit))
             a(f'reference_{digit}', tr('Référence : {0}').format(tr(name)),
@@ -519,7 +523,7 @@ class ActionsMixin:
                               ('dup_free', tr('Duplication libre'), 'duplicate'),
                               ('start_point', tr('Point de départ à la souris'), 'direction')):
             act = a(f'tool_{key}', text, lambda checked, k=key: checked and self.set_tool(k),
-                    {'measure_rect': 'Shift+D'}.get(key), ic, checkable=True)
+                    {'measure_rect': 'Shift+D', 'eraser': 'Shift+G'}.get(key), ic, checkable=True)
             self.tool_group.addAction(act)
         for key, tip in (('axis_v', tr('Redresser : faire tourner la sélection autour d\'un point (1er clic) pour '
                                        'qu\'un autre point (2e clic) soit à sa verticale ; F3 : accrochage aux points')),
@@ -561,6 +565,11 @@ class ActionsMixin:
                                               'Tab : l\'autre portion'))):
             self.A[f'tool_{key}'].setToolTip(tip)
             self.A[f'tool_{key}'].setStatusTip(tip)
+        tip = tr('Sélection : un clic sur un objet, ou un rectangle tiré depuis le vide, dans n’importe quel sens. '
+                 'Bouton tenu, E : objets touchés ou entièrement inclus ; Maj au départ : cadres englobants touchés ; '
+                 'Ctrl : ajouter')
+        self.A['tool_select'].setToolTip(tip)
+        self.A['tool_select'].setStatusTip(tip)
         tip = tr('Sélection au lasso : clics = lasso polygonal, glisser = à main levée ; double-clic ou Entrée '
                  'pour prendre les objets touchés (opérateur et filtre de sélection compris)')
         self.A['tool_lasso'].setToolTip(tip)
@@ -617,8 +626,9 @@ class ActionsMixin:
                  'triangle esquissé, sinon une courbe lissée (Maj au lâcher : courbe lissée seulement)')
         self.A['tool_shaper'].setToolTip(tip)
         self.A['tool_shaper'].setStatusTip(tip)
-        tip = tr('Gomme : glisser efface ce qu\'elle couvre (formes de la sélection, sinon toutes) ; [ et ] : '
-                 'plus petite, plus grande')
+        tip = tr('Gomme : glisser efface ce qu\'elle couvre (formes de la sélection, sinon toutes) ; '
+                 'Alt+glisser : un rectangle ; [ et ] : plus petite, plus grande ; clic droit sur le bouton : '
+                 'diamètre, forme, précision, cible')
         self.A['tool_eraser'].setToolTip(tip)
         self.A['tool_eraser'].setStatusTip(tip)
         tip = tr('Emporte-pièce : un clic retire d\'un contour une longueur donnée (centrée sur le clic), ou ce que '
@@ -796,7 +806,9 @@ class ActionsMixin:
                      ('top', tr('Haut')), ('vcenter', tr('Centre V')), ('bottom', tr('Bas')),
                      ('center', tr('Centres'))):
             a(f'align_{k}', t, lambda _=False, kk=k: self.align(kk), None, f'align_{k}',
-              tip=tr('Aligner : {0}').format(t.lower()))
+              tip=tr('Aligner : {0}. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus '
+                     'sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas')
+              .format(t.lower()))
         a('center_plate', tr('Centrer plaque'), self.center_on_plate, None, 'center_plate',
           tip=tr('Centrer la sélection sur la plaque'))
         a('center_origin', tr('Centrer sur l\'origine'), lambda _=False: self.center_on_origin(), 'Alt+W',
@@ -909,16 +921,26 @@ class ActionsMixin:
           tip=tr('Arrondir les coins (en Mode Point : les nœuds sélectionnés)'))
         a('chamfer', tr('Chanfreins'), lambda: self.corner_dialog('chamfer'), None, 'chamfer',
           tip=tr('Chanfreiner les coins (en Mode Point : les nœuds sélectionnés)'))
-        a('node_delete', tr('Supprimer point'), self.node_delete, None, 'node_delete')
+        a('node_delete', tr('Supprimer point'), self.node_delete, None, 'node_delete',
+          tip=tr('Retire les points choisis, eux seuls : les points hors courbe voisins restent à leur place, liés aux '
+                 'points en courbe les plus proches (F10 › Dessin)'))
         a('node_break', tr('Couper'), self.node_break, None, 'break', tip=tr('Couper le contour au point sélectionné'))
         for key, text, tip in (
                 ('node_line', tr('En droite'), tr('Segments entre les points sélectionnés → droites')),
                 ('node_curve', tr('En courbe'), tr('Segments entre les points sélectionnés → courbes modifiables')),
                 ('node_smooth', tr('Lisser'), tr('Points sélectionnés lisses (poignées alignées)')),
                 ('node_symmetric', tr('Symétrique'), tr('Points sélectionnés symétriques (poignées alignées, même longueur)')),
-                ('node_align_h', tr('Aligner H'), tr('Points sélectionnés à la même hauteur')),
-                ('node_align_v', tr('Aligner V'), tr('Points sélectionnés à la même abscisse'))):
+                ('node_align_h', tr('Aligner H'), tr('Points sélectionnés, en ou hors courbe, à la même '
+                                                      'hauteur ; une poignée seule : à celle de son point ; hors du '
+                                                      'Mode Point : répartit les objets choisis (Répartir H)')),
+                ('node_align_v', tr('Aligner V'), tr('Points sélectionnés, en ou hors courbe, à la même '
+                                                      'abscisse ; une poignée seule : à celle de son point ; hors du '
+                                                      'Mode Point : répartit les objets choisis (Répartir V)'))):
             a(key, text, lambda _=False, kk=key: self.node_edit(kk), None, key, tip=tip)
+        a('node_align_line', tr('Aligner sur 2 points'), lambda _=False: self.node_align_line(), 'Alt+J',
+          'node_align_line', tip=tr('Les deux premiers points choisis donnent la direction et ne bougent pas ; les '
+                                    'suivants (Maj+clic, Maj+rectangle), en ou hors courbe, viennent sur leur droite, '
+                                    'à angle droit'))
         a('node_average', tr('Moyenne'), lambda _=False: self.node_edit('node_average'), None, 'node_align_h',
           tip=tr('Points sélectionnés réunis en un seul endroit : leur point moyen (puis Joindre pour souder deux '
                  'bouts ouverts)'))
@@ -1071,9 +1093,13 @@ class ActionsMixin:
         for k, t in (('h', tr('Répartir H')), ('v', tr('Répartir V')), ('hc', tr('Centres H')),
                      ('vc', tr('Centres V'))):
             a(f'distribute_{k}', t, lambda _=False, kk=k: self.distribute_items(kk), None, f'distribute_{k}',
-              tip=tr('Espacements égaux (le premier et le dernier objet restent en place)'))
-        for k, t, tip in (('h', tr('Espacer H'), tr('Objets placés de gauche à droite avec un écart imposé')),
-                          ('v', tr('Espacer V'), tr('Objets placés de bas en haut avec un écart imposé'))):
+              tip=tr('Espacements égaux (le premier et le dernier objet restent en place)') if len(k) == 2 else
+              tr('Objets, ou points en Mode Point, à espaces égaux : le premier et le dernier restent en place ; clic '
+                 'droit : un espace de x mm depuis le premier'))
+        for k, t, tip in (('h', tr('Espacer H'), tr('Objets, ou points en Mode Point, placés de gauche à droite '
+                                                 'avec un écart imposé')),
+                          ('v', tr('Espacer V'), tr('Objets, ou points en Mode Point, placés de bas en haut '
+                                                 'avec un écart imposé'))):
             a(f'space_{k}', t, lambda _=False, kk=k: self.space_items(kk), None, f'distribute_{k}', tip=tip)
         for k, t in (('w', tr('Même largeur')), ('h', tr('Même hauteur')), ('both', tr('Même taille'))):
             a(f'same_{k}', t, lambda _=False, kk=k: self.same_size_items(kk), None, f'same_{k}',
@@ -1103,9 +1129,17 @@ class ActionsMixin:
             act.setChecked(k in self.SNAP_DEFAULT)
         self.canvas.snap.modes = set(self.SNAP_DEFAULT)     # les cases et l'accrochage d'accord dès le départ
         a('snap_tracking', tr('Repérage'), self._snap_tracking, 'F11', 'snap_guide', checkable=True,
-          tip=tr('Repérage d\'accrochage (F11) : survoler des points accrochés les retient ; '
-                 'le curseur s\'accroche ensuite sur leurs verticales et horizontales, '
-                 'et à leurs croisements'))
+          tip=tr('Repérage d’accrochage (F11) : le curseur s’aligne sur les verticales et les horizontales des '
+                 'marqueurs que vous posez (commande « Marqueur de repérage »), et à leurs croisements ; clic droit : '
+                 'marqueurs à la main ou automatiques'))
+        a('snap_mark', tr('Marqueur de repérage'), lambda: self.snap_mark(), 'W', 'snap_guide',
+          tip=tr('Repérage (F11) : pose un marqueur sur le point accroché sous le curseur, ou le retire, aussi pendant '
+                 'un tracé ou un déplacement, bouton de la souris enfoncé ; posés avec la flèche, les marqueurs '
+                 'passent à l’outil choisi ensuite ; ils s’effacent à la fin de l’outil, ou par Échap avec la flèche')
+          ).setAutoRepeat(False)                         # touche tenue : pas posé, retiré, posé…
+        a('snap_marks_clear', tr('Effacer les marqueurs de repérage'), lambda: self.snap_marks_clear(), 'Shift+W',
+          'snap_guide', tip=tr('Repérage (F11) : retire tous les marqueurs posés, aussi pendant un tracé ou un '
+                               'déplacement ; Échap, avec la flèche, les retire aussi')).setAutoRepeat(False)
         a('snap_polar', tr('Repérage polaire'), self._snap_polar, 'Shift+F12', 'snap_guide', checkable=True,
           tip=tr('Repérage polaire (Maj+F12) : depuis le dernier point cliqué, le curseur s\'accroche aux angles '
                  'multiples du pas (15° par défaut ; clic droit sur le bouton : changer le pas)'))
@@ -1567,6 +1601,21 @@ class ActionsMixin:
         a('image_edit', tr('Éditer l\'image'), lambda _=False: self.image_edit(), None, 'trace',
           tip=tr('Ouvrir l\'image choisie dans l\'éditeur d\'images du poste ; à chaque enregistrement, '
                  'elle est reprise dans le dessin, à sa place'))
+        a('image_panel', tr('Images du dessin'), lambda _=False: self.image_window(), None, 'trace',
+          tip=tr('Une image (photo, scan) derrière le dessin : opacité, sous les contours, verrou, calage par deux '
+                 'points, contours en filaire au-dessus pour comparer'))
+        a('image_compare', tr('Comparer à l’image'), self._toggle_image_compare, None, 'trace', checkable=True,
+          tip=tr('Les contours en filaire, d’une couleur qui tranche, au-dessus des images : pour contrôler un tracé '
+                 'sur la photo ou le scan. La couleur : « Images du dessin »'))
+        a('image_fit', tr('Caler l’image'), lambda _=False: self.image_fit(), None, 'trace',
+          tip=tr('Deux repères cliqués sur l’image, et leur place sur le dessin : l’image est déplacée, tournée et mise '
+                 'à l’échelle (Entrée après la première paire : déplacée ; Maj au dernier clic : même échelle)'))
+        a('image_crop', tr('Rogner l’image'), lambda _=False: self.image_crop(), None, 'trace',
+          tip=tr('Glissez un rectangle sur l’image : elle ne garde que ce qu’il couvre, à la même place (annulable)'))
+        a('image_gap', tr('Écarts image / contours'), lambda on=False: self.toggle_image_gap(bool(on)), None, 'trace',
+          checkable=True,
+          tip=tr('En rouge, le sombre de l’image qu’aucun contour fermé ne couvre ; en bleu, les contours fermés sans rien '
+                 'de sombre dessous. Suit le dessin ; le seuil : « Images du dessin » (automatique sinon)'))
         a('setup_sheet', tr('Fiche de réglage'), lambda _=False: self.setup_sheet(), None, 'print',
           tip=tr('Feuille d\'atelier à imprimer : plaque, outils, opérations dans l\'ordre, temps estimés, '
                  'avertissements et vue des trajectoires (HTML)'))

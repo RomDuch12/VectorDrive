@@ -85,9 +85,11 @@ class NestingMixin:
         self.push_undo(title)
         home = doc.layer_of(items[0]) or doc.active_layer
         if not spec.keep_original:
-            gone = {id(it) for it in (items[1:] if spec.ignore_first else items)}
+            old = items[1:] if spec.ignore_first else items
+            gone, follow = {id(it) for it in old}, self._ops_guard(old)
             for L in doc.layers:
                 L.items = [it for it in L.items if id(it) not in gone]
+            follow()
         used = {L.name for L in doc.layers}
         tool = min(max(spec.cut_tool, 0), max(len(doc.tools) - 1, 0))
         made = []

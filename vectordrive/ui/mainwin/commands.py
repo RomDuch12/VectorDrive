@@ -62,13 +62,13 @@ class CommandsMixin:
         message, rien au dessin, à la vue, à la sélection…), la barre d'état le
         dit avec la raison probable : jamais un bouton muet."""
         from PySide6.QtWidgets import QApplication
-        if self.agent_tab_locked() and not self._lock_free(act):     # l'onglet tenu par l'assistant (24/11) ;
-            self._agent_refused()                        # même lancée par une autre (Ctrl+K)
+        if self._lock_refuses(act):                      # l'onglet tenu par l'assistant (24/11), ou dont le BAT est
+            self._tab_refused()                          # ouvert (19/12) ; même lancée par une autre (Ctrl+K)
             return
         if getattr(self, '_fx_depth', 0):                # commande lancée par une autre : sans contrôle
             return slot()
         if self._wants_copy(act):
-            slot = lambda run=slot: self._on_copy_of_selection(run)
+            slot = lambda run=slot: self._on_copy_of_selection(run, str(act.property('vd_key') or ''))
         if not hasattr(self, '_fx_counts'):
             self._fx_counts = [0, 0]                     # messages de la barre d'état, presse-papiers du système
             self.statusBar().messageChanged.connect(lambda _m: self._fx_counts.__setitem__(0, self._fx_counts[0] + 1))
@@ -98,6 +98,7 @@ class CommandsMixin:
     #: d'un coup. Pas les outils à la souris ; pas En segment, En angle, Portion en arc, où Maj désigne l'autre portion.
     KEEP_ORIGINAL = frozenset(('combine', 'uncombine', 'to_curves', 'remove_loops', 'explode', 'punch', 'to_arcs', 'segment',
                                'reverse', 'approximate', 'smooth_curve', 'chain', 'fillet', 'chamfer', 'join', 'node_refine', 'node_align_h',
+                               'node_align_line',
                                'node_align_v', 'node_line', 'node_curve', 'align_left', 'align_right', 'align_top',
                                'align_bottom', 'align_hcenter', 'align_vcenter', 'align_center', 'align_left_out',
                                'align_right_out', 'align_top_out', 'align_bottom_out', 'align_plate_left', 'align_plate_right',
@@ -124,7 +125,11 @@ class CommandsMixin:
     def _wants_copy(self, act) -> bool:
         """Maj enfoncée sur une de ces commandes, avec une sélection. Un raccourci qui contient lui-même Maj ne compte pas."""
         return (str(act.property('vd_key') or '') in self.KEEP_ORIGINAL and bool(self.canvas.selection) and self._shift_held()
-                and not any('Shift' in s.toString() for s in act.shortcuts()))
+                and not any('Shift' in s.toString() for s in act.shortcuts())
+                # Aligner H, V hors du Mode Point : des objets répartis ; la copie du premier et du dernier resterait
+                # sur eux, gravée deux fois (19/12)
+                and not (act.property('vd_key') in ('node_align_h', 'node_align_v')
+                         and type(self.canvas.tool_obj).__name__ != 'NodeTool'))
 
     def _copy_selection_in_place(self) -> list:
         """Une copie de chaque objet sélectionné, juste au-dessus de lui ; les copies deviennent la sélection."""
@@ -140,11 +145,24 @@ class CommandsMixin:
         self.canvas.select(copies)
         return copies
 
-    def _on_copy_of_selection(self, slot) -> None:
+    def _on_copy_of_selection(self, slot, key: str = '') -> None:
         """Lance la commande sur une copie de la sélection, annulable d'un coup. Si elle ne fait rien (fenêtre annulée,
         message), la copie est retirée : elle resterait invisible sur l'original et serait gravée deux fois."""
         originals = list(self.canvas.selection)
+        was, kept = self._align_ref, self._kept_reference()
+        ref = None
+        if key.startswith('align_') and not key.startswith('align_plate_'):
+            # la référence d'un alignement n'est pas copiée : sa copie resterait sur elle, gravée deux fois (19/12)
+            ref = kept if kept is not None else originals[0] if len(originals) >= 2 else None
+            if ref is not None and kept is None:
+                self.canvas.select(originals[1:])
+        elif key.startswith('same_'):
+            ref = kept                                   # le modèle de Même taille : pas copié non plus
+        elif key.startswith(('distribute_', 'space_')):
+            self.canvas.select(self._with_reference(originals))
         copies = self._copy_selection_in_place()
+        if ref is not None:
+            self._align_ref = (ref.id, frozenset(c.id for c in copies))
         mark = self._undo[-1]
         try:
             slot()
@@ -152,12 +170,17 @@ class CommandsMixin:
             at = next((i for i, s in enumerate(self._undo) if s is mark), None)
             if at is not None and at + 1 < len(self._undo):
                 del self._undo[at + 1]                   # copie et commande : un seul pas
+                if ref is not None:                      # Défaire rendra la sélection des originaux
+                    from .arrange import AlignLabel
+                    label = AlignLabel.of(self._label_of(mark), [s.id for s in originals], kept)
+                    self._undo[at] = (*mark[:6], label, *mark[7:])
             elif at is not None:
                 ids = {id(c) for c in copies}
                 for L in self.canvas.doc.layers:
                     L.items[:] = [x for x in L.items if id(x) not in ids]
                 del self._undo[at]
                 self.canvas.select(originals)
+                self._align_ref = was
                 self.canvas.invalidate()
 
     def _silent_command(self, act) -> None:
@@ -200,6 +223,8 @@ class CommandsMixin:
                                            for s in a.shortcuts()] for k, a in self.A.items()}
         scheme, te, custom = SC.load(self.settings)
         SC.apply(self.A, SC.effective(self._default_shortcuts, scheme, te, custom))
+        if getattr(self, '_snap_kept', False):           # les touches des marqueurs, dites dans la barre d'état et F3
+            self._apply_snap_marks()
 
     def shortcuts_dialog(self, exec_dialog: bool = True, embedded: bool = False):
         """Les raccourcis clavier, dans leur fenêtre ; `embedded` : la page de l'onglet Raccourcis des options (F10),
@@ -452,21 +477,30 @@ class CommandsMixin:
         l'assistant), bandeau « Arrêter » — ou tout rendu."""
         if getattr(self, '_agent_visit', 0) or getattr(self, 'canvas', None) is None:
             return
-        locked = self.agent_tab_locked()
-        if locked == getattr(self, '_agent_locked_view', False):
+        agent, bat = self.agent_tab_locked(), self.bat_tab_locked()     # … ou son BAT est ouvert (19/12)
+        before, locked = getattr(self, '_locked_by', (False, False)), agent or bat
+        if (agent, bat) == before:
             return
-        self._agent_locked_view = locked
+        self._locked_by = (agent, bat)
         from PySide6.QtWidgets import QDockWidget
         from .. import agent_lock as AL
         if getattr(self, '_agent_filter', None) is None:
-            self._agent_filter = AL.InputLock(self.agent_tab_locked, self._agent_refused, self)
+            self._agent_filter = AL.InputLock(self.tab_locked, self._tab_refused, self)
             for name in ('canvas', 'ruler_h', 'ruler_v', 'ruler_corner'):     # les règles : guides, origine
                 w = getattr(self, name, None)
                 if w is not None:
                     w.installEventFilter(self._agent_filter)
             self._agent_banner = AL.Banner(self._agent_stop, self)
             self.statusBar().addPermanentWidget(self._agent_banner)
-        self._agent_banner.setVisible(locked)
+            from .bat import BatBanner
+            self._bat_banner = BatBanner(self.show_bat, self)
+            self.statusBar().addPermanentWidget(self._bat_banner)
+        self._agent_banner.setVisible(agent)
+        self._bat_banner.setVisible(bat)
+        if bat != before[1]:
+            self._bat_windows(bat)
+        if locked == any(before):                        # d'un dessin protégé à un autre : déjà grisé
+            return
         if locked:
             mine = getattr(self, 'dock_assistant', None)
             r = getattr(self, 'ribbon', None)            # ses pages, pas le ruban : la barre des onglets de dessin
@@ -522,12 +556,13 @@ class CommandsMixin:
                         sel = [it for it in mine[1] if id(it) in alive]
                         if [id(x) for x in sel] != [id(x) for x in c.selection]:
                             c.select(sel)
+                            self._align_ref = mine[3]
                         if mine[2] != self._cam_rows():
                             self._cam_rows(mine[2])
                     yield
                 finally:
                     try:
-                        self._agent_sel = (weakref.ref(tab), list(c.selection), self._cam_rows())
+                        self._agent_sel = (weakref.ref(tab), list(c.selection), self._cam_rows(), self._align_ref)
                     finally:
                         self._agent_visit -= 1
                 return
@@ -535,8 +570,10 @@ class CommandsMixin:
             keep = {'sel': list(c.selection), 'tool': c.tool_obj, 'name': getattr(c, 'tool', None),
                     'views': list(c._views), 'solo': c.solo_layer,
                     'brush': self._format_brush, 'props': getattr(self, '_props_brush', None),
+                    'align': self._align_ref,
                     'rot': (c.rot_mode, c.pivot, list(c.frozen_picked)),
                     'rows': self._cam_rows(), 'guard': getattr(self, 'fao_guard', None),
+                    'held': getattr(self, '_undo_held', False),
                     'stale': getattr(self.panel3d, 'stale', None) if self.panel3d is not None else None}
             # pas redessinés pendant le passage (le reste de la fenêtre l'est : une barre de progression reste vue)
             frozen = [w for w in (c, getattr(self, 'layers_panel', None), getattr(self, 'cam_panel', None))
@@ -546,6 +583,7 @@ class CommandsMixin:
             c.tool_obj = None                            # l'outil de l'utilisateur, à moitié tracé : mis de côté
             self.fao_guard = None                        # l'alarme FAO veille sur l'onglet de l'utilisateur
             self._props_brush = None                     # son pinceau « reproduire les propriétés » aussi
+            self._undo_held = False                      # sa fenêtre ouverte dans un `one_undo` : pas nos pas à nous
             # ailleurs : ni le ruban (Mise en forme, panneaux de la sélection) ni la machine ne suivent son dessin
             self._agent_away = getattr(self, '_agent_away', 0) + 1
             loaded = False
@@ -558,13 +596,14 @@ class CommandsMixin:
                 if mine is not None and mine[0]() is tab:
                     alive = {id(it) for it in c.doc.iter_items()}
                     c.select([it for it in mine[1] if id(it) in alive])
+                    self._align_ref = mine[3]            # et sa référence d'alignement
                     self._cam_rows(mine[2])
                 yield
             finally:
                 try:
                     try:
                         if loaded:                       # son travail, sans la vue de l'utilisateur
-                            self._agent_sel = (weakref.ref(tab), list(c.selection), self._cam_rows())
+                            self._agent_sel = (weakref.ref(tab), list(c.selection), self._cam_rows(), self._align_ref)
                             self._store_work()
                     finally:                             # quoi qu'il arrive : l'onglet de l'utilisateur revient
                         k = next((n for n, t in enumerate(self.docs) if t is back), None)
@@ -587,8 +626,10 @@ class CommandsMixin:
                         self.panel3d.stale = keep['stale']
                 finally:
                     self.fao_guard = keep['guard']
+                    self._undo_held = keep['held']
                     self._format_brush = keep['brush']   # après la sélection remise : rien n'est peint
                     self._props_brush = keep['props']
+                    self._align_ref = keep['align']
                     self._agent_away -= 1
                     self._agent_visit -= 1
                     for w in frozen:

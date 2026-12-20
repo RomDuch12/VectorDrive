@@ -351,6 +351,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         install_fields()                                 # champs de valeur : double-clic, virgule ou point
         self.canvas = Canvas()
         self.canvas.undo_push = self.push_undo
+        self.canvas.ops_guard = self._ops_guard
         from PySide6.QtWidgets import QStackedWidget
         self.stage = QStackedWidget()                  # plan de travail : 2D (dessin) ou 3D (pièce)
         self.stage.addWidget(self._with_rulers(self.canvas))
@@ -432,10 +433,14 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self.canvas.cursorMoved.connect(self._on_cursor)
         self.canvas.snapMoved.connect(self._on_snap)
         self.canvas.selectionChanged.connect(self._on_selection)
+        self.canvas.picked.connect(lambda: self._forget_align_ref())     # recliqué : à lui de servir
         self.canvas.documentChanged.connect(self._on_doc_changed)
         self.canvas.toolFinished.connect(lambda: self.set_tool('select'))
+        self.canvas.marksChanged.connect(lambda: self._snap_status())
         self.canvas.toolExitRequested.connect(lambda: self.set_tool('select'))
-        self.canvas.fileDropped.connect(self._file_dropped)
+        self.canvas.fileDropped.connect(lambda path, x, y: self._file_by_hand(path, x, y))
+        self.canvas.filesDropped.connect(lambda files, x, y: self._files_dropped(files, x, y))
+        self.setAcceptDrops(True)                        # un fichier lâché hors du plan de travail : ouvert (16/12)
         self.canvas.mailDropped.connect(lambda got: self._mail_dropped(got))     # mail glissé sans fichier (09/12)
         self.canvas.textRequested.connect(self.new_text)
         self.canvas.itemDoubleClicked.connect(self._item_double_clicked)
@@ -460,6 +465,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         except (TypeError, ValueError):
             pass
         self.canvas.eraser_radius = max(0.05, self._cad_value('gomme', 'radius', 1.0))     # retenus (round 1145)
+        self.eraser_opts_load()                          # forme, précision, cible de la gomme (round rgomme)
         self.canvas.breakline_size = max(0.0, self._cad_value('ligne_coupure', 'size', 0.0))
         self.canvas.breakline_ext = max(0.0, self._cad_value('ligne_coupure', 'extension', 0.0))
         self.canvas.rightClicked.connect(self._on_right_click)
@@ -485,7 +491,11 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self.canvas.arrowStepChanged.connect(self._arrow_step_changed)
         self.canvas.stepRequested.connect(self.arrow_step_move)
         self.canvas.originChanged.connect(self._origin_changed)
+        self.canvas.bandModeChanged.connect(                             # touche E pendant le rectangle : retenu
+            lambda on: self.settings.setValue('dessin/rectangle_selection', 'touche' if on else 'inclus'))
         self.apply_options()
+        from .reveal import keep_folder_choice
+        keep_folder_choice(self.settings)                  # l'ancienne case du BAT, devenue un choix de F10 (15/12)
         from ..core import fonts as _fonts
         _fonts.rebase()                                    # les polices des dossiers des réglages ne sont pas « installées »
         self._fonts_gen = _fonts.generation()              # ses dessins naissent avec les polices d'aujourd'hui
@@ -718,12 +728,44 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         super().moveEvent(ev)
         self._hold_full_screen()
 
+    def dragEnterEvent(self, ev) -> None:                 # noqa: N802 (API Qt)
+        # un glisser parti de VectorDrive (panneau, bibliothèque, onglet) n'ouvre jamais rien ; seuls les fichiers
+        # qu'il lit sont acceptés (17/12)
+        if ev.source() is None and self._droppable(self._local_files(ev.mimeData())):
+            ev.setDropAction(Qt.DropAction.CopyAction)     # jamais déplacé : l'explorateur garde le fichier
+            ev.accept()
+
+    dragMoveEvent = dragEnterEvent                         # noqa: N815 (API Qt)
+
+    def dropEvent(self, ev) -> None:                      # noqa: N802 (API Qt)
+        files = self._local_files(ev.mimeData()) if ev.source() is None else []
+        if self._droppable(files):
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()                                    # ouverts après le dépôt : l'explorateur n'attend pas
+            QTimer.singleShot(0, self, lambda: self._open_dropped(files))
+
     def changeEvent(self, ev) -> None:                     # noqa: N802 (API Qt)
         super().changeEvent(ev)
         if ev.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             QTimer.singleShot(0, self.fonts_rescan)         # retour dans VectorDrive : une police installée entre-temps
 
     def closeEvent(self, ev) -> None:
+        # les BAT commencés d'abord (19/12), une seule question ; fermeture refusée plus loin : ils sont toujours là
+        if getattr(self, '_reopening', None) is None and not self._bat_leave(self.docs):
+            ev.ignore()
+            return
+        self._bats_settled = True
+        try:
+            self._close_window(ev)
+        finally:
+            self._bats_settled = False
+        if getattr(self, '_closing', False):
+            for t in self.docs:
+                self._bat_drop(t)
+
+    def _close_window(self, ev) -> None:
+        """La fermeture elle-même (`closeEvent`)."""
+        from . import instance
         job = getattr(self, '_reopening', None)
         if job is not None:                              # (15/12) session en cours de reprise : fermée juste après,
             job.close_after = True                       # rien d'écrit à moitié
@@ -734,6 +776,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
             ev.ignore()
             return
         self.finish_typing()                             # le texte qui s'écrit est fini avant d'être gardé
+        refused = self._open_before_closing()            # reçus à l'instant (double clic) : gardés avec la session
         saved = False
         if self.session_dir is not None:                 # session silencieuse : tout est gardé, sans question
             try:
@@ -746,6 +789,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
                 self.session_dir = keep
                 if not ok:
                     ev.ignore()
+                    self._say_refused(refused)           # la fenêtre reste : dit à l'écran aussi
                     return
         if saved or self._confirm_discard():
             self._closing = True
@@ -760,6 +804,9 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
                 lock.unlock()
                 self._session_lock = None
                 self.session_dir = None
+            server, self._instance_server = getattr(self, '_instance_server', None), None
+            if server is not None:                       # un lancement qui attend son accusé est coupé maintenant, la
+                instance.hang_up(server)                 # session libre : il ouvre sa fenêtre, avec elle (19/12)
             self.remember_window()                       # sa place et sa taille : pour le prochain lancement
             self._release_favorites()                    # avant la destruction des commandes (plantage, 15/11)
             srv = getattr(self, '_agent_server', None)
@@ -783,6 +830,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
             ev.accept()
         else:
             ev.ignore()
+            self._say_refused(refused)
 
     # --- reprendre une ancienne version portable (demandes du 27/11) ----------------------------------------------
     def adoption_text(self, res) -> str:
@@ -855,8 +903,8 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         import sys
         from PySide6.QtWidgets import QApplication
         if sys.platform != 'win32' or QApplication.activeModalWidget() is not None or \
-                QApplication.activePopupWidget() is not None:
-            return False                                 # touches virtuelles de Windows ; fenêtre modale : à elle
+                QApplication.activePopupWidget() is not None or hasattr(QApplication.activeWindow(), 'own_tab'):
+            return False                                 # touches virtuelles de Windows ; fenêtre modale, BAT : à elle
         mods = ev.modifiers()
         if not mods & Qt.KeyboardModifier.ControlModifier or mods & Qt.KeyboardModifier.AltModifier:
             return False

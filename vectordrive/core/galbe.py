@@ -209,12 +209,12 @@ def decode(img):
     """(hauteurs, x0, y1, pas) d'une image de galbe ; None si illisible, ou
     tournée, inclinée, retournée (la carte ne se relit que posée droite)."""
     import numpy as np
-    from PySide6.QtGui import QImage
+    from . import safe_image
     m = img.matrix
     if abs(m.b) > 1e-9 or abs(m.c) > 1e-9 or m.a <= 0 or m.d >= 0:
         return None
     g = img.extra.get('galbe') or {}
-    q = QImage.fromData(img.data)
+    q = safe_image.decode(img.data, safe_image.MAX_SOURCE)
     if q.isNull() or abs((m.a / q.width()) / (-m.d / q.height()) - 1) > 0.01:
         return None                                      # illisible, ou étirée d'un seul côté
     gray = gray_array(q)

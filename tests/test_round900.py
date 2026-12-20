@@ -94,6 +94,8 @@ class Window(unittest.TestCase):
         seen = []
 
         def fake_exec(dlg):
+            if dlg.windowTitle() == 'Contours superposés':             # le rapport (17/12) : OK, supprimer
+                return 1
             seen.append(dlg.windowTitle())
             w_tol, w_across = self.w.last_dedupe_dialog
             w_tol.setValue(0.05)

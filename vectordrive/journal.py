@@ -74,6 +74,8 @@ def _hook(etype, value, tb) -> None:
         if _previous is not None:
             _previous(etype, value, tb)
         return
+    if getattr(etype, 'vd_said', False):                 # un refus déjà dit à l'utilisateur (`DrawingLocked`)
+        return
     _tell(record(etype, value, tb))
     if _previous is not None and sys.stderr is not None:
         _previous(etype, value, tb)                      # et la sortie d'erreur, quand il y en a une

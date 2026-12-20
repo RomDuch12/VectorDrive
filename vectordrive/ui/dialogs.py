@@ -244,8 +244,9 @@ class TextsDialog(QDialog):
 class OffsetDialog(QDialog):
     """Décaler : la distance arrive sélectionnée (« A 5 Entrée » décale de
     5) ; jonction et « conserver l'original » repris de la fois d'avant ; les
-    décalages qui se croisent réunis (d'office)."""
-    def __init__(self, parent=None, distance=1.0, join='round', keep=True, last_only=False, union=True):
+    décalages qui se croisent réunis (d'office). En bas, plusieurs décalages enchaînés et les boutons des suites gardées
+    (`offset_steps.ChainBox`) : sans y toucher, la fenêtre fait le décalage simple."""
+    def __init__(self, parent=None, distance=1.0, join='round', keep=True, last_only=False, union=True, settings=None):
         super().__init__(parent)
         from .fit import no_hscroll
         no_hscroll(self)                                 # pas de défilement horizontal à l'ouverture
@@ -280,8 +281,34 @@ class OffsetDialog(QDialog):
         form.addRow(self.last_only)
         form.addRow(self.union)
         form.addRow(self.keep)
+        from .offset_steps import ChainBox
+        self.suite = None                                # un bouton de suite cliqué : ce qu'il applique
+        self.chain = ChainBox(self, settings, lambda: (int(self.count.value()), self.dist.value()),
+                              lambda: {'jonction': self.join.currentData(), 'reunir': self.union.isChecked()},
+                              self._restore)
+        form.addRow(self.chain)
         _buttons(self, form)
+        self.chain.toggled.connect(lambda _on: self._sync())
+        self.chain.changed.connect(lambda: self._sync())
+        self.chain.applied.connect(lambda suite: self._apply(suite))
         self.dist.setFocus()
+
+    def _restore(self, suite: dict) -> None:
+        """La jonction et la réunion d'une suite à modifier."""
+        self.join.setCurrentIndex(max(0, self.join.findData(suite['jonction'])))
+        self.union.setChecked(suite['reunir'])
+
+    def _sync(self) -> None:
+        """Décalages enchaînés : les champs du décalage simple ne comptent pas ; OK demande une étape au moins."""
+        on = self.chain.check.isChecked()
+        for w in (self.dist, self.count, self.last_only):
+            w.setEnabled(not on)
+        self.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).setEnabled(
+            not on or bool(self.chain.steps()))
+
+    def _apply(self, suite: dict) -> None:
+        self.suite = suite
+        self.accept()
 
     def showEvent(self, ev) -> None:
         super().showEvent(ev)
@@ -289,9 +316,16 @@ class OffsetDialog(QDialog):
         self.dist.selectAll()                            # la frappe remplace la valeur
 
     def values(self) -> dict:
-        return {'distance': self.dist.value(), 'join': self.join.currentData(),
-                'count': int(self.count.value()), 'keep': self.keep.isChecked(), 'last_only': self.last_only.isChecked(),
-                'union': self.union.isChecked()}
+        v = {'distance': self.dist.value(), 'join': self.join.currentData(),
+             'count': int(self.count.value()), 'keep': self.keep.isChecked(), 'last_only': self.last_only.isChecked(),
+             'union': self.union.isChecked()}
+        if self.suite is not None:                       # un bouton : sa jonction et ses cases, l'original selon la fenêtre
+            s = self.suite
+            v.update(steps=list(s['etapes']), between=s['intermediaires'], join=s['jonction'], union=s['reunir'], saved=True)
+        elif self.chain.check.isChecked():
+            self.chain.remember()
+            v.update(steps=self.chain.steps(), between=self.chain.between.isChecked())
+        return v
 
 
 class CornerDialog(QDialog):

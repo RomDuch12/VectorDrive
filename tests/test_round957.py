@@ -31,10 +31,10 @@ class BatWindow(unittest.TestCase):
         cls.w.modified = False
         cls.w.close()
 
-    def dialog(self, height: int):
+    def dialog(self, height: int, width: int = 1920):
         """La fenêtre du BAT ouverte sur un écran dont la zone de travail a cette hauteur."""
         from vectordrive.ui.batdialog import BatDialog
-        with mock.patch.object(QScreen, 'availableGeometry', return_value=QRect(0, 0, 1920, height)):
+        with mock.patch.object(QScreen, 'availableGeometry', return_value=QRect(0, 0, width, height)):
             d = BatDialog(self.w, self.w.canvas.doc, proof.ProofInfo(company='Essai'))
             d.show()
             app.processEvents()
@@ -42,8 +42,9 @@ class BatWindow(unittest.TestCase):
         return d
 
     def test_it_fits_a_1080p_screen(self):
-        d = self.dialog(1032)                                               # 1920 × 1080, barre des tâches en bas
-        self.assertLessEqual(d.height() + 48, 1032)                         # avant : 1 068 px, boutons hors de l'écran
+        self.assertLessEqual(self.dialog(1032).height() + 48, 1032)         # 1920 × 1080, barre des tâches en bas
+        d = self.dialog(720, 1366)                                          # un portable : 1366 × 768
+        self.assertLessEqual(d.height() + 48, 720)                          # avant : 1 068 px, boutons hors de l'écran
         scroll = getattr(d, 'options_scroll', None)
         self.assertIsNotNone(scroll)
         buttons = d.findChild(QDialogButtonBox)

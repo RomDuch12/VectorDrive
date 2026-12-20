@@ -14,6 +14,19 @@ from ..canvas import _leaves, item_path
 from ...i18n import tr
 
 
+class AlignLabel(str):
+    """Nom d'un pas d'annulation qui est un alignement : il porte les identifiants de la sélection d'avant (`ids`) et
+    celui de la référence reprise (`ref`, ou None), et part avec le pas (pile pleine, onglet fermé, historique vidé)."""
+    ids: tuple = ()
+    ref = None
+
+    @classmethod
+    def of(cls, name: str, ids, kept) -> AlignLabel:
+        out = cls(name)
+        out.ids, out.ref = tuple(ids), kept.id if kept is not None else None
+        return out
+
+
 class ArrangeMixin:
     """Méthodes de la fenêtre principale : affichage, origine, bascules, couleurs, miroir, cadre englobant, palettes,
     aligner."""
@@ -135,6 +148,19 @@ class ArrangeMixin:
 
     def _toggle_fill(self, on) -> None:
         self.canvas.show_fill = on
+        self.canvas.update()
+
+    #: les modes du Remplissage (Ctrl+9) : valeur du réglage `vue/remplissage_mode` → libellé du menu du bouton
+    FILL_MODES = (('densite', 'Remplissage : densité (les teintes s’ajoutent)'),
+                  ('pair', 'Remplissage : pair-impair dans chaque groupe (teinte unie)'))
+
+    def set_fill_mode(self, mode: str) -> None:
+        """Clic droit sur Remplissage : son mode, gardé dans les réglages (F10 › Affichage) ; éteint, il s'allume.
+        Ctrl+9 l'allume et l'éteint, dans ce mode."""
+        mode = mode if mode in dict(self.FILL_MODES) else 'densite'
+        self.settings.setValue('vue/remplissage_mode', mode)
+        self.canvas.fill_mode = mode
+        self.A['fill'].setChecked(True)
         self.canvas.update()
 
     def _toggle_tool_colors(self, on) -> None:
@@ -558,20 +584,23 @@ class ArrangeMixin:
         return sel[0].bbox() if sel else None
 
     def align(self, kind: str) -> None:
-        sel = self.canvas.selection
-        if kind.endswith('_out') or len(sel) >= 2:
-            # contre (ou sur) le premier objet sélectionné, qui ne bouge pas
+        """Les objets sélectionnés contre (ou sur) le premier d'entre eux, qui ne bouge pas, ou contre la plaque s'il
+        n'y en a qu'un. Ensuite, la référence n'est plus sélectionnée, les objets placés le restent (demande du 19/12) ;
+        elle sert encore à l'alignement suivant (H puis V) tant que la sélection ne change pas. Défaire rend aussi la
+        sélection d'avant."""
+        sel = list(self.canvas.selection)
+        ids, kept = [s.id for s in sel], self._kept_reference()
+        keep = kept
+        if keep is None and (kind.endswith('_out') or len(sel) >= 2):
             if len(sel) < 2:
                 self.statusBar().showMessage(tr('Sélectionnez d\'abord l\'objet de référence, puis les autres'), 5000)
                 return
-            ref, keep = sel[0].bbox(), sel[0]
-            sel = sel[1:]
-        else:
-            ref, keep = self._reference_box(), None
+            keep, sel = sel[0], sel[1:]
+        ref = keep.bbox() if keep is not None else self._reference_box()
         if not ref or not sel:
             return
-        self.push_undo()
-        for it in list(sel):
+        moves = []
+        for it in sel:
             bb = it.bbox()
             if not bb:
                 continue
@@ -599,12 +628,65 @@ class ArrangeMixin:
                 dy = ref[3] - bb[1]
             elif kind == 'bottom_out':
                 dy = ref[1] - bb[3]
-            self.canvas.selection = [it]
-            if not self.canvas.transform_selection(Affine.translation(dx, dy), record=False):
-                self._undo_step_back()                   # calcul annulé : les objets déjà alignés reviennent
-                break
-        # resélectionner tout ce qui a bougé (et la référence), dans le même ordre
-        self._reselect(([keep.id] if keep is not None else []) + [s.id for s in sel])
+            if abs(dx) > 1e-9 or abs(dy) > 1e-9:
+                moves.append((it, dx, dy))
+        if not moves and keep is None:
+            return                                       # déjà en place, ou pas de référence : rien ne change
+        if moves:
+            self.push_undo(AlignLabel.of(self._undo_label(), ids, kept))
+            for it, dx, dy in moves:
+                self.canvas.selection = [it]
+                if not self.canvas.transform_selection(Affine.translation(dx, dy), record=False):
+                    self._undo_step_back()               # calcul annulé : les objets déjà alignés reviennent,
+                    self._reselect(ids)                  # et la sélection d'avant
+                    self._align_ref = (kept.id, frozenset(ids)) if kept is not None else None
+                    return
+        self._reselect([s.id for s in sel])
+        if keep is None:
+            return
+        self._align_ref = (keep.id, frozenset(s.id for s in sel))
+        self._align_text = (
+            tr('{0} objet(s) aligné(s) ; la référence n’est plus sélectionnée, l’alignement suivant la reprend')
+            if kept is None else
+            tr('{0} objet(s) aligné(s) sur la dernière référence ; pour une autre, ou la plaque, refaites la sélection')
+        ).format(len(sel))
+        self._say_kept(self._align_text)
+
+    #: la référence du dernier alignement : (son identifiant, ceux des objets alignés, restés sélectionnés) ; oubliée
+    #: dès que la sélection change (`_on_selection`), que l'on clique un de ces objets (`Canvas.picked`), ou que
+    #: l'onglet change (`_load_tab`) ; celle de l'utilisateur revient après un passage de l'assistant (`agent_visit`)
+    _align_ref = None
+    _align_text = ''                                     # ce que la barre d'état en a dit
+
+    def _forget_align_ref(self) -> None:
+        """La référence du dernier alignement ne sert plus, et la barre d'état ne l'annonce plus."""
+        if self._align_ref is not None:
+            self._align_ref = None
+            self._unsay(self._align_text)
+
+    def _kept_reference(self):
+        """L'objet de référence du dernier alignement, si les objets alignés sont toujours la sélection et qu'il est
+        toujours visible ; None sinon."""
+        kept = self._align_ref
+        if kept is None or kept[1] != {s.id for s in self.canvas.selection}:
+            return None
+        return next((x for L in self.canvas.doc.layers if L.visible for x in L.items
+                     if x.id == kept[0] and x.visible and x.bbox()), None)
+
+    def _selection_back(self, step) -> None:
+        """Défaire un alignement : la sélection d'avant revient, dans son ordre (la référence en premier). Un pinceau
+        chargé (Reproduire les propriétés, la mise en forme) ne peint pas ces objets : personne ne les a cliqués."""
+        label = self._label_of(step)
+        if not isinstance(label, AlignLabel):
+            return
+        brushes = self._format_brush, getattr(self, '_props_brush', None)
+        self._format_brush = self._props_brush = None
+        try:
+            self._reselect(label.ids)
+        finally:
+            self._format_brush, self._props_brush = brushes
+        self._align_ref = (label.ref, frozenset(label.ids)) if label.ref is not None else None
+        self._unsay(self._align_text)
 
     def center_on_plate(self, axis: str = 'hv') -> None:
         """Centrer la sélection sur la plaque : dans les deux sens, ou

@@ -394,7 +394,10 @@ class Window(unittest.TestCase):
                 app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 20)
             self.assertNotIn(id(tp), c._tp_pending)
             e = c._tp_cache[id(tp)]
-            bands, rapid = CV._bands_of(tp, e[5], c.DEPTH_BANDS)                  # les mêmes tracés qu'en direct
+            from PySide6.QtGui import QPainterPath
+            bands, rapid = CV._bands_of(tp, e[5], c.DEPTH_BANDS, e[7], QPainterPath(), QPainterPath())   # les mêmes
+                                                                       # tracés qu'en direct (rapides dans la
+                                                                       # matière à part : cam.travel)
             self.assertEqual(e[1], bands)
             self.assertEqual(e[2], rapid)
             self.assertGreater(sum(b.elementCount() for b in e[1]), c.TP_THREAD_MOVES // 2)

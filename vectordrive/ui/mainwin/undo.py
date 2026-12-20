@@ -13,6 +13,11 @@ from ...core.document import Layer
 from ...i18n import tr
 
 
+#: dernier élément d'un pas : {opération : ses objets d'avant}, et rien d'autre de la FAO — annuler une commande du
+#: dessin n'efface pas le travail fait après dans les opérations (`ShapesMixin._ops_follow`, 19/12)
+OPS_ITEMS = 'fao_objets'
+
+
 class UndoMixin:
     """Méthodes de la fenêtre principale : annuler et refaire, historique des volumes."""
 
@@ -30,12 +35,12 @@ class UndoMixin:
         `keys` : d'autres réglages du document (`doc.extra`) aussi (variables…)."""
         if self._replaying or getattr(self, '_undo_held', False):   # recalcul dans un dessin provisoire ; `one_undo`
             return
+        self.bat_guard()                                 # son BAT est ouvert : rien ne change (19/12)
         from ...core import linked as LK
         LK.prime(self.canvas.doc, self._links_state())    # l'état des originaux avant la modification
         snap = self._snapshot() + (label or self._undo_label(),)
         keys = tuple(keys) + (('fao',) if with_cam else ())
-        if keys:
-            snap += ({k: copy.deepcopy(self.canvas.doc.extra.get(k)) for k in keys},)
+        snap += ({k: copy.deepcopy(self.canvas.doc.extra.get(k)) for k in keys},)      # (`_ops_follow` y ajoute)
         self._undo.append(snap)
         self._undo_pushes = getattr(self, '_undo_pushes', 0) + 1          # pile pleine : la longueur ne bouge plus
         held = getattr(self, '_agent_ref', None)
@@ -186,6 +191,7 @@ class UndoMixin:
         m.deleteLater()
 
     def _restore(self, snap) -> None:
+        self._forget_lost()
         d = self.canvas.doc
         d.layers, d.plate, d.tools, d.active = snap[:4]
         if len(snap) > 4:
@@ -196,16 +202,21 @@ class UndoMixin:
             else:
                 d.extra.pop('notes', None)
         if len(snap) > 7:                                # pas qui porte aussi des réglages du document
-            cam = getattr(self, 'cam_panel', None) if 'fao' in snap[7] else None
+            cam = getattr(self, 'cam_panel', None) if 'fao' in snap[7] or OPS_ITEMS in snap[7] else None
             before = [o.id for o in cam.setup().operations] if cam is not None else None
             for k, v in snap[7].items():
-                if v is None:
+                if k == OPS_ITEMS:
+                    for op in self._raw_ops():
+                        if op.get('id') in v:
+                            op['items'] = list(v[op['id']])
+                elif v is None:
                     d.extra.pop(k, None)
                 else:
                     d.extra[k] = copy.deepcopy(v)
             if cam is not None:
                 cam.refresh()
                 cam.follow_order(before)                 # parcours dans l'ordre des opérations remises
+                cam.stock_changed()                      # brut remis : les déplacements gris le suivent (2D, 3D)
         self.canvas.selection = []
         self.canvas.invalidate()
         self._on_selection()
@@ -218,8 +229,13 @@ class UndoMixin:
     def _counter_snapshot(self, s) -> tuple:
         out = self._snapshot() + (self._label_of(s),)
         if len(s) > 7:
-            out += ({k: copy.deepcopy(self.canvas.doc.extra.get(k)) for k in s[7]},)
+            out += ({k: {op['id']: list(op.get('items') or []) for op in self._raw_ops() if op.get('id') in s[7][k]}
+                     if k == OPS_ITEMS else copy.deepcopy(self.canvas.doc.extra.get(k)) for k in s[7]},)
         return out
+
+    def _raw_ops(self) -> list:
+        fao = self.canvas.doc.extra.get('fao')
+        return [d for d in (fao.get('operations') or []) if isinstance(d, dict)] if isinstance(fao, dict) else []
 
     def _undo_step_back(self) -> None:
         """La commande en cours s'arrête (calcul d'une grosse sélection annulé, `transform_selection` rend faux) : le
@@ -243,6 +259,15 @@ class UndoMixin:
             self._redo.append(self._counter_snapshot(s))
             self._links_cache = {}                        # le dessin revient en arrière, copies comprises
             self._restore(s)
+            back = getattr(self, '_import_view', None)    # un import qui avait porté la vue : rendue (17/12),
+            if back is not None and back[0] is s:         # sauf si l'utilisateur l'a changée depuis
+                import math
+                self._import_view = None
+                c = self.canvas
+                if all(math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-6) for a, b in zip((c.scale, c.ox, c.oy), back[2])):
+                    c.scale, c.ox, c.oy = back[1]
+                    c.update()
+            self._selection_back(s)                       # un alignement : la référence de nouveau sélectionnée (19/12)
             self._history_changed()
             if guard is not None:
                 guard.history_after()

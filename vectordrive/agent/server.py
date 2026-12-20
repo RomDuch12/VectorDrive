@@ -5,7 +5,8 @@ pour lire et modifier le dessin ouvert, avec les outils de `agent.tools`.
   `/mcp`, une réponse en JSON ; pas de flux (GET : 405).
 - Trois gardes : l'en-tête `Host` doit être cette machine (pas de nom détourné vers 127.0.0.1), l'en-tête `Origin`
   d'une page web est refusé, et chaque demande porte le jeton de la fenêtre (`Authorization: Bearer …`).
-- Les outils s'exécutent dans le fil de l'interface, un à la fois ; une fenêtre modale ouverte les fait refuser.
+- Les outils s'exécutent dans le fil de l'interface, un à la fois ; une fenêtre ouverte sur le dessin ne fait
+  refuser que ceux qui le changent (`agent.windows`, demande du 19/12).
 - Bibliothèque standard seulement (`http.server`), rien à embarquer.
 
     serveur = LocalServer(fenetre)
@@ -56,6 +57,7 @@ class UiBridge(QObject):
     """Exécute une fonction dans le fil de l'interface (celui où le pont est créé) pour un autre fil, qui attend son
     résultat."""
     asked = Signal(object)
+    live = 0                     # outils en cours, tous ponts confondus (celui du panneau, celui du serveur MCP)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -68,29 +70,27 @@ class UiBridge(QObject):
         job()
 
     @staticmethod
-    def busy() -> str:
-        """'' si un outil peut toucher au dessin maintenant ; sinon pourquoi pas. Une fenêtre modale, une commande
-        en cours (barre de progression, menu ouvert : une boucle d'événements dans la boucle) ou un bouton de souris
-        enfoncé (glisser en cours) : l'outil s'exécuterait AU MILIEU de la commande de l'utilisateur."""
-        from PySide6.QtCore import QThread
-        from PySide6.QtGui import QGuiApplication
-        from PySide6.QtWidgets import QApplication
-        if QApplication.activeModalWidget() is not None:
-            return 'a dialog is open in VectorDrive: the user must close it first'
-        if QThread.currentThread().loopLevel() > 1:
-            return 'VectorDrive is in the middle of a command: try again in a moment'
-        if QGuiApplication.mouseButtons() != Qt.MouseButton.NoButton:
-            return 'the user is dragging something in VectorDrive: try again in a moment'
+    def busy(changes: bool = True) -> str:
+        """'' si un outil peut passer maintenant sur le dessin affiché ; sinon pourquoi pas (`windows.check`)."""
+        from . import windows
+        try:
+            windows.check(changes=changes)
+        except windows.Busy as ex:
+            return str(ex)
         return ''
 
     def _call(self, fn):
         self.active += 1
+        UiBridge.live += 1
         try:
             return fn()
         finally:
             self.active -= 1
+            UiBridge.live -= 1
 
-    def run(self, fn):
+    def run(self, fn, check=None):
+        """`check()` : lève `ToolError` si l'outil ne peut pas passer maintenant (d'office : sur le dessin affiché ;
+        `fn.changes` faux : il ne fait que lire)."""
         if threading.current_thread() is self._home:
             return self._call(fn)
         if self.closed:
@@ -105,9 +105,14 @@ class UiBridge(QObject):
             try:
                 if self.closed:
                     raise ToolError('VectorDrive is closing')
-                why = self.busy()
-                if why:
-                    raise ToolError(why)
+                from . import windows
+                if UiBridge.live:                        # un autre outil, dont la boucle d'attente laisse passer
+                    raise windows.Busy('another tool is running: try again in a moment', 'calcul')     # celui-ci
+                if check is not None:
+                    check()
+                else:
+                    windows.check(getattr(fn, 'win', None), None, getattr(fn, 'changes', True),
+                                  getattr(fn, 'computes', False))
                 box['value'] = self._call(fn)
             except BaseException as ex:                  # noqa: BLE001 — rendue à l'appelant, dans son fil
                 box['error'] = ex

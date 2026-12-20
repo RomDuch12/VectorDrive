@@ -13,7 +13,7 @@ import zipfile
 import base64
 
 from ..core.document import Document, Group, Image, Layer, Plate, Shape, Text, Tool, new_id
-from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path
+from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, RunCubic
 
 FORMAT_VERSION = 1
 #: taille décompressée la plus grande lue d'un membre du .vdz (octets) : au-delà, le fichier est refusé avant d'être
@@ -25,7 +25,8 @@ def _seg_out(s) -> list:
     if isinstance(s, Line):
         return ['L', *s.p0, *s.p1]
     if isinstance(s, Cubic):
-        return ['C', *s.p0, *s.p1, *s.p2, *s.p3]
+        more = [s.left, *(v for q in s.off for v in q)] if isinstance(s, RunCubic) else []
+        return ['C', *s.p0, *s.p1, *s.p2, *s.p3, *more]  # (une version d'avant lit la cubique, sans la suite)
     if isinstance(s, Conic):
         return ['Q', *s.p0, *s.p1, *s.p2, s.w]
     raise TypeError(s)
@@ -36,7 +37,9 @@ def _seg_in(a: list):
     if k == 'L':
         return Line((a[1], a[2]), (a[3], a[4]))
     if k == 'C':
-        return Cubic((a[1], a[2]), (a[3], a[4]), (a[5], a[6]), (a[7], a[8]))
+        pts = (a[1], a[2]), (a[3], a[4]), (a[5], a[6]), (a[7], a[8])
+        off = tuple(zip(a[10::2], a[11::2]))             # plus de deux points hors courbe (Mode Point)
+        return RunCubic(*pts, off, int(a[9])) if len(off) > 2 and 0 < a[9] < len(off) else Cubic(*pts)
     if k == 'Q':
         return Conic((a[1], a[2]), (a[3], a[4]), (a[5], a[6]), a[7])
     raise ValueError(f'segment inconnu {k!r}')
@@ -147,7 +150,10 @@ def to_dict(doc: Document) -> dict:
 
 
 def _doc_extra(doc) -> dict:
-    extra = _jsonable({k: v for k, v in doc.extra.items() if not isinstance(v, bytes)}) or {}
+    """`doc.extra` à écrire. Copié d'un coup d'abord (`dict()` : sans rendre la main) : l'enregistrement tourne à
+    part, et la fenêtre peut y poser une clé pendant ce temps (`canvas.guides` au premier dessin de l'écran) —
+    « dictionary changed size during iteration », enregistrement impossible (contrôle du 17/12)."""
+    extra = _jsonable({k: v for k, v in dict(doc.extra).items() if not isinstance(v, bytes)}) or {}
     import os
     from . import model3d
     src = model3d.source_of(doc)

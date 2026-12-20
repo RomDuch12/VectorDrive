@@ -19,6 +19,7 @@ dans le module de son sujet. Tout le texte de la fenêtre, pour un essai : `test
 - `tabs` : onglets de documents : nouveau, fermer, rouvrir, épingler, renommer
 - `files` : ouvrir, récents, polices manquantes, enregistrement automatique, import, session
 - `export` : enregistrer, exporter, BAT, mails, imprimer, brut, logos
+- `bat` : le BAT ouvert dans son onglet, les autres restant libres
 - `update` : aide, nouveautés, À propos, mises à jour de l’application
 - `clipboard` : presse-papiers, supprimer, grouper, zoom, alignement sur la plaque
 - `forms` : formes paramétrées, F2, réglages des outils
@@ -31,6 +32,7 @@ dans le module de son sujet. Tout le texte de la fenêtre, pour un essai : `test
 - `contours` : opérations sur les contours : construire, booléens, décaler, intersections, traits, nœuds, découpe
 - `text_layout` : saisie de texte, texte sur courbe et sur arc, texte dans une forme, colonnes, tableaux
 - `scripts` : scripts, esquisses, polices dessinées, repères de coupe, image, souris
+- `images` : images du dessin : sous les contours, comparer en filaire, verrou, calage
 - `effects` : objets paramétrés : cadrans, hachures, tampons, enveloppes, courbures, ombres, trous
 - `nesting` : copies multiples, remplissage de la plaque, marqueterie, imbrication, chutes
 - `relief` : TypeArt et reliefs, galbe, sculpture
@@ -55,6 +57,7 @@ from .undo import UndoMixin
 from .tabs import TabsMixin
 from .files import FilesMixin
 from .export import ExportMixin
+from .bat import BatMixin
 from .update import UpdateMixin
 from .clipboard import ClipboardMixin
 from .forms import FormsMixin
@@ -67,6 +70,7 @@ from .library import LibraryMixin
 from .contours import ContoursMixin
 from .text_layout import TextLayoutMixin
 from .scripts import ScriptsMixin
+from .images import ImagesMixin
 from .effects import EffectsMixin
 from .nesting import NestingMixin
 from .relief import ReliefMixin
@@ -93,6 +97,7 @@ MIXINS = (
     TabsMixin,
     FilesMixin,
     ExportMixin,
+    BatMixin,
     UpdateMixin,
     ClipboardMixin,
     FormsMixin,
@@ -105,6 +110,7 @@ MIXINS = (
     ContoursMixin,
     TextLayoutMixin,
     ScriptsMixin,
+    ImagesMixin,
     EffectsMixin,
     NestingMixin,
     ReliefMixin,

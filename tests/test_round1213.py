@@ -81,7 +81,7 @@ class Reading(Env):
         self.assertEqual((a.pulse, b.pulse), (200, 20))                 # rtaup : le couple F-T, impulsion comprise
         text = '\n'.join(notes)
         self.assertIn('2 process laser TauDrive (poste POSTE-ESSAI, écrit le 2026-12-01 09:30)', text)
-        self.assertIn('champs inconnus, ignorés : futur', text)
+        self.assertIn('rendus tels quels à l’export : futur', text)
         self.assertNotIn('sans équivalent', text)                       # rtaup : hachures, passages… ignorés
         self.assertEqual(self.user_templates(), {})                     # rien d'enregistré à la lecture (aperçu)
 
@@ -152,12 +152,13 @@ class Library(Env):
         src.mkdir()
         f = process_file(src)
         toollib.save([model.CamTool(name='Fraise Ø2', diameter=2.0)], src / 'mes_outils.json')
-        self.assertEqual(sorted(toollib.import_files([f, src / 'mes_outils.json'])[0]), ['atelier', 'mes_outils'],
+        want = ['atelier', 'atelier/Laiton', 'mes_outils']           # 15/12 : `folder` du process gardé dessous
+        self.assertEqual(sorted(toollib.import_files([f, src / 'mes_outils.json'])[0]), want,
                          'avant : « atelier.process »')
-        self.assertEqual(sorted(toollib.import_tree(src)[0]), ['atelier', 'mes_outils'])
+        self.assertEqual(sorted(toollib.import_tree(src)[0]), want)
         dlg = self.dialog()
         dlg.import_file(str(f))
-        self.assertEqual({t.folder for t in dlg.mine}, {'atelier'})
+        self.assertEqual({t.folder for t in dlg.mine}, {'atelier', 'atelier/Laiton'})     # 15/12 : `folder` gardé
 
     def test_preview_then_import_and_ordinary_file_without_template(self):
         dlg = self.dialog()

@@ -313,8 +313,9 @@ def read(path) -> Document:
 
 
 _PREDEFINED = {'amp', 'lt', 'gt', 'quot', 'apos'}
-_TAG = re.compile(r'<([A-Za-z_][\w:.-]*)((?:[^<>"\']|"[^"]*"|\'[^\']*\')*?)(/?)>')
-_ATTR = re.compile(r'([A-Za-z_][\w:.-]*)\s*=\s*("[^"]*"|\'[^\']*\')')
+_TAG = re.compile(r'<([A-Za-z_][\w:.-]*+)((?:[^<>"\']|"[^"]*"|\'[^\']*\')*?)(/?)>')
+_ATTR = re.compile(r'(?<![\w:.-])((?:(?![A-Za-z_])[\w:.-])*+)'
+                   r'([A-Za-z_][\w:.-]*+)\s*=\s*("[^"]*"|\'[^\']*\')')
 
 
 def repair(raw: bytes) -> tuple[bytes, list[str]]:
@@ -343,13 +344,13 @@ def repair(raw: bytes) -> tuple[bytes, list[str]]:
     def tag(m):
         name, body, slash = m.group(1), m.group(2) or '', m.group(3)
         attrs, seen = [], set()
-        for a, v in _ATTR.findall(body):
+        for _before, a, v in _ATTR.findall(body):
             if a in seen:
                 notes.append(f'attribut « {a} » en double')
                 continue
             seen.add(a)
             attrs.append(f'{a}={v}')
-        rest = _ATTR.sub('', body).strip()
+        rest = _ATTR.sub(r'\1', body).strip()
         if rest:
             notes.append(f'texte parasite dans <{name}> : {rest[:20]}')
         return '<' + name + ''.join(' ' + a for a in attrs) + slash + '>'

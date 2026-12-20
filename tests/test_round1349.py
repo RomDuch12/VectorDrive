@@ -162,7 +162,7 @@ class Arguments(unittest.TestCase):
         main = src[src.index('\ndef main('):]
         m = re.search(r"instance\.forward\(args\.fichier or '',\s+more=args\.autres\)", main)
         self.assertIsNotNone(m)
-        self.assertIn('w.open_received([args.fichier, *args.autres])', main)
+        self.assertIn('w.open_received([args.fichier, *args.autres]', main)
         self.assertNotIn('w.open_path(args.fichier)', main)
         i = m.start()
         self.assertIn('instance.starting_lock()', main[i:i + 600])        # lancements simultanés : une fenêtre
@@ -396,8 +396,8 @@ class Window(unittest.TestCase):
         src = (ROOT / 'VectorDrive.py').read_text(encoding='utf-8')
         main = src[src.index('\ndef main('):]
         self.assertLess(main.index('w.hold_received(True)'), main.index('w.restore_session()'))
-        self.assertLess(main.index('w.reopen_kept()'), main.index('w.hold_received(False)'))
-        self.assertLess(main.index('w.hold_received(False)'), main.index('w.open_received('))
+        self.assertLess(main.index('w.reopen_kept()'), main.index('w.hold_received(False'))
+        self.assertLess(main.index('w.hold_received(False'), main.index('w.open_received('))
 
     def test_attachment_3d_saved_vdz_never_aims_at_temp(self):
         f = self.mail / 'cube client.stl'

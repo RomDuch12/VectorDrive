@@ -149,9 +149,8 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     while d < d_flat - 1e-9 and not contour_2d and walls:
         dists.append(d)
         d += step
-    from ..core import workers
-    raw = S.erosions(reg, dists, qs)                      # retraits indépendants : sur les fils de calcul
-    for d, g in zip(dists, workers.pmap(lambda g: S.simplify_parts(g, tol / 2), raw)):
+    # retraits indépendants : sur les fils de calcul
+    for d, g in zip(dists, S.erosions(reg, dists, qs, lambda g: S.simplify_parts(g, tol / 2))):
         passes.append((d, -min(depth_max, (d - rt) / tan_h), g))
     # fond plat : à la profondeur maximale seule la pointe coupe le fond ;
     # pas choisi pour des crêtes d'au plus FLAT_RIDGE entre deux passes
@@ -314,9 +313,9 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             em.plunge(z)
             for p in pts[1:]:
                 em.feed(p[0], p[1], z)
-    # retraits des liaisons, un par distance : en parallèle
+    # retraits des liaisons, un par distance : en parallèle, forme par forme, autant que la mémoire en permet
     need = sorted({passes[link_pass(pi)][0] for group in groups for pi, _r in group})
-    zones = dict(zip(need, workers.pmap(lambda d: S.erode(reg, d - 1e-6, qs), need)))
+    zones = dict(zip(need, S.erode_each(reg, [d - 1e-6 for d in need], qs)))
     if framed is not True and edges is not None:         # relief : pas de liaison au fond dans la matière laissée
         beyond = reg.intersection(shells).difference(edges.buffer(lim + 1e-6, quad_segs=qs))   # au-delà du passage
         zones = {d: z.difference(beyond) for d, z in zones.items()}
@@ -505,13 +504,14 @@ def _gray(image: Image, nx: int, ny: int):
     import numpy as np
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QImage, QPainter
+    from ..core import safe_image
     from ..io.raster import _app
     _app()
     if image.fmt == 'dib':
         from ..ui.canvas import dib_to_qimage
         q = dib_to_qimage(image.data)
     else:
-        q = QImage.fromData(image.data)
+        q = safe_image.decode(image.data)
     if q is None or q.isNull():
         return None
     if q.format() == QImage.Format.Format_Grayscale16:

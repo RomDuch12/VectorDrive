@@ -8,7 +8,7 @@ from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QHBoxLayout,
                                QLabel, QPushButton, QScrollArea, QSlider, QVBoxLayout)
 
-from ..cam import simulate
+from ..cam import simulate, travel
 from ..i18n import tr
 
 
@@ -98,7 +98,8 @@ class SimDialog(QDialog):
         self.show_bottom = QCheckBox(tr('En fond'))
         self.show_bottom.setToolTip(tr('Le fond de gravure ressort en orange'))
         self.show_moves = QCheckBox(tr('Hors matière'))
-        self.show_moves.setToolTip(tr('Les déplacements de l\'outil le long du parcours, même hors de la matière, en pointillés bleus'))
+        self.show_moves.setToolTip(tr('Le chemin de l’outil : les déplacements hors matière en pointillé gris, '
+                                      'l’usinage en trait bleu'))
         self.show_cut = QCheckBox(tr('Cette opération'))
         self.show_cut.setToolTip(tr('Ce que l\'opération choisie dans « Matière après » enlève, en vert'))
         self.show_cut.setChecked(True)
@@ -285,6 +286,19 @@ class SimDialog(QDialog):
             out.append(pts)
         return out
 
+    def _tool_runs(self) -> tuple:
+        """Le chemin de l'outil (`_tool_lines`) à tracer : (déplacements hors matière, usinage, rapides dans la
+        matière), par morceaux (`cam.travel`)."""
+        away, cuts, alerts = [], [], []
+        k = self.after.currentIndex() - 1
+        upto = self.spans[k][2] if 0 <= k < len(self.spans) else len(self.toolpaths)
+        tps = self.toolpaths[:upto]                      # jusqu'à l'opération choisie
+        tops = travel.tops_of(tps, self.setup)
+        for tp in tps:
+            for kind, pts in travel.split(tp.polylines(0.05), tops.get(id(tp))):
+                (away if kind in ('rapid', 'air') else alerts if kind == 'danger' else cuts).append(pts)
+        return away, cuts, alerts
+
     def refresh(self) -> None:
         """L'image, selon les réglages : sans refaire la simulation."""
         if getattr(self, 'result', None) is None:
@@ -298,7 +312,11 @@ class SimDialog(QDialog):
             p = QPainter(image)
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
             if self.show_moves.isChecked():
-                self._lines(image, p, self._tool_lines(), QPen(QColor('#1c7ed6'), 1.5, Qt.PenStyle.DashLine))
+                away, cuts, alerts = self._tool_runs()
+                shade = travel.color('#cfc7b4', '#26509a', least=2.0)     # surface et fond de simulate.render
+                self._lines(image, p, away, travel.pen(shade, 1.5))
+                self._lines(image, p, cuts, QPen(QColor('#1c7ed6'), 1.5))
+                self._lines(image, p, alerts, travel.alert_pen(2.0))      # rapides dans la matière
             if self.show_theory.isChecked():
                 self._lines(image, p, self.contours, QPen(QColor('#e03131'), 2.0))
             p.end()

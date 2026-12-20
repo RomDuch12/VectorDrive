@@ -243,17 +243,17 @@ def _qt_decode(data: bytes, notes: set, scale: bool = True):
     """QImage d'un JPEG, d'un TIFF (fax) ou d'un PNG ; taille lue d'abord : au-delà de `raster.MAX_PIXELS`, réduite à
     la lecture (`scale`) ; la limite de mémoire de Qt fixée à `QT_LIMIT` Mo le temps du décodage, puis rendue telle
     qu'elle était. None s'il ne se lit pas."""
-    from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize
+    from PySide6.QtCore import QSize
     from PySide6.QtGui import QImageReader
+    from ..core import safe_image
     from .raster import MAX_PIXELS, _app
     _app()
     old = QImageReader.allocationLimit()
     QImageReader.setAllocationLimit(QT_LIMIT)            # levée ou abaissée ailleurs : la nôtre, le temps de lire
     try:
-        buf = QBuffer()
-        buf.setData(QByteArray(data))
-        buf.open(QIODevice.OpenModeFlag.ReadOnly)
-        r = QImageReader(buf)
+        r = safe_image.reader(data)                      # JPEG, TIFF ou PNG, jamais un autre format deviné par Qt
+        if r is None:
+            return None
         size = r.size()
         if scale and size.isValid() and size.width() * size.height() > MAX_PIXELS:
             k = math.sqrt(MAX_PIXELS / (size.width() * size.height()))

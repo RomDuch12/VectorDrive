@@ -91,10 +91,11 @@ def is_transient(path, roots=None, keep=None) -> bool:
     return any(_under(p, _norm(r)) for r in (temp_roots() if roots is None else roots) if r and _root_ok(_norm(r)))
 
 
-def secure(path, keep=None, day: str | None = None) -> pathlib.Path | None:
+def secure(path, keep=None, day: str | None = None, made: set | None = None) -> pathlib.Path | None:
     """Copie `path` dans `keep` (d'office `keep_root()`) / AAAA-MM-JJ, sous son nom (« nom (2).ext » si un autre
     fichier du même nom y est déjà ; le même contenu déjà copié ce jour-là : cette copie, sans doublon). La copie est
-    inscriptible même si l'original est en lecture seule. Rend la copie, ou None (fichier absent, copie impossible)."""
+    inscriptible même si l'original est en lecture seule. `made` : y est ajoutée une copie faite à l'instant (pas une
+    déjà là). Rend la copie, ou None (fichier absent, copie impossible)."""
     src = pathlib.Path(path)
     if not src.is_file():
         return None
@@ -110,4 +111,6 @@ def secure(path, keep=None, day: str | None = None) -> pathlib.Path | None:
         shutil.copyfile(src, dest)                       # le contenu seul : jamais l'attribut lecture seule
     except OSError:
         return None
+    if made is not None:
+        made.add(str(dest))
     return dest

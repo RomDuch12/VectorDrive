@@ -65,6 +65,7 @@ class BatchDialog(QDialog):
                             'sont jamais réécrits.'))
         prog.addRow(title)
         self.template = QComboBox()
+        self.template.setMaxVisibleItems(500)            # déroulée jusqu'à la barre des tâches (Qt borne à l'écran)
         self.template.addItem(tr('Les opérations de chaque dessin'), '')
         from ..cam import templates as TPL
         found = TPL.all_templates()

@@ -43,12 +43,31 @@ class ToolImportDialog(QDialog):
         self.tools = {t.id: t for ts in imported.values() for t in ts}
         self.dups: dict[str, str] = {}                  # id → raison
         self.updates: dict[str, str] = {}               # id → outil d'un import d'avant qu'il remplace (01/12)
+        self.changed: dict = {}                         # id → l'outil de Mes outils dont il est le retour, changé
+        batch = list(self.tools.values())
         seen: list = []
         tpls = self._process_templates()
         for ts in imported.values():
             for t in ts:
-                old = self._replaced(t, tpls)
-                d = toollib.find_duplicate(t, self._comparable(t, self.library)) if old is None else None
+                from ..cam import tauprocess, tauretour
+                old, others = tauprocess.reimport(t, self.library, tpls, batch)
+                back = tauprocess.already(t, self.library, batch) if old is None and not others else None
+                mine = others[0] if old is None and others else old      # 17/12 : l'outil d'un import d'avant
+                again = toollib.find_duplicate(t, self._comparable(t, seen)) if mine is not None else None
+                if mine is not None and again is None and tauretour.differences(mine, t):   # aussi ; proposé
+                    self.changed[t.id] = mine
+                    self.updates[t.id] = tr('diffère de {0} ({1}) : {2}').format(
+                        mine.name, toollib.folder_of(mine), self._difference(mine, t))
+                    seen.append(t)
+                    continue
+                d = back or (toollib.find_duplicate(t, self._comparable(t, self.library)) if old is None else None)
+                if d is not None and back is None and d.kind == 'laser' and tauprocess.import_keys([t]) \
+                        and tauretour.differences(d, t):
+                    self.changed[t.id] = d               # un homonyme réglé autrement n'est pas un doublon
+                    self.updates[t.id] = tr('diffère de {0} ({1}) : {2}').format(
+                        d.name, toollib.folder_of(d), self._difference(d, t))
+                    seen.append(t)
+                    continue
                 again = toollib.find_duplicate(t, self._comparable(t, seen)) if d is None else None
                 if d is not None:
                     self.dups[t.id] = tr('déjà dans Mes outils : {0} ({1})').format(d.name, toollib.folder_of(d))
@@ -113,6 +132,13 @@ class ToolImportDialog(QDialog):
         self.keep_tree.setToolTip(tr('Décoché : tous les outils cochés vont directement dans le dossier choisi'))
         dest.addWidget(self.keep_tree)
         lay.addLayout(dest)
+        self.replace_box = QCheckBox(tr('Outils laser qui diffèrent : remplacer les réglages de ceux de Mes outils '
+                                        '(décoché : garder les deux)'))
+        self.replace_box.setToolTip(tr('Coché : l’outil de Mes outils prend les réglages du fichier, et garde son '
+                                       'dossier, son Ø, sa fiche et son historique. Décoché : l’outil du fichier est '
+                                       'ajouté à côté. Pour un outil seulement : ne cocher que lui dans la liste'))
+        self.replace_box.setVisible(bool(self.changed))
+        lay.addWidget(self.replace_box)
         if notes or errors:
             extra = QLabel('\n'.join([tr('Non lus : {0}').format(len(errors))] * bool(errors) + list(errors)[:4]
                                      + list(notes)[:4]))
@@ -151,10 +177,26 @@ class ToolImportDialog(QDialog):
         key = self._process_name(t)
         return pool if key is None else [x for x in pool if self._process_name(x) in (None, key)]
 
-    def _replaced(self, t, tpls: dict):
-        """L'outil de Mes outils que `t` remplacera à l'import (`ToolLibraryDialog._replace_imported`), ou None."""
-        from ..cam import tauprocess
-        return tauprocess.reimport(t, self.library, tpls)[0]
+    @staticmethod
+    def _difference(old, new) -> str:
+        """« Puissance 80 → 20 % », deux au plus."""
+        from ..cam import tauretour
+        bits = [f'{tr(lab)} {a} → {b} {unit}'.strip() for lab, a, b, unit in tauretour.differences(old, new)]
+        return ', '.join(bits[:2]) + (' …' if len(bits) > 2 else '')
+
+    def replacing(self) -> dict:
+        """{identifiant d'un outil coché: l'outil de Mes outils qui prend ses réglages} ; {} : garder les deux."""
+        if not self.replace_box.isChecked():
+            return {}
+        ids = set(self.checked_ids())
+        return {k: x for k, x in self.changed.items() if k in ids}
+
+    def beside(self) -> dict:
+        """{identifiant d'un outil coché réglé autrement: l'outil de Mes outils, gardé aussi} : Garder les deux."""
+        if self.replace_box.isChecked():
+            return {}
+        ids = set(self.checked_ids())
+        return {k: x for k, x in self.changed.items() if k in ids}
 
     # --- arbre ---------------------------------------------------------------------------------
     def _folder(self, nodes: dict, name: str) -> QTreeWidgetItem:
@@ -225,12 +267,17 @@ class ToolImportDialog(QDialog):
             return
         from .toollib_dialog import silhouette
         self.preview.setPixmap(silhouette(t))
-        lines = [f'<b>{t.name}</b>', f'T{t.number} — {tr(t.kind)} Ø {t.diameter:g}']
+        laser = t.kind == 'laser'                        # ni numéro ni broche : puissance, couple F-T, vitesse
+        lines = [f'<b>{t.name}</b>', ('' if laser else f'T{t.number} — ') + f'{tr(t.kind)} Ø {t.diameter:g}']
+        if laser:
+            from ..cam.model import couple
+            lines.append(' — '.join(x for x in (f'{t.power:g} %', f'F-T {couple(t)}' if couple(t) else '',
+                                                f'{t.feed:g} mm/min') if x))
         if t.kind == 'conique':
             lines.append(tr('Angle {0:g}°, pointe {1:g} mm').format(t.angle, t.tip))
         if t.ref or t.vendor:
             lines.append(f'{t.vendor} {t.ref}'.strip())
-        if t.feed or t.spindle:
+        if not laser and (t.feed or t.spindle):
             lines.append(tr('Avance {0:g} mm/min, broche {1:g} tr/min').format(t.feed, t.spindle))
         if tid in self.dups:
             lines.append(f'<span style="color:#c92a2a">{self.dups[tid]}</span>')
@@ -264,3 +311,63 @@ class ToolImportDialog(QDialog):
             name = toollib.join_folder(dest, folder) if self.keep_tree.isChecked() else (dest or folder)
             out.setdefault(name or toollib.NO_FOLDER, []).extend(keep)
         return out
+
+
+class ReturnDialog(QDialog):
+    """Import direct, sans aperçu, de process de TauDrive revenus réglés autrement (décision du 17/12) : la question
+    de l'aperçu, une fenêtre pour tout le lot — la différence de chacun, Remplacer ou Garder les deux par process et
+    pour tous. Échap ou Annuler : rien n'est importé."""
+
+    def __init__(self, parent, rows):
+        """`rows` : [(identifiant de l'outil importé, son nom et sa différence)]."""
+        super().__init__(parent)
+        from PySide6.QtWidgets import QGridLayout, QScrollArea
+        self.setWindowTitle(tr('Process revenus de TauDrive'))
+        lay = QVBoxLayout(self)
+        head = QLabel(tr('{0} process du fichier sont réglés autrement que leur outil de Mes outils. Remplacer : '
+                         'l’outil de Mes outils prend les réglages du fichier et garde son dossier, son nom, sa fiche '
+                         'et la note écrite ici. Garder les deux : l’outil du fichier est ajouté à côté, dans '
+                         'le même dossier.').format(len(rows)))
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        inner = QWidget()
+        grid = QGridLayout(inner)
+        self.boxes: dict = {}
+        for i, (tid, text) in enumerate(rows):
+            label = QLabel(text)
+            label.setWordWrap(True)
+            grid.addWidget(label, i, 0)
+            box = QComboBox()
+            box.addItem(tr('Garder les deux'), False)
+            box.addItem(tr('Remplacer'), True)
+            grid.addWidget(box, i, 1, Qt.AlignmentFlag.AlignTop)
+            self.boxes[tid] = box
+        grid.setColumnStretch(0, 1)
+        grid.setRowStretch(len(rows), 1)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setWidget(inner)
+        lay.addWidget(area, 1)
+        line = QHBoxLayout()
+        for text, value in ((tr('Tout remplacer'), True), (tr('Tout garder les deux'), False)):
+            b = QPushButton(text)
+            b.clicked.connect(lambda _c=False, v=value: self.set_all(v))
+            line.addWidget(b)
+        line.addStretch(1)
+        lay.addLayout(line)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Importer'))
+        bb.button(QDialogButtonBox.StandardButton.Cancel).setText(tr('Annuler'))
+        bb.accepted.connect(lambda: self.accept())
+        bb.rejected.connect(lambda: self.reject())
+        lay.addWidget(bb)
+        self.resize(760, min(560, 220 + 56 * len(rows)))
+
+    def set_all(self, replace: bool) -> None:
+        """« Tout remplacer », « Tout garder les deux »."""
+        for box in self.boxes.values():
+            box.setCurrentIndex(box.findData(replace))
+
+    def choices(self) -> dict:
+        """{identifiant de l'outil importé: vrai pour Remplacer}."""
+        return {tid: bool(box.currentData()) for tid, box in self.boxes.items()}

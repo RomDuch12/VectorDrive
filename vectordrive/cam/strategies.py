@@ -14,6 +14,7 @@ from ..core.document import Document, Group, Shape, Text
 from ..core.geom import Path
 from .model import CamSetup, CamTool, Move, Operation, Toolpath
 from ..core import progress
+from ..core import memory as _memory
 from ..core import surface2d as _S2
 
 #: angle de la rampe d'entrée (°)
@@ -303,6 +304,10 @@ def _erode_one(poly, d: float, qs: int):
     return shell.difference(grown)
 
 
+#: retraits forme par forme : annulation possible tous les … points × mm de retrait (moins d'une demi-seconde)
+ERODE_CHECK = 20_000
+
+
 def _erode_parts(parts, d: float, qs: int):
     """Retrait de pièces disjointes : les pièces à nombreux trous une par une
     (_erode_one), les autres d'un coup (shapely vectorisé)."""
@@ -311,8 +316,16 @@ def _erode_parts(parts, d: float, qs: int):
     if len(parts) == 1:
         return _erode_one(parts[0], d, qs)
     heavy = shapely.get_num_interior_rings(parts) >= HOLES_SPLIT if d >= HOLES_SPLIT_D else         np.zeros(len(parts), dtype=bool)
-    out = list(shapely.buffer(parts[~heavy], -d, quad_segs=qs)) if (~heavy).any() else []
-    out += [_erode_one(p, d, qs) for p in parts[heavy]]
+    out: list = []
+    light = parts[~heavy]
+    if len(light):                                       # par groupes : Annuler n'attend pas toute la région
+        size = np.cumsum(shapely.get_num_coordinates(light)) * max(OFFSET_MIN, abs(d))
+        for some in np.split(light, np.flatnonzero(np.diff(size // ERODE_CHECK)) + 1):
+            progress.check()
+            out += list(shapely.buffer(some, -d, quad_segs=qs))
+    for p in parts[heavy]:
+        progress.check()
+        out.append(_erode_one(p, d, qs))
     return _polys(np.array(out, dtype=object)) if out else _polys(parts[:0])
 
 
@@ -736,12 +749,14 @@ def relief_pocket(op, tool, tp, em, here, reg, r: float, qs: int, tol: float, wh
         c0 = r + stock
         right = not op.climb
         chains = along_shapes(erode(framed, c0, qs), edges, c0, right, tol)
+        rough = len(chains)
         if op.finish and stock > 0:                      # la surépaisseur, à la fin
             chains += along_shapes(erode(framed, r, qs), edges, r, right, tol)
         allowed = erode(framed, c0 - 1e-6, qs).intersection(edges.buffer(c0 + 1e-6, quad_segs=qs))
         if chains:
             mill_chains(em, chains, op_levels(op, tool), within_test(allowed),
-                        ramp_angle_of(op) if op.ramp else None, float(getattr(op, 'ramp_helix', 0.0) or 0.0))
+                        ramp_angle_of(op) if op.ramp else None, float(getattr(op, 'ramp_helix', 0.0) or 0.0),
+                        fin_from=rough)
         else:
             tp.warnings.append(f'{what} : outil trop gros pour passer le long des formes du cadre')
     if em.pos is not None:
@@ -985,6 +1000,13 @@ def _grid_morph(m, square: bool, grow: bool):
     return out
 
 
+#: `_Prints` : au-delà de ce nombre de points, un segment de coupe reste un segment ; ses points sont pris à la demande,
+#: dans la boîte regardée seulement (au pas de 0,01 mm, un seul segment de 3 m fait 300 000 points, 10 Mo)
+PRINT_LONG = 64
+#: … et par paquets d'au plus ce nombre de points
+PRINT_CHUNK = 500_000
+
+
 class _Prints:
     """Empreintes des parcours autour des boucles : des points de coupe tous les `step` mm le long des passes
     (x, y, z, outil) — une passe qui traverse une boucle, ou le flanc d'un cône qui y entre, la touche ; ce qui est
@@ -994,7 +1016,7 @@ class _Prints:
     def __init__(self, setup, tps, step: float, reach: float):
         import numpy as np
         self.reach = reach                               # le plus grand rayon d'une empreinte (mm)
-        self.tools, rows = [], []
+        self.tools, rows, long = [], [], []
         for t in tps:
             tool = setup.tool(t.tool_id)
             if tool is None or tool.kind == 'laser':
@@ -1005,43 +1027,77 @@ class _Prints:
             for m in t.moves:
                 if prev is not None and m.kind != 'rapid' and min(prev.z, m.z) < 0:
                     n = max(1, int(math.hypot(m.x - prev.x, m.y - prev.y) / step))
+                    if n > PRINT_LONG:
+                        long.append((prev.x, prev.y, prev.z, m.x, m.y, m.z, n, ti))
+                        prev = m
+                        continue
                     k = np.arange(1, n + 1) / n
                     rows.append(np.column_stack((prev.x + (m.x - prev.x) * k, prev.y + (m.y - prev.y) * k,
                                                  prev.z + (m.z - prev.z) * k, np.full(n, ti))))
                 prev = m
         self.P = np.vstack(rows) if rows else np.zeros((0, 4))
+        self.long = np.array(long, dtype=float).reshape(-1, 8)
 
-    def at(self, z: float, box=None):
-        """(x, y, rayon) des points creusés jusqu'à `z` (dans la boîte `box`, élargie du rayon)."""
+    def points(self, box, z: float = math.inf):
+        """Les points de coupe (x, y, z, outil) dans la boîte `box`, à la cote `z` ou plus bas, par paquets ; ceux des
+        longs segments (`PRINT_LONG`) sont calculés ici — les mêmes points, dans la boîte seulement."""
         import numpy as np
-        P = self.P[self.P[:, 2] <= z + 1e-6]
-        if box is not None and len(P):
-            x0, y0, x1, y1 = box
-            P = P[(P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 1] >= y0) & (P[:, 1] <= y1)]
-        r = np.zeros(len(P))
-        for ti, tool in enumerate(self.tools):
-            m = P[:, 3] == ti
-            if m.any():
-                r[m] = _radii(tool, z - P[m, 2])
-        return P[:, 0], P[:, 1], r
+        x0, y0, x1, y1 = box
+
+        def inside(P):
+            return P[(P[:, 2] <= z) & (P[:, 0] >= x0) & (P[:, 0] <= x1) & (P[:, 1] >= y0) & (P[:, 1] <= y1)]
+        if len(P := inside(self.P)):
+            yield P
+        if not len(self.long):
+            return
+        A, D, n = self.long[:, :3], self.long[:, 3:6] - self.long[:, :3], self.long[:, 6]
+        t0, t1 = np.zeros(len(n)), np.ones(len(n))       # la part de chaque segment dans la boîte
+        with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+            for c, lo, hi in ((0, x0, x1), (1, y0, y1)):
+                u, v, flat = (lo - A[:, c]) / D[:, c], (hi - A[:, c]) / D[:, c], D[:, c] == 0
+                t0 = np.maximum(t0, np.where(flat, 0.0, np.minimum(u, v)))
+                t1 = np.minimum(t1, np.where(flat, 1.0, np.maximum(u, v)))
+                t1[flat & ((A[:, c] < lo) | (A[:, c] > hi))] = -1.0
+        # du rang `first` au rang `last`, un point de plus de chaque côté (arrondi) : `inside` fait le tri exact
+        first, last = np.clip(np.floor(t0 * n) - 1, 1, n), np.clip(np.ceil(t1 * n) + 1, 1, n)
+        end = np.cumsum(np.where(t1 < t0 - 2 / n, 0, last - first + 1).astype(np.int64))
+        for c0 in range(0, int(end[-1]), PRINT_CHUNK):
+            progress.check()
+            at = np.arange(c0, min(c0 + PRINT_CHUNK, int(end[-1])))
+            idx = np.searchsorted(end, at, side='right')
+            k = first[idx] + (at - np.concatenate(([0], end))[idx])
+            P = np.column_stack((A[idx] + D[idx] * (k / n[idx])[:, None], self.long[idx, 7]))
+            if len(P := inside(P)):
+                yield P
+
+    def at(self, z: float, box):
+        """(x, y, rayon) des points creusés jusqu'à `z` dans la boîte `box` (élargie du rayon), par paquets."""
+        import numpy as np
+        for P in self.points(box, z + 1e-6):
+            r = np.zeros(len(P))
+            for ti, tool in enumerate(self.tools):
+                m = P[:, 3] == ti
+                if m.any():
+                    r[m] = _radii(tool, z - P[m, 2])
+            yield P[:, 0], P[:, 1], r
 
     def touches(self, p, z: float, reach_xy: float, depth: float = 0.02) -> bool:
         """Un point creusé jusqu'à `z` entre d'au moins `depth` dans `p`."""
         import shapely
         x0, y0, x1, y1 = p.bounds
-        xs, ys, r = self.at(z, (x0 - reach_xy, y0 - reach_xy, x1 + reach_xy, y1 + reach_xy))
-        if not len(xs):
-            return False
-        inside = shapely.contains_xy(p, xs, ys)
-        if (inside & (r > 0)).any():
-            return True
-        d = shapely.distance(p.boundary, shapely.points(xs, ys))
-        return bool(((r - d) > depth).any())
+        for xs, ys, r in self.at(z, (x0 - reach_xy, y0 - reach_xy, x1 + reach_xy, y1 + reach_xy)):
+            inside = shapely.contains_xy(p, xs, ys)
+            if (inside & (r > 0)).any():
+                return True
+            d = shapely.distance(p.boundary, shapely.points(xs, ys))
+            if ((r - d) > depth).any():
+                return True
+        return False
 
     def covers(self, x: float, y: float, z: float) -> bool:
         import numpy as np
-        xs, ys, r = self.at(z, (x - self.reach, y - self.reach, x + self.reach, y + self.reach))
-        return bool(len(xs) and (np.hypot(xs - x, ys - y) <= r).any())
+        return any((np.hypot(xs - x, ys - y) <= r).any() for xs, ys, r in
+                   self.at(z, (x - self.reach, y - self.reach, x + self.reach, y + self.reach)))
 
     def left_full(self, z: float, area, r_open: float, step: float = LOOP_GRID_STEP) -> float:
         """La matière de `area` que rien n'a creusée jusqu'à `z`, plus large que 2 `r_open` (mm²) : sur une grille
@@ -1059,22 +1115,22 @@ class _Prints:
         if not free.any():
             return 0.0
         big = self.reach
-        xs, ys, r = self.at(z, (x0 - big, y0 - big, x1 + big, y1 + big))
-        k = np.floor(r / step).astype(int)               # (rayons arrondis en dessous, en pas de grille ; 0 : sa case)
-        for v in np.unique(k):
-            progress.check()
-            dy, dx = np.nonzero(np.hypot(*np.meshgrid(np.arange(-v, v + 1), np.arange(-v, v + 1))) <= v)
-            idx = np.nonzero(k == v)[0]
-            per = max(1, LOOP_GRID_CHUNK // len(dy))     # (points × cases du disque bornés)
-            for a in range(0, len(idx), per):
-                sel = idx[a:a + per]
-                i0 = np.rint((ys[sel] - y0) / step).astype(int)
-                j0 = np.rint((xs[sel] - x0) / step).astype(int)
-                ii, jj = (i0[:, None] + dy[None, :] - v).ravel(), (j0[:, None] + dx[None, :] - v).ravel()
-                ok = (ii >= 0) & (ii < ny) & (jj >= 0) & (jj < nx)
-                free[ii[ok], jj[ok]] = False
-                if a:
-                    progress.check()
+        for xs, ys, r in self.at(z, (x0 - big, y0 - big, x1 + big, y1 + big)):
+            k = np.floor(r / step).astype(int)           # (rayons arrondis en dessous, en pas de grille ; 0 : sa case)
+            for v in np.unique(k):
+                progress.check()
+                dy, dx = np.nonzero(np.hypot(*np.meshgrid(np.arange(-v, v + 1), np.arange(-v, v + 1))) <= v)
+                idx = np.nonzero(k == v)[0]
+                per = max(1, LOOP_GRID_CHUNK // len(dy))     # (points × cases du disque bornés)
+                for a in range(0, len(idx), per):
+                    sel = idx[a:a + per]
+                    i0 = np.rint((ys[sel] - y0) / step).astype(int)
+                    j0 = np.rint((xs[sel] - x0) / step).astype(int)
+                    ii, jj = (i0[:, None] + dy[None, :] - v).ravel(), (j0[:, None] + dx[None, :] - v).ravel()
+                    ok = (ii >= 0) & (ii < ny) & (jj >= 0) & (jj < nx)
+                    free[ii[ok], jj[ok]] = False
+                    if a:
+                        progress.check()
         n = int(round(r_open / step))
         if n > 0 and free.any():                         # ouverture : n érosions, puis n dilatations
             m = free
@@ -1092,10 +1148,9 @@ class _Prints:
     def deepest_in(self, p) -> float:
         """La cote la plus basse d'un point de coupe dans `p` (0 : aucun)."""
         import shapely
-        x0, y0, x1, y1 = p.bounds
-        P = self.P[(self.P[:, 0] >= x0) & (self.P[:, 0] <= x1) & (self.P[:, 1] >= y0) & (self.P[:, 1] <= y1)]
-        P = P[shapely.contains_xy(p, P[:, 0], P[:, 1])] if len(P) else P
-        return float(P[:, 2].min()) if len(P) else 0.0
+        low = [float(Q[:, 2].min()) for P in self.points(p.bounds)
+               if len(Q := P[shapely.contains_xy(p, P[:, 0], P[:, 1])])]
+        return min(low, default=0.0)
 
 
 def loop_controlled(op) -> bool:
@@ -2432,6 +2487,41 @@ def _passes(op) -> int:
         return 1
 
 
+def pass_step(op) -> float:
+    """Descente à chaque passage laser (mm, `laser_step`) ; 0 : tous les passages au même Z, comme avant."""
+    try:
+        v = float(getattr(op, 'laser_step', 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+    return v if math.isfinite(v) and v > 0 else 0.0
+
+
+def pass_z(op, k: int) -> float:
+    """Z du passage `k` (0 : le premier) : −k × la descente, comme TauDrive (`Recipe.depth_of`) ; 0 sans
+    descente."""
+    step = pass_step(op)
+    return -step * k if step and k else 0.0
+
+
+def marks_passes(op) -> bool:
+    """Les passages sont-ils marqués dans le parcours (`mark_pass`) ? Oui s'il y en a plusieurs et que l'opération
+    demande un programme par passage (`pass_files`) ou descend à chacun (`laser_step`)."""
+    return _passes(op) > 1 and (bool(getattr(op, 'pass_files', False)) or pass_step(op) > 0)
+
+
+def mark_pass(em, start: int, k: int) -> None:
+    """Le premier mouvement du passage `k` (rang `start` de `em.moves`, un rapide) porte `passe = k` : le post laser
+    en fait un programme par passage, au Z de ses avances. Attribut de ce seul mouvement, pas un champ de `Move` (la
+    mémoire des grands parcours) ; gardé par l'oscillation (rapides inchangés), la multicopie et la session."""
+    if start < len(em.moves):
+        em.moves[start].passe = k
+
+
+def pass_marks(moves) -> list:
+    """[[rang, k]] des mouvements qui commencent un passage laser (`mark_pass`)."""
+    return [[i, int(m.passe)] for i, m in enumerate(moves) if getattr(m, 'passe', None) is not None]
+
+
 def thicken(chains: list, width: float, step: float) -> list:
     """Trait élargi par passages parallèles (TauDrive) : chaque tracé est
     doublé de part et d'autre, à `step` puis 2 × `step`… jusqu'à la demi-
@@ -2487,9 +2577,13 @@ def _laser(doc, setup, op, tool, tp, em, here) -> None:
         raw = thicken(raw, width, step)
     chains = _drawn_open(doc, op, order_chains(raw, here), raw, max(10 * setup.tolerance, 0.01))
     chains = apply_starts(chains, start_marks(doc, op, setup.tolerance), max(10 * setup.tolerance, 0.01))[0]
-    for _k in range(_passes(op)):                        # chaque passage repart du début du trait
+    marks = marks_passes(op)
+    for k in range(_passes(op)):                         # chaque passage repart du début du trait, à son Z
+        start, z = len(em.moves), pass_z(op, k)
         for pts, closed in chains:
-            cut_chain(em, pts, closed, [0.0])
+            cut_chain(em, pts, closed, [z])
+        if marks:
+            mark_pass(em, start, k)
 
 
 def cut_radius(op: Operation, tool: CamTool) -> float:
@@ -3311,7 +3405,8 @@ def stay_down_length(op, tool, clear: float, z: float, ramp_angle: float | None 
     comptés) — ou la descente en hélice (`ramp_angle`), plus longue. Jamais moins que le diamètre de l'outil.
     `z` : la cote de la première passe (une limite qui grandirait avec la profondeur laisserait passer plus bas une
     liaison refusée en haut, à travers ce que les passes du dessus n'ont pas ouvert)."""
-    feed, plunge, _spindle = _feeds(op, tool)
+    from .model import frame_feed                    # celle du cadre actif, même avec une passe de finition : un
+    feed, plunge = frame_feed(op, tool), op.plunge or tool.plunge        # réglage d'avance ne change pas les mouvements
     hop = (clear - z) * feed / plunge if feed > 0 and plunge > 0 else 0.0
     if ramp_angle and 0.0 < ramp_angle < 90.0:
         hop = max(hop, abs(z) / math.tan(math.radians(ramp_angle)))
@@ -3319,19 +3414,22 @@ def stay_down_length(op, tool, clear: float, z: float, ramp_angle: float | None 
 
 
 def mill_chains(em: Emitter, chains: list, zs: list[float], inside, ramp_angle: float | None = None,
-                helix: float = 0.0, only=None, max_link=None) -> None:
+                helix: float = 0.0, only=None, max_link=None, fin_from: int | None = None) -> None:
     """Anneaux (fermés) et spirales (ouvertes) usinés à chaque cote, liés au
     fond quand le trajet reste dans la zone permise ; descente en hélice
     (`helix` : rayon, `ramp_angle`) quand il faut redescendre. `only` :
     rangs des cotes à faire (ordre global). `max_link(z)` : longueur de liaison au-delà de laquelle l'outil remonte
     au lieu de rester au fond ; il n'y reste alors que s'il est déjà à la cote de la passe (pas plus bas). Venant
     de la passe du dessus, à moins de cette longueur et sans rampe réglée : il rejoint le départ à sa cote, puis
-    descend d'une passe, sans remonter au dégagement."""
+    descend d'une passe, sans remonter au dégagement. `fin_from` : rang du premier contour de la passe de finition
+    (`Emitter.fin`)."""
     from shapely.geometry import LineString
+    was = em.fin
     for zi, z in enumerate(zs):
         if only is not None and zi not in only:
             continue
-        for pts, closed in chains:
+        for i, (pts, closed) in enumerate(chains):
+            em.fin = was or (fin_from is not None and i >= fin_from)
             if closed:
                 pts = _start_nearest(pts, True, em.pos)
             near = max_link is None or (em.pos is not None and em.pos[2] >= z - 1e-9 and
@@ -3351,6 +3449,7 @@ def mill_chains(em: Emitter, chains: list, zs: list[float], inside, ramp_angle: 
                 em.plunge(z)
             for p in pts[1:]:
                 em.feed(p[0], p[1], z)
+    em.fin = was
 
 
 def _pass_plan(op, zs: list, groups: list) -> list:
@@ -3508,8 +3607,81 @@ def concentric(geom, step: float, tol: float, limit: int = 10000) -> list:
     if geom.is_empty:
         return []
     qs = _quad_segs(max(step, tol), tol)
+    return erosions(geom, [k * step for k in range(limit)], qs, lambda g: simplify_parts(g, tol / 2))
+
+
+#: pointe de mémoire d'un retrait GEOS d'une forme, mesurée un retrait à la fois (17/12 ; formes de 5 000 à 49 000
+#: points, retraits de 0,25 à 20 mm) : elle croît avec les points et la distance (0,6 à 1,1 Ko par point à 1 mm), puis
+#: plafonne quand le retrait a mangé la forme (au plus 4,7 Ko par point sur un bord dense, 130 Mo sur un bord
+#: lâche). Estimée à `OFFSET_BYTES` par point et par mm, au plus `OFFSET_POINT` par point (au moins `OFFSET_FLOOR`)
+OFFSET_BYTES = 2560
+OFFSET_POINT = 5120
+OFFSET_FLOOR = 160 * 2 ** 20
+#: au moins … mm : les tampons du calcul lui-même
+OFFSET_MIN = 0.25
+
+
+def offset_peak(points: int, d: float) -> float:
+    """Pointe estimée (octets) du retrait de `d` d'une forme de `points` points."""
+    return min(OFFSET_BYTES * points * max(OFFSET_MIN, abs(d)), max(OFFSET_POINT * points, OFFSET_FLOOR))
+
+
+def erode_each(geom, dists, qs: int) -> list:
+    """[erode(geom, d, qs) pour d dans dists] — la même région, ses parties peut-être dans un autre ordre : pour
+    savoir si un trajet y tient (`within_test`), pas pour en tirer des anneaux. Plusieurs formes : chaque forme (ou
+    groupe de petites formes, au plus `ERODE_CHECK` points × mm) à chaque distance est un calcul à part, les plus
+    longs d'abord, autant à la fois que la mémoire disponible en permet (`workers.pmap_room`). `erode` fait d'un seul
+    calcul toute une région d'au plus `MANY_PARTS` formes, une distance par fil : 28 gravures prenaient plus de 10 Go
+    (16/12). Une seule forme : comme avant, une distance par fil, sans compter (sa pointe réelle est bien en deçà de
+    l'estimation, et la compter la ralentissait 2 à 3 fois, 17/12)."""
+    import numpy as np
+    import shapely
     from ..core import workers
-    return workers.pmap(lambda g: simplify_parts(g, tol / 2), erosions(geom, [k * step for k in range(limit)], qs))
+    parts = shapely.get_parts(geom)
+    parts = parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)]
+    dists = list(dists)
+    out: list = [None] * len(dists)
+    whole = [i for i, d in enumerate(dists) if d < 0 or len(parts) < 2]
+    for i, g in zip(whole, workers.pmap(lambda i: erode(geom, dists[i], qs), whole)):
+        out[i] = g
+    split = sorted(set(range(len(dists))) - set(whole))
+    size = shapely.get_num_coordinates(parts)
+    many = shapely.get_num_interior_rings(parts) >= HOLES_SPLIT
+    jobs = []                                            # (distance, formes voisines, temps estimé, pointe estimée)
+    for i in split:
+        w = max(OFFSET_MIN, dists[i])
+        group: list = []
+        total = 0
+        for j in range(len(parts)):
+            if group and (total + int(size[j])) * w > ERODE_CHECK:
+                jobs.append((i, group))
+                group, total = [], 0
+            group.append(j)
+            total += int(size[j])
+        jobs.append((i, group))
+    jobs = [(i, js, max(OFFSET_MIN, dists[i]) * int(size[js].sum()), offset_peak(int(size[js].max()), dists[i]))
+            for i, js in jobs]
+    jobs.sort(key=lambda job: job[2], reverse=True)      # les plus longs d'abord : les fils finissent ensemble
+
+    def piece(job):
+        i, js = job[:2]
+        d = dists[i]
+        heavy = [j for j in js if many[j] and d >= HOLES_SPLIT_D]
+        light = [j for j in js if not (many[j] and d >= HOLES_SPLIT_D)]
+        got = dict(zip(light, shapely.buffer(parts[light], -d, quad_segs=qs))) if light else {}
+        got.update((j, _erode_one(parts[j], d, qs)) for j in heavy)
+        return got
+    pieces: dict = {}
+    for job, got in zip(jobs, workers.pmap_room(piece, jobs, lambda job: job[3])):
+        pieces.update(((job[0], j), g) for j, g in got.items())
+
+    def join(i):                                         # dans l'ordre de `_erode_parts` : sans, puis avec beaucoup
+        heavy = many if dists[i] >= HOLES_SPLIT_D else np.zeros(len(parts), dtype=bool)        # de trous
+        got = [pieces.pop((i, j)) for j in [*np.flatnonzero(~heavy), *np.flatnonzero(heavy)]]
+        return drop_splinters(_polys(np.array(got, dtype=object)), geom, -dists[i], qs)
+    for i, g in zip(split, workers.pmap(join, split)):
+        out[i] = g
+    return out
 
 
 def inscribed_radii(geom, tol: float = 0.01):
@@ -3535,10 +3707,12 @@ def inscribed_radius(geom, tol: float = 0.01) -> float:
     return float(max(radii)) if len(radii) else 0.0
 
 
-def erosions(geom, dists, qs: int) -> list:
+def erosions(geom, dists, qs: int, then=None) -> list:
     """Retraits successifs de `geom` aux distances croissantes `dists`
     (0 : la région elle-même), jusqu'au premier vide exclu ; calculés par
-    paquets sur les fils de calcul (core.workers), tous pris sur `geom`.
+    paquets sur les fils de calcul (core.workers), tous pris sur `geom`
+    (forme par forme : la pointe d'un fil est celle d'une forme). `then(g)` :
+    rendu à la place de chaque retrait, libéré aussitôt (sa simplification).
     Seules les parties assez larges pour un retrait sont retirées (les
     lettres fines d'un grand dessin disparaissent dès les premiers ; un
     retrait au-delà du vide, lent, n'est jamais demandé)."""
@@ -3560,11 +3734,14 @@ def erosions(geom, dists, qs: int) -> list:
     out = []
     dists = [d for d in dists if d < reach]
     batch = max(1, workers.count())
+
+    def one(d):
+        g = geom if d <= 0 else at(d)
+        return None if g.is_empty else g if then is None else then(g)
     for i in range(0, len(dists), batch):
         progress.check()
-        part = workers.pmap(lambda d: geom if d <= 0 else at(d), dists[i:i + batch])
-        for g in part:
-            if g.is_empty:
+        for g in workers.pmap(one, dists[i:i + batch]):
+            if g is None:
                 return out
             out.append(g)
     return out
@@ -4165,7 +4342,11 @@ def _laser_fill(doc, setup, op, tool, tp, em, here) -> None:
     TauDrive : `laser_passes` passages, les lignes tournées de `hatch_step`
     à chacun (sinon les creux du premier guident le second et le fond sort
     strié), seconde nappe à +90° (`hatch_cross`), remplissage rentré de
-    `hatch_inset` (le bord gravé tombe sur le contour malgré le demi-spot)."""
+    `hatch_inset` (le bord gravé tombe sur le contour malgré le demi-spot).
+    Réglages de TauDrive, d'office comme avant : contour en tête de chaque
+    passage, tel que dessiné — sens et départ, les mêmes à chaque passage
+    (`contour_first`) —, première ligne sur le bord (`hatch_edge`),
+    passage k descendu à −k × `laser_step` et marqué (`marks_passes`)."""
     geoms = [g for it in source_items(doc, op) if (g := item_geometry(it))]
     tol = setup.tolerance
     reg = region(geoms, tol)
@@ -4186,27 +4367,43 @@ def _laser_fill(doc, setup, op, tool, tp, em, here) -> None:
         angle = op.hatch_angle + k * step
         layers.append([angle] + ([angle + 90.0] if getattr(op, 'hatch_cross', False) else []))
     auto = bool(getattr(op, 'hatch_auto', False))
+    first, edge, marks = bool(getattr(op, 'contour_first', False)), bool(getattr(op, 'hatch_edge', False)), \
+        marks_passes(op)
+    drawn = None
+    if first and op.finish:                              # TauDrive : les contours tels que dessinés (sens, départ),
+        raw = [(p, c) for p, c in polylines(geoms, tol) if c]          # les mêmes à chaque passage
+        drawn = apply_starts(order_chains(raw, here), start_marks(doc, op, tol), max(10 * tol, 0.01))[0]
+
+    def outline(z):
+        chains = drawn if drawn is not None else \
+            order_chains([(p, True) for p in rings_of(reg, op.climb)], em.pos or here)
+        for pts, _c in chains:
+            cut_chain(em, pts, True, [z])
     lines = 0
-    for angles in layers:
+    for k, angles in enumerate(layers):
+        start, z = len(em.moves), pass_z(op, k)
+        if op.finish and first:                          # TauDrive : le contour en tête du passage
+            outline(z)
         for angle in angles:
             from shapely import affinity
             y_ref = affinity.rotate(zone, -angle, origin=(0, 0)).bounds[1]   # lignes alignées d'une zone à l'autre
             for part in parts:
                 if auto:                                 # chaque morceau dans le sens de sa longueur
                     a = angle + long_axis_angle(part)
-                    rows = _hatch_rows(part, a, pitch)
+                    rows = _hatch_rows(part, a, pitch, edge=edge)
                 else:
-                    rows = _hatch_rows(part, angle, pitch, y_ref)
+                    rows = _hatch_rows(part, angle, pitch, y_ref, edge=edge)
                 if rows is None:
                     tp.warnings.append('gravure laser : pas trop fin pour cette surface')
                     return
                 for segs in rows:
                     for c in segs:
-                        cut_chain(em, c, False, [0.0])
+                        cut_chain(em, c, False, [z])
                         lines += 1
-        if op.finish:
-            for pts, _c in order_chains([(p, True) for p in rings_of(reg, op.climb)], em.pos or here):
-                cut_chain(em, pts, True, [0.0])
+        if op.finish and not first:
+            outline(z)
+        if marks:
+            mark_pass(em, start, k)
     if not lines:                                        # forme plus petite que le pas : rien de rempli
         tp.warnings.append('gravure laser : surface plus petite que le pas des lignes, rien de rempli'
                            + (' (contour seul)' if op.finish else ''))
@@ -4252,14 +4449,17 @@ def fill_parts(zone, order: str, dx: float, dy: float, here=(0.0, 0.0)) -> list:
     return [zone]
 
 
-def _hatch_rows(reg, angle: float, pitch: float, y_ref: float | None = None):
+def _hatch_rows(reg, angle: float, pitch: float, y_ref: float | None = None, edge: bool = False):
     """Lignes d'un remplissage à l'angle donné, en aller-retour (rangées de
     segments) ; None si le pas est trop fin pour la surface. Balayage
     pair-impair de toutes les arêtes à la fois (numpy) : une arête coupe
     les rangées comprises entre ses deux bouts (demi-ouvert, un sommet ne
     compte qu'une fois) ; les points de chaque rangée, triés, se prennent
     deux par deux. Mêmes segments que l'intersection ligne par ligne, sans
-    son coût sur les gros dessins."""
+    son coût sur les gros dessins. Rangées au milieu de leur pas ; `edge` :
+    la première sur le bord bas, puis un pas plus haut chacune jusqu'au bord
+    haut compris (TauDrive, `geometry.hatch` : y = bas + k × pas, mêmes
+    comparaisons)."""
     import numpy as np
     import shapely
     from shapely import affinity
@@ -4274,11 +4474,18 @@ def _hatch_rows(reg, angle: float, pitch: float, y_ref: float | None = None):
         return None
     progress.check()
     ys = []
-    for k in range(n + 1):
-        y = y0 + (k + 0.5) * pitch
-        if y >= y1:
-            break
-        ys.append(y)
+    if edge:                                             # sur le bord, puis tous les pas, bord haut compris
+        for k in range(n + 2):
+            y = y0 + k * pitch
+            if y > y1:
+                break
+            ys.append(y)
+    else:
+        for k in range(n + 1):
+            y = y0 + (k + 0.5) * pitch
+            if y >= y1:
+                break
+            ys.append(y)
     rows = [[] for _ in ys]
     polys, todo = [], [rot]
     while todo:
@@ -4292,12 +4499,17 @@ def _hatch_rows(reg, angle: float, pitch: float, y_ref: float | None = None):
         same = ring[:-1] == ring[1:]                     # arêtes : points voisins d'un même contour
         ax, ay = xy[:-1, 0][same], xy[:-1, 1][same]
         bx, by = xy[1:, 0][same], xy[1:, 1][same]
-        klo = np.ceil((np.minimum(ay, by) - y0) / pitch - 0.5)
-        khi = np.ceil((np.maximum(ay, by) - y0) / pitch - 0.5)
+        if edge:                                         # rangées y telles que bas ≤ y < haut de l'arête
+            ya = np.asarray(ys)
+            klo = np.searchsorted(ya, np.minimum(ay, by), 'left')
+            khi = np.searchsorted(ya, np.maximum(ay, by), 'left')
+        else:
+            klo = np.ceil((np.minimum(ay, by) - y0) / pitch - 0.5)
+            khi = np.ceil((np.maximum(ay, by) - y0) / pitch - 0.5)
         cnt = (khi - klo).astype(np.int64)
         e = np.repeat(np.arange(len(cnt)), cnt)
         k = (klo[e] + (np.arange(len(e)) - (np.cumsum(cnt) - cnt)[e])).astype(np.int64)
-        yk = y0 + (k + 0.5) * pitch
+        yk = ya[k] if edge else y0 + (k + 0.5) * pitch
         x = ax[e] + (yk - ay[e]) * (bx[e] - ax[e]) / (by[e] - ay[e])
         order = np.lexsort((x, k))
         k, x = k[order], x[order]
@@ -4826,8 +5038,8 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
         return
     # anneaux concentriques, du bord vers le centre ; chacun décalé depuis
     # la région d'origine (décaler un décalage accumule les sommets)
-    raw = [first] + erosions(reg, [r + op.stock + k * step for k in range(1, 10000)], qs)
-    shells = workers.pmap(lambda g: simplify_parts(g, tol / 2), raw)
+    shells = [simplify_parts(first, tol / 2)] + erosions(
+        reg, [r + op.stock + k * step for k in range(1, 10000)], qs, lambda g: simplify_parts(g, tol / 2))
     if tool.kind == 'conique' and shells:
         # outil conique : seule la pointe creuse le fond ; le milieu, entre la
         # dernière passe et le décalage suivant (vide), garde une crête — passes
@@ -5630,6 +5842,9 @@ def _facing(doc, setup, op, tool, tp, em, here) -> None:
     from ..core.holes import circle_of
     items = [it for it in source_items(doc, op) if item_geometry(it)]
     bb = bbox_union(it.bbox() for it in items) if items else None
+    if op.items and bb is None:                          # choisis, mais plus là : jamais la plaque à leur place (19/12)
+        tp.warnings.append('surfaçage : aucun objet choisi à surfacer (absent, masqué ou sans contour)')
+        return
     whole = False
     if not op.items and not op.sources and _ONLY.get() is None:   # ni objet ni couleur choisis, brut du dessin 2D
         from ..core import stock2d                        # (réponse 20 du 14/11) : toute son emprise
@@ -5812,8 +6027,19 @@ def stock_rise(doc, setup, op) -> float:
     return stock_top(doc, setup, op) if op.kind in RISE_KINDS else 0.0
 
 
+@_memory.computing()                                     # collectes complètes espacées le temps du calcul (rgc)
 def compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> Toolpath:
-    """Parcours d'une opération."""
+    """Parcours d'une opération ; le haut du brut connu à ce calcul gardé avec lui (`travel.stamp` : l'écran ne
+    trace en déplacement que ce qui est prouvé au-dessus)."""
+    tp = _compute(doc, setup, op, here)
+    tp.finishes = any(m.fin for m in reversed(tp.moves))     # le parcours entier : ses morceaux iront à son avance
+    from . import travel
+    travel.stamp(tp, op, setup, doc)
+    return tp
+
+
+def _compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> Toolpath:
+    """Parcours d'une opération (`compute`)."""
     tool = setup.tool(op.tool_id)
     tp = Toolpath(op_id=op.id, tool_id=op.tool_id, name=op.name)
     if op.kind == 'fil_edm':                            # électroérosion à fil (round 1178) : sans outil, le fil et
@@ -6077,6 +6303,7 @@ def _wobble(op, tool, tp) -> None:
     tp.moves = W.apply_moves(tp.moves, a, p, shape)
 
 
+@_memory.computing()                                     # (rgc) l'étape liée aussi
 def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here=(0.0, 0.0)) -> Toolpath:
     """Parcours de `op` lié au parcours précédent (gamme) : seulement la
     matière laissée par les parcours d'avant `previous`."""
@@ -6105,6 +6332,7 @@ def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here
     return tp
 
 
+@_memory.computing()                                     # (rgc) toutes les opérations, liaisons basses comprises
 def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
     """Parcours des opérations actives ; `only` : identifiants d'objets
     (mode sélection) — seuls eux sont usinés."""
@@ -6148,6 +6376,9 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
             if hit is not None:                          # rien n'a changé pour elle : le parcours d'avant
                 _TP_CACHE.move_to_end(key)
                 tp = _copy_tp(hit)
+                if tp.skipped_pockets:                   # poches sautées : dites si rien d'après ne les reprend (19/12)
+                    from . import finish
+                    finish.say_skipped(doc, setup, op, tp)
                 LAST_RUN['reused'] += 1
             else:
                 with progress.span(i / len(ops), (i + 1) / len(ops)):

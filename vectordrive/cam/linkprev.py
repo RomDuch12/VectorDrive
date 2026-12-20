@@ -14,7 +14,8 @@ from __future__ import annotations
 import copy
 import math
 
-from .model import Move, arc_points
+from . import stamp_native as _NS
+from .model import _ARC_KINDS, Move, arc_points, keep_pass
 
 #: matière enlevée en dessous de laquelle un morceau ne sert à rien (mm)
 TOL_Z = 0.01
@@ -26,6 +27,8 @@ MAX_CELLS = 6_000_000
 LINK_MAX = 5.0
 #: carte de `remaining_only` : tuiles de TILE × TILE cellules, créées seulement autour des morceaux de l'opération
 TILE = 256
+#: `_Tiles._keys` : fenêtres d'au plus KEY_SPAN × KEY_SPAN tuiles comptées d'un coup (numpy), les autres une à une
+KEY_SPAN = 4
 #: cellules de toutes les tuiles au plus (simple précision : 4 octets chacune) ; au-delà, le pas grandit
 MAX_TILE_CELLS = 24_000_000
 #: pas de la carte au-delà duquel le parcours est gardé en entier (mm ; au plus trois fois le pas d'avant,
@@ -57,7 +60,7 @@ SLOW_TEXT = 'Lier au parcours précédent (calcul lent, sans moteur natif) : mor
 def _shifted(tp, dz: float):
     """Copie du parcours `tp` décalée de `dz` en Z."""
     out = copy.copy(tp)
-    out.moves = [Move(m.kind, m.x, m.y, m.z + dz, m.cx, m.cy, fin=m.fin) for m in tp.moves]
+    out.moves = [keep_pass(m, Move(m.kind, m.x, m.y, m.z + dz, m.cx, m.cy, fin=m.fin)) for m in tp.moves]
     return out
 
 
@@ -85,6 +88,196 @@ def _pieces(tp, tol: float) -> list:
                                 tuple(a[i] + (b[i] - a[i]) * t1 for i in range(3)), kind))
         prev = here
     return out
+
+
+#: morceaux coupés et lus d'un coup par `remaining_only` (tableaux et listes Python de ce paquet seulement) : comptés
+#: en morceaux, jamais en segments — un segment de 3 m en fait 6 000
+ROWS = 65536
+#: morceaux au plus : 500 km de coupe, 35 jours d'usinage à 10 m/min. Au-delà, une coordonnée est fausse
+MAX_PIECES = 1_000_000_000
+
+
+class AberrantCoordinate(ValueError):
+    """Une coordonnée impossible dans le parcours à lier (`MAX_PIECES`) ; dite par le panneau FAO."""
+
+
+class _Pieces:
+    """Les morceaux de `_pieces` en tableaux numpy, mêmes valeurs au bit près : `P` (N, 6) le départ a puis
+    l'arrivée b, `K` (N,) la sorte (bit 1 : plongée, bit 2 : passe de finition). La liste de tuples de `_pieces`
+    pesait près de 350 octets par morceau (40 gravures liées : 1,56 million de morceaux, 520 Mo gardés tout le tri,
+    la pointe du calcul entier) ; ici 49 octets."""
+    PLUNGE, FIN = 1, 2
+
+    def __init__(self, P, K):
+        self.P, self.K = P, K
+        self._radii = None
+
+    def __len__(self) -> int:
+        return len(self.P)
+
+    def radii(self, reach):
+        """Rayon de la fenêtre de chaque morceau à sa cote basse, `reach(-min(a[2], b[2]))`, d'un coup
+        (`reach.many` : mêmes opérations) ; gardé pour le dernier `reach` demandé."""
+        if self._radii is None or self._radii[0] is not reach:
+            import numpy as np
+            self._radii = (reach, reach.many(-np.minimum(self.P[:, 2], self.P[:, 5])))
+        return self._radii[1]
+
+    def steep(self):
+        """Morceaux à rejuger par tronçons (`_steep_gain` : plus d'un tronçon de `DZ_STEP`), mêmes opérations."""
+        import numpy as np
+        return np.ceil(np.abs(self.P[:, 5] - self.P[:, 2]) / DZ_STEP - 1e-9) > 1
+
+    def packets(self, size: int | None = None):
+        """(rang du premier, morceaux) par paquets d'au plus `size` (`ROWS`)."""
+        size = size or ROWS
+        for c0 in range(0, len(self), size):
+            yield c0, _Pieces(self.P[c0:c0 + size], self.K[c0:c0 + size])
+
+    def box(self):
+        """(N, 4) : x le plus petit, le plus grand, y le plus petit, le plus grand de chaque morceau."""
+        import numpy as np
+        P = self.P
+        return np.column_stack((np.minimum(P[:, 0], P[:, 3]), np.maximum(P[:, 0], P[:, 3]),
+                                np.minimum(P[:, 1], P[:, 4]), np.maximum(P[:, 1], P[:, 4])))
+
+    def whole(self) -> list:
+        """Les boîtes de tous les morceaux, en un paquet."""
+        return [self.box()]
+
+    def lowest(self) -> float:
+        """La cote la plus basse."""
+        return min(float(self.P[:, 2].min()), float(self.P[:, 5].min()))
+
+
+class _Cuts:
+    """Les segments de coupe d'un parcours (`S` (M, 6), `K` la sorte, `end` le rang de fin de leurs morceaux), dont les
+    morceaux de `_pieces` sont coupés à la demande (`part`), un segment à cheval sur deux paquets s'il le faut : la
+    mémoire suit le nombre de segments, pas leur longueur. Avant (round 1402), tous les morceaux étaient gardés et
+    les paquets comptés en segments : 2 000 passes de 3 m, 12 millions de morceaux, 1,9 Go."""
+
+    def __init__(self, S, K, end):
+        self.S, self.K, self.end = S, K, end
+
+    def __len__(self) -> int:
+        return int(self.end[-1]) if len(self.end) else 0
+
+    def part(self, c0: int, c1: int) -> _Pieces:
+        """Les morceaux [c0, c1), au bit près ceux de `_pieces` (mêmes opérations)."""
+        import numpy as np
+        c1 = min(c1, len(self))
+        if c1 <= c0:
+            return _Pieces(np.empty((0, 6)), np.empty(0, dtype=np.int8))
+        s0, s1 = (int(v) for v in np.searchsorted(self.end, (c0, c1 - 1), side='right'))
+        stop = self.end[s0:s1 + 1]
+        start = np.empty_like(stop)
+        start[0] = self.end[s0 - 1] if s0 else 0
+        start[1:] = stop[:-1]
+        A, D, K = self.S[s0:s1 + 1, :3], self.S[s0:s1 + 1, 3:] - self.S[s0:s1 + 1, :3], self.K[s0:s1 + 1]
+        P = np.empty((c1 - c0, 6))
+        if len(stop) == c1 - c0 == int(stop[-1] - start[0]):      # un morceau par segment (presque toujours)
+            P[:, :3] = A + D * 0.0
+            P[:, 3:] = A + D * 1.0
+            return _Pieces(P, K)
+        count = np.minimum(stop, c1) - np.maximum(start, c0)      # morceaux de chaque segment dans ce paquet
+        idx = np.repeat(np.arange(len(stop)), count)
+        k, n = np.arange(c0, c1) - start[idx], (stop - start)[idx]
+        A, D = A[idx], D[idx]
+        P[:, :3] = A + D * (k / n)[:, None]              # a[i] + (b[i] - a[i]) * (k / n), comme `_pieces`
+        P[:, 3:] = A + D * ((k + 1) / n)[:, None]
+        return _Pieces(P, K[idx])
+
+    def packets(self, size: int | None = None):
+        """(rang du premier, morceaux) par paquets d'au plus `size` (`ROWS`) ; annulable d'un paquet à l'autre."""
+        from ..core import progress
+        size = size or ROWS
+        for c0 in range(0, len(self), size):
+            if c0:
+                progress.check()
+            yield c0, self.part(c0, c0 + size)
+
+    def whole(self) -> list:
+        """Les boîtes (`_Pieces.box`) des segments entiers, par paquets de `ROWS`. D'un bout à l'autre d'un segment,
+        les morceaux vont toujours dans le même sens (arrondis compris) : mêmes extrêmes que les leurs."""
+        import numpy as np
+        out = []
+        for s0 in range(0, len(self.S), ROWS):
+            A = self.S[s0:s0 + ROWS, :3]
+            D = self.S[s0:s0 + ROWS, 3:] - A
+            out.append(_Pieces(np.column_stack((A + D * 0.0, A + D * 1.0)), None).box())
+        return out
+
+    def lowest(self) -> float:
+        """La cote la plus basse des morceaux (à un bout de leur segment)."""
+        A, D = self.S[:, 2], self.S[:, 5] - self.S[:, 2]
+        return min(float((A + D * 0.0).min()), float((A + D * 1.0).min()))
+
+    def boxes(self, whole: list, r: float, x0: float, y0: float, side: float):
+        """Des boîtes dont les fenêtres au rayon `r` couvrent les mêmes tuiles de `side` mm que celles des morceaux,
+        par paquets. Un segment (`whole`) dont la fenêtre tient sur une seule rangée ou colonne de tuiles les touche
+        toutes, l'une après l'autre : pris entier ; seuls ceux qui traversent en biais sont coupés."""
+        import numpy as np
+        for i, box in enumerate(whole):
+            s0 = i * ROWS
+            n = np.diff(self.end[s0:s0 + ROWS], prepend=self.end[s0 - 1] if s0 else 0)
+            many = np.flatnonzero(n > 1)
+            b = box[many]
+            lo = np.floor((b[:, (0, 2)] - r - (x0, y0)) / side)
+            hi = np.floor((b[:, (1, 3)] + r - (x0, y0)) / side)
+            many = many[(hi > lo).all(axis=1)]
+            if not len(many):
+                yield box
+                continue
+            yield np.delete(box, many, axis=0)
+            for _c0, part in _Cuts(self.S[s0 + many], self.K[s0 + many], np.cumsum(n[many])).packets():
+                yield part.box()
+
+
+def _piece_arrays(tp, tol: float) -> _Pieces:
+    """Tous les morceaux de `_pieces` d'un coup, en tableaux (essais ; le tri les coupe par paquets : `_cuts`)."""
+    cuts = _cuts(tp, tol)
+    return cuts.part(0, len(cuts))
+
+
+def _cuts(tp, tol: float) -> _Cuts:
+    """Les segments de coupe de `_pieces` (mêmes segments, même ordre, même nombre de morceaux de `PIECE` mm)."""
+    import numpy as np
+    from array import array
+    seg = array('d')                                     # ax ay az bx by bz de chaque segment
+    fins = array('b')                                    # passe de finition (`Move.fin`)
+    add, mark = seg.extend, fins.append
+    prev = None
+    for m in tp.moves:
+        x, y, z = m.x, m.y, m.z
+        if prev is not None and m.kind != 'rapid' and min(prev[2], z) < 0:
+            fin = _Pieces.FIN if getattr(m, 'fin', False) else 0
+            if (m.kind in _ARC_KINDS) if type(m) is Move else m.is_arc:
+                pts = [prev] + list(arc_points(prev, m, tol))
+                for a, b in zip(pts, pts[1:]):
+                    add((a[0], a[1], a[2], b[0], b[1], b[2]))
+                    mark(fin)
+            else:                                        # un seul segment (presque tous)
+                add((prev[0], prev[1], prev[2], x, y, z))
+                mark(fin)
+        prev = (x, y, z)
+    S = np.frombuffer(seg, dtype=float).reshape(-1, 6) if len(seg) else np.empty((0, 6))
+    # longueur de chaque segment : `math.hypot` lui-même (numpy ne le refait pas forcément au bit près), sur les
+    # écarts soustraits par numpy (mêmes soustractions) ; par paquets
+    L = np.empty(len(S))
+    for s0 in range(0, len(S), ROWS):
+        part = S[s0:s0 + ROWS]
+        L[s0:s0 + ROWS] = list(map(math.hypot, (part[:, 3] - part[:, 0]).tolist(), (part[:, 4] - part[:, 1]).tolist()))
+    if not np.isfinite(L).all():                         # (`_pieces` : int(math.ceil(nan)) échoue de même)
+        raise ValueError('lier au parcours précédent : coordonnée non finie')
+    with np.errstate(over='ignore'):
+        n = np.maximum(1, np.ceil(L / PIECE))            # max(1, int(math.ceil(L / PIECE)))
+        total = float(n.sum())
+    if total > MAX_PIECES:                               # (1e20 débordait de int64 : des traits perdus en silence)
+        raise AberrantCoordinate('lier au parcours précédent : coordonnée aberrante')
+    n = n.astype(np.int64)
+    code = np.where(L < 1e-9, _Pieces.PLUNGE, 0).astype(np.int8) | \
+        (np.frombuffer(fins, dtype=np.int8) if len(fins) else np.empty(0, dtype=np.int8))
+    return _Cuts(S, code, np.cumsum(n))
 
 
 def _surface(H, a, b, tool, r: float, x0: float, y0: float, res: float):
@@ -123,32 +316,48 @@ class _Tiles:
 
     def __init__(self, pieces, tool, res: float):
         import numpy as np
-        deepest = -min(min(a[2], b[2]) for a, b, _k in pieces)
-        box = np.array([(min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1])) for a, b, _k in pieces])
+        if isinstance(pieces, (_Pieces, _Cuts)):         # tableaux : les mêmes bornes
+            deepest, whole = -pieces.lowest(), pieces.whole()
+        else:
+            deepest = -min(min(a[2], b[2]) for a, b, _k in pieces)
+            whole = [np.array([(min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1]))
+                               for a, b, _k in pieces])]
+        left, low = (min(float(box[:, c].min()) for box in whole) for c in (0, 2))
         self.coarse = False
         while True:
             r = tool.radius_at(deepest) + 2 * res
-            x0, y0 = float(box[:, 0].min()) - r, float(box[:, 2].min()) - r
-            keys = self._keys(box, r, x0, y0, res)
+            x0, y0 = left - r, low - r
+            keys = set()
+            for box in pieces.boxes(whole, r, x0, y0, TILE * res) if isinstance(pieces, _Cuts) else whole:
+                keys |= self._keys(box, r, x0, y0, res)
             n = len(keys) * TILE * TILE
             if n <= MAX_TILE_CELLS or len(keys) <= 1:
                 break
             res *= max(1.05, math.sqrt(n / MAX_TILE_CELLS))
             self.coarse = True
+        del whole
         self.x0, self.y0, self.res = x0, y0, res
         keys = sorted(keys)                              # un seul bloc, les tuiles en sont des vues (moteur natif)
         self.block = np.zeros((len(keys), TILE, TILE), dtype=np.float32)
         self.tiles = {k: self.block[n] for n, k in enumerate(keys)}
         self._native = None
+        self._nt = None
 
     def native(self):
         """La carte pour le moteur natif (`stamp_native` : impression, tri des morceaux) ; None : numpy."""
-        from . import stamp_native as NS
-        if NS.NATIVE is None:
+        if _NS.NATIVE is None:
             return None
         if self._native is None:
-            self._native = NS.NATIVE.TileMap(self.block, list(self.tiles), self.x0, self.y0, self.res, TILE * self.res)
+            self._native = _NS.NATIVE.TileMap(self.block, list(self.tiles), self.x0, self.y0, self.res,
+                                              TILE * self.res)
         return self._native
+
+    def native_tool(self, tool):
+        """`stamp_native.tool_of(tool)`, gardé pour le dernier outil demandé (`_gain_on` : une liaison au fond est
+        contrôlée des centaines de milliers de fois avec le même)."""
+        if self._nt is None or self._nt[0] is not tool:
+            self._nt = (tool, _NS.tool_of(tool))
+        return self._nt[1]
 
     def copy(self) -> _Tiles:
         """Une copie de la carte (mêmes tuiles, même pas, même ordre) : la carte « but » de `remaining_only`."""
@@ -166,9 +375,24 @@ class _Tiles:
         i1 = np.floor((box[:, 1] + r - x0) / side).astype(int)
         j0 = np.floor((box[:, 2] - r - y0) / side).astype(int)
         j1 = np.floor((box[:, 3] + r - y0) / side).astype(int)
-        one = (i0 == i1) & (j0 == j1)
-        keys = set(zip(i0[one].tolist(), j0[one].tolist()))
-        for a, b, c, d in zip(i0[~one].tolist(), i1[~one].tolist(), j0[~one].tolist(), j1[~one].tolist()):
+        if not len(i0):
+            return set()
+        # les fenêtres d'au plus `KEY_SPAN` tuiles de côté (presque toutes) : leurs tuiles d'un coup, numérotées
+        # (i, j) → nombre puis rendues une fois chacune ; les autres une à une, comme avant — le même ensemble
+        i0, i1, j0, j1 = (v.astype(np.int64) for v in (i0, i1, j0, j1))
+        di, dj = i1 - i0, j1 - j0
+        imin, jmin = int(i0.min()), int(j0.min())
+        width = int(j1.max()) - jmin + 1
+        span = KEY_SPAN * KEY_SPAN
+        small = (di < KEY_SPAN) & (dj < KEY_SPAN) & ((int(i1.max()) - imin + 1) * width * span < 2 ** 62)
+        # chaque fenêtre en un nombre (tuile de départ, étendue), une fois chacune ; puis ses tuiles
+        c = np.unique(((i0[small] - imin) * width + (j0[small] - jmin)) * span + di[small] * KEY_SPAN + dj[small])
+        start, wi, wj = c // span, (c % span) // KEY_SPAN, c % KEY_SPAN
+        found = [start[ok] + p * width + q for p in range(KEY_SPAN) for q in range(KEY_SPAN)
+                 if (ok := (wi >= p) & (wj >= q)).any()]
+        u = np.unique(np.concatenate(found)) if found else np.empty(0, dtype=np.int64)
+        keys = set(zip((u // width + imin).tolist(), (u % width + jmin).tolist()))
+        for a, b, c, d in zip(i0[~small].tolist(), i1[~small].tolist(), j0[~small].tolist(), j1[~small].tolist()):
             keys.update((i, j) for i in range(a, b + 1) for j in range(c, d + 1))
         return keys
 
@@ -204,8 +428,7 @@ def _gain_on(H, a, b, tool, r: float, x0: float, y0: float, res: float) -> float
     if isinstance(H, _Tiles):
         nat = H.native()
         if nat is not None:                              # moteur natif : le même calcul
-            from . import stamp_native as NS
-            return nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], r, NS.tool_of(tool), True)[0]
+            return nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], r, H.native_tool(tool), True)[0]
         parts, missing = H.parts(a, b, r)
         if missing:
             return math.inf
@@ -250,8 +473,8 @@ def remaining_only(tp, previous, setup, op):
     if tool0 is None:
         return tp
     tol = max(1e-3, setup.tolerance / 2)
-    pieces = _pieces(tp, tol)
-    if not pieces:
+    pieces = _cuts(tp, tol)                              # (les morceaux de `_pieces`, coupés par paquets)
+    if not len(pieces):
         return tp
     r_tip = tool0.radius_at(0.0) if tool0.kind == 'conique' else tool0.diameter / 2
     res0 = min(0.05, max(0.01, r_tip / 3))               # pas d'avant : la borne du repli ci-dessous ne change pas
@@ -288,45 +511,59 @@ def remaining_only(tp, previous, setup, op):
     r = max(tool.body_diameter() / 2, res / 2)
     reach = SIM.cut_radius_of(tool, r, res)
     import numpy as np
-    if nat is not None:
-        from . import stamp_native as NS
-        nt = NS.tool_of(tool)
-    goal = _goal(H, pieces, tool, reach, nt if nat is not None else None)
-    # morceaux rejoués dans l'ordre : chacun jugé (et sa liaison contrôlée) sur la matière de ce moment
+    nt = _NS.tool_of(tool) if nat is not None else None
+    goal = _goal(H, pieces, tool, reach, nt)
+    # morceaux rejoués dans l'ordre : chacun jugé (et sa liaison contrôlée) sur la matière de ce moment ; lus par
+    # paquets de `ROWS` (rayons de fenêtre et morceaux raides comptés d'un coup, mêmes valeurs)
     moves: list = []
     pos = None
     n = 0
-    for k, (a, b, kind) in enumerate(pieces):
-        if k % 500 == 0:
-            progress.step(k, len(pieces), 'Lier au parcours précédent : morceau {0} sur {1}' if nat is not None
-                          else SLOW_TEXT)
-        rc = reach(-min(a[2], b[2]))
-        if nat is not None:                                  # moteur natif : le même tri, au bit près
-            if nat.gain(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)[0] <= TOL_Z and \
-                    _steep_gain(a, b, reach, lambda p, q, rp: nat.gain(*p, *q, rp, nt)[0]) <= TOL_Z:
-                continue
-        else:
-            surfs = H.surfaces(a, b, tool, rc)
-            if max((_gain(s) for s in surfs), default=0.0) <= TOL_Z and \
-                    _steep_gain(a, b, reach, lambda p, q, rp: _gain_on(H, p, q, tool, rp, x0, y0, res)) <= TOL_Z:
-                continue
-        down = False
-        if pos is None or math.dist(pos, a) > 1e-6:
-            # une plongée du parcours entier (elle enlève ce que l'outil enlève à son point bas : il ne s'élargit
-            # qu'en montant) : rejointe par le fond s'il se peut, sans remonter à son départ au-dessus de la pièce
-            down = kind.startswith('plunge') and b[2] < a[2] - 1e-9 and \
-                _join(moves, pos, b, op, tool, H, x0, y0, res, reach, goal, retract=False)
-            if not down:
-                _join(moves, pos, a, op, tool, H, x0, y0, res, reach, goal)
-        if nat is not None:
-            nat.apply(a[0], a[1], a[2], b[0], b[1], b[2], rc, nt)
-        else:
-            for surf in surfs:                               # la carte suit l'outil
-                np.minimum(surf[0], surf[1], out=surf[0])
-        if not down:                                         # (rejointe par le fond : l'outil y est déjà)
-            moves.append(Move('plunge' if kind.startswith('plunge') else 'feed', *b, fin=kind.endswith('+')))
-        pos = b
-        n += 1
+    total = len(pieces)
+    if nat is not None:                                      # moteur natif : le même tri, au bit près
+        gain, apply = nat.gain, nat.apply
+
+        def by_steps(p, q, rp):
+            return gain(*p, *q, rp, nt)[0]
+    else:
+        def by_steps(p, q, rp):
+            return _gain_on(H, p, q, tool, rp, x0, y0, res)
+    for c0, part in pieces.packets():
+        rows, rcs = part.P.tolist(), part.radii(reach).tolist()
+        kinds, steeps = part.K.tolist(), part.steep().tolist()
+        for j, row in enumerate(rows):
+            k = c0 + j
+            if k % 500 == 0:
+                progress.step(k, total, 'Lier au parcours précédent : morceau {0} sur {1}' if nat is not None
+                              else SLOW_TEXT)
+            a, b, rc = (row[0], row[1], row[2]), (row[3], row[4], row[5]), rcs[j]
+            if nat is not None:
+                if gain(*row, rc, nt)[0] <= TOL_Z and \
+                        (not steeps[j] or _steep_gain(a, b, reach, by_steps) <= TOL_Z):
+                    continue
+            else:
+                surfs = H.surfaces(a, b, tool, rc)
+                if max((_gain(s) for s in surfs), default=0.0) <= TOL_Z and \
+                        (not steeps[j] or _steep_gain(a, b, reach, by_steps) <= TOL_Z):
+                    continue
+            plunge = kinds[j] & _Pieces.PLUNGE
+            down = False
+            if pos is None or math.dist(pos, a) > 1e-6:
+                # une plongée du parcours entier (elle enlève ce que l'outil enlève à son point bas : il ne s'élargit
+                # qu'en montant) : rejointe par le fond s'il se peut, sans remonter à son départ au-dessus de la pièce
+                down = plunge and b[2] < a[2] - 1e-9 and \
+                    _join(moves, pos, b, op, tool, H, x0, y0, res, reach, goal, retract=False)
+                if not down:
+                    _join(moves, pos, a, op, tool, H, x0, y0, res, reach, goal)
+            if nat is not None:
+                apply(*row, rc, nt)
+            else:
+                for surf in surfs:                           # la carte suit l'outil
+                    np.minimum(surf[0], surf[1], out=surf[0])
+            if not down:                                     # (rejointe par le fond : l'outil y est déjà)
+                moves.append(Move('plunge' if plunge else 'feed', *b, fin=bool(kinds[j] & _Pieces.FIN)))
+            pos = b
+            n += 1
+        del rows, rcs, kinds, steeps
     if pos is not None and pos[2] < op.safe_z:
         moves.append(Move('rapid', pos[0], pos[1], op.safe_z))
     out = copy.copy(tp)
@@ -374,6 +611,19 @@ def _goal(H, pieces, tool, reach, nt=None):
     du tri double (au plus 2 × `MAX_TILE_CELLS` cellules en float32)."""
     from ..core import progress
     goal = H.copy()
+    if isinstance(pieces, (_Pieces, _Cuts)):             # tableaux : les mêmes segments, rayons et ordre
+        if nt is not None:                               # par paquets : la carte ne dépend pas de l'ordre (minimum)
+            import numpy as np
+            nat = goal.native()
+            for _c0, part in pieces.packets(NATIVE_CHUNK):
+                nat.stamp(np.column_stack((part.P, part.radii(reach))), nt)
+            return goal
+        for c0, part in pieces.packets():
+            for j, (row, rc) in enumerate(zip(part.P.tolist(), part.radii(reach).tolist())):
+                if (c0 + j) % 500 == 0:
+                    progress.step(c0 + j, len(pieces), 'Lier au parcours précédent : morceau {0} sur {1}')
+                goal.stamp((row[0], row[1], row[2]), (row[3], row[4], row[5]), tool, rc)
+        return goal
     if nt is not None:
         import numpy as np
         S = np.array([(a[0], a[1], a[2], b[0], b[1], b[2], 0.0) for a, b, _k in pieces], dtype=float)

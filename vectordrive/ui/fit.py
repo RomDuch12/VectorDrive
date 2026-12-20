@@ -107,7 +107,11 @@ def _rebalance(window: QWidget) -> bool:
 def widen(window: QWidget, passes: int = 8) -> int:
     """Élargit `window` jusqu'à ce que rien ne défile horizontalement, dans
     la limite de l'écran (la fenêtre est ramenée dedans) ; rend la largeur
-    ajoutée."""
+    ajoutée. Une fenêtre maximisée ou en plein écran n'est pas touchée : elle a déjà tout l'écran, et la
+    redimensionner la ferait sortir de cet état sans le dire (F10 rouvert en petit, contrôle du 17/12)."""
+    full = Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen
+    if window.isWindow() and window.windowState() & full:
+        return 0
     scr = window.screen().availableGeometry() if window.screen() is not None else None
     added = 0
     for _ in range(passes):

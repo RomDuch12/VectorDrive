@@ -11,7 +11,7 @@ from __future__ import annotations
 import pathlib
 from dataclasses import dataclass, field
 
-from ..core import progress
+from ..core import progress, underlay
 from . import registry
 
 
@@ -77,11 +77,13 @@ def _run_jobs(fn, jobs: list) -> list:
 
 
 def _convert_one(src: str, dst: str, overwrite: bool, proof: bool, live_texts: bool = False,
-                 companion_mode: str = 'besoin') -> tuple:
+                 companion_mode: str = 'besoin', images_under: bool | None = None) -> tuple:
     """Un fichier du lot : ('fait' | 'ignoré' | 'erreur', source, destination ou raison). `live_texts` : en VND,
     textes TypeEdit modifiables (le réglage du poste, pas celui resté dans le dessin). `companion_mode` : réglage
     « vnd/compagnon » pour une sortie TypeEdit ; compagnon refusé (round 1174) : ('fait', source, (destination,
-    remarque))."""
+    remarque)). `images_under` : « Images toujours sous les contours » (F10), inconnu d'un autre processus."""
+    if images_under is not None:
+        underlay.use_rule(images_under)
     src_p, dst_p = pathlib.Path(src), pathlib.Path(dst)
     if dst_p.resolve() == src_p.resolve():
         return 'ignoré', src, 'même fichier'
@@ -103,9 +105,12 @@ def _convert_one(src: str, dst: str, overwrite: bool, proof: bool, live_texts: b
                 companion.sync(doc, dst_p, mode=companion_mode)    # de plusieurs couleurs…) ; « jamais » : retiré
             except FileExistsError as ex:              # un x.vdz qui n'est pas un compagnon : fichier écrit, dit
                 note = str(ex)
+        plain = underlay.file_note(doc, dst_p)         # image retouchée à l'écran, écrite telle quelle : dit (19/12)
         if proof:
             from . import proof as P
             P.write(doc, dst_p.with_name(dst_p.stem + '_BAT.pdf'), P.ProofInfo(reference=src_p.stem))
+            plain = plain or underlay.file_note(doc, 'x.pdf')
+        note = ' '.join(x for x in (note, plain) if x)
         return 'fait', src, ((dst, note) if note else dst)
     except progress.Cancelled:
         raise
@@ -139,7 +144,7 @@ def convert(paths, out_dir, fmt_key: str, *, overwrite: bool = False, proof: boo
             res.skipped.append((str(src), f'même fichier de sortie que {pathlib.Path(seen[key]).name}'))
             continue
         seen[key] = str(src)
-        jobs.append((str(src), str(dst), overwrite, proof, live_texts, companion_mode))
+        jobs.append((str(src), str(dst), overwrite, proof, live_texts, companion_mode, underlay.rule()))
     for kind, src, info in _run_jobs(_convert_one, jobs):
         if kind == 'fait' and isinstance(info, tuple):   # converti, compagnon refusé : la remarque à part
             info, note = info

@@ -32,6 +32,17 @@ Vues 3D (Ctrl+1 … Ctrl+6), mosaïque de fenêtres, volets (F6), filtre
 d'affichage (F9), ouvrir un modèle, flèche, dialogue d'alignement, aligner
 sur un point, séparateur, palette de formes.
 
+## Aligner et répartir
+
+- **Alt+J**, Aligner sur 2 points (Mode Point) : les deux premiers points choisis donnent la direction et ne bougent pas,
+  les suivants viennent sur leur droite, à angle droit.
+- **Alt+H, Alt+V** (jeux TypeEdit) : en Mode Point, les points à la même hauteur ou à la même abscisse ; hors du Mode
+  Point, les objets choisis répartis (Répartir H, Répartir V).
+- **Maj+H, Maj+V** (jeux TypeEdit) : Répartir H, Répartir V, les objets, ou les points choisis en Mode Point ; entre le
+  premier et le dernier, ou à un espace de x mm (clic droit sur le bouton, ou F10 › Dessin).
+- **V, H, C** (jeux TypeEdit) : centrer sur le premier objet sélectionné. Il n'est plus sélectionné ensuite ;
+  l'alignement suivant le reprend tant que la sélection ne change pas.
+
 ## Déplacer au clavier
 
 Flèches : la sélection avance du pas en cours (pas des options au départ) ;

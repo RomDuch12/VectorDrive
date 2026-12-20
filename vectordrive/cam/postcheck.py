@@ -52,12 +52,14 @@ def samples(A: np.ndarray, B: np.ndarray, step: float = STEP) -> np.ndarray:
             return P
     L = np.linalg.norm(B - A, axis=1)
     n = np.maximum(1, np.ceil(L / step).astype(int))
-    idx = np.repeat(np.arange(len(A)), n + 1)
-    t = np.concatenate([np.linspace(0.0, 1.0, k + 1) for k in n])
-    P = A[idx] + (B[idx] - A[idx]) * t[:, None]
-    if len(P) > MAX_POINTS:
-        P = P[::int(math.ceil(len(P) / MAX_POINTS))]
-    return P
+    # seuls les points gardés (un sur k au-delà de MAX_POINTS) sont calculés : de longs segments en font des millions
+    end = np.cumsum(n + 1)
+    total = int(end[-1])
+    at = np.arange(0, total, int(math.ceil(total / MAX_POINTS)) if total > MAX_POINTS else 1)
+    idx = np.searchsorted(end, at, side='right')
+    k, n = at - (end - n - 1)[idx], n[idx]
+    t = np.where(k == n, 1.0, k * (1.0 / n))             # np.linspace(0, 1, n + 1)[k]
+    return A[idx] + (B[idx] - A[idx]) * t[:, None]
 
 
 def deviation(P: np.ndarray, A: np.ndarray, B: np.ndarray, r: float) -> tuple[float, np.ndarray | None]:

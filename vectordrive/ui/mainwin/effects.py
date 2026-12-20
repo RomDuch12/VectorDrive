@@ -6,8 +6,9 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
-from ...core.document import Group, Shape
+from ...core.document import Group, Shape, Text
 from ...i18n import tr
+from ..canvas import _leaves
 
 
 class EffectsMixin:
@@ -152,6 +153,18 @@ class EffectsMixin:
             spec.pat = []
         return spec
 
+    def _closed_leaves(self) -> set:
+        """Les id() des objets choisis qui ont un contour fermé (`core.hatch.closed_path`) : un trait ouvert reste."""
+        from ...core.combine import traced
+        from ...core.hatch import closed_path
+        return {id(x.source) for x in traced(self.canvas.selection)
+                if isinstance(x.source, (Shape, Text)) and closed_path([x.source]).contours}
+
+    def _shown_leaves(self) -> set:
+        """Les id() des objets choisis visibles qui ont un tracé : les seuls que les enveloppes prennent."""
+        return {id(x) for x in _leaves(self.canvas.selection, True)
+                if (x.path if isinstance(x, Shape) else x.outline if isinstance(x, Text) else None)}
+
     def new_hatch(self) -> None:
         from ...core import hatch as HT
         sel = list(self.canvas.selection)
@@ -181,7 +194,7 @@ class EffectsMixin:
             return
         g = self._minimal_group(g, tr('Hachures'))
         if g is not None:
-            self._replace_selection([g])
+            self._replace_selection([g], used=self._closed_leaves())
 
     def edit_hatch(self, g: Group) -> None:
         from ...core import hatch as HT
@@ -247,7 +260,7 @@ class EffectsMixin:
             s.setValue(f'tampon/{k}', v)
         g = self._minimal_group(SP.build(sel, spec, sel[0].tool), tr('Tampon'))
         if g is not None:
-            self._replace_selection([g])
+            self._replace_selection([g], used=self._closed_leaves())
             self._stamp_report(sel, spec)
 
     def _stamp_report(self, sel, spec) -> None:
@@ -302,7 +315,7 @@ class EffectsMixin:
             s.setValue(f'enveloppe/{k}', v)
         g = EN.build(sel, spec)
         if g is not None:
-            self._replace_selection([g])
+            self._replace_selection([g], used=self._shown_leaves(), into=g)
 
     def _curves_dialog(self, spec, creating: bool = True, keep: bool = True):
         """Réglages de l'enveloppe par courbes ; rend (réglages, garder les courbes) ou None."""
@@ -362,7 +375,8 @@ class EffectsMixin:
             return []
         self.push_undo(tr('Enveloppe par courbes'))
         gone = objs + ([] if keep else curves)
-        out = self._replace_in_layers(gone, {id(objs[0]): [g]})
+        from ...core.combine import traced
+        out = self._replace_in_layers(gone, {id(objs[0]): [g]}, {g.id: traced(objs)})
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
@@ -495,7 +509,7 @@ class EffectsMixin:
             return []
         if spec.keep_guide:
             self.canvas.select(objs)
-        self._replace_selection([g])
+        self._replace_selection([g], used=self._shown_leaves())
         self._bend_report(objs, guide.path.contours[0], spec)
         return [g]
 
@@ -555,7 +569,7 @@ class EffectsMixin:
             s.setValue(f'ombrage/{k}', v)
         g = self._minimal_group(SH.build(sel, spec, sel[0].tool), tr('Ombrage'))
         if g is not None:
-            self._replace_selection([g])
+            self._replace_selection([g], used=self._closed_leaves())
 
     def edit_shadow(self, g: Group) -> None:
         from ...core import shadow as SH

@@ -616,4 +616,6 @@ def convert(src, fmt: str, out_dir=None, keep: bool = True) -> tuple:
             n += 1
         dest = folder / f'{p.stem} ({n}).{fmt}'
     registry.save_document(doc, dest)
-    return dest, list(getattr(doc, 'report', []) or [])
+    from .core.underlay import file_note
+    note = file_note(doc, dest)                              # image retouchée à l'écran, écrite telle quelle (19/12)
+    return dest, list(getattr(doc, 'report', []) or []) + ([note] if note else [])

@@ -49,7 +49,7 @@ DONE = '.faites'                                         # clés des lignes de l
 KEEP_DAYS = 7                                            # jours : une ligne plus vieille en file est mise de côté
 RETRY = '.passage'                                       # suffixe du verrou d'un passage de `retry` (un à la fois)
 SPOOL_WAIT = 2.0                                        # s : attente du verrou de la file (locale, opérations brèves)
-STALE = 30.0                                             # s : un verrou plus vieux est abandonné (poste arrêté)
+STALE = 30.0                                             # s : un verrou resté le même est abandonné (`_stuck`)
 MAX_READ = 64 * 1024 * 1024                              # octets lus au plus (la fin du journal : le plus récent)
 VERSION = 1
 
@@ -63,29 +63,122 @@ def path_for(settings=None) -> str:
     return str(folder(settings) / FILE)
 
 
-def _lock(path: str, wait: float = WAIT, clock=time.monotonic, sleep=time.sleep) -> str | None:
-    """Le verrou du journal `path` pris (rend son chemin), ou None après `wait` secondes."""
+class Held(str):
+    """Le chemin d'un verrou pris ; `token` : ce qu'on y a écrit, unique — lui seul permet de le rendre."""
+    token = b''
+
+
+#: les verrous vus chez un autre : chemin → [empreinte, contenu (None : pas encore lu), vus depuis (horloge du poste)]
+_WATCH: dict = {}
+
+
+def _content(lock: str) -> bytes | None:
+    try:
+        with open(lock, 'rb') as f:
+            return f.read(512)
+    except OSError:
+        return None
+
+
+def _stuck(lock: str, clock=time.monotonic) -> bool:
+    """Le verrou d'un autre est-il abandonné ? Seulement s'il est resté LE MÊME (contenu, unique, et date) pendant
+    `STALE` secondes comptées sur ce poste. La date d'un fichier est celle du serveur : elle n'est jamais comparée à
+    l'heure du poste (16/12 : deux minutes d'avance, et tout verrou semblait abandonné). Ce qui a été vu se garde d'un
+    appel à l'autre ; le contenu n'est lu que d'un verrou qui dure (le lire gêne celui qui l'efface)."""
+    try:
+        st = os.stat(lock)
+    except OSError:
+        _WATCH.pop(lock, None)
+        return False
+    now, mark, seen = clock(), (st.st_mtime_ns, st.st_size), _WATCH.get(lock)
+    if seen is None or seen[0] != mark:
+        _WATCH[lock] = [mark, None, now]
+        return False
+    if now - seen[2] < (STALE / 30 if seen[1] is None else STALE):
+        return False
+    got = _content(lock)
+    if got is None or got != seen[1]:
+        _WATCH[lock] = [mark, got, now]
+        return False
+    return True
+
+
+def _take_over(lock: str) -> None:
+    """Un verrou abandonné, retiré : renommé (un seul poste y parvient), relu, effacé. Si c'était déjà celui d'un autre,
+    il est remis."""
+    want = _WATCH.pop(lock)[1]
+    aside = f'{lock}.{uuid.uuid4().hex[:8]}'
+    try:
+        os.rename(lock, aside)
+        if _content(aside) == want:
+            os.remove(aside)
+        else:
+            os.rename(aside, lock)
+    except OSError:
+        pass
+
+
+def _lock(path: str, wait: float = WAIT, clock=time.monotonic, sleep=time.sleep) -> Held | None:
+    """Le verrou du journal `path` pris (rend son chemin), ou None après `wait` secondes (dossier protégé : une au
+    plus). Même fichier et même façon de le prendre qu'avant le 16/12 : les postes pas encore à jour le respectent."""
     lock = path + LOCK
-    end = clock() + wait
+    end, refused = clock() + wait, None
+    token = f'{platform.node()} {os.getpid()} {uuid.uuid4().hex}\n'.encode('utf-8', 'replace')
     while True:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except (FileExistsError, PermissionError):       # pris (PermissionError : en cours d'effacement, Windows)
-            try:
-                if time.time() - os.path.getmtime(lock) > STALE:
-                    os.remove(lock)                      # poste arrêté en pleine écriture : repris
-                    continue
-            except OSError:
-                pass
-            if clock() >= end:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_BINARY', 0))
+        except (FileExistsError, PermissionError) as ex:  # pris (PermissionError : en cours d'effacement, Windows…
+            if _stuck(lock, clock):
+                _take_over(lock)                         # (poste arrêté en pleine écriture)
+                continue
+            now = clock()
+            if isinstance(ex, PermissionError) and not os.path.exists(lock):
+                refused = now if refused is None else refused
+                if now - refused > 1.0:                  # … ou dossier protégé)
+                    return None
+            else:
+                refused = None
+            if now >= end:
                 return None
             sleep(0.05)
             continue
+        _WATCH.pop(lock, None)
+        held = Held(lock)
+        held.token = token
         try:
-            os.write(fd, f'{platform.node()} {os.getpid()}\n'.encode('utf-8', 'replace'))
-        finally:
-            os.close(fd)
-        return lock
+            try:
+                os.write(fd, token)
+            finally:
+                os.close(fd)
+        except OSError:                                  # disque plein : pas de verrou sans nom laissé là
+            os.remove(lock)
+            raise
+        return held
+
+
+def _mine(lock: Held) -> bool:
+    """Le verrou est-il encore celui qu'on a pris ? (un poste endormi plus de `STALE` secondes le perd)"""
+    for _ in range(5):
+        got = _content(lock)
+        if got is not None or not os.path.exists(lock):
+            break
+        time.sleep(0.01)
+    return got == lock.token
+
+
+def _release(lock: Held | None) -> None:
+    """Le verrou rendu : le sien seulement, jamais celui qu'un autre a pris depuis."""
+    for _ in range(40 if lock else 0):
+        try:
+            with open(lock, 'rb') as f:
+                if f.read(512) != lock.token:
+                    return
+            os.remove(lock)
+            return
+        except PermissionError:                          # un autre le lit à l'instant
+            time.sleep(0.01)
+        except OSError:
+            return
 
 
 def append(path, entry: dict, *, wait: float = WAIT) -> bool:
@@ -97,7 +190,10 @@ def append(path, entry: dict, *, wait: float = WAIT) -> bool:
         p.parent.mkdir(parents=True, exist_ok=True)
     except OSError:
         return False
-    lock = _lock(str(p), wait)
+    try:
+        lock = _lock(str(p), wait)
+    except OSError:
+        return False
     if lock is None:
         return False
     try:
@@ -113,10 +209,7 @@ def append(path, entry: dict, *, wait: float = WAIT) -> bool:
     except OSError:
         return False
     finally:
-        try:
-            os.remove(lock)
-        except OSError:
-            pass
+        _release(lock)
 
 
 def read(path) -> list:
@@ -172,14 +265,6 @@ def _add_lines(path: str, items) -> bool:
         return True
     except OSError:
         return False
-
-
-def _release(lock: str | None) -> None:
-    if lock:
-        try:
-            os.remove(lock)
-        except OSError:
-            pass
 
 
 def queue(path, entry: dict, spool: str | None = None) -> bool:

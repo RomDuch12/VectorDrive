@@ -58,6 +58,7 @@ class InPlace(t1082.Base):
         QTest.mousePress(vp, b, k, pt)                                 # appui, relâché, puis le double clic (seul,
         QTest.mouseRelease(vp, b, k, pt)                               # mouseDClick n'envoie que ce dernier)
         QTest.mouseDClick(vp, b, k, pt)
+        QTest.mouseRelease(vp, b, k, pt)                               # (sinon resté enfoncé pour les essais suivants)
         app.processEvents()
 
     def name(self, r=0):

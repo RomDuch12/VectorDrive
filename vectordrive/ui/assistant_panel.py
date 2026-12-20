@@ -37,6 +37,9 @@ URL_KEYS = {'mistral': KEY_URL, 'local': 'assistant/adresse_local'}
 KEY_MODE = 'assistant/mode'
 #: un outil de l'assistant attend au plus autant (s) que l'utilisateur ait fini son geste ou sa commande (24/11)
 BUSY_WAIT_S = 5.0
+#: … et autant (s) que finisse un calcul en cours dans la fenêtre (19/12 : avant, 5 s puis l'assistant renonçait), ou,
+#: pour un outil qui calcule, que l'utilisateur fasse une pause dans la fenêtre où il tape
+CALC_WAIT_S = 900.0
 #: les modes (demande du 20/11, 21 h 48) : Débutant, clé en main ; Avancé, tous les réglages
 MODES = (('debutant', 'Débutant'), ('avance', 'Avancé'))
 #: des exemples de demandes (mode Débutant, discussion vide)
@@ -129,6 +132,13 @@ class PlainInput(QPlainTextEdit):
 
     def createMimeDataFromSelection(self):
         return _plain_mime(self)
+
+    def keyPressEvent(self, ev):                         # noqa: N802 — nom imposé par Qt
+        hook = getattr(self, 'mention_key', None)        # la citation @nom (17/12) : la touche qui choisit dans la
+        if hook is not None and hook(ev):                # liste des marqueurs n'écrit rien dans la demande
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
 
 
 def _quiet(fn):
@@ -303,7 +313,9 @@ class AssistantPanel(QWidget):
         self._out = None                                 # la vue où écrit la demande en cours
         self._reply_at = None
         self.view = self._new_view()
-        lay.addWidget(self.stack, 1)
+        from .ai_markers import MarkersBox
+        self.markers = MarkersBox(self)                  # les marqueurs du dessin, cités par @nom (demande du 17/12) :
+        lay.addWidget(self.markers.wrap(self.stack), 1)  # un onglet à côté de la discussion, à sa place
         from .flow import FlowLayout
         box = QWidget()                                  # Débutant, discussion vide : des exemples de demandes
         flow = FlowLayout(box)
@@ -325,6 +337,7 @@ class AssistantPanel(QWidget):
         lay.addWidget(box)
         lay.addWidget(self.input)
         self.input.installEventFilter(self)              # Ctrl+Entrée : envoyer (l'éditeur la prendrait pour lui)
+        self.markers.attach_input(self.input)            # @nom complété à la frappe
         row = QHBoxLayout()
         self.btn_send = QPushButton(tr('Envoyer'))
         self.btn_send.setDefault(True)
@@ -486,16 +499,33 @@ class AssistantPanel(QWidget):
                     return counted()
 
             import time
+            from ..agent import windows
             from ..agent.protocol import ToolError
-            deadline = time.monotonic() + BUSY_WAIT_S
-            while True:                                  # l'utilisateur au travail ailleurs (glisser, commande) :
-                try:                                     # l'outil attend un peu plutôt que d'échouer
-                    return self.bridge.run(guarded)
-                except ToolError as ex:
-                    if 'try again in a moment' not in str(ex) or time.monotonic() > deadline \
-                            or getattr(self, '_released', False) or getattr(self.bridge, 'closed', False):
-                        raise
-                time.sleep(0.1)
+
+            def check():                                 # une fenêtre d'un autre onglet ne retient rien (19/12)
+                ref = holder[0]
+                windows.check(self.win, ref() if ref is not None else None, getattr(fn, 'changes', True),
+                              getattr(fn, 'computes', False))
+            start, told, last = time.monotonic(), '', ''
+            try:
+                while True:                              # l'utilisateur au travail (glisser, calcul, fenêtre sur le
+                    try:                                 # même dessin) : l'outil attend un peu plutôt que d'échouer
+                        return self.bridge.run(guarded, check)
+                    except ToolError as ex:
+                        kind = windows.waiting(ex)
+                        if kind != last:                 # un autre motif : son attente à lui, entière
+                            last, start = kind, time.monotonic()
+                        spent = time.monotonic() - start
+                        if not kind or spent > (CALC_WAIT_S if kind in ('calcul', 'saisie') else BUSY_WAIT_S) \
+                                or getattr(self, '_released', False) or getattr(self.bridge, 'closed', False):
+                            raise
+                        if kind != told and spent > 0.5:
+                            told = kind
+                            self._say_status('attend-' + kind)
+                    time.sleep(0.1)
+            finally:
+                if told:
+                    self._say_status('repris')
         return run
 
     def eventFilter(self, obj, ev):                      # noqa: N802 — nom imposé par Qt
@@ -947,12 +977,12 @@ class AssistantPanel(QWidget):
         self._sig = sig                                  # retenu sur la discussion une fois la demande partie
         return FR.compose(text, analysis, summary, FR.limits_text(conv))
 
-    def _check_size(self, conv, text: str, sent: str, analysis):
+    def _check_size(self, conv, text: str, sent: str, analysis, extra: str = ''):
         """Une grosse demande (plus de jetons dès le premier tour que le réglage « Prévenir avant… ») : son coût
         estimé dit ; l'envoyer, résumer d'abord la discussion, ou ne pas l'envoyer. Rend le texte à envoyer (None :
-        pas envoyée)."""
+        pas envoyée). `extra` : ce qui lui sera joint (les marqueurs cités), compté aussi."""
         warn = int(self._option('assistant/avertir_jetons') or 0)
-        n = conv.estimate_next(sent)
+        n = conv.estimate_next(sent + extra)
         if warn <= 0 or n <= warn:
             return sent
         from ..agent import credits as CR
@@ -1015,6 +1045,21 @@ class AssistantPanel(QWidget):
         if text and self.send(text):
             self.input.clear()
 
+    def _markers_block(self, text: str):
+        """Les marqueurs que la demande cite par @nom (demande du 17/12) : (bloc de leur définition géométrique
+        exacte à joindre à ce qui part chez le fournisseur, leurs noms) ; ('', []) sans citation. Calculé dans le fil
+        de l'interface. Une panne : la demande part sans eux (journal des erreurs)."""
+        box = getattr(self, 'markers', None)
+        if box is None:
+            return '', []
+        try:
+            return box.context_for(text)
+        except Exception:                                # noqa: BLE001 — la demande passe avant ses marqueurs
+            import sys
+            from .. import journal
+            journal.record(*sys.exc_info(), where='assistant/marqueurs')
+            return '', []
+
     def send(self, text: str) -> bool:
         """Envoie une demande ; rend False si elle ne part pas (déjà une en cours, pas de clé…)."""
         if self.running:
@@ -1056,7 +1101,9 @@ class AssistantPanel(QWidget):
         if done is not None:                             # (pas compté dans les pas de la demande)
             done()
         sent = self._framed(conv, text, analysis) if analysis is not None else text
-        sent = sent if free else self._check_size(conv, text, sent, analysis)
+        block, cited = self._markers_block(text)         # les marqueurs cités (17/12) : comptés dans la taille
+        extra = '\n\n' + block if block else ''
+        sent = sent if free else self._check_size(conv, text, sent, analysis, extra)
         if sent is None:
             return False
         self._out = self.view                            # la discussion de cet onglet, même s'il change
@@ -1078,6 +1125,12 @@ class AssistantPanel(QWidget):
         if sent is not text:                             # le dessin résumé part : la suivante dira « inchangé »
             conv.doc_sig = getattr(self, '_sig', None)   # (une erreur ou un arrêt l'oublie : `_work`)
         self._begin_record(conv, text)                   # gardée dans son dessin (demande du 07/12)
+        if extra:                                        # joints à ce qui part, dits dans la discussion
+            self._line('<span style="color:{1}">{0}</span>'.format(html.escape(
+                tr('Marqueurs joints : {0}').format(', '.join(cited))), self._colors()['tool']), raw=True)
+            sent = sent + extra
+        if getattr(self, 'markers', None) is not None:
+            self.markers.expand(False)                   # la réponse s'écrit dans la discussion : montrée
         self._thread = threading.Thread(target=self._work, args=(conv, sent), daemon=True,
                                         name='vectordrive-assistant')
         self._thread.start()
@@ -1587,11 +1640,24 @@ class AssistantPanel(QWidget):
         else:
             self.relay.tool.emit(f'⚙ {name}')
 
+    def _say_status(self, key: str) -> None:
+        """Dans le fil de travail : une étape, dite dans la ligne d'état du panneau."""
+        try:
+            self.relay.status.emit(key)
+        except RuntimeError:                             # la fenêtre a été fermée entre-temps
+            pass
+
     def _on_status(self, key: str) -> None:
         """Une étape du fil de travail (le démarrage d'Ollama), dans la ligne d'état du panneau."""
         said = {'ollama-start': tr('Ollama ne répondait pas : démarrage d’Ollama…'),
-                'ollama-ready': tr('Ollama est en marche : l’assistant réfléchit…')}
-        if self.running:
+                'ollama-ready': tr('Ollama est en marche : l’assistant réfléchit…'),
+                'attend-calcul': tr('L’assistant attend la fin du calcul en cours…'),
+                'attend-geste': tr('L’assistant attend la fin de votre commande (menu, glisser)…'),
+                'attend-saisie': tr('L’assistant attend une pause dans votre frappe pour calculer…'),
+                'attend-fenetre': tr('Une fenêtre est ouverte sur le dessin de l’assistant : fermez-la pour qu’il '
+                                     'puisse le modifier'),
+                'repris': tr('L’assistant réfléchit…')}
+        if self.running and not getattr(self, '_released', False):     # (« Arrêt au prochain pas… » reste dit)
             self.status.setText(said.get(key, key))
 
     def _on_tool(self, text: str) -> None:
@@ -1844,6 +1910,9 @@ class AssistantPanel(QWidget):
     def _restore_saved(self) -> None:
         """Le dessin affiché a des conversations gardées et sa discussion est vide (jamais commencée) : la plus récente
         réapparaît, prête à être poursuivie."""
+        box = getattr(self, 'markers', None)
+        if box is not None:
+            box.refresh()                                # les marqueurs du dessin affiché
         from ..agent import transcript as TL
         v = self.view
         if getattr(v, '_record', None) is not None or self.conv is not None or v.toPlainText().strip():

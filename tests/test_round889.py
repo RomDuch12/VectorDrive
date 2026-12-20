@@ -195,7 +195,7 @@ class TestStart(unittest.TestCase):
     def test_the_program_asks_before_reading_its_settings(self):
         src = (pathlib.Path(__file__).resolve().parents[1] / 'VectorDrive.py').read_text(encoding='utf-8')
         at = src.index('portable.offer_previous(busy=not args.script)')   # un script : jamais d'attente
-        self.assertLess(at, src.index('st = portable.settings()\n    apply_theme'))
+        self.assertLess(at, src.index('st = portable.settings()\n'))
         self.assertGreater(at, src.index('instance.forward(args.fichier', src.index('\ndef main(')))   # déjà lancée
 
 

@@ -13,24 +13,15 @@ from __future__ import annotations
 
 import pathlib
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSpinBox, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
 
 from ..i18n import tr
 from ..io import mail_request as MR
+from .mail_review import COL_IMPORT, COL_KIND, COL_NAME, COL_SIZE, MailBatDialog, kind_label, plain_tip
 
-#: colonnes de la liste des pièces jointes
-COL_NAME, COL_KIND, COL_SIZE, COL_IMPORT = range(4)
-
-
-def kind_label(kind: str) -> str:
-    return {'dessin': tr('Dessin'), 'pdf': tr('PDF'), 'image': tr('Image'), 'document': tr('Document')}.get(kind, kind)
-
-
-def _size(n: int) -> str:
-    return f'{n / 1048576:.1f} Mo'.replace('.', ',') if n >= 1048576 else f'{max(1, round(n / 1024))} ko'
+__all__ = ['COL_IMPORT', 'COL_KIND', 'COL_NAME', 'COL_SIZE', 'MailBatDialog', 'apply_draft', 'bat_from_drop',
+           'bat_from_mail', 'folder_name', 'kind_label']     # la fenêtre de relecture : `ui.mail_review` (15/12)
 
 
 def folder_name(name: str) -> str:
@@ -51,214 +42,10 @@ def _wait_for(win, title, fn, where, default):
         return default
 
 
-class MailBatDialog(QDialog):
-    """La demande relue avant toute création : rien n'est écrit tant qu'elle n'est pas validée."""
-
-    def __init__(self, parent, req: MR.MailRequest, hints: MR.Hints, clients: list, client: str, folder: str,
-                 suggestion: str = '', seen=(), journal: str = ''):
-        super().__init__(parent)
-        self.setWindowTitle(tr('BAT depuis un mail'))
-        self.req = req
-        lay = QVBoxLayout(self)
-        g = QGroupBox(tr('Message'))
-        f = QFormLayout(g)
-        who = f'{req.sender_name} <{req.sender}>' if req.sender_name else req.sender
-        for label, value in ((tr('De'), who), (tr('Reçu le'), req.date or '?'), (tr('Objet'), req.subject)):
-            q = QLabel(value)
-            q.setTextFormat(Qt.TextFormat.PlainText)     # un texte du message : jamais lu comme du HTML
-            q.setWordWrap(True)
-            f.addRow(label, q)
-        self.body = QPlainTextEdit(req.text)             # le corps du message (12/12) : du texte, jamais du HTML
-        self.body.setReadOnly(True)
-        self.body.setMaximumHeight(120)                  # la fenêtre tient en Full HD
-        self.body.setPlaceholderText(tr('(message sans texte)'))
-        f.addRow(tr('Texte'), self.body)
-        self.seen = None
-        if seen:                                         # déjà au journal des demandes traitées
-            last = seen[-1]
-            self.seen = QLabel(tr('Déjà traitée le {0} par {1} (inscrite {2} fois au journal)').format(
-                last.get('traite') or '?', last.get('technicien') or '?', len(seen)))
-            self.seen.setTextFormat(Qt.TextFormat.PlainText)
-            self.seen.setStyleSheet('color: #c0392b; font-weight: bold')
-            self.seen.setWordWrap(True)
-            f.addRow('', self.seen)
-        lay.addWidget(g)
-        g = QGroupBox(tr('Brouillon (à relire : indices relevés par des règles simples)'))
-        f = QFormLayout(g)
-        self.client = QComboBox()
-        self.client.setEditable(True)
-        self.client.addItem('')
-        for c in clients:
-            self.client.addItem(str(c.get('nom') or ''))
-        self.client.setCurrentText(client)
-        self.client.setToolTip(tr('Reconnu par l’adresse ou le domaine de l’expéditeur dans le carnet de clients du '
-                                  'BAT ; vide : aucun client sûr, à choisir'))
-        f.addRow(tr('Client'), self.client)
-        self.suggestion = suggestion if suggestion and not client else ''
-        if self.suggestion:                              # une piste (nom dans le domaine ou le nom affiché) : jamais
-            row = QHBoxLayout()                          # choisie d'office
-            hint = QLabel(tr('Suggestion : {0} (à confirmer)').format(self.suggestion))
-            hint.setTextFormat(Qt.TextFormat.PlainText)
-            row.addWidget(hint, 1)
-            self.take = QPushButton(tr('Prendre'))
-            self.take.clicked.connect(lambda _=False: self.client.setCurrentText(self.suggestion))
-            row.addWidget(self.take)
-            f.addRow('', row)
-        self.reference = QLineEdit(hints.reference)
-        self.designation = QLineEdit(MR.clean_subject(req.subject))
-        self.material = QLineEdit(hints.material)
-        f.addRow(tr('Référence'), self.reference)
-        self.products = QLineEdit(', '.join(getattr(hints, 'products', None) or []))
-        self.products.setToolTip(tr('Réf(s) produit relevées dans le message, séparées par des virgules ; vide : '
-                                    'aucune trouvée'))
-        f.addRow(tr('Réf(s) produit'), self.products)
-        f.addRow(tr('Désignation'), self.designation)
-        f.addRow(tr('Matière'), self.material)
-        self.quantity = QSpinBox()
-        self.quantity.setRange(0, 1_000_000)
-        self.quantity.setValue(int(hints.quantity or 0))
-        self.quantity.setSpecialValueText(tr('non relevée'))
-        f.addRow(tr('Quantité'), self.quantity)
-        w, h = (hints.dims[0] if hints.dims else (hints.diameter, hints.diameter))
-        self.width, self.height = self._mm(w), self._mm(h)
-        row = QHBoxLayout()
-        row.addWidget(self.width)
-        row.addWidget(QLabel('×'))
-        row.addWidget(self.height)
-        f.addRow(tr('Dimensions'), row)
-        if len(hints.dims) > 1:
-            f.addRow('', QLabel(tr('Autres dimensions citées : {0}').format(MR.dims_text(hints.dims[1:]))))
-        self.thickness = self._mm(hints.thickness)
-        f.addRow(tr('Épaisseur'), self.thickness)
-        self.delay = QLineEdit(hints.delay)
-        f.addRow(tr('Délai demandé'), self.delay)
-        self.comments = QPlainTextEdit(MR.summary(req, hints))
-        self.comments.setFixedHeight(90)
-        f.addRow(tr('Commentaires'), self.comments)
-        self.others = QPlainTextEdit(getattr(hints, 'others', '') or '')
-        self.others.setFixedHeight(56)
-        self.others.setPlaceholderText(tr('Téléphone, couleur, finition, fixation, police… (vide : rien trouvé)'))
-        f.addRow(tr('Autres infos'), self.others)
-        lay.addWidget(g)
-        g = QGroupBox(tr('Pièces jointes (jamais ouvertes ni exécutées)'))
-        v = QVBoxLayout(g)
-        self.pieces = QTreeWidget()
-        self.pieces.setHeaderLabels([tr('Pièce jointe'), tr('Type'), tr('Taille'), tr('Importer')])
-        self.pieces.setRootIsDecorated(False)
-        for a in req.attachments:
-            it = QTreeWidgetItem([a.name, kind_label(a.kind) if a.ok else a.reason,
-                                  _size(a.size) if a.size else ''])
-            it.setData(COL_NAME, Qt.ItemDataRole.UserRole, a.name)
-            it.setToolTip(COL_NAME, a.original)
-            if a.ok:
-                it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                it.setCheckState(COL_NAME, Qt.CheckState.Unchecked if a.inline else Qt.CheckState.Checked)
-                if a.importable:
-                    first = pathlib.PurePath(a.name).suffix.lower() in MR.IMPORT_FIRST and not a.inline
-                    it.setCheckState(COL_IMPORT, Qt.CheckState.Checked if first else Qt.CheckState.Unchecked)
-            else:
-                it.setDisabled(True)
-                it.setToolTip(COL_KIND, a.reason)
-            self.pieces.addTopLevelItem(it)
-        if not req.attachments:
-            v.addWidget(QLabel(tr('Aucune pièce jointe')))
-        else:
-            v.addWidget(self.pieces)
-        if req.skipped:
-            v.addWidget(QLabel(tr('{0} pièce(s) de plus non relevée(s) (au plus {1})').format(req.skipped,
-                                                                                         MR.MAX_PARTS)))
-        row = QHBoxLayout()
-        row.addWidget(QLabel(tr('Extraire dans')))
-        self.folder = QLineEdit(folder)
-        row.addWidget(self.folder, 1)
-        pick = QPushButton(tr('Choisir…'))
-        pick.clicked.connect(lambda _=False: self._pick_folder())
-        row.addWidget(pick)
-        v.addLayout(row)
-        lay.addWidget(g)
-        self.new_tab = QCheckBox(tr('Dans un nouvel onglet'))
-        self.new_tab.setChecked(True)
-        self.plate = QCheckBox(tr('Plaque aux dimensions relevées'))
-        self.plate.setChecked(bool(w and h) and not hints.doubtful)   # dimensions douteuses : proposées seulement
-        self.open_bat = QCheckBox(tr('Ouvrir ensuite la fenêtre du BAT'))
-        self.open_bat.setChecked(True)
-        for b in (self.new_tab, self.plate, self.open_bat):
-            lay.addWidget(b)
-        from .mail_import import ARTICLES                # l'import = un article d'office (12/12)
-        row = QHBoxLayout()
-        row.addWidget(QLabel(tr('Dessins importés')))
-        self.articles = QComboBox()
-        for key, label in ARTICLES:
-            self.articles.addItem(tr(label), key)
-        self.articles.setToolTip(tr('Chaque article est une gravure du BAT et du devis. D’office, tout l’import en '
-                                    'fait un : Dégrouper ou Grouper ensuite selon la demande'))
-        row.addWidget(self.articles, 1)
-        lay.addLayout(row)
-        row = QHBoxLayout()
-        self.journal = QCheckBox(tr('Inscrire au journal des demandes traitées'))
-        self.journal.setChecked(True)
-        self.journal.setToolTip(journal)
-        row.addWidget(self.journal, 1)
-        see = QPushButton(tr('Journal…'))
-        see.setToolTip(tr('Toutes les demandes traitées, de tous les postes (fichier partagé)'))
-        see.clicked.connect(lambda _=False: self._show_journal())
-        row.addWidget(see)
-        lay.addLayout(row)
-        note = QLabel(tr('Rien n’est créé ni écrit avant « Créer le brouillon ».'))
-        note.setWordWrap(True)
-        lay.addWidget(note)
-        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        bb.button(QDialogButtonBox.StandardButton.Ok).setText(tr('Créer le brouillon'))
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    @staticmethod
-    def _mm(v: float) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setRange(0.0, 5000.0)
-        s.setDecimals(2)
-        s.setSuffix(' mm')
-        s.setValue(float(v or 0.0))
-        return s
-
-    def _pick_folder(self) -> None:
-        d = QFileDialog.getExistingDirectory(self, tr('Extraire les pièces jointes dans'), self.folder.text())
-        if d:
-            self.folder.setText(d)
-
-    def _show_journal(self) -> None:
-        from .mail_import import show_journal
-        show_journal(self, self.parent().settings)
-
-    def _checked(self, col: int) -> list:
-        out = []
-        for i in range(self.pieces.topLevelItemCount()):
-            it = self.pieces.topLevelItem(i)
-            if not it.isDisabled() and it.data(col, Qt.ItemDataRole.CheckStateRole) is not None \
-                    and it.checkState(col) == Qt.CheckState.Checked:
-                out.append(str(it.data(COL_NAME, Qt.ItemDataRole.UserRole)))
-        return out
-
-    def values(self) -> dict:
-        """Ce qui sera créé (mêmes clés que `params` de `bat_from_mail`)."""
-        extract = self._checked(COL_NAME)
-        return {'client': self.client.currentText().strip(), 'reference': self.reference.text().strip(),
-                'designation': self.designation.text().strip(), 'matiere': self.material.text().strip(),
-                'quantite': self.quantity.value(), 'largeur': self.width.value(), 'hauteur': self.height.value(),
-                'epaisseur': self.thickness.value(), 'delai': self.delay.text().strip(),
-                'commentaires': self.comments.toPlainText(), 'dossier': self.folder.text().strip(),
-                'extraire': extract, 'importer': [n for n in self._checked(COL_IMPORT) if n in extract],
-                'nouvel_onglet': self.new_tab.isChecked(), 'plaque': self.plate.isChecked(),
-                'ouvrir_bat': self.open_bat.isChecked(), 'references': MR.split_refs(self.products.text()),
-                'autres': self.others.toPlainText().strip(), 'articles': self.articles.currentData() or 'un',
-                'journal': self.journal.isChecked()}
-
-
 def _say(win, text: str, exec_dialog: bool) -> None:
     win.statusBar().showMessage(tr('BAT depuis un mail : {0}').format(text), 12000)
     if exec_dialog:
-        QMessageBox.warning(win, tr('BAT depuis un mail'), text)
+        QMessageBox.warning(win, tr('BAT depuis un mail'), plain_tip(text))
 
 
 def bat_from_drop(win, got, *, params: dict | None = None, exec_dialog: bool = True):
@@ -350,7 +137,8 @@ def apply_draft(win, req: MR.MailRequest, values: dict, clients=()) -> dict:
     from ..io import proof, quote_page, registry
     from .progress import Cancelled, run
     out = {'ecrits': {}, 'importes': [], 'erreurs': [], 'valeurs': values}
-    if values.get('nouvel_onglet', True):
+    locked = getattr(win, 'bat_tab_locked', None)
+    if values.get('nouvel_onglet', True) or locked is not None and locked():   # (le dessin d'un BAT reste)
         win.new_document()
     doc = win.canvas.doc
     names = list(values.get('extraire') or [])

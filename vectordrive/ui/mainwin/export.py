@@ -303,7 +303,10 @@ class ExportMixin:
             if not self._offer_oda(ex):              # DWG sans ODA File Converter
                 QMessageBox.critical(self, tr('Export impossible'), str(ex))
             return
-        self.statusBar().showMessage(tr('Exporté : {0}').format(path), 5000)
+        from ...core.underlay import file_note
+        note = file_note(self.canvas.doc, path)          # image retouchée à l'écran, écrite telle quelle (19/12)
+        self.statusBar().showMessage(tr('Exporté : {0}').format(path) + (' — ' + note if note else ''),
+                                     12000 if note else 5000)
 
     def check_drawing(self) -> None:
         from ..checkdlg import CheckDialog
@@ -365,12 +368,14 @@ class ExportMixin:
         raster.write(self.canvas.doc, path, spec)
         return True
 
-    def export_proof(self) -> None:
-        """BAT : épreuve PDF avec cartouche, à faire valider par le client."""
+    def export_proof(self, *, wait: bool = False) -> None:
+        """BAT : épreuve PDF avec cartouche, à faire valider par le client. Sa fenêtre s'ouvre dans l'onglet du
+        dessin, les autres restent libres (`mainwin.bat`) ; `wait` : attendue, comme avant le 19/12."""
+        self.open_bat(self._proof_ready, wait=wait)
+
+    def _proof_ready(self, info) -> None:
+        """Le BAT validé, dans son onglet : imprimé, ou écrit en PDF."""
         from ...io import proof
-        info = self._proof_info()
-        if info is None:
-            return
         if getattr(self, '_bat_print', False):           # « Imprimer… » dans la fenêtre du BAT
             self.print_dialog(what='bat', info=info)
             return
@@ -408,29 +413,36 @@ class ExportMixin:
         from ..mail_import import show_journal
         return show_journal(self, self.settings, exec_dialog=exec_dialog)
 
-    def write_proof(self, path, info, *, ask=None) -> str | None:
+    def write_proof(self, path, info, *, ask=None, show: bool = True) -> str | None:
         """Écrit le BAT ; un fichier pris (ouvert dans le lecteur PDF) ou
         qu'on ne veut pas écraser : proposé sous un autre nom (« (2) »).
-        `ask(question, nouveau_nom)` → True pour accepter (essais)."""
-        from ...io import proof
+        `ask(question, nouveau_nom)` → True pour accepter (essais). Le PDF est ensuite ouvert, ou son dossier, ou
+        rien (F10 › BAT, demande du 15/12) ; `show` faux : rien (pièce jointe d'un mail)."""
+        from ...io import proof, quote_page
         from ..progress import Cancelled, run
         self._remember_dir('bat', path)
         p = pathlib.Path(path)
         for _ in range(3):
             try:                                         # dans le fil de calcul : un gros dessin ne fige plus
-                got = run(self, tr('BAT : {0}').format(p.name), proof.write, self.canvas.doc, p, info,
-                          items=list(self.canvas.selection))
+                with quote_page.prepared(self):          # 16/12 : ce qu'une page 2 de plugin lit dans la fenêtre
+                    got = run(self, tr('BAT : {0}').format(p.name), proof.write, self.canvas.doc, p, info,
+                              items=list(self.canvas.selection))
                 if getattr(info, 'quote_page', False) and isinstance(got, dict) and got.get('erreur'):
                     self.statusBar().showMessage(tr('BAT écrit sans la page du devis : {0}').format(got['erreur']),
                                                  15000)             # 08/12 : boîte noire du devis inutilisable
                 elif getattr(info, 'quote_page', False) and isinstance(got, dict) and not got.get('devis'):
                     self.statusBar().showMessage(tr('BAT écrit sans la page du devis (aucun devis disponible) : '
                                                     '{0}').format(p), 10000)
+                elif isinstance(got, dict) and got.get('rappels'):   # 16/12 : la page 2 d'un plugin demande un regard
+                    self.statusBar().showMessage(tr('BAT écrit, à vérifier : {0}').format(' '.join(got['rappels'])),
+                                                 15000)
                 else:
                     self.statusBar().showMessage(tr('BAT écrit : {0}').format(p), 6000)
-                if getattr(info, 'open_folder', False):  # son dossier ouvert, le PDF montré
+                if show:                                 # le PDF ouvert, ou son dossier, ou rien (15/12)
                     from .. import reveal as RV
-                    RV.reveal(p)
+                    if RV.after_pdf(p, self.settings, getattr(info, 'after_pdf', '') or
+                                    ('dossier' if getattr(info, 'open_folder', False) else '')) == 'echec':
+                        self.statusBar().showMessage(tr('PDF écrit, mais pas ouvert : {0}').format(p), 10000)
                 return str(p)
             except PermissionError:
                 alt = proof.free_name(p.parent / (p.stem + ' (2)' + p.suffix)) if p.exists() else proof.free_name(p)
@@ -621,6 +633,9 @@ class ExportMixin:
             if not ok:
                 return False
             what = 'bat' if mode == modes[1] else 'dessin'
+        if what == 'bat' and info is None and exec_dialog:     # sa fenêtre n'arrête rien (19/12) : suite après
+            self.open_bat(lambda got: self.print_dialog(printer=printer, what='bat', info=got))
+            return False
         if what == 'bat' and info is None:
             info = self._proof_info()
             if info is None:
@@ -645,21 +660,29 @@ class ExportMixin:
             self.statusBar().showMessage(tr('Rien à imprimer : le dessin est vide.'), 5000)
             return False
 
-        quote = None
+        quote, why = None, []
         if info is not None and getattr(info, 'quote_page', False):    # 28/11 : la page du devis, calculée une fois
-            from ...io import proof
+            from ...io import proof, quote_page
             from ..progress import Cancelled, run
             try:
-                quote = run(self, tr('Devis'), proof.quote_page_of, self.canvas.doc, info, sel)
+                with quote_page.prepared(self):          # 16/12
+                    quote = run(self, tr('Devis'), proof.quote_page_of, self.canvas.doc, info, sel, why)
             except Cancelled:
                 return False
+
+        def say() -> None:                               # 16/12 : sans la page du devis, ou à vérifier : dit aussi ici
+            notes = list(getattr(quote, 'rappels', None) or [])
+            if why:
+                self.statusBar().showMessage(tr('BAT imprimé sans la page du devis : {0}').format(' '.join(why)), 15000)
+            elif notes:
+                self.statusBar().showMessage(tr('BAT imprimé, à vérifier : {0}').format(' '.join(notes)), 15000)
 
         def paint(pr) -> None:
             if info is None:
                 chosen = items if items is not None else (sel if opts['selection'] else None)
                 printing.print_drawing(target, pr, opts, items=chosen or None)
             else:
-                printing.print_proof(self.canvas.doc, info, pr, items=sel, quote=quote)
+                printing.print_proof(self.canvas.doc, info, pr, items=sel, quote=quote, refused=bool(why))
         if exec_dialog and value(self.settings, 'impression/apercu'):
             # aperçu avant d'imprimer : format, orientation, échelle vus ; son bouton imprime
             from PySide6.QtPrintSupport import QPrintPreviewDialog
@@ -674,6 +697,7 @@ class ExportMixin:
             if printer.printerName():
                 self.settings.setValue('impression/imprimante', printer.printerName())
             self._after_print(info is None)
+            say()
             return True
         if exec_dialog:
             dlg = QPrintDialog(printer, self)
@@ -688,6 +712,7 @@ class ExportMixin:
                 QMessageBox.critical(self, tr('Imprimer'), str(ex))
             return False
         self._after_print(info is None)
+        say()
         return True
 
     def _after_print(self, drawing: bool) -> None:
@@ -767,7 +792,17 @@ class ExportMixin:
 
     def _proof_info(self):
         """Cartouche et mise en page du BAT, réglés avec aperçu (mémorisés
-        d'une fois sur l'autre)."""
+        d'une fois sur l'autre) : la fenêtre est attendue. `open_bat` n'attend pas (19/12)."""
+        from ..fit import release
+        dlg = self._bat_window()
+        if getattr(dlg, 'vd_keep', False):               # celle-ci est détruite une fois lue, comme avant
+            dlg.vd_keep = False
+            release(dlg)
+        self._bat_print = False
+        return self._bat_taken(dlg) if dlg.exec() else None
+
+    def _bat_window(self):
+        """La fenêtre du BAT du dessin et de la sélection affichés, pas encore montrée."""
         import dataclasses
         from ...io import proof
         from ..batdialog import BatDialog
@@ -778,6 +813,8 @@ class ExportMixin:
             self.settings.setValue('bat/fit_selection', False)
             self.settings.setValue('bat/version', '2')
         from ..options import BY_KEY, default_of
+        from ..reveal import keep_folder_choice
+        keep_folder_choice(self.settings)
         for k in proof.DOC_FIELDS + ('notes',):          # round 1160 : plus d'un client à l'autre par les réglages
             self.settings.remove(f'bat/{k}')
         kept = proof.doc_fields(self.canvas.doc)         # … mais ceux du BAT déjà édité de ce dessin
@@ -809,10 +846,12 @@ class ExportMixin:
         if self.settings.value('bat/fill') is None:      # coloriage : comme à l'écran (Remplissage, Ctrl+9) tant
             info.fill = bool(self.canvas.show_fill)      # qu'aucun BAT n'est validé ; ensuite, le dernier choix
         info.back = proof.doc_back(self.canvas.doc)      # le dos de la gravure du dernier BAT de ce dessin
-        dlg = BatDialog(self, self.canvas.doc, info, items=list(self.canvas.selection))
-        self._bat_print = False
-        if not dlg.exec():
-            return None
+        return BatDialog(self, self.canvas.doc, info, items=list(self.canvas.selection))
+
+    def _bat_taken(self, dlg):
+        """La fenêtre `dlg` validée : réglages retenus, champs du BAT dans le dessin ; rend le `ProofInfo`."""
+        import dataclasses
+        from ...io import proof
         self._bat_print = bool(getattr(dlg, 'print_requested', False))
         info = dlg.result_info()
         errors = dlg.remember_logos()                    # … et copiés dans « Logos BAT » de la bibliothèque interne
@@ -824,7 +863,7 @@ class ExportMixin:
         if getattr(dlg, 'logos_pending', None):          # logos d'un partage : copiés hors du fil de l'interface
             self._keep_logos_later(dlg.logos_pending)    # (round 1164)
         for f in dataclasses.fields(info):
-            if f.name not in ('date', 'notes', 'back') + proof.DOC_FIELDS:
+            if f.name not in ('date', 'notes', 'back', 'open_folder') + proof.DOC_FIELDS:
                 self.settings.setValue(f'bat/{f.name}', getattr(info, f.name))
         if proof.keep_doc_fields(self.canvas.doc, info):     # client, référence… : dans le dessin (enregistrés avec
             self.modified = True                         # lui, le compagnon d'un VND compris)

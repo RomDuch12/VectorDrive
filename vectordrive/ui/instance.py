@@ -28,7 +28,8 @@ LOTS = 'lots\t'
 
 def forward(path: str, timeout_ms: int = 400, kind: str = '', more=()) -> bool:
     """Passe `path` (vide : seulement montrer la fenêtre) à la fenêtre déjà
-    ouverte ; False s'il n'y en a pas. `kind='lots'` : au traitement par lots.
+    ouverte ; False s'il n'y en a pas, ou si elle s'est fermée sans l'avoir pris (19/12 : coupé sans accusé ; un
+    accusé seulement lent garde la connexion, le fichier est à elle). `kind='lots'` : au traitement par lots.
     `more` : d'autres fichiers du même lancement (13/12), passés de même."""
     s = QLocalSocket()
     s.connectToServer(channel())
@@ -47,8 +48,9 @@ def forward(path: str, timeout_ms: int = 400, kind: str = '', more=()) -> bool:
     got = b''                                            # un accusé par fichier, une fois le fichier ouvert (13/12) :
     while got.count(b'\n') < len(paths) and s.waitForReadyRead(5000):    # une pièce jointe que la messagerie
         got += bytes(s.readAll())                        # efface ensuite est déjà lue
+    cut = not got and s.state() == QLocalSocket.LocalSocketState.UnconnectedState
     s.disconnectFromServer()
-    return True
+    return not cut
 
 
 def forward_lots(paths, wait_s: float = 0.0) -> bool:
@@ -161,9 +163,19 @@ def serve(win) -> QLocalServer | None:
     return server
 
 
+def hang_up(server) -> None:
+    """La fenêtre se ferme : le canal est libre, et un lancement qui attendait son accusé est coupé (`forward` rend
+    faux, il ouvre sa fenêtre)."""
+    server.close()
+    for sock in server.findChildren(QLocalSocket):
+        if not sock.property('vd_acked'):                # (accusé parti : couper l'effacerait s'il n'est pas encore lu)
+            sock.abort()
+
+
 def _ack(sock) -> None:
     """Accusé d'une ligne : le lanceur peut s'arrêter."""
     try:
+        sock.setProperty('vd_acked', True)
         sock.write(b'ok\n')
         sock.flush()
     except RuntimeError:                                 # prise déjà détruite (lanceur parti)
@@ -175,11 +187,12 @@ def _read(win, sock) -> None:
         data = bytes(sock.readAll())
     except RuntimeError:                                 # prise déjà détruite
         return
-    if not data:
+    if not data or getattr(win, '_closing', False) is True:      # fenêtre fermée : pas d'accusé pour rien
         return
     buf = bytes(sock.property('vd_buffer') or b'') + data
     *lines, rest = buf.split(b'\n')
     sock.setProperty('vd_buffer', rest)
+    receive, files = getattr(win, 'receive_files', None), []
     for line in lines:
         raw = line.decode('utf-8', 'replace')
         path = raw.strip()
@@ -188,9 +201,11 @@ def _read(win, sock) -> None:
         if raw.startswith(LOTS):                         # clic droit « Traitement par lots… »
             if raw[len(LOTS):].strip():
                 win.batch_add([raw[len(LOTS):].strip()])
-        elif path:                                       # (13/12) l'accusé une fois le fichier ouvert : le lanceur
-            try:                                         # attend, la pièce jointe qu'une messagerie efface ensuite
-                opener = getattr(win, 'open_received', None)     # est déjà lue (ou copiée : `io.received`)
+        elif path and receive is not None:
+            files.append(path)
+        elif path:                                       # (fenêtre sans `receive_files` : l'accusé une fois ouvert)
+            try:
+                opener = getattr(win, 'open_received', None)
                 opener([path]) if opener is not None else win.open_path(path)
             finally:
                 _ack(sock)
@@ -198,3 +213,9 @@ def _read(win, sock) -> None:
             win.showNormal()
         win.raise_()
         win.activateWindow()
+    if files:                                            # (13/12) une pièce jointe, qu'une messagerie efface ensuite,
+        try:                                             # est copiée avant l'accusé (`io.received`) ; l'ouverture, et
+            receive(files)                               # la question des versions, viennent après : le lanceur
+        finally:                                         # n'attend pas l'utilisateur (19/12)
+            for _ in files:
+                _ack(sock)

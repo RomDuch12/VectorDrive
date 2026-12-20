@@ -403,6 +403,12 @@ class StatusMixin:
         self._props_brush = None
         on = {name: bool(value(self.settings, key)) for key, name in self.MATCH_PROPS}
         layer = props['calque'] if on['calque'] else None
+        if layer is not None:
+            # Défaire, Refaire ou un autre onglet depuis : le calque pris n'est plus celui de ce dessin, un objet qui y
+            # irait disparaîtrait ; le même ici (lui, son identifiant, son nom), sinon les objets gardent le leur
+            layers, was = self.canvas.doc.layers, layer
+            layer = next((x for same in (lambda x: x is was, lambda x: x.id == was.id, lambda x: x.name == was.name)
+                          for x in layers if same(x)), None)
 
         def todo(t):
             leaves = list(_leaves([t]))
@@ -442,11 +448,11 @@ class StatusMixin:
         """Une commande à cocher : celles qui changent le dessin refusées dans l'onglet tenu par l'assistant (la coche
         revient) — les bascules d'affichage, de panneau ou d'outil, souvent cochées par le programme, passent ; sinon
         lancée avec l'état (`on`) si elle le prend, comme Qt le ferait."""
-        if self.agent_tab_locked() and str(act.property('vd_key') or '') in self.AGENT_TOGGLE_REFUSED:
+        if self.tab_locked() and str(act.property('vd_key') or '') in self.AGENT_TOGGLE_REFUSED:
             was = act.blockSignals(True)
             act.setChecked(not on)
             act.blockSignals(was)
-            self._agent_refused()
+            self._tab_refused()
             return
         import inspect
         try:
@@ -460,6 +466,9 @@ class StatusMixin:
         if getattr(self, '_agent_away', 0):              # l'assistant de passage dans son onglet : la sélection de
             return                                       # l'utilisateur revient telle quelle, son ruban ne bouge pas
         self.canvas._hover_cursor_after_change()         # Suppr sur une poignée : la double flèche ne reste pas
+        kept = self._align_ref                           # la sélection change : la référence d'alignement est oubliée
+        if kept is not None and kept[1] != {s.id for s in self.canvas.selection}:
+            self._forget_align_ref()
         palette = getattr(self, 'color_panel', None)
         if palette is not None:                          # le panneau Couleur, s'il est montré : les couleurs choisies
             palette.sync()
@@ -630,6 +639,7 @@ class StatusMixin:
         if self._replaying:
             return
         self._sync_links()
+        self._bat_doc_changed()
         self.work_activity()
         if getattr(self.canvas, 'cross_marks', None):
             self.canvas.cross_marks = []                  # repères d'intersections périmés
@@ -648,9 +658,15 @@ class StatusMixin:
         cam = getattr(self, 'cam_panel', None)
         if cam is not None and not getattr(cam, '_loading', False):   # ensembles liés : la place suit le dessin
             cam._sync_sets()
+            from .. import skipped_pockets
+            skipped_pockets.drawing_changed(cam)         # poches en surbrillance : éteintes si leurs formes bougent
         self.program_changed()                           # le programme montré « en direct » suit le dessin
         self.layers_panel.refresh()
         self._layer_status()
+        dock = getattr(self, 'dock_assistant', None)     # les marqueurs de l'assistant (17/12) : un objet supprimé
+        box = getattr(dock.widget() if dock is not None else None, 'markers', None)   # ou rendu : orphelin ou non
+        if box is not None:
+            box.doc_changed()
         if type(self.canvas.tool_obj).__name__ == 'NodeTool':
             self.canvas.tool_obj.shape()                 # les points choisis valent-ils encore pour ce tracé ?
             if self.dims.isVisible():

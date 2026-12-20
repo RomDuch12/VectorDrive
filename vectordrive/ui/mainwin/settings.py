@@ -35,6 +35,8 @@ class SettingsMixin:
         doc.extra.pop(model3d.SOURCE_KEY, None)          # modèle de 0.527.2-0.527.3 : sans sa pièce 3D
         for L in doc.layers:                             # ni ses surfaces posées
             L.extra = {k: v for k, v in L.extra.items() if k != surface2d.KEY}
+        from ...io.doc_templates import without_quote    # 16/12 : jamais le devis d'un autre dessin
+        without_quote(doc)
         self._open_in_tab(doc, None)                     # nouvel onglet
         self._cam_document_changed()
         self.canvas.fit()
@@ -69,7 +71,7 @@ class SettingsMixin:
     # --- réglages d'un poste à l'autre ---------------------------------------------------------------
     #: réglages propres au poste, jamais exportés ni importés
     LOCAL_KEYS = ('fichiers/recents', 'fichiers/onglets_fermes', 'fichiers/a_rouvrir', 'fichiers/dossier_',
-                  'session/', 'fenetre/',
+                  'session/', 'fenetre/', 'mise_en_page/',
                   'devis/boite_noire')          # 08/12 : boîte noire du devis (emplacement, clé) : jamais importée
 
     def batch_dialog(self, exec_dialog: bool = True):
@@ -274,6 +276,13 @@ class SettingsMixin:
                 fonts.add_font_dir(d.strip())
         from ...io import colors as io_colors
         io_colors.KEEP = bool(option(st, 'import/couleurs'))    # couleurs des DXF, SVG… en outils
+        from ...io import pdf_stroke as io_pdf_stroke
+        if str(st.value('import/traits_demander', '') or '') != '1':   # 19/12 : « Demander » d'office ; OK dans F10
+            if str(st.value('import/traits', '') or '') == 'filaire':  # écrivait l'ancien défaut sans qu'on l'ait
+                st.remove('import/traits')                             # choisi : oublié, une fois
+            st.setValue('import/traits_demander', '1')
+        traits = str(option(st, 'import/traits') or '')    # traits des PDF et AI (17/12) ; « demander » : le filaire là
+        io_pdf_stroke.MODE = traits if traits in io_pdf_stroke.MODES else 'filaire'    # où personne n'est à l'écran
         io_colors.DXF_BLACK_TRUE = bool(option(st, 'export/dxf_noir'))   # le noir d'un DXF aussi en couleur vraie
         io_colors.DXF_ARCS = option(st, 'export/dxf_courbes') == 'arcs'  # les courbes d'un DXF en arcs raccordés
         from ...io import smb as io_smb
@@ -292,6 +301,11 @@ class SettingsMixin:
         if 'cam3d_faces2d_each' in getattr(self, 'A', {}):     # F10 › Général : « Un calque par face » suit
             self._check_quietly('cam3d_faces2d_each', bool(option(st, 'vue3d/faces2d_par_face')))
         self.canvas.step_gap_mm = option(st, 'options/ecart_pas')
+        if self.canvas.fill_mode != option(st, 'vue/remplissage_mode'):     # Ctrl+9 : densité ou pair-impair
+            self.canvas.fill_mode = option(st, 'vue/remplissage_mode')
+            self.canvas.update()
+        self.canvas.band_touch = option(st, 'dessin/rectangle_selection') != 'inclus'    # touche E pendant le geste
+        self.canvas.keep_off_points = option(st, 'dessin/garder_hors_courbe')    # Suppr d'un point en courbe
         if str(st.value('options/delai_deplacement_929', '') or '') != '1':   # l'ancien défaut (600 ms) : 250 ms, une fois
             if str(st.value('options/delai_deplacement', '') or '').strip() == '600':
                 st.setValue('options/delai_deplacement', 250)
@@ -302,6 +316,7 @@ class SettingsMixin:
             self.canvas.update()
         self.canvas.snap.grid_step = option(st, 'options/grille')
         self.canvas.snap_px = int(option(st, 'options/tolerance'))
+        self._apply_snap_marks()                         # repérage (F11) : marqueurs à la main ou automatiques
         self.canvas.dim_text = option(st, 'options/cote_texte')
         self.undo_limit = int(option(st, 'options/annulations'))
         self.zoom_step = option(st, 'vue/zoom_pas')
@@ -309,6 +324,13 @@ class SettingsMixin:
         arrows = bool(option(st, 'vue/fleches_sens'))    # F10 › Affichage : flèches de sens (pas Ctrl+7)
         if self.canvas.show_arrows != arrows:
             self.canvas.show_arrows = arrows
+            self.canvas.update()
+        below = bool(option(st, 'vue/images_dessous'))   # F10 › Affichage : images sous les contours
+        from ...core import underlay
+        underlay.use_rule(below)                         # les images exportées, le PDF et le BAT le suivent aussi
+        ink = str(st.value('vue/image_couleur', '') or '') or self.canvas.IMAGE_INK
+        if (self.canvas.images_under, self.canvas.image_ink) != (below, ink):
+            self.canvas.images_under, self.canvas.image_ink = below, ink
             self.canvas.update()
         self.RECENT_MAX = option(st, 'fichiers/max_recents')
         self.dims.keep.setChecked(option(st, 'options/proportions'))

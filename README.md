@@ -170,6 +170,7 @@ outre appelé sous délai avec repli shapely. Nouveautés : [CHANGELOG.md](CHANG
 | `docs/vue_3d.md` | vue 3D, visualiseur de programmes, mesures, lecture |
 | `docs/bibliotheque.md` | bibliothèque (B) : dossiers, vignettes, récents, favoris, gestion |
 | `docs/outils_par_machine.md` | outils par machine, reconnus, vérifiés, conseillés |
+| `docs/petites_lettres.md` | graver de très petites lettres : fraise de 2 mm puis trois cônes, réglages, avances et temps |
 | `docs/usinage_3d.md` | usinage 3D : pièce, prises, ébauche, balayage, automatismes, liste des usinages (modifier, outil, supprimer), corps, mécanismes |
 | `docs/catalogues_fao.md` | opérations machine depuis un catalogue, Finition 2,5D, post-processeur, panneau FAO |
 | `docs/design_step.md` | onglet Design STEP : générateurs de pièces STEP (visserie, transmission, profilés, moule, bridage), pièce STEP du dessin (extrudée ou tournée), sélection 3D (faces semblables, parallèles, coaxiales, tangentes, du corps, inverser, mesures), corps d'un STEP (extraire, séparer, réunir, répéter), vis ou pièce dans un trou, dépôt STEP |

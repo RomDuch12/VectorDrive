@@ -60,6 +60,20 @@ def templates() -> dict[str, tuple[str, str]]:
     return out
 
 
+def of_quote(key) -> bool:
+    """Cette clé de `doc.extra` est-elle celle d'un devis (numéro, date, client, ajustements d'un plugin : « devis »,
+    « devis_… ») ? Un modèle n'en porte pas : le dessin suivant partirait avec le numéro et les prix du précédent
+    (16/12)."""
+    return str(key) == 'devis' or str(key).startswith('devis_')
+
+
+def without_quote(doc):
+    """Le dessin neuf tiré d'un modèle, sans le devis que le modèle porterait encore (enregistré avant le 16/12)."""
+    for k in [k for k in doc.extra if of_quote(k)]:
+        del doc.extra[k]
+    return doc
+
+
 def save(doc, name: str) -> pathlib.Path:
     """Le dessin enregistré comme modèle (VDZ), sans sa pièce 3D, ni ses
     surfaces posées, ni le VND dont il vient (un nouveau dessin n'y est pas lié
@@ -73,7 +87,7 @@ def save(doc, name: str) -> pathlib.Path:
         doc.source_path = ''
         doc.extra = {k: v for k, v in extra.items()             # (pas les dépenses de l'assistant du dessin)
                      if k not in (model3d.SOURCE_KEY, 'vnd_source', 'vnd_signature', 'ia_credits',
-                                   'ia_conversations')}
+                                   'ia_conversations', 'ia_marqueurs') and not of_quote(k)}
         for L, e in marks:
             L.extra = {k: v for k, v in e.items() if k != surface2d.KEY}
         native.write(doc, f)

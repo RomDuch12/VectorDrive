@@ -25,8 +25,18 @@ class TabsMixin:
         proposé à l'enregistrement. Rend False si l'utilisateur renonce."""
         if getattr(self, '_update_settled', False):      # mise à jour de l'application : tout vient d'être passé à la
             return True                                  # nouvelle version (`app_update`), rien n'est redemandé
+        if not self._bat_leave(self.docs):               # un BAT commencé dans un onglet (19/12)
+            return False
         if self.session_dir is not None:
             return True
+        was, self._closing_asks = getattr(self, '_closing_asks', False), True
+        try:                                             # l'assistant ne change plus rien (`agent.windows.check`) : un
+            return self._ask_every_tab()                 # onglet déjà passé en revue serait perdu (19/12)
+        finally:
+            self._closing_asks = was
+
+    def _ask_every_tab(self) -> bool:
+        """Chaque dessin modifié gardé ou proposé à l'enregistrement (`_confirm_discard`)."""
         self._store_current()
         silent = self._keeps_closed()
         self._kept_now = []
@@ -216,9 +226,9 @@ class TabsMixin:
             m.addSeparator()
             f = m.addAction(tr('Fermer'), lambda: self.close_tab(self.doc_index))
             f.setEnabled(not pinned)                     # épinglé : retirer d'abord l'épingle
-            if self.agent_tab_locked():                  # tenu par l'assistant : ni rechargé ni fermé
-                r.setEnabled(False)
-                f.setEnabled(False)
+            if self.tab_locked():                        # tenu par l'assistant : ni rechargé ni fermé ; son BAT est
+                r.setEnabled(False)                      # ouvert : pas rechargé (fermer le demande)
+                f.setEnabled(f.isEnabled() and not self.agent_tab_locked())
         m.addSeparator()
         self._reopen_menu(m)
         if exec_menu:
@@ -399,7 +409,7 @@ class TabsMixin:
         doc.extra = _copy.deepcopy(src.extra) if isinstance(src.extra, dict) else src.extra
         if isinstance(doc.extra, dict):
             for k in ('vnd_source', 'vnd_signature', 'ia_credits',
-                      'ia_conversations'):   # plus le VND lu ; ses dépenses d'IA restent
+                      'ia_conversations', 'ia_marqueurs'):   # plus le VND lu ; ses dépenses d'IA restent
                 doc.extra.pop(k, None)
             from ...io import model3d
             src3d = model3d.source_of(src)
@@ -422,8 +432,8 @@ class TabsMixin:
         path = self.path
         if not path or not pathlib.Path(path).is_file():
             return False
-        if self.agent_tab_locked():
-            self._agent_refused()
+        if self.tab_locked():
+            self._tab_refused()
             return False
         if self.modified and confirm and QMessageBox.question(
                 self, tr('Recharger'), tr('Abandonner les modifications et relire {0} ?').format(
@@ -472,6 +482,7 @@ class TabsMixin:
         self.path, self.modified = t.path, t.modified
         self._undo, self._redo = t.undo, t.redo
         self._format_brush = None
+        self._align_ref = None                           # la référence d'alignement de l'autre dessin
         self.canvas.set_document(t.doc)
         guard = getattr(self, 'fao_guard', None)
         if guard is not None and not quiet:              # un autre dessin : rien à comparer, plus rien ne clignote
@@ -512,11 +523,12 @@ class TabsMixin:
         self._refresh_layer_tabs()
         self._on_selection()
         self._title()
+        self.image_gap_tab()
 
     VIEW_FLAGS = {'show_direction': 'direction', 'show_fill': 'fill', 'tool_colors': 'tool_colors',
                   'engrave_preview': 'engrave_preview',
                   'show_grid': 'grid', 'show_starts': 'show_starts', 'show_nodes': 'show_nodes',
-                  'show_order_numbers': 'direction_numbers'}
+                  'show_order_numbers': 'direction_numbers', 'image_compare': 'image_compare'}
 
     VIEW_3D = ('yaw', 'pitch', 'zoom', 'ortho', 'display', 'clip')
 
@@ -574,6 +586,7 @@ class TabsMixin:
             t.agent_lock = t is held
         bar.sync(self.docs, self.doc_index)
         self._agent_lock_view()
+        self._bats_follow()
 
     def _store_work(self) -> None:
         """Le travail de l'onglet de travail (dessin, chemin, modifié, annulation, parcours) dans son DocTab, sans la
@@ -596,12 +609,16 @@ class TabsMixin:
         tab = DocTab(doc, path, modified)
         if uid:                                          # rouvert des onglets gardés : sous le même identifiant
             tab.uid = uid
-        if at is not None and 0 <= at < len(self.docs) and self.docs[at] is not self.agent_tab():
+        if at is not None and 0 <= at < len(self.docs) and self.docs[at] is not self.agent_tab() \
+                and self.docs[at].bat is None:           # (ni le dessin dont le BAT est ouvert)
             i = at
             tab.title, tab.pinned = self.docs[i].title, self.docs[i].pinned     # relu : son nom, son épingle restent
             self.docs[i] = tab
         elif 0 <= self.doc_index < len(self.docs) and self.docs[self.doc_index].pristine() \
-                and self.docs[self.doc_index] is not self.agent_tab():     # (l'onglet tenu n'est pas remplacé)
+                and self.docs[self.doc_index].bat is None \
+                and self.docs[self.doc_index] is not self.agent_tab() \
+                and self.docs[self.doc_index] is not getattr(self, '_import_home', None):      # (l'onglet tenu n'est
+            # pas remplacé, ni celui où un import va se poser, 19/12)
             i = self.doc_index
             self.docs[i] = tab
         else:
@@ -744,6 +761,8 @@ class TabsMixin:
             self.statusBar().showMessage(tr('Onglet épinglé : retirez d’abord son épingle (clic droit sur l’onglet, '
                                             '« Détacher l’épingle ») pour le fermer.'), 6000)
             return False
+        if not self._bat_leave([self.docs[i]], answer):  # son BAT est commencé : demandé, jamais perdu en silence
+            return False
         self.finish_typing()
         self._store_current()
         kept = None
@@ -758,6 +777,7 @@ class TabsMixin:
             self.statusBar().showMessage(tr('« {0} » gardé, non enregistré : Rouvrir un onglet fermé (Ctrl+Maj+T) '
                                             'le rend tel quel').format(kept.name()), 8000)
         was_current = i == self.doc_index
+        self._bat_drop(self.docs[i])
         self._remember_closed(self.docs[i], kept)
         del self.docs[i]
         if not self.docs:

@@ -156,8 +156,8 @@ class FirstObject(Base):
         a, b, c = self.boxes((0, 0, 5, 5), (10, 9, 5, 5), (20, 3, 5, 5))
         self.win.canvas.select([c, a, b])
         self.win.align('top')
-        self.assertEqual([x.id for x in self.win.canvas.selection], [c.id, a.id, b.id])
-        self.assertAlmostEqual(self.now(a)[3], 8.0)
+        self.assertEqual([x.id for x in self.win.canvas.selection], [a.id, b.id])          # sans la référence (19/12),
+        self.assertAlmostEqual(self.now(a)[3], 8.0)                    # que l'alignement suivant reprend
         self.win.align('left')
         self.assertAlmostEqual(self.now(a)[0], 20.0)
 

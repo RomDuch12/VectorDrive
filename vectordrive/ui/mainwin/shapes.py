@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pathlib
 
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from ...core import geom
@@ -14,6 +15,18 @@ from ...core.geom import Affine
 from ...io import registry
 from ..canvas import _leaves
 from ...i18n import tr
+
+
+#: natures où chaque contour s'usine seul : les autres contours de l'opération restent usinés quand l'un d'eux est
+#: à rechoisir. Ailleurs (poche, détourage…) un contour en protège un autre ou dit son côté : plus rien n'est usiné
+ALONE = {'gravure', 'vinyle', 'laser', 'percage', 'percage_fraise', 'taraudage', 'chanfrein', 'texte_machine'}
+#: natures qui usinent des trous : nommées dans la barre d'état dès que leurs trous changent
+DRILLS = {'percage', 'percage_fraise', 'taraudage', 'chanfrein'}
+
+
+#: natures qui suivent le trait lui-même : le bord d'une forme soudée est fait de traits qu'elles suivaient déjà. Une
+#: poche viderait l'îlot soudé à son cadre ; un détourage changerait de côté autour d'une forme soustraite
+LINES = {'gravure', 'vinyle'}
 
 
 class ShapesMixin:
@@ -34,10 +47,8 @@ class ShapesMixin:
         self.push_undo(tr('Courbe de révolution'))
         out = []
         for s in shapes:
-            new = Shape(path=geom.Path([revolution(s.path.contours[0], n, center, clockwise)]), tool=s.tool)
-            layer = self.canvas.doc.layer_of(s)
-            layer.items[layer.items.index(s)] = new
-            out.append(new)
+            out.append(Shape(path=geom.Path([revolution(s.path.contours[0], n, center, clockwise)]), tool=s.tool))
+        self._replace_in_layers(shapes, {id(s): [new] for s, new in zip(shapes, out)})
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
@@ -411,8 +422,283 @@ class ShapesMixin:
         if ok:
             self.tangents(next(k for k, lab in kinds if lab == label))
 
-    def _replace_in_layers(self, old: list, new_by_old: dict) -> list:
-        """Remplace des objets de premier niveau (même calque, même rang)."""
+    # --- les opérations FAO faites « par objets » suivent ce qui remplace leurs objets (19/12) -----------------------
+    # Règle : une opération n'usine jamais plus que ce qu'elle visait.
+    def _machined(self):
+        """Fonction : opération (dict) → {id() : objet terminal qu'elle usine}, comme `strategies.source_items` ; le
+        dessin n'est parcouru qu'une fois pour toutes les opérations."""
+        from ...cam import model, strategies
+        from ...core import surface2d
+        doc, memo = self.canvas.doc, {}
+        leaves, place = [], None                         # les objets usinables ; identifiant, ou d'un groupe → rangs
+
+        def index() -> dict:
+            every = model.Operation(items=[it.id for L in doc.layers for it in L.items])
+            leaves[:] = strategies.source_items(doc, every)
+            rank, out = {id(x): k for k, x in enumerate(leaves)}, {}
+
+            def walk(it) -> list:
+                mine = [k for ch in it.children for k in walk(ch)] if isinstance(it, Group) else \
+                    [rank[id(it)]] if id(it) in rank else []
+                out.setdefault(it.id, []).extend(mine)
+                return mine
+            for L in doc.layers:
+                for it in L.items:
+                    walk(it)
+            return out
+
+        def of(d: dict) -> dict:
+            nonlocal place
+            op = model.Operation.from_dict(d)
+            if surface2d.layer_filter(doc, op) is not None:      # une surface posée : chacune dans sa prise
+                return {id(x): x for x in strategies.source_items(doc, op)}
+            key = tuple(d['items'])
+            if key not in memo:
+                place = index() if place is None else place
+                ranks = sorted({k for i in key for k in place.get(i, ())})
+                memo[key] = {id(leaves[k]): leaves[k] for k in ranks}
+            return memo[key]
+        return of
+
+    def _ops_before(self, items, holes: bool = True) -> list:
+        """À appeler avant de remplacer `items` : [(opération, ses objets, {objets terminaux usinés}, ses trous)] des
+        opérations faites sur eux ; un objet masqué n'est pas usiné. Celles qui n'usinent pas leurs objets
+        (`preflight.NO_ITEMS`) n'y sont pas. `holes` faux : sans les trous."""
+        from ...cam.preflight import NO_ITEMS
+        doc = self.canvas.doc
+        fao = doc.extra.get('fao') if isinstance(doc.extra, dict) else None
+        ops = [d for d in (fao.get('operations') or []) if isinstance(d, dict) and d.get('items')
+               and d.get('kind') not in NO_ITEMS] \
+            if isinstance(fao, dict) and not self._replaying else []
+        if not ops:
+            return []
+        from ...core import purge
+        items = list(items)
+        ids = self._ids_of(items)
+        self._hollow, todo = set(), list(items)          # groupes et formes vides : rien à usiner, rien à rechoisir
+        while todo:
+            it = todo.pop()
+            todo += getattr(it, 'children', ())
+            if purge._empty(it) or isinstance(it, Group) and not any(True for _ in _leaves([it])):
+                self._hollow.add(it.id)
+        machined = self._machined()
+        return [(d, list(d['items']), machined(d), self._holes_of(d) if holes else [])
+                for d in ops if not ids.isdisjoint(d['items'])]
+
+    def _holes_of(self, d: dict) -> list:
+        """Les trous (x, y, rayon) que l'opération usine ; rien si elle n'en fait pas."""
+        if d.get('kind') not in DRILLS:
+            return []
+        from ...cam import model, strategies
+        return sorted(tuple(round(v, 3) for v in h)
+                      for h in strategies.hole_centers(self.canvas.doc, model.Operation.from_dict(d)))
+
+    @staticmethod
+    def _ids_of(items) -> set:
+        """Identifiants des objets et de tout ce qu'ils contiennent."""
+        out = set()
+
+        def walk(it):
+            out.add(it.id)
+            for ch in getattr(it, 'children', ()):
+                walk(ch)
+        for it in items:
+            walk(it)
+        return out
+
+    @staticmethod
+    def _aimed(leaf, mine: set, cut: dict) -> bool:
+        """L'opération visait cet objet (`core.combine.Leaf`) : choisi, lui ou un de ses groupes, et usiné."""
+        return not mine.isdisjoint(leaf.ids) and any(id(x) in cut for x in _leaves([leaf.source]))
+
+    def _ops_whole(self, items) -> bool:
+        """Chaque opération faite sur un de ces objets les vise tous : leur fusion peut garder l'identifiant de l'un."""
+        from ...core.combine import traced
+        found = traced(items)
+        return all(self._aimed(leaf, set(mine), cut) and not self._spread(d, found)
+                   for d, mine, cut, _holes in self._ops_before(items) for leaf in found)
+
+    @staticmethod
+    def _spread(d: dict, leaves) -> bool:
+        """Un surfaçage prend chaque plaque à part, mais l'encombrement d'une forme entière : des plaques fondues en une
+        lui feraient surfacer aussi l'espace entre elles."""
+        return d.get('kind') == 'surfacage' and len({id(leaf.source) for leaf in leaves}) > 1
+
+    def _ops_guard(self, items, **how):
+        """À appeler avant de retirer ou de fondre `items` (au fond d'un groupe ou non) ; rend la fonction à appeler
+        après : `_ops_follow(lost=True)`, avec ce qui est fondu dans chaque objet rendu."""
+        ids = {id(it) for it in items}
+        before = self._ops_before((top for L in self.canvas.doc.layers for top in L.items
+                                   if id(top) in ids or any(id(x) in ids for x in _leaves([top]))), not how.get('soft'))
+        return lambda made=None: self._ops_follow(before, made or {}, lost=True, **how)
+
+    def _ops_merge(self, before: list, leaves: list, tol: float) -> None:
+        """Après le retrait de contours superposés dans `leaves` (`traced`, pris avant) : le double qui reste vaut pour
+        celui qui part, comme s'ils étaient fondus."""
+        if not before:
+            return
+        from ...core import cleanup
+        now = {(x.id, id(c)) for x in self.canvas.doc.iter_leaves() if isinstance(x, Shape) for c in x.path.contours}
+        cell = max(tol * 50, 1e-6)                       # comme `cleanup.dedupe` : par case du centre
+
+        def spot(c) -> tuple:
+            x0, y0, x1, y1 = c.bbox()
+            return int((x0 + x1) / 2 // cell), int((y0 + y1) / 2 // cell)
+        stay, gone, made, lost = {}, [], {}, set()
+        for leaf in leaves:
+            for c in leaf.source.path.contours if isinstance(leaf.source, Shape) else ():
+                if not c.segments:
+                    continue
+                if (leaf.source.id, id(c)) in now:
+                    stay.setdefault(spot(c), []).append((leaf, c))
+                else:
+                    gone.append((leaf, c))
+        for leaf, c in gone:
+            x, y = spot(c)
+            twin = next((other for i in (x, x - 1, x + 1) for j in (y, y - 1, y + 1)
+                         for other, o in stay.get((i, j), ()) if cleanup.same_contour(c, o, tol)), None)
+            if twin is None:
+                lost.add(leaf.source.id)
+            elif twin.source is not leaf.source:
+                made.setdefault(twin.source.id, [twin]).append(leaf)
+        self._ops_follow(before, made, lost=lost or True)
+
+    def _ops_follow(self, before: list, made: dict, *, lost=False, kinds=None, check: bool = False,
+                    soft: bool = False) -> list:
+        """`before` : `_ops_before` ; `made` : {identifiant d'un objet rendu : les `Leaf` qui y sont fondus}. Une
+        opération suit l'objet rendu si elle visait tout ce qui y est fondu. Sinon elle garde ses anciens identifiants,
+        n'usine rien de plus, et la barre d'état la nomme : ses contours sont à rechoisir. Sa liste n'est jamais vidée
+        (vide : tout le dessin). Le pas d'annulation, posé juste avant, retient les objets d'avant de chaque opération
+        changée, rien d'autre de la FAO. `lost` : une opération dont un objet usiné a disparu sans successeur dans
+        `made` est aussi à revoir (un ensemble : et celles qui usinaient ces identifiants, dont une part est perdue) ;
+        `kinds` : seules ces natures peuvent suivre ; `check` : celles qui suivent sont à vérifier ; `soft` : objets
+        retirés exprès (Supprimer, gomme) : rien ne change dans les opérations, elles sont nommées. Rend les noms des
+        opérations à revoir."""
+        self._forget_lost()
+        if not before:
+            return []
+        from ...cam import model, strategies
+        from .undo import OPS_ITEMS
+        doc = self.canvas.doc
+        present = self._ids_of(it for L in doc.layers for it in L.items)
+        changed, drills = [], []
+        machined, names = self._machined(), {}           # (le dessin d'après)
+
+        def ids_of(objects: dict) -> set:
+            if id(objects) not in names:
+                names[id(objects)] = objects, {x.id for x in objects.values()}
+            return names[id(objects)][1]
+        for d, items, cut, holes in before:
+            mine, touched, good = set(items), {}, True
+            for n, leaves in made.items():
+                if n in present and any(not mine.isdisjoint(leaf.ids) or leaf.source.id != n
+                                        and not mine.isdisjoint(self._ids_of([leaf.source])) for leaf in leaves):
+                    touched[n] = leaves
+            gone = left = False
+            if lost:
+                left = ids_of(machined(d))
+                away = ids_of(cut) - left - self._hollow
+                away = away and away - self._ids_of(leaf.source for leaves in touched.values() for leaf in leaves)
+                gone = bool(away) or isinstance(lost, set) and not lost.isdisjoint(ids_of(cut))
+            if not touched and not gone and not self._hollow:
+                continue
+            name = self.cam_panel.op_label(model.Operation.from_dict(d))
+            if gone and soft:
+                if not left or d.get('kind') not in ALONE:       # (gravure… : ses autres contours ne changent pas)
+                    (self._ops_check if left else self._ops_lost).append(name)
+                continue
+            if not touched and not gone:                 # rien qu'un groupe vide parti : oublié, s'il en reste un autre
+                new = [i for i in items if i in present or i not in self._hollow]
+                if new and new != items:
+                    changed.append((d, items, new))
+                continue
+            if gone or kinds is not None and d.get('kind') not in kinds:
+                good = False
+            hidden = []
+            for n, leaves in touched.items():
+                if self._spread(d, leaves):
+                    good = False
+                for leaf in leaves:
+                    if mine.isdisjoint(leaf.ids):
+                        good = False                     # fondu avec ce que l'opération ne visait pas
+                    elif leaf.source.id != n and not self._aimed(leaf, mine, cut):
+                        hidden.append(n)                 # choisi mais masqué : bon tant que l'objet rendu l'est aussi
+            if good and hidden:
+                probe = model.Operation.from_dict(dict(d, items=hidden))
+                good = not strategies.source_items(doc, probe)
+            if good:
+                heirs = {}
+                if check:
+                    self._ops_check.append(name)
+                for n, leaves in touched.items():
+                    already = any(x.source.id == n and not mine.isdisjoint(present.intersection(x.ids)) for x in leaves)
+                    for i in {i for leaf in leaves for i in leaf.ids}:
+                        if not already or i not in present:      # (déjà dans l'opération, par lui-même ou son groupe)
+                            heirs.setdefault(i, []).append(n)
+                new = list(dict.fromkeys(n for i in items for n in
+                                         ([i] if i in present or i not in heirs else []) + heirs.get(i, [])
+                                         if i in present or i in heirs or i not in self._hollow)) or items
+            else:
+                self._ops_lost.append(name)
+                holes = None                             # (déjà nommée)
+                new = items if d.get('kind') in ALONE else [i for i in items if i not in present] or [model.new_id()]
+            if new != items:
+                changed.append((d, items, new))
+            if holes is not None and d.get('kind') in DRILLS:
+                drills.append((d, holes))
+        if changed:
+            top = self._undo[-1] if self._undo else ()
+            for d, items, new in changed:
+                if len(top) > 7 and 'fao' not in top[7]:
+                    top[7].setdefault(OPS_ITEMS, {}).setdefault(d.get('id'), items)
+                d['items'] = new
+            self.cam_panel.refresh()
+        self._ops_holes = [self.cam_panel.op_label(model.Operation.from_dict(d)) for d, holes in drills
+                           if self._holes_of(d) != holes]
+        if self._with_lost(''):
+            self.statusBar().showMessage(self._with_lost(''), 15000)
+            QTimer.singleShot(0, self, self._say_lost)   # la commande dit souvent autre chose ensuite
+        return self._ops_lost
+
+    def _say_lost(self) -> None:
+        """Les opérations à revoir, remises devant ce que la commande vient de dire."""
+        lost, said = self._with_lost(''), self.statusBar().currentMessage()
+        if lost and not said.startswith(lost):
+            self.statusBar().showMessage(self._with_lost(said), 15000)
+
+    def _forget_lost(self) -> None:
+        """Commande suivante, ou annulée : le message des contours à rechoisir ne reste pas."""
+        said = self._with_lost('')
+        if said and self.statusBar().currentMessage().startswith(said):
+            self.statusBar().clearMessage()
+        self._ops_lost, self._ops_holes, self._ops_check = [], [], []
+
+    def _with_lost(self, text: str) -> str:
+        """`text`, et les opérations que la dernière commande laisse à revoir."""
+        lost, holes, check = (getattr(self, k, None) for k in ('_ops_lost', '_ops_holes', '_ops_check'))
+        return ' — '.join(t for t in (tr('{0} : contours à rechoisir').format(', '.join(lost)) if lost else '',
+                                      tr('{0} : contour changé, à vérifier').format(', '.join(check)) if check else '',
+                                      tr('{0} : trous changés, à vérifier').format(', '.join(holes)) if holes else '',
+                                      text) if t)
+
+    def _top_selection(self) -> list:
+        """Les objets choisis qui sont au premier niveau d'un calque : seuls remplacés (un objet choisi dans un groupe y
+        reste)."""
+        top = {id(it) for L in self.canvas.doc.layers for it in L.items}
+        return [it for it in self.canvas.selection if id(it) in top]
+
+    def _replace_in_layers(self, old: list, new_by_old: dict, made: dict | None = None) -> list:
+        """Remplace des objets de premier niveau (même calque, même rang). Les opérations FAO faites sur eux suivent
+        (`_ops_follow`) : `made` dit ce qui est fondu dans chaque objet rendu ; d'office, chacun vient de l'objet qu'il
+        remplace, et un objet qui garde son identifiant reste le sien (ses copies n'entrent pas dans l'opération)."""
+        before = self._ops_before(old)
+        if made is None and before:
+            from ...core.combine import Leaf
+            made = {}
+            for o in old:
+                new = new_by_old.get(id(o)) or []
+                if o.id not in self._ids_of(new):
+                    made.update((n.id, [Leaf(n, o, (o.id,), o)]) for n in new)
         ids = {id(o) for o in old}
         out = []
         for L in self.canvas.doc.layers:
@@ -425,6 +711,7 @@ class ShapesMixin:
                 else:
                     items.append(it)
             L.items = items
+        self._ops_follow(before, made or {}, lost=True)
         return out
 
     def combine_items(self) -> None:
@@ -432,14 +719,15 @@ class ShapesMixin:
             self.group()
             return
         from ...core import combine as C
-        sel = list(self.canvas.selection)
+        sel = self._top_selection()
         if len(sel) < 2:
             return
-        sh = C.combine(sel)
+        sh, made = C.combined(sel)
         if sh is None:
             return
         self.push_undo()
-        out = self._replace_in_layers(sel, {id(sel[0]): [sh]})
+        out = self._replace_in_layers(         # images et textes sans tracé restent, chacun à sa place (19/12)
+            sel, {id(it): ([sh] if it is sel[0] else []) + C.without_path([it]) for it in sel}, made)
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
@@ -449,12 +737,16 @@ class ShapesMixin:
             self.ungroup()
             return
         from ...core import combine as C
-        sel = list(self.canvas.selection)
-        rep = {id(it): C.uncombine(it) for it in sel}
+        sel = self._top_selection()
+        rep, made = {}, {}
+        for it in sel:                                   # (un seul contour : la forme elle-même)
+            rep[id(it)], parts = C.separate(it)
+            for k, v in parts.items():
+                made.setdefault(k, []).extend(v)
         if not sel or all(len(v) <= 1 for v in rep.values()):
             return
         self.push_undo()
-        out = self._replace_in_layers(sel, rep)
+        out = self._replace_in_layers(sel, rep, made)
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
@@ -465,7 +757,7 @@ class ShapesMixin:
         en pièces (extérieur et ses trous) ; sinon chaque contour seul. Rend
         l'étape faite ('groupes', 'pieces', 'contours' ou '')."""
         from ...core import combine as C
-        sel = list(self.canvas.selection)
+        sel = self._top_selection()
         if any(isinstance(s, Group) for s in sel):
             self.ungroup()
             others = [s for s in sel if not isinstance(s, Group)]
@@ -473,51 +765,100 @@ class ShapesMixin:
                 self.canvas.select(list(self.canvas.selection) + others)
             self.statusBar().showMessage(tr('Groupes dégroupés (S : niveau suivant)'), 4000)
             return 'groupes'
-        shapes = [s for s in sel if isinstance(s, Shape) and len(s.path.contours) > 1]
+        shapes = [s for s in sel if isinstance(s, Shape) and sum(1 for c in s.path.contours if c.segments) > 1]
         if not shapes:
             return ''
-        pieces = {}
-        for s in shapes:
-            parts = C.combine_nested([s])
-            if len(parts) > 1:
-                pieces[id(s)] = parts
-        if pieces:
-            step, rep = 'pieces', pieces
-        else:
-            step, rep = 'contours', {id(s): C.uncombine(s) for s in shapes}
+        rep = {id(s): C.pieces(s) for s in shapes}
+        # une forme d'une seule pièce (un O, un cadre et son trou) reste en place pendant que les autres se séparent :
+        # elle était retirée du dessin, encore choisie mais plus dans aucun calque (19/12)
+        rep = {k: v for k, v in rep.items() if len(v) > 1}
+        step = 'pieces' if rep else 'contours'
+        if not rep:
+            rep = {id(s): C.uncombine(s) for s in shapes}
         self.push_undo()
-        out = self._replace_in_layers(shapes, rep) + [s for s in sel if id(s) not in rep]
+        out = self._replace_in_layers([s for s in shapes if id(s) in rep], rep) + [s for s in sel if id(s) not in rep]
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
-        self.statusBar().showMessage(tr('Formes séparées en pièces (extérieur et trous) — S : chaque contour seul')
-                                     if step == 'pieces' else tr('Contours séparés'), 4000)
+        self.statusBar().showMessage(self._with_lost(
+            tr('Formes séparées en pièces (extérieur et trous) — S : chaque contour seul')
+            if step == 'pieces' else tr('Contours séparés')), 15000 if self._with_lost('') else 4000)
         return step
 
     def combine_nested_items(self) -> None:
         from ...core import combine as C
-        sel = list(self.canvas.selection)
+        sel = self._top_selection()
         if not sel:
             return
-        shapes = C.combine_nested(sel)
+        got, made = C.nested(sel)
+        shapes = [sh for sh, _src in got]
         if not shapes:
             return
+        rep = {id(it): [] for it in sel}                 # chaque forme dans le calque, au rang de l'objet d'où vient
+        for sh, src in got:                              # son contour extérieur ; images et textes sans tracé restent
+            rep[id(src.top)].append(sh)
+        for it in sel:
+            rep[id(it)] += C.without_path([it])
         self.push_undo()
-        out = self._replace_in_layers(sel, {id(sel[0]): shapes})
+        out = self._replace_in_layers(sel, rep, made)
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
-        self.statusBar().showMessage(tr('{0} forme(s) : contours extérieurs avec leurs trous').format(len(shapes)), 5000)
+        self.statusBar().showMessage(self._with_lost(
+            tr('{0} forme(s) : contours extérieurs avec leurs trous').format(len(shapes))),
+            15000 if self._with_lost('') else 5000)
+
+    def distribute_gap(self) -> float | None:
+        """L'espace imposé de Répartir H, Répartir V (mm) ; None : à espaces égaux entre le premier et le dernier (le
+        réglage d'office ; clic droit sur le bouton, ou F10 › Dessin ; demande du 19/12)."""
+        from ..options import value
+        return value(self.settings, 'espacer/ecart') if value(self.settings, 'repartir/mode') == 'espace' else None
+
+    def distribute_settings(self, params: dict | None = None):
+        """Clic droit sur Répartir H ou V : à espaces égaux, ou un espace de x mm (celui d'Espacer H, V) ; retenu. Rend
+        les réglages ou None."""
+        from ..options import value
+        cur = {'mode': value(self.settings, 'repartir/mode'), 'gap': value(self.settings, 'espacer/ecart')}
+        self.settings.setValue('cad/repartir', cur)      # ceux de F10 et d'Espacer, proposés
+        p = self._ask('repartir', tr('Répartir H, Répartir V'),
+                      [('mode', str, cur['mode'], tr('Répartir')),
+                       ('gap', float, cur['gap'], tr('Espace (mm), entre bords d’objets ou entre points'))],
+                      choices={'mode': [('egal', tr('Entre le premier et le dernier')),
+                                        ('espace', tr('À un espace de x mm, depuis le premier'))]}, params=params)
+        if p is None:
+            return None
+        self.settings.setValue('repartir/mode', 'espace' if p['mode'] == 'espace' else 'egal')
+        self.settings.setValue('espacer/ecart', float(p['gap']))
+        return p
+
+    def _say_distributed(self, gap: float | None) -> None:
+        self._say_kept(
+            tr('Répartis entre le premier et le dernier (clic droit sur Répartir : un espace de x mm)') if gap is None
+            else tr('Espace de {0} mm depuis le premier (clic droit sur Répartir : entre le premier et le dernier)')
+            .format(f'{gap:g}'))
+
+    def _with_reference(self, sel: list) -> list:
+        """Répartir, Espacer après un alignement : la référence, désélectionnée, compte encore dans l'ensemble (elle
+        reste ensuite choisie avec les autres) ; pas si elle a été gelée depuis : elle serait déplacée."""
+        ref = self._kept_reference()
+        layer = self.canvas.doc.layer_of(ref) if ref is not None else None
+        return sel if layer is None or layer.locked or ref.locked else [ref, *sel]
 
     def distribute_items(self, kind: str) -> None:
         from ...core import combine as C
-        sel = list(self.canvas.selection)
-        if len(sel) < 3:
-            QMessageBox.information(self, tr('Répartir'), tr('Sélectionnez au moins trois objets.'))
+        gap = self.distribute_gap() if kind in ('h', 'v') else None      # (Centres H, V : toujours égaux)
+        if self._distribute_points(kind, gap):           # Mode Point : les points choisis
+            return
+        sel = self._with_reference(list(self.canvas.selection))
+        if len(sel) < (3 if gap is None else 2):
+            QMessageBox.information(self, tr('Répartir'), tr('Sélectionnez au moins trois objets.') if gap is None
+                                    else tr('Sélectionnez au moins deux objets.'))
             return
         axis = 'x' if kind in ('h', 'hc') else 'y'
         mode = 'centers' if kind in ('hc', 'vc') else 'gaps'
-        moved = C.distribute(sel, axis, mode)
+        moved = C.distribute(sel, axis, mode) if gap is None else C.space_fixed(sel, axis, gap)
+        if kind in ('h', 'v'):
+            self._say_distributed(gap)
         self.push_undo()
         out = self._replace_in_layers(sel, {id(a): [b] for a, b in zip(sel, moved)})
         self.canvas.invalidate()
@@ -529,8 +870,9 @@ class ShapesMixin:
         from dataclasses import dataclass
         from ...core import combine as C
         from ..dialogs import ParamsDialog
-        sel = list(self.canvas.selection)
-        if len(sel) < 2:
+        sel = self._with_reference(list(self.canvas.selection))
+        points = (self._node_points() or (None, None, 0))[2]
+        if len(sel) < 2 and not points:                  # (Mode Point : les points choisis, demande du 19/12)
             QMessageBox.information(self, tr('Espacer'), tr('Sélectionnez au moins deux objets.'))
             return
 
@@ -542,17 +884,25 @@ class ShapesMixin:
             return
         gap = dlg.result_params().gap
         self.settings.setValue('espacer/ecart', gap)
+        if self._distribute_points(kind, gap):
+            return
         self._apply_moved(sel, C.space_fixed(sel, 'x' if kind == 'h' else 'y', gap))
 
     def same_size_items(self, which: str) -> None:
-        """Largeur, hauteur ou taille de l'objet sélectionné en premier, comme TypeEdit."""
+        """Largeur, hauteur ou taille de l'objet sélectionné en premier, comme TypeEdit ; après un alignement, de sa
+        référence, qui ne change pas et reste gardée (19/12)."""
         from ...core import combine as C
         sel = list(self.canvas.selection)
-        if len(sel) < 2:
+        ref = self._kept_reference()
+        if ref is None and len(sel) < 2:
             QMessageBox.information(self, tr('Même taille'), tr('Sélectionnez au moins deux objets, la référence en premier.'))
             return
-        self._apply_moved(sel, C.same_size(sel, which, 0, keep_ratio=bool(self.settings.value('meme_taille/proportions', False)
-                                                                              in (True, 'true'))))
+        ratio = self.settings.value('meme_taille/proportions', False) in (True, 'true')
+        if ref is None:
+            self._apply_moved(sel, C.same_size(sel, which, 0, keep_ratio=ratio))
+            return
+        self._apply_moved(sel, C.same_size([ref, *sel], which, 0, keep_ratio=ratio)[1:])
+        self._say_kept(tr('{0} objet(s) à la taille de la dernière référence, qui ne change pas').format(len(sel)))
 
     def _apply_moved(self, sel, moved) -> None:
         self.push_undo()
@@ -665,7 +1015,6 @@ class ShapesMixin:
         """Vectorise l'image sélectionnée (contours posés dessus) ou un
         fichier image (largeur demandée, centré dans la vue)."""
         from dataclasses import make_dataclass
-        from PySide6.QtGui import QImage
         from ...core import trace as TR
         from ...core.document import Image
         from ...core.geom import Path
@@ -689,7 +1038,8 @@ class ShapesMixin:
         labels = {k: tr(v) for k, v in self.TRACE_LABELS.items()}
         if sel:
             im = sel[0]
-            q = dib_to_qimage(im.data) if im.fmt == 'dib' else QImage.fromData(im.data)
+            from ...core import safe_image
+            q = dib_to_qimage(im.data) if im.fmt == 'dib' else safe_image.decode(im.data)
             if q is None or q.isNull():
                 QMessageBox.warning(self, tr('Vectoriser'), tr('Image illisible.'))
                 return

@@ -61,8 +61,9 @@ def _xy_bounds(parts):
 
 def preview_image(path, size: int = 160):
     """Vignette du programme (QImage carrée, fond blanc) ; None : illisible ou vide."""
-    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtCore import QPointF
     from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
+    from ..cam import travel
     try:
         tp = read_program(path)
     except Exception:
@@ -81,7 +82,7 @@ def preview_image(path, size: int = 160):
     tol = max(0.005, 0.5 / k)
     painter = QPainter(img)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    rapid = QPen(QColor('#adb5bd'), 1.0, Qt.PenStyle.DashLine)
+    rapid = travel.pen(travel.color('#ffffff'), 1.0)
     for i, q in enumerate(parts):
         feed = QPen(QColor(COLORS[i % len(COLORS)]), max(1.0, size / 260))
         for kind, pts in q.polylines(tol):

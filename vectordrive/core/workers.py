@@ -63,6 +63,119 @@ def pmap(fn, items) -> list:
         raise
 
 
+# --- mémoire : un gros calcul de géométrie prend des dizaines ou des centaines de Mo, autant de fois qu'il y a de
+# fils ; les calculs simultanés suivent la mémoire disponible, relue au départ de chacun ----------------------------
+
+#: part de la mémoire disponible laissée aux calculs simultanés (d'autres logiciels en prennent aussi)
+MEMORY_SHARE = 0.5
+#: … et jamais plus (octets), même sur un poste qui en a beaucoup : au-delà, plus de fils ne va guère plus vite
+MEMORY_MAX = 3 * 2 ** 30
+
+
+_MEMORY_READER: list = []                               # (fonction de Windows, structure) : faites une fois
+_MEMORY_LOCK = threading.Lock()                         # une seule structure : une lecture à la fois
+
+
+def _windows_memory() -> int | None:
+    import ctypes
+    with _MEMORY_LOCK:
+        if not _MEMORY_READER:
+            class Status(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                    (k, ctypes.c_ulonglong) for k in ('total_phys', 'avail_phys', 'total_page', 'avail_page',
+                                                      'total_virtual', 'avail_virtual', 'avail_extended')]
+            st = Status()
+            st.length = ctypes.sizeof(st)
+            _MEMORY_READER[:] = [ctypes.windll.kernel32.GlobalMemoryStatusEx, ctypes.byref(st), st]
+        read, ref, st = _MEMORY_READER
+        if not read(ref):
+            return None
+        return int(min(st.avail_phys, st.avail_page))
+
+
+def available_memory() -> int | None:
+    """Mémoire vive disponible du poste (octets), bornée par ce que Windows peut encore promettre (fichier d'échange
+    compris) ; ailleurs `MemAvailable` de /proc/meminfo (le cache rendu compris) ; None : inconnue."""
+    if os.name == 'nt':
+        try:
+            return _windows_memory()
+        except (AttributeError, OSError):
+            return None
+    try:
+        with open('/proc/meminfo', encoding='ascii') as f:
+            for line in f:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return int(os.sysconf('SC_AVPHYS_PAGES')) * int(os.sysconf('SC_PAGE_SIZE'))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def budget() -> float:
+    """Octets que les calculs simultanés peuvent prendre à cet instant : la part `MEMORY_SHARE` de la mémoire
+    disponible, au plus `MEMORY_MAX`."""
+    free = available_memory()
+    return MEMORY_MAX if free is None else min(MEMORY_MAX, free * MEMORY_SHARE)
+
+
+#: pointes réunies de tous les fils (octets) en deçà desquelles rien n'est lu : un petit calcul part comme avant
+SMALL_COST = 2 ** 24
+
+
+def pmap_room(fn, items, cost) -> list:
+    """`pmap(fn, items)`, chaque élément ne partant que si la mémoire le permet : `cost(x)`, sa pointe estimée
+    (octets). Départs dans l'ordre de la liste : tant que d'autres tournent, le suivant attend que leurs pointes et la
+    sienne tiennent dans `budget()`, relu à chaque départ (d'autres logiciels prennent aussi de la mémoire), et aucun
+    plus petit ne passe devant lui. Toujours au moins un en cours, jamais plus que les fils ; Annuler vu avant chaque
+    départ ; après une erreur, plus aucun départ (l'erreur remonte sans attendre les autres)."""
+    from . import progress
+    items = list(items)
+    costs = [max(0.0, float(cost(x))) for x in items]
+    if count() < 2 or len(items) < 2 or max(costs, default=0.0) * count() <= SMALL_COST:
+        def plain(k):
+            progress.check()
+            return fn(items[k])
+        return pmap(plain, range(len(items)))
+    gate = threading.Condition()
+    st = {'next': 0, 'held': 0.0, 'running': 0, 'stop': False}
+
+    def halt():
+        with gate:
+            st['stop'] = True
+            gate.notify_all()
+
+    def run(k):
+        try:
+            with gate:
+                while not st['stop'] and (k != st['next'] or st['running'] and st['held'] + costs[k] > budget()):
+                    progress.check()
+                    gate.wait(0.2)
+                if st['stop']:
+                    return None                          # un calcul a échoué : pmap remonte son erreur
+                progress.check()
+                st['next'] += 1
+                st['held'] += costs[k]
+                st['running'] += 1
+                gate.notify_all()
+        except BaseException:
+            halt()
+            raise
+        try:
+            return fn(items[k])
+        except BaseException:
+            halt()
+            raise
+        finally:
+            with gate:
+                st['held'] -= costs[k]
+                st['running'] -= 1
+                gate.notify_all()
+    return pmap(run, range(len(items)))
+
+
 # --- processus : calculs en Python (le verrou de Python n'en laisse passer qu'un par processus) ---------
 
 #: éléments restants au moins pour passer sur plusieurs processus

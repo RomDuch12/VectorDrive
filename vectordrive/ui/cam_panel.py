@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QSizePolicy, QSpinBox, QStyle, QTableWidget, QTableWidgetItem, QToolButton,
                                QVBoxLayout, QWidget)
 
-from ..cam import model, strategies
+from ..cam import linkprev, model, strategies
 from ..i18n import tr
 import itertools as _it
 
@@ -33,7 +33,7 @@ LABELS = {
     'finish_feed': 'Avance de finition (mm/min)', 'feed_frame': 'Cadre de vitesses actif',
     'step_down': 'Passe en Z (mm)',
     'stepover': 'Recouvrement (fraction du Ø)', 'power': 'Puissance laser (%)',
-    'frequency': 'Fréquence laser (kHz)', 'pulse': 'Durée d’impulsion laser (ns)',
+    'frequency': 'Fréquence laser (kHz)', 'pulse': 'Durée d’impulsion laser (ns)', 'couple': 'Couple F-T',
     'tool_id': 'Outil', 'sources': 'Couleurs du dessin',
     'depth': 'Profondeur (mm)', 'side': 'Côté', 'climb': 'Avalant', 'stock': 'Surépaisseur (mm)',
     'stock_z': 'Surépaisseur Z : au fond (mm)',
@@ -145,6 +145,9 @@ LABELS = {
     'hatch_angle': 'Angle des lignes (gravure laser, °)',
     'hatch_step': 'Rotation à chaque passage (°)', 'hatch_cross': 'Lignes croisées (+90° au même passage)',
     'hatch_inset': 'Retrait du remplissage (mm)', 'laser_passes': 'Passages',
+    'laser_step': 'Descente à chaque passage (mm)', 'pass_files': 'Un programme par passage',
+    'contour_first': 'Contour d’abord (avant le remplissage)',
+    'hatch_edge': 'Première ligne sur le bord (sinon au milieu de son pas)',
     'line_width': 'Épaisseur du trait (mm, passages parallèles)',
     'line_step': 'Écart entre ces passages (mm, 0 = 80 % du faisceau)',
     'lead_in': 'Entrée : rayon, longueur ou distance (mm, 0 = sans)', 'lead_out': 'Sortie : rayon, longueur ou distance (mm, 0 = sans)',
@@ -177,7 +180,8 @@ PRESETS = {
     'reste': ('Reste matière', 'reste', {'depth': 0.5}, 'fraise'),
     'laser': ('Laser', 'laser', {}, 'laser'),
     'laser_decoupe': ('Découpe laser', 'laser_decoupe', {'side': 'exterieur'}, 'laser'),
-    'laser_gravure': ('Gravure laser', 'laser_gravure', {'resolution': 0.1}, 'laser'),
+    'laser_gravure': ('Gravure laser', 'laser_gravure', {'resolution': 0.1, 'finish': True}, 'laser'),   # finish :
+    #                                                      « Graver le contour », coché d'office (15/12)
     'taraudage': ('Taraudage', 'taraudage', {'depth': 6.0}, 'filetage'),      # sinon une fraise (`_tool_for`)
     'percage_fraise': ('Perçage fraise', 'percage_fraise', {'depth': 3.0}, 'fraise'),
     'chanfrein': ('Ébavurage trous', 'chanfrein', {}, 'conique'),
@@ -355,9 +359,20 @@ TOOL_UNITS = {'feed': 'mm/min', 'plunge': 'mm/min', 'spindle': 'tr/min', 'step_d
 #: pas y écrire le mm/min ») ; l'unité reste dans le libellé du champ (« Avance (mm/min) ») et dans sa bulle
 SPEED_FIELDS = ('feed', 'plunge', 'spindle', 'finish_feed')
 #: section Vitesses d'une opération : ses deux cadres (clé, titre, champs) — demande du 14/11, 19 h 45
+#: qui prend quelle avance (bulle des cadres et de la ligne « Avance : … »)
+FEED_RULE = ('Avec une surépaisseur et sa passe de finition, les passes d’ébauche prennent l’avance du cadre Ébauche, et '
+             'la passe de finition celle du cadre Finition')
 FEED_FRAMES = (('ebauche', 'Ébauche', ('feed', 'plunge', 'spindle')), ('finition', 'Finition', ('finish_feed',)))
 #: champs à 0 qui prennent une valeur tirée de l'outil (la distance entre passes : une part de son diamètre)
 ZERO_IS_TOOL = TOOL_DEFAULT + ('stepover_mm',)
+#: réglages de coupe d'une fraise dits quand un homonyme du dessin les règle autrement (`templates.CUT_SETTINGS`)
+TWIN_LABELS = {'spindle': 'broche', 'feed': 'avance', 'plunge': 'plongée', 'ramp_feed': 'avance en rampe',
+               'finish_feed': 'avance de finition', 'step_down': 'passe en Z', 'stepover': 'recouvrement',
+               'tip': 'pointe', 'angle': 'angle'}
+TWIN_UNITS = dict(TOOL_UNITS, ramp_feed='mm/min', stepover='× Ø', tip='mm', angle='°')
+#: natures dont le calcul descend par passes égales (`strategies.op_levels`) : le schéma compte les passes de l'outil
+#: quand « Passe en Z » est à 0 ; les autres (perçage, vinyle, chanfrein, hélices…) : comme le calcul, une seule
+LEVEL_KINDS = ('gravure', 'contour', 'poche', 'surfacage', 'reste', 'decoupe3d')
 #: bulles des deux Z de sécurité et de l'approche (demande du 02/12 : « réglage des 2 Z sécurité »)
 HEIGHT_TIPS = {
     'safe_z': 'Les traversées en rapide d’une forme à l’autre passent à cette hauteur au-dessus de ce qui n’est pas '
@@ -603,11 +618,11 @@ OP_SECTIONS = [
     ('Outil', ('tool_id', 'ref_tool_id', 'ramp')),   # ramp : bouton « Plongée angulaire » et son angle, sous l'outil
     ('Opération', ('name', 'kind', 'instruction', 'params', 'link_previous', 'rest_previous', 'enabled')),
     ('Où usiner', ('sources', 'items', 'side', 'climb')),     # sources, items : repliés en fin de formulaire
-    ('Profondeurs', ('z_start', 'depth', 'step_down', 'pass_depths', 'pass_order', 'link_passes', 'stock', 'vcarve_finish', 'stock_z', 'finish',
+    ('Profondeurs', ('z_start', 'depth', 'vcarve_step', 'step_down', 'pass_depths', 'pass_order', 'link_passes', 'stock', 'vcarve_finish', 'stock_z', 'finish',
                      'finish_skip_frame', 'relief_band', 'finish_shut_levels',
                      'contour_ref', 'trace_mode', 'knife_mode', 'knife_angle', 'knife_angle_max',
                      'chamfer_width', 'prism_hollow', 'prism_lateral', 'prism_rest',
-                     'vcarve_edges_only', 'finish_3d_only', 'vcarve_mode', 'vcarve_offset', 'vcarve_max_steps', 'vcarve_step', 'vcarve_walls', 'emboss_edge', 'emboss_width', 'emboss_start_angle',
+                     'vcarve_edges_only', 'finish_3d_only', 'vcarve_mode', 'vcarve_offset', 'vcarve_max_steps', 'vcarve_walls', 'emboss_edge', 'emboss_width', 'emboss_start_angle',
                      'emboss_end_angle', 'emboss_side', 'emboss_passes')),
     ('Entrées et liaisons', ('ramp_max', 'ramp_helix', 'start_policy', 'lead_mode', 'lead_in', 'lead_out', 'lead_angle',
                              'lead_out_angle', 'lead_pierce', 'lead_transition', 'leave_uncut', 'safe_z',
@@ -624,7 +639,8 @@ OP_SECTIONS = [
                      'raster_dir', 'scan_mode', 'raster_angle', 'raster_turn', 'spiral_outward', 'parallel_slices',
                      'follow_profile', 'rough_mode', 'stock_xy', 'resolution', 'invert', 'model_path', 'faces3d',
                      'contours3d', 'slope_min', 'slope_max', 'setup_face', 'body3d')),
-    ('Laser', ('laser_passes', 'line_width', 'line_step', 'hatch_angle', 'hatch_step', 'hatch_cross', 'hatch_inset',
+    ('Laser', ('laser_passes', 'laser_step', 'pass_files', 'contour_first', 'line_width', 'line_step', 'hatch_angle',
+               'hatch_step', 'hatch_cross', 'hatch_inset', 'hatch_edge',
                'fill_order', 'fill_dx', 'fill_dy', 'hatch_auto', 'wobble',
                'wobble_amplitude', 'wobble_pitch')),
     ('Angles', ('corner_pull', 'corner_pull_angle', 'corner_pull_z', 'foot_pull', 'foot_pull_min', 'foot_pull_max')),
@@ -638,6 +654,8 @@ OP_SECTIONS = [
 #: droite les entrées et liaisons ; puis le reste ; Multicopie, Enroulement et Autres tout en bas
 OP_LAYOUT = [['Outil', 'Opération', 'Profondeurs', 'Avancé', 'Où usiner', 'Évidage', 'Angles', 'Multicopie', 'Autres'],
              ['Vitesses', 'Entrées et liaisons', 'Laser', 'Boucles', 'Enroulement']]
+#: … d'un parcours laser : la section Laser en tête de la deuxième colonne (demande du 15/12)
+LASER_LAYOUT = [OP_LAYOUT[0], ['Laser', 'Vitesses', 'Entrées et liaisons', 'Boucles', 'Enroulement']]
 #: sections renommées : (ancien titre, nouveau) — dans les dispositions gardées aussi
 RENAMED_CASES = (('Particulier', 'Avancé'),)
 #: sections montrées en mode expert seulement (en mode simple : si l'opération s'en sert)
@@ -647,7 +665,7 @@ TOOL_SECTIONS = [
     ('Outil', ('name', 'kind', 'number', 'ref', 'vendor', 'notes')),
     ('Géométrie', ('diameter', 'tip', 'angle', 'flutes', 'cut_length', 'stickout', 'holder_diameter')),
     ('Coupe', ('spindle', 'feed', 'finish_feed', 'plunge', 'ramp_feed', 'step_down', 'stepover')),
-    ('Laser', ('power', 'frequency', 'pulse')),
+    ('Laser', ('power', 'pulse', 'frequency', 'couple')),
 ]
 #: champs propres à certaines stratégies : masqués pour les autres
 KIND_FIELDS = {
@@ -697,12 +715,14 @@ KIND_FIELDS = {
     'niveaux3d': {'model_path', 'resolution', 'stock', 'faces3d', 'contours3d', 'extension', 'slope_min',
                   'slope_max', 'setup_face', 'body3d'},
     'finition25d': {'ref_tool_id', 'resolution', 'raster_dir', 'rough_mode', 'stock', 'stock_xy'},
-    'laser': {'start_policy', 'laser_passes', 'wobble', 'wobble_amplitude', 'wobble_pitch', 'line_width', 'line_step'},
+    'laser': {'start_policy', 'laser_passes', 'laser_step', 'pass_files', 'wobble', 'wobble_amplitude', 'wobble_pitch',
+              'line_width', 'line_step'},
     'laser_decoupe': {'start_policy', 'side', 'laser_passes', 'wobble', 'wobble_amplitude', 'wobble_pitch', 'holes_order', 'lead_in', 'lead_out', 'lead_mode', 'lead_angle', 'lead_out_angle', 'lead_pierce', 'lead_transition',
                       'tabs', 'tab_spacing', 'tab_gap', 'tab_max', 'tab_width',
                       'corner_loops', 'loop_angle_min', 'loop_angle_max', 'loop_min_side', 'loop_length',
                       'loop_radius', 'loop_check', 'corner_round', 'offset_add'},
     'laser_gravure': {'hatch_angle', 'resolution', 'finish', 'hatch_step', 'hatch_cross', 'hatch_inset',
+                      'laser_step', 'pass_files', 'contour_first', 'hatch_edge',
                       'laser_passes', 'wobble', 'wobble_amplitude', 'wobble_pitch', 'fill_order', 'fill_dx',
                       'fill_dy', 'hatch_auto'},
     'taraudage': {'thread', 'thread_left', 'pitch', 'climb', 'thread_external', 'thread_start_angle', 'thread_lead',
@@ -726,10 +746,47 @@ STOCK_LABELS = {
 }
 
 
+#: formulaire d'une opération à l'outil laser : ni broche, ni plongée, ni avance de finition (demande du 15/12)
+#: ni les Z de sécurité et d'approche : le programme de la Tau (post cielle) n'en écrit rien. Un post G-code ou Datron
+#: à qui l'on donnerait un laser écrirait encore ceux que l'opération garde (valeurs gardées, pas montrées) : un
+#: laser ne va qu'à la Tau
+LASER_HIDDEN = frozenset({'spindle', 'plunge', 'finish_feed', 'safe_z', 'safe_z_faced', 'clear_z'})
+#: réglages de fraisage qu'une stratégie laser ne propose pas mais que son calcul suit : montrés s'ils sont réglés (un
+#: dessin d'avant, un modèle) — ce que le formulaire tait n'agit pas
+LASER_ACTING = {'laser_decoupe': frozenset({'climb', 'stock', 'finish', 'leave_uncut', 'common_line', 'chain_cut',
+                                            'trochoidal', 'small_first'})}
+#: … ni profondeur ni passe en Z pour une stratégie laser, qui grave tout à la même cote
+LASER_FLAT = frozenset({'depth', 'step_down', 'pass_depths'})
+UNREAD_FIELDS = model.UNREAD_FIELDS
+#: lignes de la source (champs de l'outil laser) dans le formulaire d'une opération laser : clé → champ de l'outil
+LASER_SOURCE = {'laser_power': 'power', 'laser_pulse': 'pulse', 'laser_frequency': 'frequency',
+                'laser_couple': 'couple'}
+#: champs au millième de micron : la descente d'un passage laser de TauDrive (0,004673 mm) n'est pas arrondie
+FINE_FIELDS = frozenset({'laser_step'})
+#: gravure laser : ce que dit `finish`
+OUTLINE_LABEL = 'Graver le contour (sinon le remplissage seul)'
+#: libellés propres aux stratégies laser
+LASER_LABELS = {'resolution': 'Écart entre les lignes du remplissage (mm)',
+                'z_start': 'Z de départ (mm) : au-dessus de 0, un programme laser ne marque rien'}
+#: gravure laser : ces champs vont dans la section Laser, en tête
+LASER_FIRST = ('finish', 'resolution')
+#: champs internes d'une opération (règles de calcul d'une version, ensemble lié, reprise, guide d'enroulement) : jamais
+#: montrés, quelle que soit la machine ; l'OK les laisse tels quels
+INTERNAL_FIELDS = frozenset({'wrap_guide', 'gravure_rule', 'finish_rule', 'gamme_rule', 'prism_rule', 'link_rule',
+                             'sweep_rule', 'link_group', 'link_color', 'restart_from', 'restart_to', 'restart_sig'})
+#: … ceux qu'un modèle choisi dans le formulaire donne à l'opération : son parcours reste celui du modèle
+TEMPLATE_RULES = frozenset({'wrap_guide', 'gravure_rule', 'finish_rule', 'gamme_rule', 'prism_rule', 'link_rule',
+                            'sweep_rule'})
+
+
 def field_label(name: str, kind: str = '') -> str:
     """Libellé (en français) du champ `name` dans le formulaire d'un parcours `kind`."""
     if name == 'stock' and kind in STOCK_LABELS:
         return STOCK_LABELS[kind]
+    if name == 'finish' and kind == 'laser_gravure':
+        return OUTLINE_LABEL
+    if name in LASER_LABELS and kind.startswith('laser'):
+        return LASER_LABELS[name]
     return LABELS.get(name, name)
 #: la plongée angulaire (rampe) : montrée pour les stratégies dont le parcours entre en rampe (`op.ramp` lu par
 #: `_gravure`, `_edge_chamfer`, `_contour`, `_pocket`, `_rest`, `_decoupe3d`, `_vcarve`, `zlevel_rough`, la gamme),
@@ -878,7 +935,13 @@ class OpIllustration(QWidget):
         side = self.value('side', 'exterieur')
         ramp = bool(self.value('ramp', False))
         depth = abs(float(self.value('depth', 0.0) or 0.0))
-        step = float(self.value('step_down', 0.0) or 0.0)
+        step = float(self.value('vcarve_step' if kind == 'vcarve' else 'step_down', 0.0) or 0.0)
+        tool = self.d.current_tool() if step <= 0 and kind in LEVEL_KINDS and 'tool_id' in self.d.widgets else None
+        if tool is not None and tool.kind != 'laser':    # à 0 : la passe de l'outil choisi, celle du calcul (17/12)
+            step = float(tool.step_down or 0.0)
+        box = getattr(self.d, 'pass_box', None)
+        if kind == 'vcarve' and box is not None and box.deep > 0:    # celle que l'outil atteint
+            depth = round(box.deep, 3)
         finish = bool(self.value('finish', False))
         skip = bool(self.value('finish_skip_frame', False))
         title = QColor('#495057')
@@ -937,6 +1000,9 @@ class OpIllustration(QWidget):
                 p.drawEllipse(c, 6, 6)
                 p.drawLine(c + QPointF(-9, 0), c + QPointF(9, 0))
                 p.drawLine(c + QPointF(0, -9), c + QPointF(0, 9))
+        if kind.startswith('laser'):                     # tout à la même cote : pas de coupe à montrer
+            p.end()
+            return
         # --- coupe : matière, profondeur, passes, rampe ------------------------------------
         sec = QRectF(16, top.bottom() + 16, W - 32, H - top.bottom() - 30)
         surf = sec.top() + 18
@@ -946,7 +1012,7 @@ class OpIllustration(QWidget):
         scale = (sec.bottom() - surf - 14) / max(depth, 0.001)
         bottom = surf + depth * scale
         p.setPen(QPen(QColor('#868e96'), 1))
-        n = max(1, math.ceil(depth / step - 1e-9)) if step > 0 else 1
+        n = len(strategies.levels(depth, step))
         for k in range(1, n):
             y = surf + depth * k / n * scale
             p.drawLine(QPointF(sec.left() + 30, y), QPointF(sec.right() - 10, y))
@@ -987,6 +1053,8 @@ class OpIllustration(QWidget):
 COLOR_FIELDS = ('sources', 'items')
 #: réglage : formulaire rouvert agrandi
 LARGE_KEY = 'fao/formulaire_agrandi'
+#: réglage : disposition des cases d'un parcours laser (celle du fraisage n'y change rien)
+LASER_CASES_KEY = 'fao/cases_laser'
 #: réglages : disposition des cases (sections) des formulaires d'opération et d'outil
 CASES_KEYS = {True: 'fao/cases_operation2', False: 'fao/cases_outil'}   # « 2 » : la disposition d'origine a changé
 
@@ -997,7 +1065,7 @@ class FieldsDialog(QDialog):
     propres à une stratégie masqués pour les autres ; s'ajuste à l'écran."""
 
     def __init__(self, parent, title: str, obj, doc=None, tools=None,
-                 hidden=('id', 'geometry', 'catalog', 'drawings', 'folder', 'machines', 'surface2d', 'history',
+                 hidden=('id', 'geometry', 'catalog', 'drawings', 'folder', 'machines', 'surface2d', 'history', 'extra',
                          'contours3d_pl', 'body3d_ref'), library=None,
                  selection=None, kind_choice: bool = False,
                  templates=None, preset: str = '', template: str | None = None, family: str = '', members=()):
@@ -1034,9 +1102,14 @@ class FieldsDialog(QDialog):
         self.library = {t.id: t for t in (library or [])}
         self.new_tools: list = []
         is_op = isinstance(obj, model.Operation)
-        names = [f.name for f in dataclasses.fields(obj) if f.name not in hidden]
+        names = [f.name for f in dataclasses.fields(obj) if f.name not in hidden
+                 and not (is_op and f.name in INTERNAL_FIELDS)]
+        self.unseen = False                              # validé sans être montré (Ctrl + double clic)
+        self._rules: dict = {}                           # règles de calcul du modèle choisi (`TEMPLATE_RULES`)
         for name in names:
             self.widgets[name] = self._make(name, getattr(obj, name), doc, tools)
+        self.couple_box = None
+        self.pass_box = None                             # la passe en Z de la gravure, en valeur (`zpass.PassBox`)
         if is_op:
             self._relief_band_links()                    # relief : la case et le nombre de passes limité (29/11)
         sections = OP_SECTIONS if is_op else TOOL_SECTIONS
@@ -1046,6 +1119,9 @@ class FieldsDialog(QDialog):
         color = [n for n in COLOR_FIELDS if is_op and n in self.widgets]
         groups = []
         for sec_title, fields in sections + ([('Autres', tuple(extra))] if extra else []):
+            if is_op and str(obj.kind).startswith('laser'):     # le contour gravé : avec les réglages du laser
+                fields = (*LASER_FIRST, *fields) if sec_title == 'Laser' else \
+                    tuple(n for n in fields if n not in LASER_FIRST)
             fs = [n for n in fields if n in self.widgets and n not in color]
             if not fs:
                 continue
@@ -1054,6 +1130,11 @@ class FieldsDialog(QDialog):
                 self._feed_frames(g, fs)
             else:
                 self._section_form(g, fs, is_op)
+            if is_op and sec_title == 'Laser':
+                self._laser_source(g.layout())
+            if is_op and (sec_title == 'Laser' or str(obj.kind).startswith('laser')) \
+                    and isinstance(g.layout(), QFormLayout):
+                self._narrow(g.layout())
             if is_op and sec_title in EXPERT_SECTIONS and not self._expert() and not self._section_used(fs):
                 g.setProperty('vd_expert_only', True)    # mode simple : pas de multicopie, d'enroulement, d'« autres »
                 g.setVisible(False)
@@ -1061,8 +1142,10 @@ class FieldsDialog(QDialog):
         # les sections en cases, rangées à la guise de l'utilisateur (glisser le titre), disposition gardée
         from .tiles import TileBoard
         cols = QHBoxLayout()
-        self.board = TileBoard(dict(groups), self._cases_settings(), CASES_KEYS[is_op], 2,
-                               default=OP_LAYOUT if is_op else None)
+        self._laser_cases = is_op and str(obj.kind).startswith('laser')
+        self.board = TileBoard(dict(groups), self._cases_settings(),
+                               LASER_CASES_KEY if self._laser_cases else CASES_KEYS[is_op], 2,
+                               default=(LASER_LAYOUT if self._laser_cases else OP_LAYOUT) if is_op else None)
         cols.addWidget(self.board, 1)
         # illustration
         if is_op:
@@ -1305,6 +1388,12 @@ class FieldsDialog(QDialog):
         form = QFormLayout(g)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)    # étroit : libellé au-dessus
+        if not is_op and 'pulse' in fs and 'frequency' in self.widgets:     # fiche d'un laser : les couples F-T
+            from .laser_couple import CoupleBox
+            self.couple_box = CoupleBox(self.widgets['frequency'], self.widgets['pulse'], self.widgets.get('power'),
+                                        self._cases_settings(), self._store_entry)
+            if 'number' in self.widgets:
+                self.widgets['number'].valueChanged.connect(lambda _v: self.couple_box.sync())
         for n in fs:
             if n == 'ramp' and is_op:
                 self._ramp_row(form)
@@ -1317,14 +1406,30 @@ class FieldsDialog(QDialog):
                 self.widgets[n].setParent(g)
                 self.widgets[n].hide()
                 continue
-            form.addRow(lab, self.widgets[n])
             self.rows[n] = (lab, self.widgets[n])
+            if n == 'vcarve_step' and is_op:             # en valeur, sous la profondeur (demande du 19/12)
+                from .zpass import PassBox
+                self.pass_box = PassBox(lab, self.widgets[n])
+                form.addRow(self.pass_box)
+                form.setAlignment(self.pass_box, Qt.AlignmentFlag.AlignLeft)
+                continue
+            form.addRow(lab, self.widgets[n])
+            if n == 'frequency' and self.couple_box is not None and not is_op:
+                self._add_couple_row(form)
+            if n == 'finish' and is_op and self._form_kind() == 'laser_gravure':
+                self.widgets[n].setToolTip(tr('Coché : à chaque passage, le bord de la forme est gravé après son '
+                                              'remplissage. Décoché : les lignes du remplissage seules, sans trait au '
+                                              'bord. Un process de TauDrive choisi comme outil donne sa valeur'))
             if n == 'tool_id' and is_op:                 # sous l'outil : l'outil proposé et sa vérification
                 self.tool_note = QLabel()
                 self.tool_note.setWordWrap(True)
                 self.tool_note.setStyleSheet('color: palette(highlight);')
                 form.addRow(self.tool_note)
                 self.tool_note.hide()
+                self.twin_note = QLabel()                # une fraise de Mes outils réglée autrement qu'un homonyme
+                self.twin_note.setWordWrap(True)         # du dessin : à part, sous un numéro libre (17/12)
+                form.addRow(self.twin_note)
+                self.twin_note.hide()
             if n == 'kind' and is_op:                    # la nature : donnée par le parcours, montrée sans liste
                 self.kind_label = QLabel()
                 klab = QLabel(tr('Type de parcours'))
@@ -1343,6 +1448,234 @@ class FieldsDialog(QDialog):
                     form.addRow(flab, self.family_box)
                     self.rows['family'] = (flab, self.family_box)
 
+    def _add_couple_row(self, form) -> None:
+        lab = QLabel(tr('Couple F-T'))
+        form.addRow(lab, self.couple_box)
+        self.rows['couple'] = (lab, self.couple_box)
+
+    def _laser_source(self, form) -> None:
+        """Opération laser : la source, réglée sur l'outil — puissance, durée, fréquence, puis le couple F-T et ce que
+        la source en fera (demande du 15/12). Écrite dans l'outil du document à l'OK (`_save_source`)."""
+        from .laser_couple import CoupleBox
+        self.source_spins = {}
+        self._source_tool, self._source_shown = None, {}
+        for name, suffix, top, dec in (('power', ' %', 100.0, 3), ('frequency', ' kHz', 1e6, 3),
+                                       ('pulse', ' ns', model.PULSE_MAX_NS, 0)):
+            w = QDoubleSpinBox() if dec else QSpinBox()
+            if dec:
+                w.setDecimals(dec)
+            w.setRange(0, top)
+            w.setSuffix(suffix)
+            w.setSpecialValueText(tr('non réglée'))
+            w.setToolTip(tr('Réglage de l’outil laser du document, écrit à l’OK : toutes les opérations qui s’en '
+                            'servent le suivent'))
+            w.valueChanged.connect(lambda _v: self._source_note())
+            self.source_spins[name] = w
+        self.source_note = QLabel()
+        self.source_note.setWordWrap(True)
+        self.couple_box = CoupleBox(self.source_spins['frequency'], self.source_spins['pulse'],
+                                    self.source_spins['power'], self._cases_settings(), self._store_entry)
+        labels = {'power': 'Puissance', 'pulse': 'Durée T', 'frequency': 'Fréquence F'}
+        for i, (key, name) in enumerate(LASER_SOURCE.items()):
+            if name == 'couple':                         # sur toute la largeur, juste sous T et F
+                form.insertRow(i, self.couple_box)
+                self.rows[key] = (self.couple_box, self.couple_box)
+                continue
+            lab, w = QLabel(tr(labels[name])), self.source_spins[name]
+            form.insertRow(i, lab, w)
+            self.rows[key] = (lab, w)
+        form.insertRow(len(LASER_SOURCE), self.source_note)
+        self.source_note.hide()
+
+    @staticmethod
+    def _narrow(form) -> None:
+        """Une section pour une colonne étroite : ses libellés passent à la ligne, ses listes se raccourcissent
+        (pas de barre horizontale)."""
+        for i in range(form.rowCount()):
+            for role in (QFormLayout.ItemRole.LabelRole, QFormLayout.ItemRole.FieldRole):
+                it = form.itemAt(i, role)
+                w = it.widget() if it is not None else None
+                if isinstance(w, QLabel):
+                    w.setWordWrap(True)
+                elif isinstance(w, QComboBox):
+                    w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                    w.setMinimumContentsLength(10)
+
+    def _fit_labels(self) -> None:
+        """Les libellés qui passent à la ligne (`_narrow`) : la place de toutes leurs lignes."""
+        for lab, w in self.rows.values():
+            if isinstance(lab, QLabel) and lab is not w and lab.wordWrap():
+                fm = lab.fontMetrics()
+                wide = min(fm.horizontalAdvance(lab.text()) + 6, 32 * fm.averageCharWidth())
+                lab.setMinimumSize(wide, 0)
+                lab.setMinimumHeight(lab.heightForWidth(wide))
+
+    def _store_entry(self) -> tuple:
+        """L'entrée du magasin laser de l'outil (celui choisi, ou la fiche ouverte) : (numéro, donné d'office)."""
+        if isinstance(self.obj, model.CamTool):
+            w = self.widgets.get('number')
+            n = w.value() if w is not None else self.obj.number
+            return n, model.auto_entry(self.obj) and n == self.obj.number
+        tool = self.current_tool()
+        return (tool.number, model.auto_entry(tool)) if tool is not None and tool.kind == 'laser' else (None, False)
+
+    def _place_number(self, laser: bool) -> None:
+        """Formulaire d'un outil : le numéro d'un laser (son entrée du magasin) sous la durée ; sinon sous la nature."""
+        if not all(k in self.rows for k in ('number', 'kind', 'pulse')):
+            return
+        lab, w = self.rows['number']
+        above = self.rows['pulse' if laser else 'kind'][1]
+        form = above.parentWidget().layout()
+        if form.indexOf(w) < 0:
+            w.parentWidget().layout().takeRow(w)
+            form.insertRow(form.getWidgetPosition(above)[0] + 1, lab, w)
+
+    def _sync_source(self) -> None:
+        """Les champs de la source d'après l'outil choisi (un autre outil : ses réglages remplacent la saisie)."""
+        spins = getattr(self, 'source_spins', None)
+        if not spins:
+            return
+        tool = self.current_tool()
+        tool = tool if tool is not None and tool.kind == 'laser' else None
+        key = tool.id if tool is not None else ''
+        if self._source_tool == key:
+            return
+        self._source_tool = key
+        for name, w in spins.items():
+            w.blockSignals(True)
+            w.setEnabled(tool is not None)
+            w.setValue(type(w.value())(model.as_number(getattr(tool, name, 0))))
+            w.blockSignals(False)
+        self._source_shown = {name: w.value() for name, w in spins.items()}
+        self.couple_box.setEnabled(tool is not None)
+        self.couple_box.sync()
+        self._source_note()
+
+    def _source_changes(self) -> dict:
+        """Les réglages de la source changés dans ce formulaire ; {} : aucun."""
+        spins = getattr(self, 'source_spins', None) or {}
+        if not self.source_shown_for_tool():
+            return {}
+        return {n: w.value() for n, w in spins.items() if w.value() != self._source_shown.get(n)}
+
+    def source_shown_for_tool(self) -> bool:
+        tool = self.current_tool()
+        return tool is not None and bool(getattr(self, '_source_tool', '')) and self._source_tool == tool.id
+
+    def _source_note(self) -> None:
+        """Source changée et outil partagé : les autres opérations qui le suivront."""
+        tool, n = self.current_tool(), 0
+        if self._source_changes() and self._doc_tool(tool):
+            try:
+                n = sum(1 for o in self.parent().setup().operations
+                        if o.tool_id == tool.id and o.id != getattr(self.obj, 'id', ''))
+            except Exception:                            # formulaire hors du panneau FAO
+                n = 0
+        text = tr('L’outil sert aussi à {0} autre(s) opération(s) : elles suivront').format(n) if n else ''
+        entry = self._free_entry(tool, self._source_changes())
+        if entry:                                        # une durée par entrée du magasin (17/12)
+            said = tr('L’entrée n° {0} du magasin laser a une autre durée d’impulsion dans ce dessin : à OK, cet '
+                      'outil prendra l’entrée libre n° {1}').format(tool.number, entry)
+            text = '<br>'.join(x for x in (said, text) if x)
+        if model.to_set(tool):                           # créé d'office : OK vaut accord sur les valeurs montrées
+            text = '<br>'.join(x for x in (f'<b>⚠ {tr(model.TO_SET_NOTE)}</b>', text) if x)
+        self.source_note.setText(text)
+        self.source_note.setVisible(bool(text))
+
+    def _save_source(self) -> None:
+        """OK : la source changée, dans l'outil de l'opération — celui du document, ou la copie de celui de Mes outils
+        (Mes outils ne changent pas). Outil de Mes outils dont le document a déjà une copie, employée ailleurs : une
+        copie à part, pour ne pas régler les autres opérations sans le dire."""
+        changes, lib = getattr(self, '_source_todo', ({}, False))
+        tool = next((t for t in self.doc_tools + self.new_tools if t.id == getattr(self.obj, 'tool_id', '')), None)
+        if not changes or tool is None or tool.kind != 'laser':
+            return
+        if lib and any(tool is t for t in self.doc_tools):
+            tool = model.CamTool.from_dict(tool.to_dict())
+            tool.id = model.new_id()
+            self.new_tools.append(tool)
+            self.obj.tool_id = tool.id
+        for n, v in changes.items():
+            setattr(tool, n, v)
+        entry = self._free_entry(tool, changes)
+        if entry:                                        # une durée par entrée du magasin (17/12), dit avant OK
+            tool.number = entry
+            model.mark_entry(tool)
+
+    def _free_entry(self, tool, changes: dict) -> int:
+        """La durée d'impulsion changée (`changes`) : l'entrée libre du magasin que prendra le laser `tool`, si un autre
+        laser du dessin a son entrée avec une autre durée — la machine n'en a qu'une par entrée (17/12) ; 0 : la
+        sienne convient."""
+        if 'pulse' not in changes or tool is None or tool.kind != 'laser' or tool.number <= 0:
+            return 0
+        pool = self.doc_tools + self.new_tools
+        if not any(x is not tool and x.kind == 'laser' and x.number == tool.number and x.pulse != changes['pulse']
+                   for x in pool):
+            return 0
+        return max({x.number for x in pool} | {0}) + 1
+
+    def is_laser_form(self, kind: str = '') -> bool:
+        """Formulaire d'une opération laser : son outil est un laser (une fraise garde sa broche, même dans un dessin
+        réglé sur une machine laser) ; pas encore d'outil : sa stratégie."""
+        tool = self.current_tool() if 'tool_id' in self.widgets else None
+        return tool.kind == 'laser' if tool is not None else str(kind or self._form_kind()).startswith('laser')
+
+    def _is_set(self, n: str) -> bool:
+        """Le champ `n` n'a pas sa valeur d'origine, dans l'opération ou dans le formulaire."""
+        fresh, w = getattr(model.Operation(), n, None), self.widgets.get(n)
+        v = w.isChecked() if isinstance(w, QCheckBox) else w.value() if hasattr(w, 'value') else fresh
+        return getattr(self.obj, n, fresh) != fresh or v != fresh
+
+    def _laser_shows(self, n: str, kind: str, show: bool) -> bool:
+        """Le champ `n` dans un formulaire laser : pas ceux qui n'y font rien (leur valeur gardée) ; la source pour les
+        stratégies laser."""
+        if n in LASER_SOURCE:
+            return kind.startswith('laser')
+        if not show and n in LASER_ACTING.get(kind, ()):
+            return self._is_set(n)
+        if kind.startswith('laser') and n in LASER_FLAT:
+            return False
+        if kind.startswith('laser') and n == 'z_start':  # montré s'il est au-dessus de 0 : il vide le programme
+            return max(self.widgets[n].value(), getattr(self.obj, n, 0.0) or 0.0) > 0
+        if kind.startswith('laser') and n.startswith('wrap'):    # refusé au laser (« rien d'écrit ») : montré s'il est
+            w = self.widgets.get('wrap')                         # réglé, pour l'ôter
+            return getattr(self.obj, 'wrap', 'none') != 'none' or (w is not None and w.currentData() != 'none')
+        return show and n not in LASER_HIDDEN
+
+    def _follow_layout(self, kind: str) -> None:
+        """La stratégie devient laser, ou cesse de l'être : les cases dans la disposition qui va avec."""
+        laser = str(kind).startswith('laser')
+        if getattr(self, '_laser_cases', laser) != laser:
+            self._laser_cases = laser
+            self.board.key = LASER_CASES_KEY if laser else CASES_KEYS[True]
+            self.board.default = [list(c) for c in (LASER_LAYOUT if laser else OP_LAYOUT)]
+            self.board.arrange(self.board.saved() or self.board.default_layout())
+
+    def _follow_outline(self, kind: str) -> None:
+        """« Graver le contour » : coché quand la stratégie devient la gravure laser (remis en la quittant) ; celui du
+        process de TauDrive quand on choisit son outil. Une opération ouverte telle quelle n'est pas touchée."""
+        w = self.widgets.get('finish')
+        if not isinstance(w, QCheckBox):
+            return
+        from ..cam import tauprocess
+        tool = self.current_tool()
+        now = (kind, tool.id if tool is not None else '')
+        last, self._outline_seen = getattr(self, '_outline_seen', None), now
+        if last is None or last == now or getattr(self, '_loading_tpl', False):
+            return
+        want = None
+        if kind == 'laser_gravure':
+            own = tauprocess.outline_of(tool) if tool is not None else None
+            if last[0] != kind:
+                self._finish_before = w.isChecked()
+                want = own if own is not None else True
+            elif last[1] != now[1]:
+                want = own
+        elif last[0] == 'laser_gravure':
+            want = getattr(self, '_finish_before', None)
+        if want is not None and want != w.isChecked():
+            w.setChecked(want)
+
     def _feed_frames(self, g, fs) -> None:
         """Vitesses : le cadre Ébauche (avance, plongée, broche) à côté du cadre Finition (avance de finition). Un clic
         (ou la saisie) dans un cadre l'active, en surbrillance : l'opération prend son avance. « Dans la fiche de
@@ -1354,13 +1687,16 @@ class FieldsDialog(QDialog):
         lay.addLayout(row)
         self.feed_frames: dict = {}
         self.feed_save_buttons: dict = {}
+        self.feed_titles: dict = {}                      # « Ébauche », « Finition » : pas pour un laser
         for key, title, names in FEED_FRAMES:
             fr = QFrame()
             fr.setObjectName('cadre_' + key)
             fr.setCursor(Qt.CursorShape.PointingHandCursor)
-            fr.setToolTip(tr('Clic : l’opération prend l’avance de ce cadre'))
+            fr.setToolTip(tr('Clic : l’opération prend l’avance de ce cadre') + '\n' + tr(FEED_RULE))
             v = QVBoxLayout(fr)
-            v.addWidget(QLabel('<b>' + tr(title) + '</b>'))
+            head = QLabel('<b>' + tr(title) + '</b>')
+            v.addWidget(head)
+            self.feed_titles[key] = head
             form = QFormLayout()
             form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
             for n in names:
@@ -1386,6 +1722,10 @@ class FieldsDialog(QDialog):
             row.addWidget(fr)
             self.feed_frames[key] = fr
             self.feed_save_buttons[key] = b
+        self.feed_note = QLabel()                        # l'avance de chaque passe (demande du 19/12)
+        self.feed_note.setWordWrap(True)
+        self.feed_note.setToolTip(tr(FEED_RULE))
+        lay.addWidget(self.feed_note)
         h = QPushButton(tr('Historique des vitesses de l’outil…'))
         h.setAutoDefault(False)
         h.clicked.connect(lambda: self.feed_history())
@@ -1662,12 +2002,12 @@ class FieldsDialog(QDialog):
                 w.setSpecialValueText(tr('non réglée'))
                 w.setToolTip(tr('Durée d’impulsion de la source (ns) ; avec la fréquence, le couple F-T de TauDrive '
                                 '(« 200-60 » : 200 kHz, 60 ns). Elle n’est pas écrite dans les programmes : la machine '
-                                'la prend dans son magasin, par le numéro T. 0 : non réglée'))
+                                'la prend dans son magasin laser, à l’entrée de l’outil. 0 : non réglée'))
             w.setValue(v)
         elif isinstance(v, float):
             w = ToolValueSpin() if name in ZERO_IS_TOOL and isinstance(obj, model.Operation) and v >= 0 \
                 else QDoubleSpinBox()                    # 0 = l'outil : jamais figé par une simple validation
-            w.setDecimals(3)
+            w.setDecimals(6 if name in FINE_FIELDS else 3)
             w.setRange(-100000, 1000000)
             w.setValue(v)
             if name in HEIGHT_TIPS and isinstance(obj, model.Operation):    # les deux Z de sécurité, l'approche
@@ -1881,6 +2221,7 @@ class FieldsDialog(QDialog):
         from ..cam import toollib
         from .tool_filters import MACHINE_ONLY, tool_icon
         num = toollib.shows_number(w.machine[0], w.settings)     # Datron, Tau… : sans « T127 » (14/12)
+        num = num and not op_kind.startswith('laser')            # ni pour un laser, quelle que soit la machine
         for t, label in zip(shown, toollib.list_labels(shown, num)):     # homonymes départagés
             w.addItem(tool_icon(t), label, t.id)
             w.setItemData(w.count() - 1, toollib.summary(t), Qt.ItemDataRole.ToolTipRole)
@@ -1916,6 +2257,38 @@ class FieldsDialog(QDialog):
             w.setToolTip(tr('À 0, le champ prend la valeur de l’outil : {0}').format(tip))
             if text != w.specialValueText():             # Qt réécrit le champ : seulement si l'outil a changé,
                 w.setSpecialValueText(text)              # jamais pendant la frappe
+        self._show_twin()
+
+    def _show_twin(self) -> None:
+        """Une fraise de Mes outils choisie, réglée autrement qu'un homonyme du dessin : elle le rejoindra à part, sous
+        un numéro libre, et l'opération sera usinée aux valeurs montrées — dit avant OK (17/12)."""
+        label = getattr(self, 'twin_note', None)
+        if label is None:
+            return
+        w, text = self.widgets.get('tool_id'), ''
+        v = w.currentData() if w is not None else None
+        if v == '__choisir__':
+            v = w.itemData(getattr(w, '_last', 0))
+        lib = isinstance(v, str) and v.startswith('lib:')
+        t = self.library.get(v[4:]) if lib else self.current_tool()
+        copied = [*getattr(self, 'copied', ()), *getattr(self, '_tried', ())]    # copie d'un modèle, des dernières
+        if t is not None and t.kind != 'laser' and (lib or any(t is c for c in copied)):      # valeurs
+            from ..cam import templates as TPL
+            same, number = self._library_plan(t) if lib else (None, t.number)
+            twin = None if same is not None else next(
+                (c for c in self.doc_tools + self.new_tools if c is not t and c.name == t.name and c.kind == t.kind
+                 and c.diameter == t.diameter and not any(c is x for x in copied)), None)
+            if twin is not None:
+                said = ', '.join('{0} {1} → {2}{3}'.format(
+                    tr(TWIN_LABELS[k]), _num(TPL.cut_value(twin, k)), _num(TPL.cut_value(t, k)),
+                    ' ' + tr(TWIN_UNITS[k]) if TWIN_UNITS.get(k) else '') for k in TPL.setting_changes(twin, t))
+                text = (tr('« {0} » du dessin est réglée autrement ({1}) : à OK, celle de Mes outils rejoint le dessin '
+                           'à part, en T{2}, et l’opération est usinée aux valeurs montrées') if lib else
+                        tr('« {0} » du dessin est réglée autrement ({1}) : à OK, celle du modèle rejoint le dessin à '
+                           'part, en T{2}, et l’opération est usinée aux valeurs montrées'))
+                text = text.format(t.name, said, number) if said else ''
+        label.setText(text)
+        label.setVisible(bool(text))
 
     def _finish_shown(self, tool, text: str, tip: str) -> tuple:
         """Le champ « Avance de finition » à 0 : exactement l'avance que le calcul donnera aux passes de finition
@@ -1965,6 +2338,10 @@ class FieldsDialog(QDialog):
                 self._build_params()                         # réglages de la stratégie (ou de l'instruction) choisie
             known = kind in model.OP_KINDS                   # stratégie de plugin : tous les champs
             own = KIND_FIELDS.get(kind, set())
+            laser = self.is_laser_form(kind)
+            self._follow_layout(kind)
+            self._follow_outline(kind)
+            self._sync_source()
             sw, fw = self.widgets.get('stock'), self.widgets.get('vcarve_finish')
             offset = kind == 'prismatique' and sw is not None and sw.value() > 1e-9
             if fw is not None and kind != 'prismatique':
@@ -1984,6 +2361,15 @@ class FieldsDialog(QDialog):
                     show = (not known) or kind in RAMP_KINDS
                 else:
                     show = ((not known) or n not in OPTIONAL or n in own)
+                show = show and n not in UNREAD_FIELDS.get(kind, ())
+                if laser and kind not in ('instruction', 'fil_edm'):
+                    show = self._laser_shows(n, kind, show)
+                elif n in LASER_SOURCE:
+                    show = False
+                if n == 'finish' or n in LASER_LABELS:
+                    lab.setText(tr(field_label(n, kind)))
+                elif n == 'feed':
+                    lab.setText(tr('Vitesse de gravure (mm/min)') if laser else tr(LABELS['feed']))
                 if n == 'kind' and getattr(self, 'fixed_kind', False):
                     show = False
                 if n == 'family':                            # parcours unifiés : la liste de la famille, toujours
@@ -2000,6 +2386,7 @@ class FieldsDialog(QDialog):
                     show = show and offset
                 lab.setVisible(show)
                 w.setVisible(show)
+            self._follow_passes(kind)
             for g in self.findChildren(QGroupBox):           # sections vides masquées
                 lay = g.layout()
                 if isinstance(lay, QFormLayout) and lay.rowCount():
@@ -2015,9 +2402,11 @@ class FieldsDialog(QDialog):
             frames = getattr(self, 'feed_frames', None)
             if frames:                                   # cadres de vitesses : masqués avec leurs champs
                 for key, _t, fnames in FEED_FRAMES:
+                    self.feed_titles[key].setVisible(not laser)
                     frames[key].setVisible(any(n in self.rows and not self.rows[n][1].isHidden() for n in fnames))
                 self.feed_box.setVisible(any(not f.isHidden() for f in frames.values())
                                          and not self.feed_box.property('vd_expert_only'))
+            self._fit_labels()
             self.illustration.update()
         elif isinstance(self.obj, model.CamTool):
             self._tool_kind_rows()
@@ -2028,6 +2417,36 @@ class FieldsDialog(QDialog):
                 self.illustration.setPixmap(silhouette(probe, 180, 300))
             except Exception:                            # cotes en cours de saisie, incohérentes
                 pass
+
+    def _pass_feeds(self, kind: str) -> str:
+        """L'avance de chaque passe d'après les champs, en clair (`zpass.feeds_text`) ; '' : un parcours sans passe de
+        finition possible, un seul réglage d'avance."""
+        from types import SimpleNamespace
+        from .zpass import feeds_text
+        if kind not in model.FINISH_PASS or self.current_tool() is None:
+            return ''
+        seen = self.illustration.value
+        return feeds_text(SimpleNamespace(kind=kind, **{n: seen(n, getattr(self.obj, n)) for n in (
+            'stock', 'finish', 'vcarve_finish', 'feed', 'finish_feed', 'feed_frame', 'side', 'leave_uncut', 'common_line',
+            'lead_in', 'lead_out', 'pocket_mode', 'sweep_texture')}), self.current_tool())
+
+    def _follow_passes(self, kind: str) -> None:
+        """Le bloc « Passe en Z de la gravure » à jour : l'outil choisi, les réglages qui bornent la profondeur.
+        Le nombre de passes limité, grisé quand la case de relief l'emporte : sans effet."""
+        feeds, note = self._pass_feeds(kind), getattr(self, 'feed_note', None)
+        if note is not None:
+            note.setText(feeds)
+            note.setVisible(bool(feeds))
+        if self.pass_box is None:
+            return
+        from .zpass import DECIDING
+        seen = self.illustration.value
+        steps = self.widgets.get('vcarve_max_steps')
+        self.pass_box.follow(
+            kind == 'vcarve', float(seen('depth', 0.0) or 0.0), self.pass_box.field.value(), self.current_tool(),
+            steps.value() if steps is not None and steps.isEnabled() else 0, bool(seen('link_previous', False)),
+            {n: self._rules.get(n, seen(n, getattr(self.obj, n, None)))
+             for n in DECIDING}, feeds)
 
     def _tool_kind_rows(self) -> None:
         """Formulaire d'un outil : les champs de la nature choisie (`model.TOOL_KIND_FIELDS`), à leur libellé ; les
@@ -2040,9 +2459,9 @@ class FieldsDialog(QDialog):
                 w = self.widgets.get(key)
                 if isinstance(w, QDoubleSpinBox) and w.value() == 0:
                     w.setValue(v)
-        own = model.kind_fields(kind)
+        self._place_number(kind == 'laser')
         for n, (lab, w) in self.rows.items():
-            show = n not in model.TOOL_OPTIONAL or own is None or n in own
+            show = model.shows_field(n, kind)
             lab.setVisible(show)
             w.setVisible(show)
             lab.setText(tr(model.tool_field_label(n, kind, LABELS.get(n, n))))
@@ -2055,6 +2474,8 @@ class FieldsDialog(QDialog):
                                  for r in range(lay.rowCount())))
 
     def _fill(self, target) -> None:
+        for name, v in self._rules.items():
+            setattr(target, name, v)
         for name, w in self.widgets.items():
             if name == 'params':
                 continue
@@ -2081,25 +2502,39 @@ class FieldsDialog(QDialog):
         t = self.library.get(key[4:])
         if t is None:
             return ''
-        from ..cam import templates as TPL
-        taudrive = model.from_taudrive(t)                  # deux lasers de TauDrive (même nom, même T) : aussi les
-        same = next((c for c in self.doc_tools + self.new_tools      # mêmes réglages (01/12) ; les autres outils,
-                     if c.name == t.name and c.kind == t.kind and c.diameter == t.diameter   # comme avant
-                     and (not taudrive or TPL._same_laser(c, t))), None)
+        same, number = self._library_plan(t)
         if same is not None:                               # déjà dans le document : pas de doublon
             return same.id
         c = model.CamTool.from_dict(t.to_dict())
         c.id, c.folder = model.new_id(), ''
-        used = {x.number for x in self.doc_tools + self.new_tools}
-        if (c.number in used and not model.keeps_number(c)) or c.number <= 0:   # laser de TauDrive : son T (01/12)
-            c.number = max(used | {0}) + 1
+        if number != c.number:
+            c.number = number
+            model.mark_entry(c)                        # (laser : un numéro donné d'office est dit)
         self.new_tools.append(c)
         return c.id
+
+    def _library_plan(self, t) -> tuple:
+        """L'outil `t` de Mes outils choisi : (l'outil du document qui le vaut, ou None ; le numéro qu'il aura).
+        L'homonyme du document ne le vaut qu'aux mêmes réglages — deux lasers : aussi la même entrée du magasin
+        (15/12) ; deux fraises : les mêmes vitesses et passes (17/12, `templates.same_settings`) ; sinon une copie à
+        part, sous un numéro libre (laser : son T, sauf une autre durée ; 01/12, 17/12)."""
+        from ..cam import templates as TPL
+        pool = self.doc_tools + self.new_tools
+        same = next((c for c in pool if c.name == t.name and c.kind == t.kind and c.diameter == t.diameter
+                     and TPL._same_laser(c, t, strict=True) and TPL.same_settings(c, t)), None)
+        if same is not None:
+            return same, same.number
+        used = {x.number for x in pool}
+        if (t.number in used and not model.keeps_number(t, pool)) or t.number <= 0:
+            return None, max(used | {0}) + 1
+        return None, t.number
 
     # --- modèles du parcours -----------------------------------------------------------------
     def _set_widget(self, name: str, v) -> None:
         w = self.widgets.get(name)
         if w is None:
+            if name in TEMPLATE_RULES:
+                self._rules[name] = v
             return
         if name == 'params':
             self._params_value = dict(v or {})
@@ -2137,7 +2572,7 @@ class FieldsDialog(QDialog):
                 msg = tr('Aucune forme fermée à usiner pour cette opération (couleurs ou objets choisis).')
             elif f is not None:
                 fmt = lambda v: f'{v:.2f}'.rstrip('0').rstrip('.').replace('.', ',')       # noqa: E731
-                name = f'T{tool.number} {tool.name} (Ø{fmt(tool.diameter)})'
+                name = ('' if tool.kind == 'laser' else f'T{tool.number} ') + f'{tool.name} (Ø{fmt(tool.diameter)})'
                 if f.fraction <= 0.005:
                     msg = tr('{0} atteint tous les détails ({1} forme(s)).').format(name, f.parts)
                 else:
@@ -2281,7 +2716,15 @@ class FieldsDialog(QDialog):
         self._retitle()
 
     def load_template(self, name: str) -> bool:
-        """Réglages du modèle `name` dans le formulaire (et son outil)."""
+        """Réglages du modèle `name` dans le formulaire (et son outil) ; ses réglages l'emportent sur ceux que l'outil
+        propose (`_follow_outline`)."""
+        self._loading_tpl = True
+        try:
+            return self._load_template(name)
+        finally:
+            self._loading_tpl = False
+
+    def _load_template(self, name: str) -> bool:
         from ..cam import templates as TPL
         found = TPL.all_templates().get(name)
         if found is None or not (found[1].get('operations') or []):
@@ -2292,6 +2735,7 @@ class FieldsDialog(QDialog):
             d.pop(k, None)
         if d.get('kind') not in model.op_kinds():
             d.pop('kind', None)
+        self._rules = {}
         for k, v in model.Operation.from_dict(d).to_dict().items():
             if k in d:
                 self._set_widget(k, v)
@@ -2308,10 +2752,12 @@ class FieldsDialog(QDialog):
                 used = {x.number for x in self.doc_tools + self.new_tools}
                 if (got.number in used and not TPL.keeps_number(tpl, got)) or got.number <= 0:
                     got.number = max(used | {0}) + 1
+                    model.mark_entry(got)
                 self.new_tools.append(got)
                 self._tried.append(got)
                 from ..cam import toollib
                 num = toollib.shows_number(getattr(w, 'machine', ('',))[0], getattr(w, 'settings', None))
+                num = num and got.kind != 'laser'
                 if any(w.itemText(i).split(' — ')[0] == got.name for i in range(w.count())):
                     num = True                           # un homonyme déjà dans la liste : départagé (14/12)
                 w.insertItem(0, (f'T{got.number} ' if num else '') + got.name, got.id)
@@ -2373,7 +2819,17 @@ class FieldsDialog(QDialog):
     def apply(self) -> None:
         before = {k: float(getattr(self.obj, k, 0.0) or 0.0) for k in model.FEED_KEYS} \
             if isinstance(self.obj, model.CamTool) else None
+        w = self.widgets.get('tool_id')                  # source du laser changée : avant la copie de l'outil
+        self._source_todo = (self._source_changes(), str((w.currentData() if w is not None else '') or '')
+                             .startswith('lib:'))
         self._apply_fields()
+        self._save_source()
+        if isinstance(self.obj, model.CamTool):          # fiche validée : son entrée du magasin est vue
+            model.confirm_entry(self.obj)
+        elif not self.unseen and 'laser_power' in self.rows and not self.rows['laser_power'][1].isHidden():
+            tool = next((t for t in self.doc_tools + self.new_tools if t.id == self.obj.tool_id), None)
+            if tool is not None:                         # ses valeurs étaient dans ce formulaire
+                model.confirm_values(tool)
         if getattr(self, '_tried', None):                # modèles essayés : seul l'outil retenu va au dessin
             self._drop_tried(keep={getattr(self.obj, 'tool_id', ''), getattr(self.obj, 'ref_tool_id', '')} - {''})
         kept = getattr(self, '_tool_kind', None)         # nature montrée d'après la famille, pas changée : la
@@ -2388,6 +2844,8 @@ class FieldsDialog(QDialog):
                 model.note_change(self.obj, k, old, new, tr('formulaire de l’outil'))
 
     def _apply_fields(self) -> None:
+        for name, v in self._rules.items():
+            setattr(self.obj, name, v)
         for name, w in self.widgets.items():
             if name == 'params':
                 self._params_value.update(self._read_params())
@@ -2811,6 +3269,9 @@ class CamPanel(QWidget):
         self.last_program: pathlib.Path | None = None
         row = QHBoxLayout()
         self.rapids = QCheckBox(tr('Rapides'))
+        self.rapids.setToolTip(tr('Montrer les déplacements hors matière (rapides, approches, liaisons au-dessus du '
+                                  'brut), en pointillé gris ; l’usinage reste en couleur, un rapide dans la matière en '
+                                  'orange plein'))
         from .options import value as _opt
         self.rapids.setChecked(_opt(win.settings, 'fao/rapides'))
         self.rapids.toggled.connect(self._show_rapids)
@@ -3083,6 +3544,9 @@ class CamPanel(QWidget):
                     tp = run(self.win, tr('Calcul du parcours'), strategies.compute, self.doc, s, o)
             except Cancelled:
                 return None
+            except linkprev.AberrantCoordinate:
+                self._say_aberrant()
+                raise
             at = [i for i, t in enumerate(out) if t.op_id == o.id]
             for i in reversed(at[1:]):
                 del out[i]
@@ -3283,6 +3747,16 @@ class CamPanel(QWidget):
         return tps
 
     def save(self, s: model.CamSetup) -> None:
+        locked = getattr(self.win, 'bat_tab_locked', None)
+        if locked is not None and locked() is True:      # le BAT du dessin est ouvert (19/12) : rien n'est gardé
+            self.win._tab_refused()
+            if not getattr(self, '_refusing', False):
+                self._refusing = True
+                try:
+                    self.refresh()                       # le panneau montre ce que le dessin a
+                finally:
+                    self._refusing = False
+            return
         self._surfaces(s)                               # objets d'une surface posée : sa prise, sa cote
         from ..cam import mill3d
         mill3d.bind_volumes(self.doc, s)                # volume du dessin usiné seul : son objet gardé
@@ -3522,7 +3996,8 @@ class CamPanel(QWidget):
                 tip += '\n' + tr('⚠ Réservé à d\'autres machines que celle choisie')
             tips[t.id] = (tip, other)
             kind = tr(model.TOOL_KINDS.get(t.kind, t.kind))
-            for c, (v, k) in enumerate(((str(t.number), t.number), (names[t.id], t.name), (kind, kind),
+            entry = '' if t.kind == 'laser' else str(t.number)   # (un laser : dans sa fiche seulement)
+            for c, (v, k) in enumerate(((entry, t.number), (names[t.id], t.name), (kind, kind),
                                         (f'{t.diameter:g}', float(t.diameter)), (f'{t.feed:g}', float(t.feed)))):
                 cell = sort_cell(v, k)
                 cell.setToolTip(tip)
@@ -3549,6 +4024,8 @@ class CamPanel(QWidget):
             else:
                 self.tools.clearSelection()              # outil retiré : rien de choisi
         self.ops.setRowCount(len(s.operations))
+        from ..cam import preflight as PF
+        lost = {o.id for o in PF.lost_ops(self.doc, s)}
         for r, o in enumerate(s.operations):
             t = s.tool(o.tool_id)
             it = QTableWidgetItem(('↳ ' if o.link_previous else '') + self.op_label(o)
@@ -3558,6 +4035,14 @@ class CamPanel(QWidget):
                 it.setToolTip(tr('Liée à « {0} » : ne reprend que la matière laissée par les opérations '
                                  'd\'avant').format(self.op_label(head)) if head is not None else
                               tr('Lier au parcours précédent : aucune opération avant celle-ci'))
+            if model.to_set(t):                          # laser créé d'office, jamais réglé (15/12)
+                it.setText('⚠ ' + it.text())
+                it.setForeground(QBrush(QColor('#d9480f')))
+                it.setToolTip('\n'.join(x for x in (tr(model.TO_SET_NOTE), it.toolTip()) if x))
+            if o.id in lost:                             # ses formes ne sont plus dans le dessin (19/12)
+                it.setText('⚠ ' + ('↳ ' if o.link_previous else '') + self.op_label(o) + tr(' (aucune forme)'))
+                it.setForeground(QBrush(QColor('#d9480f')))
+                it.setToolTip(PF.lost_text(o))
             it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if o.enabled else Qt.CheckState.Unchecked)
             if o.sources:
@@ -3698,6 +4183,8 @@ class CamPanel(QWidget):
                             tr('Parcours caché — cliquez pour l’afficher'))
         self._sync_power(ops, by_op)
         self._sync_sets()                                # ensembles liés : cadres, bulles (08/12)
+        from . import skipped_pockets
+        skipped_pockets.mark_rows(self, ops)             # poches non gravées : « ⚠ 12 · », bulle (19/12)
 
     def _fill_loose_rows(self) -> None:
         """Réponse 13 du 14/11 : les parcours sans opération (programme relu, parcours TypeEdit, parcours d'une
@@ -4828,8 +5315,9 @@ class CamPanel(QWidget):
         c = model.CamTool.from_dict(tool.to_dict())
         c.id, c.folder = model.new_id(), ''
         used = {x.number for x in s.tools}
-        if (c.number in used and not model.keeps_number(c)) or c.number <= 0:
+        if (c.number in used and not model.keeps_number(c, s.tools)) or c.number <= 0:
             c.number = max(used | {0}) + 1
+            model.mark_entry(c)                        # (laser : un numéro donné d'office est dit)
         s.tools.append(c)
         self.save(s)
         return c
@@ -5063,6 +5551,8 @@ class CamPanel(QWidget):
                            (tr('Inverser le sens du parcours'), lambda: self.reverse_op_path()),
                            (tr('Retirer le parcours calculé'), lambda: self.remove_op_paths(op))):
             m.addAction(text, slot).setEnabled(has_path)
+        from . import skipped_pockets
+        skipped_pockets.menu_action(self, m, op)         # « Montrer les poches non gravées (12) » (19/12)
         m.addSeparator()
         m.addAction(tr('Simuler en 2D'), lambda: self.simulate_op('sim2d'))
         m.addAction(tr('Simuler en 3D'), lambda: self.simulate_op('sim3d'))
@@ -5150,9 +5640,11 @@ class CamPanel(QWidget):
         self._select_row(self.ops, r)                    # Ctrl + clic a pu la retirer de la sélection
         op = s.operations[r]
         tp = self.compute_op(op)
-        if tp is not None and tp.warnings:               # (opération d'un plugin absent…) : l'avertissement
-            self.win.statusBar().showMessage(tr('« {0} » : ⚠ {1}').format(
-                self.op_label(op), ' ; '.join(str(w) for w in tp.warnings[:3])), 10000)
+        from . import skipped_pockets
+        bad = [w for alarm, w in skipped_pockets.warnings(self, tp) if alarm] if tp is not None else []
+        if bad:                                          # (opération d'un plugin absent…) : l'avertissement
+            self.win.statusBar().showMessage(tr('« {0} » : ⚠ {1}').format(self.op_label(op), ' ; '.join(bad[:3])),
+                                             10000)
         elif tp is not None:
             self.win.statusBar().showMessage(tr('« {0} » : parcours calculé').format(self.op_label(op)), 6000)
         return tp
@@ -5956,6 +6448,19 @@ class CamPanel(QWidget):
         ops = tpl.get('operations') if isinstance(tpl, dict) else None
         return tpl if isinstance(ops, list) and ops and isinstance(ops[0], dict) else None
 
+    @staticmethod
+    def _outline_skip(last: dict) -> frozenset:
+        """Dernières valeurs d'une gravure laser retenues avant « Graver le contour » (15/12) : sa valeur d'alors était
+        le réglage d'origine, pas un choix — pas reprise, le contour est coché d'office."""
+        return frozenset() if last.get('contour_laser') else frozenset({'finish'})
+
+    def _tool_outline(self, o: model.Operation, tool) -> None:
+        """Gravure laser neuve : « Graver le contour » d'après le process de TauDrive de son outil, s'il le dit."""
+        from ..cam import tauprocess
+        want = tauprocess.outline_of(tool) if tool is not None and o.kind == 'laser_gravure' else None
+        if want is not None:
+            o.finish = want
+
     def remember(self, key: str, o: model.Operation, s: model.CamSetup) -> None:
         """Valeurs du formulaire validé : elles préremplissent le prochain parcours `key`."""
         import json
@@ -5963,6 +6468,8 @@ class CamPanel(QWidget):
         last = self._last_all()
         last[key] = TPL.single(o, next((t for t in s.tools if t.id == o.tool_id), None), '', key)
         last[key]['defaults'] = self.DEFAULTS_ROUND
+        if o.kind == 'laser_gravure':
+            last[key]['contour_laser'] = 1
         self.win.settings.setValue(self.LAST_KEY, json.dumps(last, ensure_ascii=False))
         pal = getattr(self.win, 'cam_palette', None)
         if pal is not None:
@@ -6033,6 +6540,9 @@ class CamPanel(QWidget):
         t = model.CamTool(**DEFAULT_TOOLS.get(kind, DEFAULT_TOOLS['fraise']))
         t.name = tr(t.name)
         t.number = max([x.number for x in s.tools] + [0]) + 1
+        model.mark_entry(t)
+        if t.kind == 'laser':                            # ses valeurs : personne ne les a données
+            t.extra[model.TO_SET] = True
         s.tools.append(t)
         return t
 
@@ -6042,8 +6552,9 @@ class CamPanel(QWidget):
         c = model.CamTool.from_dict(lib.to_dict())
         c.id, c.folder = model.new_id(), ''
         used = {x.number for x in s.tools}
-        if (c.number in used and not model.keeps_number(c)) or c.number <= 0:
+        if (c.number in used and not model.keeps_number(c, s.tools)) or c.number <= 0:
             c.number = max(used | {0}) + 1
+            model.mark_entry(c)                        # (laser : un numéro donné d'office est dit)
         s.tools.append(c)
         return c
 
@@ -6092,13 +6603,16 @@ class CamPanel(QWidget):
 
         def place(d):
             want = model.CamTool.from_dict(d)
-            got = TPL._match(s, want, TPL.from_taudrive(tpl))
+            got = next((t for t in s.tools if skip and want.kind == 'laser' and t.id == want.id), None) or \
+                TPL._match(s, want, TPL.from_taudrive(tpl))     # (dernières valeurs : le laser du dessin, tel
+            #                                                     qu'il est réglé maintenant)
             if got is None:
                 got = model.CamTool.from_dict(want.to_dict())
                 got.id, got.folder = model.new_id(), ''
                 used = {x.number for x in s.tools}
                 if (got.number in used and not TPL.keeps_number(tpl, got)) or got.number <= 0:
                     got.number = max(used | {0}) + 1
+                    model.mark_entry(got)
                 s.tools.append(got)
             return got.id
         if tools:
@@ -6196,8 +6710,18 @@ class CamPanel(QWidget):
         old = True                                        # dernières valeurs retenues avant les options : pas celles-là
         if last is not None:
             old = int(last.get('defaults', 0) or 0) < self.DEFAULTS_ROUND
-            self._apply_tpl(o, s, last, tr(label), skip=self.LAST_SKIP | (self.NEW_DEFAULTS if old else frozenset()))
+            fresh = kind == 'laser_gravure' and self._outline_skip(last)
+            had = {t.id for t in s.tools}
+            self._apply_tpl(o, s, last, tr(label), skip=self.LAST_SKIP | (self.NEW_DEFAULTS if old else frozenset())
+                            | (fresh or frozenset()))
+            tried = [t for t in s.tools if t.id not in had]   # outil copié par les dernières valeurs : essayé (17/12)
             tool = next((t for t in s.tools if t.id == o.tool_id), tool)
+        else:
+            fresh = True
+        if last is None:
+            tried = []
+        if fresh and not template:
+            self._tool_outline(o, tool)
         if old:
             self._floor_default(o, tool)
         if key == 'reste' and tool is not None:
@@ -6218,15 +6742,20 @@ class CamPanel(QWidget):
                                library=self.pick_library(), selection=self._selected(),
                                templates=self.templates_for(key), preset=key, template=template,
                                family=family, members=self.family_members(family) if family else ())
+            dlg.copied = tried                           # copie des dernières valeurs : dite comme un outil à part
+            dlg._show_twin()
             if not form:                                 # Ctrl + double clic (01/12) : sans exec(), ce code noté
                 import sys                               # comme appelant : `fit.release` ne détruit le formulaire
                 dlg._vd_caller = sys._getframe()         # qu'au retour d'ici (sinon : pendant le calcul)
             quick = not form and self._quick_ok(dlg)     # OK aussitôt, sans le montrer
+            dlg.unseen = quick
             if not quick and not dlg.exec():
                 if dlg.switch_to:                        # un autre parcours de la famille, choisi dans la liste
                     return self.new_family(family, exec_dialog=exec_dialog, member=dlg.switch_to)
                 return None
             dlg.apply()
+            used = {o.tool_id, o.ref_tool_id}            # l'outil copié par les dernières valeurs, pas retenu : retiré
+            s.tools[:] = [t for t in s.tools if t.id in used or not any(t is x for x in tried)]
             s.tools.extend(dlg.new_tools)                 # outil pris dans Mes outils : copié dans le document
             if tool is None:                             # outil choisi au formulaire : ce qui se règle d'après lui
                 self._after_tool_chosen(o, s, key, old)
@@ -6359,8 +6888,9 @@ class CamPanel(QWidget):
             else:
                 c = model.CamTool.from_dict(t.to_dict())
                 used = {x.number for x in s.tools}
-                if c.number in used or c.number <= 0:
+                if (c.number in used and not model.keeps_number(c, s.tools)) or c.number <= 0:
                     c.number = max(used | {0}) + 1
+                    model.mark_entry(c)
                 s.tools.append(c)
                 tid = c.id
             placed[t.id] = tid
@@ -6415,6 +6945,7 @@ class CamPanel(QWidget):
         s = self.setup()
         s.stock3d = stock3d.to_dict(stock) if stock.active() else {}
         self.save(s)
+        self.stock_changed()
         p = getattr(self.win, 'panel3d', None)
         if p is not None and hasattr(p, 'show_stock'):
             p.show_stock()
@@ -6439,6 +6970,7 @@ class CamPanel(QWidget):
         s = self.setup()
         s.stock2d = stock2d.to_dict(stock) if stock.active() else {}
         self.save(s)
+        self.stock_changed()                             # ce qui est hors matière suit le haut du brut
 
     #: dernier réglage des trous de fixation des bruts (`cam.fixture.Spec`, en JSON)
     FIXTURE_KEY = 'fao/plaque_reprise'
@@ -6739,6 +7271,9 @@ class CamPanel(QWidget):
         except Cancelled:
             self.info.setText(tr('Calcul annulé'))
             return None
+        except linkprev.AberrantCoordinate:
+            self._say_aberrant()
+            raise
         finally:
             self._computing = False
         order = {o.id: i for i, o in enumerate(s.operations)}
@@ -6776,6 +7311,7 @@ class CamPanel(QWidget):
         self.display(tps)                                # après : la vue 3D les voit à jour
         self.announce_zones()
         self.announce_chutes()
+        getattr(self, 'announce_pockets', list)()        # poches trop petites pour l'outil (19/12)
         later = getattr(self, 'u01_later', None)         # programme U01 : son calque, une pose pour une boucle (07/12)
         if later is not None:                            # (un panneau réduit, celui des essais de l'assistant : rien)
             later()
@@ -6808,6 +7344,21 @@ class CamPanel(QWidget):
         box.show()
         self.zones_box = box
         return lines
+
+    def _say_aberrant(self) -> None:
+        """Coordonnée impossible dans un parcours à lier : dite dans le panneau, en clair. L'erreur suit son cours
+        (tout s'arrête, rien n'est écrit ; journal des erreurs)."""
+        self.info.setText(tr('Parcours non calculé : un point est à une distance impossible (plus de 500 km de coupe). '
+                             'Cherchez dans le dessin un objet très éloigné ou aux cotes fausses, puis recalculez.'))
+
+    #: poches trop petites pour l'outil : l'avis et la fenêtre « Montrer » ouverts
+    pockets_box = pockets_window = None
+
+    def announce_pockets(self) -> list:
+        """Poches trop petites pour l'outil, qu'aucune opération active ne grave : l'avis non bloquant et « Montrer »
+        (`ui.skipped_pockets`), une fois par calcul ; rend les lignes dites."""
+        from . import skipped_pockets
+        return skipped_pockets.announce(self)
 
     def _linked(self, s: model.CamSetup, op: model.Operation, paths=None):
         """Parcours de `op` lié au parcours précédent : avec les parcours des
@@ -6917,6 +7468,9 @@ class CamPanel(QWidget):
                     tps[at] = run(self.win, tr('Calcul du parcours'), strategies.compute, self.doc, s, o)
                 self._relinked.add(o.id)
                 done.add(o.id)
+            except linkprev.AberrantCoordinate:
+                self._say_aberrant()
+                raise
             except Cancelled:                            # celle-ci et les suivantes gardent leur ancien parcours
                 have = {t.op_id for t in tps}
                 stale: set = set()
@@ -7487,6 +8041,8 @@ class CamPanel(QWidget):
                 old[(tp.op_id, rank[tp.op_id])] = bool(getattr(tp, 'on', True))
         rank = {}
         self.toolpaths = list(toolpaths)
+        from . import skipped_pockets
+        skipped_pockets.refresh(self)                    # avis et surbrillance d'un calcul d'avant : éteints (19/12)
         for tp in self.toolpaths:
             if not hasattr(tp, 'shown'):
                 tp.shown = True
@@ -7529,9 +8085,19 @@ class CamPanel(QWidget):
             if hasattr(self.win, '_refresh_3d_if_visible'):
                 self.win._refresh_3d_if_visible()
 
+    def stock_changed(self) -> None:
+        """Le brut a changé (réglé, retiré, défait) : ce qui est tracé hors matière, en 2D et en 3D, est revu
+        (`cam.travel.tops_of` : un parcours calculé avec un autre haut du brut reprend la couleur de l'usinage)."""
+        self._repaint_paths()
+        view = getattr(getattr(self.win, 'panel3d', None), 'view', None)
+        if view is not None and hasattr(view, 'refresh_paths'):
+            view.refresh_paths()
+
     def _repaint_paths(self) -> None:
+        from ..cam import travel
         self.win.canvas.set_toolpaths([(tp, path_colors()[i % len(path_colors())])
-                                       for i, tp in enumerate(self.toolpaths) if tp.shown])
+                                       for i, tp in enumerate(self.toolpaths) if getattr(tp, 'shown', True)],
+                                      travel.tops_of(self.toolpaths, self.setup()))
 
     def checked_paths(self) -> list:
         """Les parcours en marche (leur bouton marche/arrêt) : ceux qui vont au programme, à sa simulation, à ses
@@ -8148,6 +8714,9 @@ class CamPanel(QWidget):
             self._cancelled = True
             self.info.setText(tr('Calcul annulé'))
             return []
+        except linkprev.AberrantCoordinate:
+            self._say_aberrant()
+            raise
         finally:
             self._computing = False
         from ..core import surface2d
@@ -8160,6 +8729,7 @@ class CamPanel(QWidget):
         self.display(tps)                                # après : la vue 3D les voit à jour
         self.announce_zones()
         self.announce_chutes()
+        getattr(self, 'announce_pockets', list)()        # poches trop petites pour l'outil (19/12)
         self.u01_flush(force=True)                       # programme U01 : son calque, sans rien écrire (07/12)
         done = strategies.LAST_RUN
         if done.get('reused'):
@@ -8245,6 +8815,7 @@ class CamPanel(QWidget):
         return self._moves_kept(tp, 'temps', lambda: TM.path_seconds(tp, s, spec), self._seconds_extra(tp, s, spec))
 
     def _report(self) -> None:
+        from . import skipped_pockets
         from ..cam import timing as TM
         memo = getattr(self, '_moves_memo', None)
         if memo:                                         # parcours partis (recalcul, retrait) : leur mémoire rendue
@@ -8268,7 +8839,7 @@ class CamPanel(QWidget):
             lines.append(tr('{0} : {1} mm en avance, {2} mm en rapide, ~{3}').format(
                 tp.name or '—', f'{feed_len:.0f}', f'{rapid_len:.0f}', TM.format_duration(secs.get(id(tp), 0.0)))
                 if state[id(tp)] is True else out[state[id(tp)]].format(tp.name or '—'))
-            lines += ['  ⚠ ' + w for w in tp.warnings]
+            lines += [('  ⚠ ' if bad else '  ') + w for bad, w in skipped_pockets.warnings(self, tp)]
         if self.toolpaths:
             lines.append(tr('Temps estimé : ~{0}, dont {1} changement(s) d\'outil (~{2})').format(
                 TM.format_duration(est['total']), est['changes'], TM.format_duration(est['change_s'])))
@@ -8279,6 +8850,11 @@ class CamPanel(QWidget):
             lines.append('⚠ ' + tr('{0} opération(s) active(s) à l’arrêt : hors du programme (bouton marche/arrêt de '
                                     'leur ligne)').format(len(stopped)))
         lines += ['⚠ ' + t for t in self._half_notes(s)]   # ensemble lié à moitié actif : dit (08/12)
+        from ..cam import preflight as PF
+        empty = [t for lv, t in PF.empty_ops(self.doc, s, run, self.toolpaths) if lv == PF.BLOQUANT] if run else []
+        if empty:                                        # ses formes ont disparu : en vue même replié (19/12)
+            lines += ['⚠ ' + t for t in empty]
+            total = '⚠ ' + empty[0]
         self.info.setText('\n'.join(lines), total)
         self.info_area.show_end()                        # déplié et long : la fin en vue (temps estimé, avertissement)
         self._program_changed()
@@ -9050,6 +9626,8 @@ class CamPanel(QWidget):
             except Cancelled:
                 return False
         rep.locked = RC.locking(rapids, mode)
+        from . import skipped_pockets
+        skipped_pockets.preflight_notes(self, rep, tps)  # poches qu'aucun parcours du programme ne grave (19/12)
         self.last_preflight = PreflightDialog(self, rep, add_stops=(lambda: self.add_stops(tps)) if missing else None)
         if not exec_dialog:
             return not rep.locked

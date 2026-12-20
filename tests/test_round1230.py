@@ -98,7 +98,8 @@ class Import(Env):
         self.assertEqual(t.pulse, 60, BEFORE)
         self.assertEqual(notes, ['1 process laser TauDrive (poste POSTE-ESSAI, écrit le 2026-12-01 07:00) : 1 '
                                  'outil(s) laser (T, puissance, couple F-T, vitesse) ; l’opération se règle dans le '
-                                 'formulaire laser', 'champs inconnus, ignorés : futur'],
+                                 'formulaire laser', 'champs que VectorDrive n’emploie pas, rendus tels quels à '
+                                 'l’export : futur'],
                          'avant : « sans équivalent » et un modèle d’opération par process')
         dlg = self.dialog()
         self.assertEqual(dlg.import_file(str(self.process())), 1)
@@ -128,7 +129,7 @@ class Import(Env):
         dlg.import_file(str(p))
         (again,) = dlg.mine
         self.assertIsNot(again, first)
-        self.assertEqual((again.pulse, again.folder), (30, 'atelier'), BEFORE)
+        self.assertEqual((again.pulse, again.folder), (30, 'atelier/Laiton'), BEFORE)
         again.catalog['prix'] = '12,50 €'                        # fiche remplie depuis : gardée au réimport
         dlg.persist()
         dlg.import_file(str(p))
@@ -153,7 +154,7 @@ class Legacy(Env):
         dlg = self.dialog()
         dlg.import_file(str(self.process()))
         lasers = [t for t in dlg.mine if t.kind == 'laser']
-        self.assertEqual([(t.pulse, t.folder) for t in lasers], [(60, 'atelier')], BEFORE)
+        self.assertEqual([(t.pulse, t.folder) for t in lasers], [(60, 'atelier/Laiton')], BEFORE)
         self.assertNotIn('gardé', dlg.info.text())
         self.assertEqual(sorted(TPL.user_templates()), [NAME])   # le modèle de la 1.86.0 reste, lisible
         self.assertIn(NAME, TPL.all_templates())
@@ -168,8 +169,15 @@ class Numbers(Env):
         s = model.CamSetup(tools=[model.CamTool(name='Fraise', diameter=2.0, number=2)])
         c = CamPanel._copy_tool(s, tools[0])
         self.assertEqual((c.number, c.pulse), (2, 60), BEFORE)
-        plain = model.CamTool(name='Laser à moi', kind='laser', diameter=0.05, number=2, power=50.0)
-        self.assertEqual(CamPanel._copy_tool(s, plain).number, 3)          # un autre outil : renuméroté
+        plain = model.CamTool(name='Laser à moi', kind='laser', diameter=0.05, number=2, power=50.0, pulse=60)
+        got = CamPanel._copy_tool(s, plain)                # 15/12 : tout laser garde son entrée du magasin
+        self.assertEqual((got.number, model.auto_entry(got)), (2, False))
+        other = model.CamTool.from_dict(dict(plain.to_dict(), pulse=100))   # 17/12 : même entrée, autre durée
+        got = CamPanel._copy_tool(s, other)
+        self.assertEqual((got.number, model.auto_entry(got)), (3, True))
+        plain.number = 0                                   # pas d'entrée : un numéro d'office, et c'est dit
+        got = CamPanel._copy_tool(s, plain)
+        self.assertEqual((got.number, model.auto_entry(got)), (4, True))
         self.assertTrue(model.keeps_number(c))
         self.assertFalse(model.keeps_number(plain))
 

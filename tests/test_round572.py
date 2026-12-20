@@ -44,7 +44,7 @@ class TestBatPrint(unittest.TestCase):
             with mock.patch.object(batdialog.BatDialog, 'exec', bat_exec), \
                     mock.patch.object(QPrintPreviewDialog, 'exec', preview_exec), \
                     mock.patch.object(QFileDialog, 'getSaveFileName', side_effect=AssertionError('pas de PDF')):
-                w.export_proof()
+                w.export_proof(wait=True)
             self.assertEqual(len(painted), 1)
             self.assertGreater(pathlib.Path(painted[0]).stat().st_size, 1000)
         finally:

@@ -33,8 +33,13 @@ class TextLayoutMixin:
             self.statusBar().showMessage(tr('En courbes : aucun texte sélectionné (ou sa police manque)'), 6000)
             return
         new = [Shape(path=t.outline, tool=t.tool, name=t.text[:30]) for t in texts]
-        others = [s for s in self.canvas.selection if not isinstance(s, Text)]
-        self._replace_selection(others + new)
+        done = {id(t): x for t, x in zip(texts, new)}
+        sel = [done.get(id(s), s) for s in self.canvas.selection]
+        self.push_undo()
+        self._knife_apply({k: [x] for k, x in done.items()}, select=False)     # à leur place, dans leur groupe aussi
+        self.canvas.invalidate()
+        self.canvas.select(sel)
+        self._on_doc_changed()
 
     # --- texte -------------------------------------------------------------
     def new_text(self, x: float, y: float) -> None:
@@ -267,7 +272,9 @@ class TextLayoutMixin:
         if not self._shift_held():
             layer = self.canvas.doc.layer_of(curve)
             if layer is not None:
+                follow = self._ops_guard([curve])
                 layer.items = [x for x in layer.items if x is not curve]
+                follow()
         self.canvas.select([t])
         self.canvas.invalidate()
         self._on_selection()
@@ -758,10 +765,13 @@ class TextLayoutMixin:
         self.push_undo()
         layer = doc.layer_of(target) or doc.active_layer
         layer.items.append(g)
+        from ...core.combine import traced
+        follow, fused = self._ops_guard(sources), traced(sources)
         for t in sources:
             owner = doc.layer_of(t)
             if owner is not None:
                 owner.items.remove(t)
+        follow({g.id: fused} if fused else None)
         self.canvas.invalidate()
         self.canvas.select([g])
         self._on_doc_changed()
@@ -831,7 +841,7 @@ class TextLayoutMixin:
             return
         self.settings.setValue('colonnes/nombre', r[0])
         self.settings.setValue('colonnes/ecart', r[1])
-        self._replace_selection([self._columns_group(sel[0], *r)])
+        self._replace_selection([self._columns_group(sel[0], *r)], one=sel)
 
     def edit_columns(self, g: Group) -> None:
         texts = [c for c in g.children if isinstance(c, Text)]

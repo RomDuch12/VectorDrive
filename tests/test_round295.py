@@ -29,7 +29,7 @@ class TestTrack(unittest.TestCase):
         self.assertEqual(track(5, 5, 0.5, [(10, 0)]), (None, []))
 
     def test_snap(self):
-        sn = Snap(enabled=True, modes={'node'}, tracking=True)
+        sn = Snap(enabled=True, modes={'node'}, tracking=True, auto_marks=True)    # pose automatique (19/12)
         items = [Shape(path=geom.Path([geom.rect(0, 0, 10, 10)]))]
         self.assertEqual(sn.query(10.1, 10.1, 0.5, items).kind, 'node')    # survol : acquis
         self.assertEqual(sn.tracked, [(10.0, 10.0)])
@@ -50,6 +50,7 @@ class TestTrack(unittest.TestCase):
         try:
             c = w.canvas
             c.doc.add(Shape(path=geom.Path([geom.rect(0, 0, 10, 10)])))
+            c.snap.auto_marks = True                                          # pose automatique (option, 19/12)
             w.A['snap_tracking'].setChecked(True)
             self.assertTrue(c.snap.enabled and c.snap.tracking)
             self.assertIn('Repérage', w.lbl_snap.text())

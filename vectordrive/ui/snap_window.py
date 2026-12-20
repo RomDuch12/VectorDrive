@@ -6,7 +6,7 @@ commandes du ruban : cocher ici ou là, c'est la même chose."""
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QCheckBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QWidget,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton, QWidget,
                                QSpinBox, QVBoxLayout)
 
 from ..i18n import tr
@@ -74,6 +74,22 @@ class SnapWindow(QWidget):
         row.addWidget(self.radius)
         row.addStretch(1)
         lay.addLayout(row)
+        row = QHBoxLayout()                              # F11 : s'aligner sur des marqueurs (demande du 19/12)
+        self.tracking = QCheckBox(tr('Repérage (F11)'))
+        self.tracking.toggled.connect(lambda on: win.A['snap_tracking'].setChecked(on))
+        win.A['snap_tracking'].toggled.connect(lambda on: self._sync_box(self.tracking, on))
+        row.addWidget(self.tracking)
+        self.marks = QComboBox()
+        self.marks.addItem(tr('À la main'), 'main')      # ses marqueurs (la bulle le dit)
+        self.marks.addItem(tr('Au survol'), 'auto')
+        self.marks.activated.connect(lambda _i: win.set_snap_marks(self.marks.currentData()))
+        row.addWidget(self.marks)
+        b = QPushButton(tr('Effacer'))
+        b.setToolTip(tr('Retire tous les marqueurs de repérage'))
+        b.clicked.connect(lambda _=False: win.A['snap_marks_clear'].trigger())
+        row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
         hint = QLabel(tr('Ctrl+D / Ctrl+F : mode précédent / suivant'))
         hint.setStyleSheet('color: #868e96;')
         lay.addWidget(hint)
@@ -113,6 +129,10 @@ class SnapWindow(QWidget):
         self._sync_enabled(self.win.A['snap'].isChecked())
         for k, b in self.boxes.items():
             self._sync_box(b, self.win.A[f'snap_{k}'].isChecked())
+        self._sync_box(self.tracking, self.win.A['snap_tracking'].isChecked())
+        self.marks.setCurrentIndex(int(self.win.canvas.snap.auto_marks))
+        for b in (self.tracking, self.marks):
+            b.setToolTip(self.win.snap_marks_help())
         self.radius.blockSignals(True)
         self.radius.setValue(int(self.win.canvas.snap_px))
         self.radius.blockSignals(False)

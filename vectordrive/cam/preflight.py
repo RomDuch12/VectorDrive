@@ -295,6 +295,185 @@ def half_notes(doc, setup, paths, linked=None) -> list:
     return [linked_sets.half_text(g) for g in linked_sets.half_active(setup, paths, doc=doc, **(linked or {}))]
 
 
+def unset_lasers(setup, toolpaths) -> list:
+    """Lasers créés d'office et jamais réglés (`model.to_set`), employés par ces parcours : bloquant. Lu dans l'outil,
+    pas dans le parcours : l'outil réglé, l'avertissement part sans recalcul (15/12)."""
+    from .model import TO_SET_NOTE, to_set
+    tools = [setup.tool(i) for i in dict.fromkeys(tp.tool_id for tp in toolpaths if tp.moves or tp.cycles)]
+    return [f'BLOQUANT : {TO_SET_NOTE} — « {t.name} » : validez la fiche de l’outil ou le formulaire de '
+            'l’opération, ou choisissez un process.' for t in tools if to_set(t)]
+
+
+def laser_entries(setup, toolpaths) -> list:
+    """Deux lasers de ces parcours à la même entrée du magasin, aux durées d'impulsion différentes : bloquant — la
+    machine n'a qu'une durée par entrée, un des usages graverait avec celle de l'autre (17/12)."""
+    pulses: dict = {}
+    for i in dict.fromkeys(tp.tool_id for tp in toolpaths if tp.moves or tp.cycles):
+        t = setup.tool(i)
+        if t is not None and t.kind == 'laser' and t.number > 0:
+            pulses.setdefault(t.number, set()).add(t.pulse)
+    return [f'BLOQUANT : l’entrée n° {n} du magasin laser est appelée avec {len(p)} durées d’impulsion '
+            f'({" et ".join(str(x) for x in sorted(p))} ns) ; la machine n’en a qu’une par entrée — donnez à chaque '
+            'outil son entrée (fiche de l’outil, « Entrée du magasin laser (T) »).'
+            for n, p in sorted(pulses.items()) if len(p) > 1]
+
+
+#: natures qui n'usinent pas les objets qu'elles gardent en mémoire : une consigne, un texte gravé par la machine
+NO_ITEMS = ('instruction', 'texte_machine')
+
+
+def to_pick_again(doc, setup, toolpaths, all_paths=None) -> list:
+    """[(niveau, début, texte)] des opérations actives dont des objets choisis ne sont plus dans le dessin (19/12) :
+    supprimés, ou fondus avec d'autres qu'elles ne visaient pas. BLOQUANT si elles n'usinent plus rien ; `début` : celui
+    de l'avis « ne produit aucun parcours », pour ne pas le dire deux fois."""
+    from ..core.document import Group
+    from .external import is_external
+    from .mill3d import KINDS
+    ops = [o for o in setup.operations if o.enabled and o.items and o.kind not in KINDS
+           and o.kind not in ('instruction', 'texte_machine') and not is_external(o)]
+    if not ops:
+        return []
+    have, todo = set(), [it for layer in doc.layers for it in layer.items]
+    while todo:
+        it = todo.pop()
+        have.add(it.id)
+        if isinstance(it, Group):
+            todo += it.children
+    known = list(toolpaths) + list(all_paths or ())
+    made = {tp.op_id for tp in known if tp.moves or tp.cycles or not getattr(tp, 'on', True)}     # (à l'arrêt : voulu)
+    empty = {tp.op_id for tp in known} - made
+    out = []
+    for o in ops:
+        chosen = set(o.items)
+        gone = len(chosen - have)
+        if not gone or o.kind in NO_ITEMS:
+            continue
+        nothing = o.id in empty or (gone == len(chosen) and o.id not in made)
+        name = f'« {o.name or o.kind} »'
+        out.append((BLOQUANT if nothing else ATTENTION, f'{name} ne produit aucun parcours',
+                    f'{name} : contours à rechoisir, {gone} objet(s) choisi(s) sur {len(chosen)} ne sont plus dans le '
+                    'dessin.'))
+    return out
+
+
+def rough_faster(setup, toolpaths) -> list:
+    """Opérations dont le cadre Finition est actif et dont l'ébauche, qui prend l'avance d'ébauche (19/12), irait plus
+    vite que la passe de finition : un texte chacune. Avant, tout y allait à l'avance de finition."""
+    from .model import cut_op, pass_feeds
+    by_op: dict = {}
+    for tp in toolpaths:
+        by_op.setdefault(tp.op_id, []).append(tp)
+    out = []
+    for o in setup.operations:
+        if o.id in by_op and o.feed_frame == 'finition':
+            cut = [m for tp in by_op[o.id] for m in tp.moves if m.kind not in ('rapid', 'plunge')]
+            if not any(not m.fin for m in cut):                    # la finition a tout fait
+                continue
+            rough, fin = pass_feeds(cut_op(o, by_op[o.id]), setup.tool(o.tool_id))     # un morceau : comme l'entier
+            if fin and rough > fin + 1e-9:
+                r, f = (f'{v:g}'.replace('.', ',') for v in (rough, fin))
+                out.append(f'« {o.name or o.kind} » : passes d’ébauche à {r} mm/min, plus vite que la finition ({f}) : '
+                           'vérifier')
+    return out
+
+
+def unread_steps(setup, toolpaths) -> list:
+    """Gravures 2,5D de ces parcours dont « Passe en Z » est réglée, plus petite que la profondeur, ou « Profondeurs des
+    passes » remplie, et « Passe en Z de la gravure » à 0 : un texte chacune. La gravure ne lit que la dernière : l'outil
+    y descend en une fois (19/12 : pointe de 0,1 crue en 2 × 0,25, descendue à 0,5)."""
+    low: dict = {}
+    for tp in toolpaths:
+        z = min((m.z for m in tp.moves if m.kind != 'rapid'), default=None)
+        if z is not None:
+            low[tp.op_id] = min(z, low.get(tp.op_id, 0.0))
+    out = []
+    for o in setup.operations:
+        if o.kind != 'vcarve' or o.id not in low or o.vcarve_step > 0:
+            continue
+        depth = abs(o.depth) if o.depth > 0 else -low[o.id]      # profondeur automatique : celle du parcours
+        each = str(getattr(o, 'pass_depths', '') or '').strip()
+        if 0 < o.step_down < depth - 1e-6:
+            out.append(f'« {o.name or o.kind} » : « Passe en Z » vaut {_mm(o.step_down)} mm, mais la gravure 2,5D ne la lit '
+                       f'pas — l’outil descend jusqu’à {_mm(depth)} mm sans palier. Pour des passes de {_mm(o.step_down)} '
+                       'mm, les régler dans « Passe en Z de la gravure » puis recalculer.')
+        elif each:
+            out.append(f'« {o.name or o.kind} » : « Profondeurs des passes » vaut « {each} », mais la gravure 2,5D ne la lit '
+                       f'pas — l’outil descend jusqu’à {_mm(depth)} mm sans palier. Régler « Passe en Z de la gravure » '
+                       'puis recalculer.')
+    return out
+
+
+def lost_ops(doc, setup) -> list:
+    """Les opérations actives dont plus aucun objet choisi n'est dans le dessin : supprimés, ou remplacés par d'autres
+    (éclatés, dégroupés, combinés… : les nouveaux n'ont plus leur identifiant). Leur calcul ne donne rien."""
+    from ..core.document import Group
+    from .external import is_external
+    from .mill3d import KINDS
+    ops = [o for o in setup.operations if o.enabled and o.items and o.kind not in KINDS
+           and o.kind not in ('instruction', 'texte_machine') and not is_external(o)]
+    if not ops:
+        return []
+    have, todo = set(), [it for layer in doc.layers for it in layer.items]
+    while todo:
+        it = todo.pop()
+        have.add(it.id)
+        if isinstance(it, Group):
+            todo += it.children
+    return [o for o in ops if have.isdisjoint(o.items) and o.kind not in NO_ITEMS]
+
+
+def lost_text(op) -> str:
+    return (f'« {op.name or op.kind} » ne produit aucun parcours : ses formes ne sont plus dans le dessin (supprimées, ou remplacées '
+            'en les dégroupant, éclatant ou combinant). Sélectionner les formes à usiner, puis ⟳ sur sa ligne ; ou la '
+            'désactiver.')
+
+
+def _left_full(setup, op, toolpaths) -> str:
+    """La suite d'un avis « ne produit aucun parcours » : la première gravure au cône d'après, qui trouvera la matière que cette
+    opération (détourage, poche) devait enlever ; '' sinon."""
+    if op is None or op.kind not in ('contour', 'poche') or op not in setup.operations:
+        return ''
+    paths = {tp.op_id: tp for tp in toolpaths if tp.moves}
+    for o in setup.operations[setup.operations.index(op) + 1:]:
+        t = setup.tool(o.tool_id)
+        if o.enabled and o.kind == 'vcarve' and o.id in paths and t is not None and t.kind == 'conique':
+            low = -min((m.z for m in paths[o.id].moves if m.kind != 'rapid'), default=0.0)
+            if low <= 0:
+                continue
+            step = min(o.vcarve_step, low) if o.vcarve_step > 0 else low
+            return (f' ATTENTION À L’OUTIL : « {o.name or o.kind} » ({t.name}) passera ensuite dans la matière qu’elle '
+                    f'devait enlever, {_mm(step)} mm de profondeur en une passe.')
+    return ''
+
+
+def empty_ops(doc, setup, toolpaths, all_paths=None) -> list:
+    """[(niveau, texte)] des opérations actives qui ne produisent rien (19/12 : un détourage sans ses formes, la pointe
+    d'après descendue à 1,5 mm en pleine matière) : BLOQUANT si leurs formes ne sont plus dans le dessin, sinon
+    ATTENTION, avec ce que le calcul en a dit. Un parcours à l'arrêt : voulu."""
+    out, paths = [], list(toolpaths)
+    known = paths + list(all_paths or ())
+    made = {tp.op_id for tp in known if tp.moves or tp.cycles}
+    off = {tp.op_id for tp in known if not getattr(tp, 'on', True)}
+    lost = [o for o in lost_ops(doc, setup) if o.id not in made and o.id not in off]
+    for o in lost:
+        out.append((BLOQUANT, lost_text(o) + _left_full(setup, o, paths)))
+    ops, gone = {o.id: o for o in setup.operations}, {o.id for o in lost}
+    for tp in paths:
+        if tp.moves or tp.cycles or tp.op_id in gone:
+            continue
+        op = ops.get(tp.op_id)
+        text = f'« {tp.name or "opération"} » ne produit aucun parcours'
+        if tp.warnings:
+            text += ' (' + ' ; '.join(str(w) for w in tp.warnings[:2]) + ')'
+        rest = op is not None and (op.link_previous or getattr(op, 'rest_previous', False))    # rien à reprendre : normal
+        out.append((ATTENTION, text + '.' + ('' if rest else _left_full(setup, op, paths))))
+    return out
+
+
+def _mm(v) -> str:
+    return f'{v:.3f}'.rstrip('0').rstrip('.').replace('.', ',')
+
+
 def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=None, half: bool = True) -> list:
     """Ce qui rendrait le programme faux, signalé avant l'écriture même
     quand la vérification est coupée : ensemble lié à moitié actif, en tête
@@ -302,13 +481,19 @@ def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=No
     `inspect`, sinon `toolpaths` et la place d'office ; `half` : False s'il
     est déjà lu, `half_notes`), arrêt qui manque entre deux prises,
     arrêt qui annonce une autre prise que celle qui le suit, surface qui a
-    perdu sa pose, avertissement « BLOQUANT » du post (arrêt qu'il ne sait
+    perdu sa pose, opération dont les formes ne sont plus dans le dessin
+    (`empty_ops`), avertissement « BLOQUANT » du post (arrêt qu'il ne sait
     pas écrire…). Rend les textes."""
     out = half_notes(doc, setup, all_paths if all_paths is not None else toolpaths, linked) if half else []
     out += [t for lv, t in setup_changes(doc, setup, toolpaths) if lv == BLOQUANT]   # jamais à moitié actif (08/12)
     out += [t for lv, t in stop_notes(doc, setup, toolpaths) if lv == BLOQUANT]
     out += [t for lv, t in surface_notes(doc, setup) if lv == BLOQUANT]
+    out += [t for lv, t in empty_ops(doc, setup, toolpaths, all_paths) if lv == BLOQUANT]
+    out += unset_lasers(setup, toolpaths)
+    out += laser_entries(setup, toolpaths)
     out += [w for w in post_warnings if w.startswith('BLOQUANT')]
+    out += [text for lv, start, text in to_pick_again(doc, setup, toolpaths, all_paths)      # n'usine plus rien
+            if lv == BLOQUANT and not any(t.startswith(start) for t in out)]
     return out
 
 
@@ -353,9 +538,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
         if not zero[1]:
             add((ATTENTION, f'Zéro du programme (X0 Y0) : {zero[0]}. L\'opérateur devra régler l\'origine de la '
                             'machine sur ce point précis, sans repère sur la plaque.'))
-    for tp in toolpaths:
-        if not (tp.moves or tp.cycles):
-            add((ATTENTION, f'« {tp.name or "opération"} » ne produit aucun parcours.'))
+    for note in empty_ops(doc, setup, toolpaths, all_paths):        # rien d'usiné, et ce qui passe derrière
+        add(note)
     # sortie de plaque, au-delà du rayon de l'outil (un détourage extérieur la déborde d'autant)
     pl = getattr(doc, 'plate', None)
     if pl is not None:
@@ -400,10 +584,26 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
         add((ATTENTION, 'Espace de travail : ' + text))
     for lv, text in setup_changes(doc, setup, toolpaths):            # pièce à tourner sans arrêt
         add((lv, text))
+    for text in unset_lasers(setup, toolpaths):                    # laser créé d'office, jamais réglé
+        add((BLOQUANT, text))
+    for text in laser_entries(setup, toolpaths):                   # deux durées pour une entrée
+        add((BLOQUANT, text))
+    for text in rough_faster(setup, toolpaths):                    # ébauche plus vive que la finition
+        add((ATTENTION, text))
+    for text in unread_steps(setup, toolpaths):                    # gravure : passe en Z réglée au mauvais endroit
+        add((ATTENTION, text))
     for note in surface_notes(doc, setup):                         # surface sans sa pose, disparue
         add(note)
     for note in stop_notes(doc, setup, toolpaths):                 # arrêt qui annonce une autre prise
         add(note)
+    for lv, start, text in to_pick_again(doc, setup, toolpaths, all_paths):      # objets choisis disparus du dessin
+        said = [n for n in r.notes if n[1].startswith(start)] if lv == BLOQUANT else []
+        if any(n[0] == BLOQUANT for n in said):                    # déjà dit, bloquant
+            continue
+        for n in said:                                             # « ne produit aucun parcours » : un seul avis
+            r.notes.remove(n)
+            text = f'{n[1]} {text}'
+        add((lv, text))
     if all_paths is not None:                                      # active, mais pas dans le programme
         listed: dict = {}
         for tp in all_paths:
@@ -429,10 +629,25 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
             by_number.setdefault(t.number, set()).add((t.kind, round(t.diameter, 4), t.power, t.frequency,
                                                        t.pulse))
     for n, sets in sorted(by_number.items()):
-        if len(sets) > 1:
+        if len(sets) > 1 and all(x[0] == 'laser' for x in sets):     # (15/12 : le numéro d'un laser, son entrée)
+            if len({x[4] for x in sets}) > 1:        # durées différentes : bloquant (`laser_entries`, 17/12)
+                continue
+            why = 'selon la machine, la puissance et la fréquence viennent de cette entrée ou du programme, et un de ' \
+                'ces usages n’aurait pas les siennes'
+            add((ATTENTION, f'L’entrée n° {n} du magasin laser est appelée pour {len(sets)} réglages différents : '
+                            f'{why} — donnez à chaque outil son entrée (fiche de l’outil, « Entrée du magasin laser '
+                            '(T) »).'))
+        elif len(sets) > 1:
             add((ATTENTION, f'T{n} est appelé pour {len(sets)} outils ou réglages différents : selon la machine, '
                             f'c’est son magasin ou le programme qui règle T{n}, et un de ces usages n’aura pas ses '
                             'réglages — donnez-leur des numéros distincts.'))
+    from .model import auto_entry
+    for t in [setup.tool(i) for i in dict.fromkeys(tp.tool_id for tp in live)]:
+        if t is not None and t.kind == 'laser' and (t.number <= 0 or auto_entry(t)):
+            entry = 'l’entrée du magasin laser n’est pas réglée' if t.number <= 0 else \
+                f'l’entrée n° {t.number} du magasin laser a été donnée d’office'
+            add((ATTENTION, f'« {t.name} » : {entry} — la machine y prend la durée d’impulsion : vérifiez-la dans la '
+                            'fiche de l’outil.'))
     from .model import cone_body_note
     for t in [setup.tool(i) for i in dict.fromkeys(tp.tool_id for tp in live)]:
         note = cone_body_note(t) if t is not None else None

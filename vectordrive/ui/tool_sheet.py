@@ -22,9 +22,12 @@ from ..i18n import tr
 FIELDS = (('name', 'text'), ('kind', 'kind'), ('number', 'int'), ('diameter', 'num'), ('tip', 'num'),
           ('angle', 'num'), ('cut_length', 'num'), ('stickout', 'num'), ('holder_diameter', 'num'),
           ('flutes', 'int'), ('spindle', 'num'), ('feed', 'num'), ('finish_feed', 'num'), ('plunge', 'num'), ('ramp_feed', 'num'),
-          ('step_down', 'num'), ('stepover', 'num'), ('power', 'num'), ('frequency', 'num'), ('pulse', 'int'),
+          ('step_down', 'num'), ('stepover', 'num'), ('power', 'num'), ('pulse', 'int'), ('frequency', 'num'),
           ('vendor', 'text'),
           ('ref', 'text'), ('notes', 'text'))
+#: lignes d'un laser, sous la fréquence : l'entrée du magasin (son numéro), puis le couple F-T
+ENTRY_ROW = [k for k, _g in FIELDS].index('frequency') + 1
+COUPLE_ROW = ENTRY_ROW + 1
 TITLES = {'name': 'Nom', 'tip': 'Pointe (mm)', 'holder_diameter': 'Ø de l\'écrou de pince / porte-outil (mm)',
           'power': 'Puissance laser (%)', 'frequency': 'Fréquence laser (kHz)',
           'pulse': 'Durée d’impulsion laser (ns)', 'notes': 'Notes'}
@@ -81,6 +84,7 @@ class ToolSheet(QWidget):
         form = QGridLayout(form_w)
         self.w: dict = {}
         self.col_boxes: dict = {}
+        self.labels: dict = {}
         for row, (key, genre) in enumerate(FIELDS):
             if genre == 'text':
                 w = QLineEdit()
@@ -107,9 +111,11 @@ class ToolSheet(QWidget):
                 w.setRange(0, model.PULSE_MAX_NS)                # une seule borne (formulaire, fiche, import)
                 w.setToolTip(tr('Durée d’impulsion de la source (ns) ; avec la fréquence, le couple F-T de TauDrive '
                                 '(« 200-60 » : 200 kHz, 60 ns). Elle n’est pas écrite dans les programmes : la machine '
-                                'la prend dans son magasin, par le numéro T. 0 : non réglée'))
+                                'la prend dans son magasin laser, à l’entrée de l’outil. 0 : non réglée'))
             self.w[key] = w
-            form.addWidget(QLabel(tr(_title(key))), row, 0)
+            row += 2 * (row >= ENTRY_ROW)                # deux lignes libres sous la fréquence, pour un laser
+            self.labels[key] = QLabel(tr(_title(key)))
+            form.addWidget(self.labels[key], row, 0)
             form.addWidget(w, row, 1)
             if key in KEYS and key != 'name':
                 box = QCheckBox(tr('en colonne'))
@@ -118,6 +124,16 @@ class ToolSheet(QWidget):
                 box.toggled.connect(lambda on, k=key: self._show_column(k, on))
                 form.addWidget(box, row, 2)
                 self.col_boxes[key] = box
+        from .laser_couple import CoupleBox              # laser : le couple F-T proposé (15/12)
+        self.couple_box = CoupleBox(self.w['frequency'], self.w['pulse'], self.w['power'], settings, lambda: (
+            self.w['number'].value(), self.tool is not None and model.auto_entry(self.tool)
+            and self.w['number'].value() == self.tool.number))
+        self.w['number'].valueChanged.connect(lambda _v: self.couple_box.sync())
+        self._grid = form
+        self.labels['couple'] = QLabel(tr('Couple F-T'))
+        form.addWidget(self.labels['couple'], COUPLE_ROW, 0, Qt.AlignmentFlag.AlignTop)
+        form.addWidget(self.couple_box, COUPLE_ROW, 1, 1, 2)
+        self.w['kind'].currentIndexChanged.connect(lambda _i: self._sync_kind())
         sc = QScrollArea()
         sc.setWidgetResizable(True)
         sc.setWidget(form_w)
@@ -140,6 +156,23 @@ class ToolSheet(QWidget):
             from .tool_columns import listen
             listen(tree, self.sync_columns)
         self.show_tool(None)
+
+    def _sync_kind(self) -> None:
+        """Un laser : ni broche, ni plongée, ni passes (`model.TOOL_KIND_HIDDEN`), son numéro sous la durée et la
+        fréquence, et ses couples F-T. Les autres natures : tous leurs champs, comme avant."""
+        kind = self.w['kind'].currentData()
+        laser = kind == 'laser'
+        at = ENTRY_ROW if laser else [k for k, _g in FIELDS].index('number')
+        for c, w in enumerate((self.labels['number'], self.w['number'], self.col_boxes.get('number'))):
+            if w is not None:
+                self._grid.addWidget(w, at, c)
+        for key, lab in self.labels.items():
+            show = model.shows_field(key, kind) if laser else key != 'couple'
+            if key != 'couple':
+                lab.setText(tr(model.tool_field_label(key, kind, _title(key)) if laser else _title(key)))
+            for w in (lab, self.w.get(key, self.couple_box), self.col_boxes.get(key)):
+                if w is not None:
+                    w.setVisible(show)
 
     def _touched(self, *_a) -> None:
         if not self._loading and self.tool is not None:
@@ -183,6 +216,7 @@ class ToolSheet(QWidget):
         editable = t is not None and source in (MINE, DOC)
         for w in self.w.values():
             w.setEnabled(editable)
+        self.couple_box.setEnabled(editable)
         self.save_btn.setEnabled(editable)
         self.history_btn.setEnabled(t is not None and bool(getattr(t, 'history', None)))
         self.drawing_paths = {}
@@ -203,6 +237,8 @@ class ToolSheet(QWidget):
                 else:
                     w.setValue(float(v or 0.0))
             self._shown = {key: self._value(key, genre) for key, genre in FIELDS}
+            self._sync_kind()
+            self.couple_box.sync()
         finally:
             self._loading = False
         if t is None:
@@ -245,6 +281,7 @@ class ToolSheet(QWidget):
                 model.note_change(t, key, getattr(t, key, 0.0), v, tr('fiche de l’outil'))
             setattr(t, key, v)
             done.append(key)
+        model.confirm_entry(t)                           # fiche validée : son entrée du magasin est vue
         if 'vendor' in done or 'ref' in done:
             t.catalog = dict(t.catalog or {}, fournisseur=t.vendor, reference=t.ref)
         return done

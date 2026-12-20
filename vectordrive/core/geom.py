@@ -326,6 +326,22 @@ class Cubic(Segment):
         return min(xs), min(ys), max(xs), max(ys)
 
 
+@dataclass(frozen=True, slots=True)
+class RunCubic(Cubic):
+    """Cubique tirée par plus de deux points hors courbe (Mode Point, demande du 16/12 : un point en courbe supprimé
+    laisse ses voisins hors courbe). Pour tout le reste de l'application c'est une cubique ordinaire (p0, p1, p2, p3) ;
+    `off` : les points hors courbe, dans l'ordre du tracé, là où l'utilisateur les voit ; `left` : les premiers, liés au
+    départ, les autres à l'arrivée. p1 et p2 se calculent d'eux (`core.nodes.run_segment`)."""
+    off: tuple = ()
+    left: int = 1
+
+    def transformed(self, m: Affine) -> 'RunCubic':
+        return RunCubic(*(m.apply(p) for p in self.controls()), tuple(m.apply(p) for p in self.off), self.left)
+
+    def reversed(self) -> 'RunCubic':
+        return RunCubic(self.p3, self.p2, self.p1, self.p0, self.off[::-1], len(self.off) - self.left)
+
+
 # Gauss-Legendre à 8 points sur [0, 1] : abscisses et poids.
 _GL_X = (0.0198550717512319, 0.1016667612931866, 0.2372337950418355, 0.4082826787521751,
          0.5917173212478249, 0.7627662049581645, 0.8983332387068134, 0.9801449282487681)

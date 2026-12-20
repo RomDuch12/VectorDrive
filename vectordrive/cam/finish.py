@@ -25,6 +25,8 @@ BARE_MARGIN = 0.1
 BARE_HEIGHTS = 4
 #: pas du contrôle le long de l'anneau (mm, au plus)
 BARE_STEP = 0.02
+#: points contrôlés à la fois : la mémoire ne suit plus la longueur des contours (150 000 points pour un bord de 3 m)
+BARE_ROWS = 500_000
 
 
 def _rdp3(pts: list, eps: float) -> list:
@@ -68,15 +70,32 @@ class _Graph:
         self.cells: dict = {}
         self.he: list = []
         self.out: dict = {}
+        self._moved = False                               # un nœud déplacé (`move`) reste dans la case de sa création
+        self.base = None                                  # les formes rentrées de la distance de la passe (`_level_graph`)
+        self.axis: list = []                              # l'axe médian entier, avant raccords et élagage des petits bouts
+        self.fit: list = []                               # chaque forme rentrée d'une demi-pointe (`_axis_chains`)
 
     def near(self, p, radius: float):
         """Le nœud le plus près de `p`, à moins de `radius` (au plus la taille d'une case de la grille)."""
-        cx, cy = int(math.floor(p[0] / self.cell)), int(math.floor(p[1] / self.cell))
+        cell = self.cell
+        x, y = p[0], p[1]
+        cx, cy = int(math.floor(x / cell)), int(math.floor(y / cell))
+        i0, i1, j0, j1 = cx - 1, cx + 1, cy - 1, cy + 1
+        if not self._moved and 0.0 <= radius < cell / 8:
+            # rayon petit devant la case (0,1 µm pour une case de 60 µm et plus, `chain`) : seules les cases que touche
+            # le disque, avec une marge bien plus large que les arrondis — un nœud d'une autre case n'est jamais à moins
+            # du rayon ; même ordre de visite, même nœud rendu (avant : neuf cases à chaque point, 2 s de 62 sur 40
+            # gravures). Pas après un `move` : le nœud déplacé est resté dans sa case.
+            mx, my = 2 * radius + 1e-6 + 1e-12 * abs(x), 2 * radius + 1e-6 + 1e-12 * abs(y)
+            i0, i1 = max(i0, int(math.floor((x - mx) / cell))), min(i1, int(math.floor((x + mx) / cell)))
+            j0, j1 = max(j0, int(math.floor((y - my) / cell))), min(j1, int(math.floor((y + my) / cell)))
         best, bd = None, radius
-        for i in range(cx - 1, cx + 2):
-            for j in range(cy - 1, cy + 2):
-                for n in self.cells.get((i, j), ()):
-                    d = math.dist(self.pos[n][:2], p[:2])
+        q = p[:2]
+        pos, cells = self.pos, self.cells
+        for i in range(i0, i1 + 1):
+            for j in range(j0, j1 + 1):
+                for n in cells.get((i, j), ()):
+                    d = math.dist(pos[n][:2], q)
                     if d <= bd:
                         best, bd = n, d
         return best
@@ -121,6 +140,7 @@ class _Graph:
     def move(self, n: int, p) -> None:
         """Le nœud n, un bout d'axe approché, va au point exact p."""
         self.pos[n] = tuple(p)
+        self._moved = True
         for h in self.out.get(n, ()):
             e = self.he[h]
             e[2][0] = self.pos[n]
@@ -191,10 +211,14 @@ def _overlay(fn: str, a, b):
         return getattr(shapely, fn)(shapely.make_valid(a), shapely.make_valid(b), grid_size=1e-6)
 
 
-def _axis_chains(reg, d: float, rt: float, tan_h: float, depth: float, step: float, qs: int, pulls: list, walls=None) -> list:
+#: la pointe entre là où la demi-largeur la dépasse de plus que cela (mm)
+AXIS_GAP = 1e-3
+
+
+def _axis_chains(reg, d: float, rt: float, tan_h: float, depth: float, step: float, qs: int, pulls: list, walls=None, fit_out: list | None = None) -> list:
     """L'axe médian là où la forme est trop étroite pour l'anneau à la distance d : [(x, y, z)…], la pointe descend selon la demi-largeur
     locale. Il va jusqu'au point où l'anneau se referme, pour s'y raccorder. Les seuls recoins d'angle n'en demandent pas : les tirés d'angle
-    (`pulls`) les font."""
+    (`pulls`) les font. `fit_out` : y met chaque forme rentrée d'une demi-pointe (`AXIS_GAP` de plus)."""
     import numpy as np
     import shapely
     from .advanced import medial_axis
@@ -214,7 +238,9 @@ def _axis_chains(reg, d: float, rt: float, tan_h: float, depth: float, step: flo
             out[i] = S._erode_one(forms[i], x, qs)
         return out
 
-    fit = retrait(rt + 1e-3)
+    fit = retrait(rt + AXIS_GAP)
+    if fit_out is not None:
+        fit_out[:] = list(fit)
     opened = shapely.buffer(retrait(d), d, quad_segs=qs)
     try:
         rest = shapely.difference(fit, opened)
@@ -297,17 +323,21 @@ class _Bare:
     n'est pas entré, la pointe d'un angle aigu, le pied d'une branche étroite où son anneau s'arrête plus loin.
     `prepare(chemins)` les contrôle tous d'un coup (un `contains_xy` par hauteur pour toute la cote : avant, un
     `linspace` et quatre `contains_xy` par segment, 4,4 s au lieu de 1 s pour 90 lettres). `length` : la longueur
-    rendue (mm)."""
+    rendue (mm). `memo` : {cote : surface creusée}, commun aux passes (une cote contrôlée par deux passes : calculée une fois)."""
 
-    def __init__(self, prev, setup, z: float, rt: float, tan_h: float, tol: float):
+    def __init__(self, prev, setup, z: float, rt: float, tan_h: float, tol: float, memo: dict | None = None):
         import shapely
         from . import linkprev
         self.covers = []                                 # ce qui est creusé à chaque hauteur, moins le disque du cône
         # (bornée : une tolérance proche de la demi-pointe ne réduit pas le disque contrôlé à un point)
         margin = min(max(tol, BARE_MARGIN * rt), rt / 2)
+        memo = {} if memo is None else memo
         for k in range(BARE_HEIGHTS):
             h = -z * k / BARE_HEIGHTS
-            done = linkprev.cleared(prev, setup, z + h + 1e-6, tol)
+            at = z + h + 1e-6
+            if at not in memo:
+                memo[at] = linkprev.cleared(prev, setup, at, tol)
+            done = memo[at]
             core = None if done is None or done.is_empty else done.buffer(-(rt + h * tan_h - margin))
             if core is None or core.is_empty:
                 self.covers = None                       # rien de creusé assez large à cette hauteur : tout l'anneau
@@ -318,37 +348,55 @@ class _Bare:
         self._memo: dict = {}                            # id(chemin) → (chemin, points par segment, faits)
 
     def prepare(self, paths) -> None:
-        """Les points de contrôle (au milieu de chaque pas d'au plus `BARE_STEP`) de tous les chemins, jugés d'un
-        coup."""
+        """Les points de contrôle (au milieu de chaque pas d'au plus `BARE_STEP`) de tous les chemins, jugés par paquets de
+        `BARE_ROWS`, un long segment à cheval sur plusieurs s'il le faut ; gardés pour les seuls chemins faits en partie."""
         import numpy as np
         import shapely
+        from ..core import progress
         paths = [p for p in paths if len(p) >= 2]
         if self.covers is None or not paths:
             return
         A = np.array([a[:2] for p in paths for a in p[:-1]], dtype=float)
         B = np.array([b[:2] for p in paths for b in p[1:]], dtype=float)
         n = np.maximum(1, np.ceil(np.hypot(B[:, 0] - A[:, 0], B[:, 1] - A[:, 1]) / BARE_STEP)).astype(np.int64)
-        first = np.cumsum(n) - n
-        seg = np.repeat(np.arange(len(n)), n)
-        t = (np.arange(int(n.sum())) - first[seg] + 0.5) / n[seg]
-        xs = A[seg, 0] + (B[seg, 0] - A[seg, 0]) * t
-        ys = A[seg, 1] + (B[seg, 1] - A[seg, 1]) * t
-        ok = np.ones(len(xs), dtype=bool)
-        for core in self.covers:                         # (chaque hauteur sur les points encore jugés faits)
-            idx = np.flatnonzero(ok)
-            if not len(idx):
-                break
-            ok[idx] = shapely.contains_xy(core, xs[idx], ys[idx])
+        ends = np.cumsum(n)
+        first, total = ends - n, int(ends[-1])
+
+        def judge(c0: int, c1: int):
+            """Les points c0 à c1 − 1 : faits ou non."""
+            s0, s1 = np.searchsorted(ends, (c0, c1 - 1), side='right').tolist()
+            here = np.arange(s0, s1 + 1)                 # ses segments, et combien de leurs points
+            seg = np.repeat(here, np.minimum(ends[here], c1) - np.maximum(first[here], c0))
+            t = (np.arange(c0, c1) - first[seg] + 0.5) / n[seg]
+            xs = A[seg, 0] + (B[seg, 0] - A[seg, 0]) * t
+            ys = A[seg, 1] + (B[seg, 1] - A[seg, 1]) * t
+            ok = np.ones(len(xs), dtype=bool)
+            for core in self.covers:                     # (chaque hauteur sur les points encore jugés faits)
+                idx = np.flatnonzero(ok)
+                if not len(idx):
+                    break
+                ok[idx] = shapely.contains_xy(core, xs[idx], ys[idx])
+            return ok
         # par chemin : ses points, combien sont faits (tous : rien à rendre ; aucun : tout le chemin, sans détail)
-        segs = np.array([len(p) - 1 for p in paths])
-        pts = np.add.reduceat(n, np.cumsum(segs) - segs)
-        done = np.add.reduceat(ok.astype(np.int64), np.cumsum(pts) - pts)
-        k = j = 0
-        for p, m, c in zip(paths, pts.tolist(), done.tolist()):
-            self._memo[id(p)] = (p, n[k:k + len(p) - 1].tolist(), ok[j:j + m], 'fait' if c == m else
-                                 'nu' if c == 0 else '')
-            k += len(p) - 1
-            j += m
+        last = np.cumsum([len(p) - 1 for p in paths])
+        stop = ends[last - 1].tolist()
+        i, parts = 0, []                                 # le chemin en cours, ses points déjà jugés
+        for c0 in range(0, total, BARE_ROWS):
+            if c0:
+                progress.check()
+            c1 = min(total, c0 + BARE_ROWS)
+            ok, at = judge(c0, c1), c0
+            while i < len(paths) and stop[i] <= c1:
+                parts.append(ok[at - c0:stop[i] - c0])
+                at, p = stop[i], paths[i]
+                count = sum(int(np.count_nonzero(x)) for x in parts)
+                what = 'fait' if count == sum(map(len, parts)) else 'nu' if not count else ''
+                k = int(last[i])
+                self._memo[id(p)] = (p, [], None, what) if what else \
+                    (p, n[k - len(p) + 1:k].tolist(), np.concatenate(parts), '')
+                i, parts = i + 1, []
+            if at < c1:
+                parts.append(ok[at - c0:].copy())
 
     def __call__(self, path: list) -> list:
         import numpy as np
@@ -571,17 +619,20 @@ def _limit_pulls(pulls: list, walls) -> list:
     return out
 
 
-def _level_graph(reg, z: float, rt: float, tan_h: float, op, step: float, qs: int, wall_right: bool, walls=None, corners=None) -> tuple:
+def _level_graph(reg, z: float, rt: float, tan_h: float, op, step: float, qs: int, wall_right: bool, walls=None, corners=None,
+                 snap: float | None = None) -> tuple:
     """Le graphe d'une passe à la cote z, et l'ensemble des sommets de tiré d'angle (avec ceux dont le pied n'est pas sur l'anneau).
-    `corners` : les angles de `_pull_corners`, communs à toutes les passes."""
+    `corners` : les angles de `_pull_corners`, communs à toutes les passes. `snap` (une petite forme, `_small_forms`) : les bouts raccordés
+    à cette distance, aucune petite branche enlevée ; None : trois pas, et les branches de moins de quatre pas enlevées."""
     import shapely
     from shapely.geometry import LineString
     depth = -z
     d = rt + depth * tan_h
     ax_step = max(0.02, min(step, d / 2)) if d > 0 else 0.02
-    snap = 3 * ax_step
+    whole = snap is not None
+    snap = snap if whole else 3 * ax_step
     g = _Graph(wall_right, snap)
-    base = S.erode(reg, d, qs)
+    base = g.base = S.erode(reg, d, qs)
     if not base.is_empty:
         for ring in S.rings_of(base, not wall_right):
             g.chain([(p[0], p[1], z) for p in ring], 'anneau')
@@ -590,7 +641,9 @@ def _level_graph(reg, z: float, rt: float, tan_h: float, op, step: float, qs: in
     pulls = _limit_pulls(_pulls(reg, d, max_angle, corners), walls)
     # les axes, sans ce que les tirés d'angle font déjà : leur géométrie exacte remplace celle du Voronoï
     tubes = [LineString([v, (v[0] + b[0] * reach / s, v[1] + b[1] * reach / s)]) for v, b, s, reach in pulls if reach > 1e-6]
-    chains = _axis_chains(reg, d, rt, tan_h, depth, step, qs, pulls, walls)
+    fit: list = []
+    chains = g.axis = _axis_chains(reg, d, rt, tan_h, depth, step, qs, pulls, walls, fit)
+    g.fit = fit
     if chains and tubes:
         tree = shapely.STRtree(tubes)
         kept = []
@@ -607,14 +660,15 @@ def _level_graph(reg, z: float, rt: float, tan_h: float, op, step: float, qs: in
                 kept.append(c)
         chains = kept
     eps = max(1e-3, min(0.005, ax_step / 4))
+    tight = SMALL_TOL if whole else 0.01
 
     def clear(a, b) -> bool:
-        """Le cône passe de a à b sans toucher de paroi (à 0,01 mm près)."""
+        """Le cône passe de a à b sans toucher de paroi (à 0,01 mm près, 0,004 dans une petite forme)."""
         n = max(2, min(12, int(math.dist(a[:2], b[:2]) / max(ax_step / 2, 0.01)) + 1))
         for i in range(n + 1):
             t = i / n
             x, y, zi = a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]), a[2] + t * (b[2] - a[2])
-            if zi < -1e-6 and walls.query_nearest(shapely.points(x, y), return_distance=True, all_matches=False)[1][0] < rt - zi * tan_h - 0.01:
+            if zi < -1e-6 and walls.query_nearest(shapely.points(x, y), return_distance=True, all_matches=False)[1][0] < rt - zi * tan_h - tight:
                 return False
         return True
 
@@ -625,7 +679,8 @@ def _level_graph(reg, z: float, rt: float, tan_h: float, op, step: float, qs: in
             if at is not None and clear(g.pos[at], c[inner]):
                 c[end] = g.pos[at]
         g.edge(c, 'axe')
-    _drop_short_leaves(g, 4 * ax_step)
+    if not whole:
+        _drop_short_leaves(g, 4 * ax_step)
     apex_z = rt / tan_h if op.ramp else 0.0
     short = set()
     for v, b, s, reach in pulls:
@@ -650,8 +705,10 @@ def _level_graph(reg, z: float, rt: float, tan_h: float, op, step: float, qs: in
 def _drop_short_leaves(g: _Graph, limit: float) -> None:
     """Enlève les petits bouts d'axe sans issue laissés par le Voronoï."""
     dead = set()
-    for k, e in enumerate(g.he):
-        if k in dead or e[4] != 'axe' or k % 2:
+    he = g.he
+    for k in range(0, len(he), 2):                       # une demi-arête par arête (les paires)
+        e = he[k]
+        if e[4] != 'axe' or k in dead:
             continue
         free = len(g.out[e[0]]) == 1 or len(g.out[e[1]]) == 1
         length = sum(math.dist(a[:2], b[:2]) for a, b in zip(e[2], e[2][1:]))
@@ -659,8 +716,10 @@ def _drop_short_leaves(g: _Graph, limit: float) -> None:
             dead |= {k, e[3]}
     if not dead:
         return
-    for n, hs in list(g.out.items()):
-        g.out[n] = [h for h in hs if h not in dead]
+    # seuls les nœuds d'où part une demi-arête enlevée (avant : la liste des départs de tous les nœuds de la passe
+    # refaite, 1,3 s sur 40 gravures)
+    for n in sorted({he[k][0] for k in dead}):
+        g.out[n] = [h for h in g.out[n] if h not in dead]
         if not g.out[n]:
             del g.out[n]
     for k in dead:
@@ -742,6 +801,357 @@ def _start_path(path: list, m, offset: float, short: set, em_pos) -> list:
     return _rotate(path, S._start_after_corner(ring2d, m, offset))
 
 
+#: petites formes sans anneau (l'intérieur d'un P, d'un R, d'un A : demande du 19/12) : une pointe de moins (mm) au fond n'y compte pas
+SMALL_Z = 0.02
+#: … reprises à un pas plus fin quand il y reste plus que cela au-dessus de l'axe (mm ; au plus un quart de la passe). Pour moins, l'entrée en
+#: pente coûte plus que la matière : 159 tours de 13 mm pour 0,04 mm de profondeur à la pointe de 0,6 d'un dessin réel, 9 minutes
+SMALL_LEFT = 0.1
+#: … le pas : cette part de leur demi-largeur (au plus celui de l'opération)
+SMALL_STEP = 0.2
+#: … et le raccord des bouts (mm), toutes les branches gardées : l'axe médian, déjà élagué, est juste ; c'est le raccord qui le perdait
+SMALL_SNAP = 0.02
+#: … et ce que le cône peut y entamer d'une paroi (mm) à ces raccords
+SMALL_TOL = 0.004
+
+
+#: points cherchés à la fois (`_left_over`) : au plus cela de couples point-segment en mémoire, portée entière comprise
+LEFT_NEAR, LEFT_FAR = 20000, 2000
+
+
+def _left_over(g: _Graph, pts, rt: float, tan_h: float, z: float, rough: bool):
+    """Pour chaque point (x, y, z) de `pts` (tableau) : la matière (mm) que les chemins du graphe, à la passe `z`, laissent au-dessus
+    de sa cote, la pointe et les flancs du cône compris. Un majorant, juste du bon côté de `_enough` et, à moins de `SMALL_LEFT` de
+    la surface, de la moitié de la cote : les chemins à côté d'abord, puis, pour les seuls points encore hauts, jusqu'où un cône
+    posé au fond les baisserait assez (une profondeur automatique de 11 mm portait à 3 mm autour de chaque point : 5 Go)."""
+    import numpy as np
+    import shapely
+    out = -pts[:, 2]
+    segs = [(*a, *b) for i, e in enumerate(g.he) if e[4] != 'dos' and (e[4] == 'anneau' or i % 2 == 0) for a, b in zip(e[2], e[2][1:])]
+    if not segs or not len(pts):
+        return out
+    P = np.array(segs, dtype=float)
+    tree = shapely.STRtree(shapely.linestrings(P[:, (0, 1, 3, 4)].reshape(-1, 2, 2)))
+    at = shapely.points(pts[:, :2])
+    enough = _enough(z, rough)
+    half = np.where(pts[:, 2] >= -SMALL_LEFT, -pts[:, 2] / 2, enough)        # (celui des parties à peine plus larges que la pointe)
+
+    def lower(idx, reach) -> None:
+        i, j = tree.query(at[idx], predicate='dwithin', distance=reach)
+        i = idx[i]
+        a, ab, q = P[j, :3], P[j, 3:] - P[j, :3], pts[i]
+        n2 = (ab[:, :2] ** 2).sum(axis=1)
+        t = np.clip(((q[:, :2] - a[:, :2]) * ab[:, :2]).sum(axis=1) / np.where(n2 > 1e-18, n2, 1.0), 0.0, 1.0)
+        c = a + ab * t[:, None]
+        far = np.hypot(q[:, 0] - c[:, 0], q[:, 1] - c[:, 1])
+        np.minimum.at(out, i, c[:, 2] + np.maximum(0.0, far - rt) / tan_h - q[:, 2])
+    near = 2 * rt + 0.05
+    for k in range(0, len(pts), LEFT_NEAR):
+        idx = np.arange(k, min(k + LEFT_NEAR, len(pts)))
+        lower(idx, near)
+    reach = rt + np.maximum(0.0, np.maximum(enough, half) + pts[:, 2] - z) * tan_h + 1e-6
+    high = np.flatnonzero((out > np.minimum(enough, half)) & (reach > near))
+    for k in range(0, len(high), LEFT_FAR):
+        lower(high[k:k + LEFT_FAR], reach[high[k:k + LEFT_FAR]])
+    return out
+
+
+def _enough(z: float, rough: bool) -> float:
+    """Ce que la passe à la cote `z` peut laisser au-dessus de l'axe (mm). `rough` : une ébauche que sa passe de finition suit au même
+    outil, et qui fera les petites poches ; un quart de la passe seulement."""
+    return -z / 4 if rough else min(SMALL_LEFT, -z / 4)
+
+
+def _starved(left, z: float, rough: bool):
+    """Où la passe à la cote `z` laisse trop de matière au-dessus de l'axe (`_enough`)."""
+    return left > _enough(z, rough)
+
+
+class _Pockets:
+    """Ce que la pointe peut atteindre, partie par partie : la région rentrée d'une demi-pointe (`fit` de `_axis_chains`, une par forme de
+    `forms`). Une poche ouverte par un goulet plus étroit que la pointe (l'intérieur d'un e, d'un c presque fermé) y est à part de la forme
+    qui l'entoure, et deux formes qui se touchent par un sommet aussi. Commun aux passes."""
+
+    def __init__(self, forms, fit, gap: float, rt: float, rough: bool):
+        import numpy as np
+        import shapely
+        parts, of = shapely.get_parts(np.asarray(fit, dtype=object), return_index=True)
+        ok = (shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)
+        self.forms, self.parts, self.of, self.gap, self.rt = forms, parts[ok], of[ok], gap, rt
+        self.rough = rough
+        self.count = np.bincount(self.of, minlength=len(forms))
+        self.tree = shapely.STRtree(self.parts)
+        self.shallow: set = set()                         # à la dernière passe : à peine plus larges que la pointe (`_small_forms`)
+        self.again: set = set()                           # reprises à une passe quelconque (`_small_graph`)
+        self.discs: dict = {}
+        self.shapes: dict = {}
+
+    def disc(self, ids: list) -> None:
+        """`discs` : {partie : (centre, rayon)} du plus grand cercle inscrit de la forme autour d'elle, pour les parties `ids`."""
+        import shapely
+        todo = [i for i in ids if i not in self.discs]
+        if todo:
+            for i, line in zip(todo, shapely.maximum_inscribed_circle(self.parts[todo], tolerance=0.002)):
+                c = shapely.get_coordinates(line)
+                self.discs[i] = ((float(c[0, 0]), float(c[0, 1])), float(math.dist(c[0], c[-1])) + self.gap)
+
+    def core(self, i: int, z: float, tan_h: float) -> tuple:
+        """Le centre de la partie `i` (`disc` fait), à la cote où le cône y descend à cette passe."""
+        (x, y), r = self.discs[i]
+        return x, y, max(z, -(r - self.rt) / tan_h)
+
+    def shape(self, i: int):
+        """La forme à graver pour la partie `i` : la sienne entière ; s'il y a d'autres parties dans cette forme, sans ce que la pointe
+        ouvre depuis elles (coupée aux goulets)."""
+        import shapely
+        if self.count[self.of[i]] == 1:
+            return self.forms[self.of[i]]
+        if i not in self.shapes:
+            me = self.parts[i]
+            x0, y0, x1, y1 = me.bounds
+            m = 10 * self.gap + 0.5                       # (les pointes des angles aigus comprises)
+            near = shapely.box(x0 - m, y0 - m, x1 + m, y1 + m)
+            near_me = [int(k) for k in self.tree.query(near, predicate='intersects') if k != i and self.of[k] == self.of[i]]
+            local = _overlay('intersection', self.forms[self.of[i]], near)
+            if near_me:
+                others = shapely.union_all(shapely.buffer(self.parts[near_me], self.gap))
+                local = _overlay('difference', local, _overlay('difference', others, me.buffer(self.gap)))
+            bits = [q for q in shapely.get_parts(local) if q.geom_type == 'Polygon' and q.intersects(me)]
+            self.shapes[i] = max(bits, key=lambda q: q.area) if bits else me.buffer(self.gap)
+        return self.shapes[i]
+
+
+    def behind_necks(self) -> list:
+        """Les bouts de forme où la pointe n'entre pas, derrière un passage trop étroit : ce qu'elle ne touche pas en parcourant les parties,
+        là où la place est la plus large loin de ce qu'elle touche (dans un angle, c'est contre)."""
+        import numpy as np
+        import shapely
+        own = np.unique(self.of)
+        if not len(own):
+            return []
+        near = shapely.buffer(self.parts, self.gap, quad_segs=16)
+        reach = np.array([near[self.of == k][0] if self.count[k] == 1 else shapely.union_all(near[self.of == k]) for k in own.tolist()],
+                         dtype=object)
+        rest = shapely.buffer(_differences(self.forms[own], reach), -SPLINTER / 2)
+        bits, of = shapely.get_parts(rest, return_index=True)
+        ok = (shapely.get_type_id(bits) == 3) & ~shapely.is_empty(bits)
+        bits, of = bits[ok], of[ok]
+        if not len(bits):
+            return []
+        c = shapely.get_coordinates(shapely.maximum_inscribed_circle(bits, tolerance=0.002)).reshape(-1, 2, 2)
+        wide = np.hypot(*(c[:, 0] - c[:, 1]).T) + SPLINTER / 2
+        far = shapely.distance(shapely.points(c[:, 0]), reach[of]) > wide + SPLINTER / 2
+        return list(shapely.buffer(bits[far], SPLINTER / 2))
+
+
+def _differences(a, b):
+    """a[i] − b[i] ; une paire que la bibliothèque refuse : à la précision de `_overlay`."""
+    import numpy as np
+    import shapely
+    try:
+        return shapely.difference(a, b)
+    except shapely.errors.GEOSException:
+        return np.array([_overlay('difference', x, y) for x, y in zip(a, b)], dtype=object)
+
+
+def _inside(polys, points) -> tuple:
+    """(rangs des polygones, rangs des points) : les points dans chaque polygone. Les points dans l'index et non les polygones : c'est
+    l'objet cherché que shapely prépare (une pièce étroite de 4 m : 22 s de moins)."""
+    import shapely
+    i, j = shapely.STRtree(points).query(polys, predicate='intersects')
+    return i, j
+
+
+def _small_forms(g: _Graph, pockets: _Pockets, z: float, tan_h: float) -> tuple:
+    """Les parties (`_Pockets`) trop étroites partout pour l'anneau où la passe n'est pas descendue aussi bas que la pointe le peut, et
+    l'ensemble de celles sans anneau. Le pas de l'axe, le raccord de ses bouts et le seuil de ses petites branches viennent de l'opération
+    (0,1 mm d'office : bouts raccordés à 0,3 mm, branches de moins de 0,4 mm enlevées) : dans une poche d'un demi-millimètre, plus rien
+    n'en restait et l'outil ne la gravait pas. Contrôlé : tout l'axe ; sans axe (un rond), le centre du cercle inscrit."""
+    import numpy as np
+    import shapely
+    none = np.ones(len(pockets.parts), dtype=bool)
+    if g.base is not None and not g.base.is_empty:
+        none[_inside(pockets.parts, shapely.point_on_surface(shapely.get_parts(g.base)))[0]] = False
+    if not none.any():
+        return [], set()
+    pts, of = np.zeros((0, 3)), np.zeros(0, dtype=int)
+    axis = np.array([p for c in g.axis for p in c if p[2] < -SMALL_Z], dtype=float)
+    if len(axis):
+        alone = np.flatnonzero(none)
+        k, at = _inside(pockets.parts[alone], shapely.points(axis[:, :2]))
+        pts, of = axis[at], alone[k]
+    bare = none.copy()
+    bare[of] = False
+    lone = np.flatnonzero(bare).tolist()
+    pockets.disc(lone)
+    lone = [i for i in lone if pockets.discs[i][1] > pockets.rt + SMALL_Z * tan_h]
+    if lone:
+        pts = np.concatenate([pts, np.array([pockets.core(i, z, tan_h) for i in lone], dtype=float)])
+        of = np.concatenate([of, np.array(lone, dtype=int)])
+    if not len(pts):
+        return [], set()
+    left = _left_over(g, pts, pockets.rt, tan_h, z, pockets.rough)
+    bad = np.unique(of[_starved(left, z, pockets.rough)]).tolist()
+    low = np.zeros(len(pockets.parts))
+    np.minimum.at(low, of, pts[:, 2])
+    n = len(low)                                         # la plupart de ses points laissés plus qu'à moitié
+    spare = 2 * np.bincount(of[2 * left > -pts[:, 2]], minlength=n) > np.bincount(of, minlength=n)
+    pockets.shallow = set(np.flatnonzero(spare & (low >= -SMALL_LEFT)).tolist()) - set(bad)       # la pointe n'y ferait qu'effleurer
+    return bad, set(np.flatnonzero(none).tolist()) if bad else set()
+
+
+def _redone(g: _Graph, cycles: list, pockets: _Pockets, bad: list, alone: set) -> tuple:
+    """(Les tours à garder, les parties à refaire). Deux formes qui se touchent par un sommet partagent un tour : un tour qui passe par une
+    partie à refaire est retiré, et toutes les parties qu'il traverse sont refaites, de proche en proche. Un tour qui contient l'anneau, ou
+    passe par une partie qui en a un, est gardé."""
+    import shapely
+    lows, of = [], []
+    for c, cycle in enumerate(cycles):
+        if any(g.he[h][4] == 'anneau' for h in cycle):
+            continue
+        for h in cycle:                                   # le point le plus bas d'un chemin est dans sa partie (le pied d'un tiré d'angle)
+            lows.append(min(g.he[h][2], key=lambda p: p[2])[:2])
+            of.append(c)
+    through: dict = {}
+    if lows:
+        for c, i in zip(of, pockets.tree.nearest(shapely.points(lows)).tolist()):
+            through.setdefault(c, set()).add(i)
+    by_part: dict = {}
+    for c, parts in through.items():
+        if parts <= alone:
+            for i in parts:
+                by_part.setdefault(i, []).append(c)
+    again, gone, todo = set(bad), set(), list(bad)
+    while todo:
+        for c in by_part.get(todo.pop(), ()):
+            if c not in gone:
+                gone.add(c)
+                todo += through[c] - again
+                again |= through[c]
+    return [c for k, c in enumerate(cycles) if k not in gone], sorted(again)
+
+
+def _small_graph(pockets: _Pockets, i: int, z: float, tan_h: float, op, step: float, qs: int, wall_right: bool, walls) -> tuple:
+    """La partie `i` à un pas à sa taille : (son graphe, ses sommets de tiré d'angle, le point où descendre en plus s'il n'a pas d'axe — un
+    rond : le cône y creuse tout en son centre —, ou None, la forme du dessin)."""
+    import numpy as np
+    import shapely
+    rt = pockets.rt
+    pockets.disc([i])
+    form, core, r = pockets.shape(i), pockets.core(i, z, tan_h), pockets.discs[i][1]
+    corners = _pull_corners(form, float(getattr(op, 'corner_pull_angle', 135.0) or 0.0))
+    if corners and pockets.count[pockets.of[i]] > 1:      # les angles du dessin, pas ceux de la coupe au goulet
+        real = walls.query_nearest(shapely.points([c[1][:2] for c in corners]), return_distance=True, all_matches=False)[1] < 1e-6
+        corners = [c for c, ok in zip(corners, real.tolist()) if ok]
+    g, short = _level_graph(form, z, rt, tan_h, op, min(step, r * SMALL_STEP), qs, wall_right, walls, corners, snap=SMALL_SNAP)
+    c = np.array([core], dtype=float)
+    dot = bool(_starved(_left_over(g, c, rt, tan_h, z, pockets.rough), z, pockets.rough)[0])
+    return g, short, core if dot else None, pockets.forms[pockets.of[i]]
+
+
+def _small_tours(g: _Graph, pockets: _Pockets, z: float, tan_h: float, args: tuple) -> tuple:
+    """(les tours de la passe à garder, [`_small_graph`] des parties reprises à la place des autres). Une partie que la bibliothèque
+    refuse garde ses tours, comme celles qui en partagent un avec elle."""
+    import shapely
+    cycles = g.faces()
+    small, alone = _small_forms(g, pockets, z, tan_h)
+    made: dict = {}
+    while small:                                          # reprises plus finement : sans ce que la passe y a laissé
+        kept, again = _redone(g, cycles, pockets, small, alone)
+        try:
+            for i in again:
+                if i not in made:
+                    made[i] = _small_graph(pockets, i, z, tan_h, *args)
+        except shapely.errors.GEOSException:
+            small, alone = [k for k in small if k != i], alone - {i}
+            continue
+        pockets.again |= set(again)
+        return kept, [made[i] for i in again]
+    return cycles, []
+
+
+#: un contour est la paroi d'un tour là où il n'en est pas plus loin, à cela près (rapport, puis mm), que le bord de la forme
+NEAR_WALL, CONTACT = 1.05, 0.01
+
+
+class _Never:
+    """Les contours jamais gravés (le cadre ignoré) : ce qu'une poche reprise leur donnait passe au plus proche des autres — refaite au
+    plus près, elle peut se trouver du côté du cadre, et son tour se perdait. Une forme sans îlot n'a souvent que le cadre : rien ; mais un
+    motif collé au cadre la borde aussi, et son tour unique les longe tous les deux : il va au contour qu'il longe le plus."""
+
+    def __init__(self, never, closed: list, stock: float):
+        self.never, self.closed, self.stock = set(never), closed, stock
+        self.rest = [k for k in range(len(closed)) if k not in self.never]
+        self.tree = None
+
+    def owner(self, who: int, path: list, form) -> int:
+        if who not in self.never or not self.rest:
+            return who
+        import numpy as np
+        import shapely
+        if self.tree is None:
+            self.tree = shapely.STRtree([shapely.LineString([p[:2] for p in self.closed[k]]) for k in self.rest])
+        if form.interiors:
+            return self.rest[int(self.tree.nearest(shapely.Point(min(path, key=lambda p: p[2])[:2])))]
+        pts = shapely.points(np.array([p[:2] for p in path], dtype=float))
+        near = self.tree.nearest(pts)                    # (le bord de la forme est rentré de la surépaisseur, pas les contours)
+        walls = NEAR_WALL * shapely.distance(form.exterior, pts) + self.stock + CONTACT
+        along = near[shapely.distance(self.tree.geometries[near], pts) <= walls]
+        return self.rest[int(np.bincount(along).argmax())] if len(along) else who
+
+
+#: une poche moins large (mm) est un éclat du dessin, pas une poche oubliée (`_skipped`)
+SPLINTER = 0.02
+
+
+def _skipped(doc, setup, op, tp, exact, pockets: _Pockets, frames: list) -> None:
+    """Les poches que la pointe laisse pleines, sautées sans un mot avant (demande du 19/12) : gardées dans `tp.skipped_pockets` et dites dans
+    un avis. 'trop petite' : une forme de `exact` (la région, sans la surépaisseur) où la pointe n'entre nulle part, ou à peine (`shallow`) ; la
+    forme d'un cadre laissé de côté (`frames`) n'en est pas une. 'goulet' : un bout de
+    forme derrière un passage plus étroit que la pointe, où elle n'entre pas non plus (pas les angles, qu'elle arrondit). Si une opération
+    d'après les reprend (liée, gamme…) : gardées sans avis, l'affichage sait qui les grave. La passe de finition dira les siennes."""
+    import numpy as np
+    import shapely
+    if float(op.stock or 0.0) > 0 and getattr(op, 'vcarve_finish', False):
+        return
+    forms = shapely.get_parts(exact)
+    forms = forms[(shapely.get_type_id(forms) == 3) & ~shapely.is_empty(forms)]
+    out = np.ones(len(forms), dtype=bool)
+    deep = [k for k in range(len(pockets.parts)) if k not in pockets.shallow or k in pockets.again]
+    if deep:
+        out[_inside(forms, shapely.point_on_surface(pockets.parts[deep]))[0]] = False
+    out &= 2 * shapely.area(forms) > SPLINTER * shapely.length(forms)
+    small = [q for q in forms[out] if not any(abs(shapely.Polygon(q.exterior).symmetric_difference(f).area) < 0.01 * f.area for f in frames)]
+    necks = pockets.behind_necks()
+    for q, why in [(q, 'trop petite') for q in small] + [(q, 'goulet') for q in necks]:
+        rings = [[[round(x, 4), round(y, 4)] for x, y in r.coords] for r in (q.exterior, *q.interiors)]
+        tp.skipped_pockets.append({'pts': rings[0], 'trous': rings[1:], 'area': round(float(q.area), 5),
+                                   'reason': why, 'left': 1.0 if why == 'trop petite' else None})
+    say_skipped(doc, setup, op, tp)
+
+
+#: ce qui reconnaît l'avis de `say_skipped` parmi ceux d'un parcours
+SKIPPED_MARK = 'poche(s) pas gravée(s)'
+
+
+def say_skipped(doc, setup, op, tp) -> None:
+    """L'avis des poches que la pointe laisse pleines (`tp.skipped_pockets`), un seul, et seulement si aucune opération d'après ne les
+    reprend ; refait pour un parcours repris de la mémoire : la suite a pu changer depuis."""
+    import shapely
+    tp.warnings = [w for w in tp.warnings if SKIPPED_MARK not in w]
+    if not tp.skipped_pockets or S.picked_up_later(doc, setup, op):
+        return
+    floor = S.LOOP_AREA_MIN if S.loop_controlled(op) else math.inf      # en relief, le contrôle des boucles dit déjà les autres
+    small = [d for d in tp.skipped_pockets if d['reason'] == 'trop petite' and d['area'] <= floor]
+    necks = [d for d in tp.skipped_pockets if d['reason'] == 'goulet']
+    said = [f'{len(small)} trop petite(s) pour elle'] if small else []
+    said += [f'{len(necks)} derrière un passage trop étroit'] if necks else []
+    if said:
+        at = [f'X {c.x:.2f} Y {c.y:.2f}' for c in (shapely.point_on_surface(shapely.Polygon(d['pts'], d['trous'])) for d in (small + necks)[:3])]
+        tip = getattr(setup.tool(op.tool_id), 'tip', 0.0)
+        tp.warnings.append(f'gravure 2,5D : {len(small) + len(necks)} {SKIPPED_MARK}, la pointe de {tip:g} mm n\'y entre pas '
+                           f'({", ".join(said)} ; {" ; ".join(at)}{" ; …" if len(small) + len(necks) > 3 else ""}) — un outil plus fin')
+
+
 #: un chemin plus court (mm) est un point : des centaines d'allers-retours sur quelques microns ne seraient pas une pente
 FLAT_PATH = 0.02
 
@@ -778,8 +1188,51 @@ def _v_entry(em, path: list, descent: float, angle: float) -> None:
             em.feed(p[0], p[1], p[2] + base + d_i * si / length)
 
 
-def _emit(em, path: list, z_prev: float, z: float, ramp: bool, angle: float) -> None:
+#: descente droite dans la matière : au plus cela (mm) d'un coup, si l'opération n'a pas de « Passe en Z de la gravure »
+PECK = 0.25
+#: … d'une pointe de `FINE_TIP` (mm) ou moins, la plus fragile : au plus cela, même pour une « Passe en Z » plus grande (19/12)
+PECK_FINE, FINE_TIP = 0.1, 0.1
+#: … et de combien (mm) l'outil se dégage entre deux paliers
+PECK_LIFT = 0.1
+#: allers-retours d'une plongée angulaire, au plus : un chemin trop court pour eux (une poche presque ronde) prend les paliers droits
+V_TRIPS = 8
+
+
+def _round(path: list, descent: float, angle: float) -> bool:
+    """Le chemin est trop court pour une plongée angulaire de `descent` : un point, ou plus de `V_TRIPS` allers-retours."""
+    tan_a = math.tan(math.radians(angle))
+    if tan_a <= 1e-6 or descent <= 0:
+        return False
+    n = sum(math.dist(a[:2], b[:2]) for a, b in zip(path, path[1:]))
+    return n < FLAT_PATH or descent / tan_a / 2 > V_TRIPS * n + 1e-9
+
+
+def _from_lowest(path: list) -> list:
+    """Le même chemin, pris en son point le plus bas : fermé, il en fait le tour ; ouvert, il va au départ puis le suit tout entier."""
+    k = min(range(len(path)), key=lambda i: path[i][2])
+    if math.dist(path[0], path[-1]) < 1e-9:
+        return path[k:] + path[1:k + 1]
+    return path[k::-1] + path[1:]
+
+
+def _peck(em, top: float, z: float, step: float) -> None:
+    """Descente droite de `top` à `z`, à l'avance de plongée, par paliers d'au plus `step`, l'outil dégagé de `PECK_LIFT` entre deux."""
+    x, y, _z = em.pos
+    n = max(1, math.ceil((top - z) / step - 1e-6))
+    for k in range(1, n + 1):
+        em.plunge(top + (z - top) * k / n)
+        if k < n:
+            em.feed(x, y, em.pos[2] + PECK_LIFT)
+
+
+def _emit(em, path: list, z_prev: float, z: float, ramp: bool, angle: float, step: float = PECK, pecked: dict | None = None) -> None:
+    """`pecked` : {point : cote} des descentes par paliers déjà faites. Ailleurs, elles partent de la surface : la passe d'avant, un
+    anneau autour, a pu laisser le milieu plein."""
     descent = max(0.0, z_prev - z) if ramp else 0.0
+    dot = len(path) == 2 and path[0] == path[1]
+    if dot or _round(path, descent, angle):              # pas la place d'une pente : droit, par paliers
+        path, descent = _from_lowest(path), 0.0
+        dot = path[0][2] < 0
     x, y, z0 = path[0]
     start = z0 + descent
     if em.pos is not None and em.pos[2] < em.safe:
@@ -788,6 +1241,11 @@ def _emit(em, path: list, z_prev: float, z: float, ramp: bool, angle: float) -> 
     high = max(start, em.clear)
     em.moves.append(Move('rapid', x, y, high))
     em.pos = (x, y, high)
+    if dot:
+        key = (round(x, 4), round(y, 4))
+        pecked = {} if pecked is None else pecked
+        _peck(em, min(0.0, max(pecked.get(key, 0.0), z0)), z0, step)
+        pecked[key] = z0
     em.plunge(start)
     if descent > 0:
         _v_entry(em, path, descent, angle)
@@ -837,6 +1295,7 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
     d_flat = rt + depth * tan_h
     qs = S._quad_segs(max(d_flat, tol), tol)
     stock = max(0.0, float(op.stock or 0.0))
+    exact = reg
     if stock > 0.0:                                       # comme TE : les arrondis restent centrés sur les sommets du dessin
         reg = S.erode(reg, stock, qs)
         if reg.is_empty:
@@ -874,24 +1333,49 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
         from . import linkprev
         prev = linkprev.cutting(S.previous_toolpaths())
     bares = []
+    dug: dict = {}                                       # ce que les parcours d'avant ont creusé, par cote (`_Bare`)
     by_level = []
     walls = _walls_index(reg)
     corners = _pull_corners(reg, float(getattr(op, 'corner_pull_angle', 135.0) or 0.0))
+    forms = shapely.get_parts(reg)
+    forms = forms[(shapely.get_type_id(forms) == 3) & ~shapely.is_empty(forms)]
+    pockets = None                                       # ce que la pointe peut atteindre (`_Pockets`)
+    shapes = by_shape(closed, polys) if by_shape is not None else None
+    pecked: dict = {}                                    # descentes par paliers déjà faites (`_emit`)
+    never = _Never(tops if skip else () if shapes is None else
+                   set(range(len(closed))) - {c for contours, _floor in shapes for c in contours}, closed, stock)
+    peck = vstep or PECK                                 # les paliers d'une descente droite
+    if 2 * rt <= FINE_TIP + 1e-9:
+        peck = min(peck, PECK_FINE)
     for level, z in enumerate(cotes):
         progress.step(level, len(cotes))
         g, short = _level_graph(reg, z, rt, tan_h, op, step, qs, wall_right, walls, corners)
-        bare = _Bare(prev, setup, z, rt, tan_h, tol) if linked else None
+        bare = _Bare(prev, setup, z, rt, tan_h, tol, dug) if linked else None
         if bare is not None:
             bare.prepare([e[2] for e in g.he if e[4] == 'anneau'])
             bares.append(bare)
         tours: dict = {}
-        cycles = g.faces()
+        if pockets is None and g.fit:
+            pockets = _Pockets(forms, g.fit, rt + AXIS_GAP, rt, stock > 0 and bool(getattr(op, 'vcarve_finish', False)))
+        cycles, fine = _small_tours(g, pockets, z, tan_h, (op, step, qs, wall_right, walls)) if pockets is not None else (g.faces(), [])
         for cycle, who in zip(cycles, _owners(g, cycles, tree, wall_right, rt, tan_h, stock)):
             if only_3d:
                 tours.setdefault(who, []).extend(_excursions(g, cycle, first.get(who), bare))
             else:
                 tours.setdefault(who, []).append(g.flat(cycle))
+        for g1, short1, dot, form in fine:
+            short |= short1
+            found = g1.faces()
+            whos = _owners(g1, found, tree, wall_right, rt, tan_h, stock) if found else []
+            for cycle, who in zip(found, whos):
+                path = g1.flat(cycle)
+                tours.setdefault(never.owner(who, path, form), []).append(path)
+            if dot is not None:                          # un rond : droit en son centre, par paliers (`_peck`)
+                who = int(tree.nearest(shapely.Point(dot[:2])))
+                tours.setdefault(never.owner(who, [dot], form), []).append([dot, dot])
         by_level.append((tours, short))
+    if pockets is not None:
+        _skipped(doc, setup, op, tp, exact, pockets, [polys[i] for i in tops] if skip else [])
     added = sum(b.length for b in bares)
     if added > 1e-3:
         tp.warnings.append(f'finition 3D uniquement, liée au parcours précédent : contour fait aussi là où les outils '
@@ -907,8 +1391,11 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
         for path in tours.get(c, ()):
             if min(p[2] for p in path) >= prev - 1e-6:
                 continue                                  # rien de plus bas qu'à la passe d'avant : relevé dans TE13
+            if len(path) == 2 and path[0] == path[1]:     # un point (`_small_forms`)
+                _emit(em, path, prev, z, False, 0.0, peck, pecked)
+                continue
             if only_3d:
-                _emit(em, path, prev, z, ramp, angle)
+                _emit(em, path, prev, z, ramp, angle, peck, pecked)
                 continue
             m = first.get(c)
             near = d_flat + stock + 1.0
@@ -917,10 +1404,9 @@ def finish_te(doc, setup, op, tool, tp, em, here, by_shape=None, lines=None, reg
                     m = h
                     break
             offset = rt - z * tan_h + stock
-            _emit(em, _start_path(path, m, offset, short, em.pos), prev, z, ramp, angle)
+            _emit(em, _start_path(path, m, offset, short, em.pos), prev, z, ramp, angle, peck, pecked)
 
     if by_shape is not None:
-        shapes = by_shape(closed, polys)
         # MODE_MULTIPASSE de TE : Global, chaque passe sur tout le dessin ; sinon, chaque forme jusqu'au fond
         visits = [(s, k) for k in range(len(cotes)) for s in shapes] if getattr(op, 'pass_order', 'poche') == 'global' else             [(s, k) for s in shapes for k in range(len(cotes))]
         for (contours, floor), k in visits:

@@ -640,6 +640,15 @@ class RibbonCustomMixin:
         if self._action_key(button.defaultAction()) == 'direction' and 'direction_numbers' in self.A:
             m.addAction(self.A['direction_numbers'])     # Sens (Ctrl+7) : ses numéros montrés ou cachés (round 1176)
             m.addSeparator()
+        if self._action_key(button.defaultAction()) in ('snap', 'snap_window', 'snap_tracking', 'snap_mark'):
+            self._snap_marks_menu(m)                     # repérage (F11) : marqueurs à la main ou automatiques
+        if self._action_key(button.defaultAction()) == 'fill':     # Remplissage (Ctrl+9) : son mode
+            for mode, label in self.FILL_MODES:
+                a = m.addAction(tr(label))
+                a.setCheckable(True)
+                a.setChecked(self.canvas.fill_mode == mode)
+                a.triggered.connect(lambda _=False, k=mode: self.set_fill_mode(k))
+            m.addSeparator()
         if self._action_key(button.defaultAction()) == 'cam3d_faces2d' and 'cam3d_faces2d_each' in self.A:
             self._check_quietly('cam3d_faces2d_each', self._faces2d_by_face())     # (changé dans F10 depuis)
             m.addAction(self.A['cam3d_faces2d_each'])    # un calque par face ou par plan commun

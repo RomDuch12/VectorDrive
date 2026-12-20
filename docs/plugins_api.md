@@ -268,8 +268,9 @@ journal des erreurs de VectorDrive (`erreurs.txt` du dossier des données) et di
 
 - `VECTORDRIVE_NO_PLUGINS=1` : aucun plugin n’est chargé (diagnostic, essais).
 - Retirer le dossier ou l’archive du plugin du dossier des plugins, puis redémarrer.
-- **Une case par plugin dans F10 › Plugins** : décochée, le plugin n’est plus chargé au démarrage suivant — pas même
-  importé — et reste listé (« désactivé ») pour être recoché. Le réglage `plugins/desactives`
+- **Un interrupteur par plugin, dans F10 › Plugins et dans son onglet** (le même) : éteint, le plugin n’est plus chargé au démarrage suivant — pas même
+  importé — et reste listé (« désactivé »), avec son onglet, pour être rallumé. F10
+  dit quand l’interrupteur prend effet, et quels plugins dépendent de celui qu’on éteint. Le réglage `plugins/desactives`
   (`vectordrive.plugins.OFF_KEY`) garde les noms de module, séparés par `;`. Il est lu une fois au démarrage : les
   processus de calcul de la séance reprennent la même liste, un changement vaut partout au démarrage suivant. Un
   plugin qui dépend (`depend`) d’un plugin désactivé n’est pas chargé non plus. « Ajouter un plugin… » d’un plugin
@@ -425,9 +426,67 @@ def register(api):
 
 ### 5.4 Entrées de F10 (options)
 
-Ce qu’un plugin peut faire aujourd’hui dans la fenêtre des options :
+Chaque plugin a **son onglet** dans la fenêtre des options, sans rien déclarer : sa fiche (nom, version, licence,
+état, dépendances) et un interrupteur qui prend effet au démarrage suivant. Il y ajoute ses réglages par
+`api.add_options_page` ; un plugin désactivé ou en erreur garde son onglet, sans ses réglages.
 
-- **F10 › Plugins** liste les plugins chargés (nom, version, erreur) ; rien à déclarer.
+#### `api.add_options_page(title, options=(), *, build=None, icon='', tip='', changed=None, version=1)`
+
+Une carte de réglages, `title`, dans l’onglet du plugin (un appel par carte ; même titre : remplacée).
+
+- **`options`** : des réglages simples, décrits comme ceux du cœur. Chacun est un dict :
+
+  | Champ | Sens |
+  |---|---|
+  | `key` | la clé du réglage, `<module>/<réglage>` (jamais celle d’une option du cœur) |
+  | `label` | son libellé, en français (traduit par vos `api.add_translations`) |
+  | `kind` | `bool`, `int`, `float`, `choice`, `text`, `folder`, `folders`, `file`, `color` ou `font` |
+  | `default` | sa valeur d’office |
+  | `lo`, `hi`, `suffix`, `decimals` | bornes, unité et décimales d’un nombre |
+  | `choices` | `((valeur, libellé), …)` pour `choice` ; 2 à 5 libellés courts deviennent des boutons |
+  | `tip` | sa bulle d’aide |
+  | `restart` | vrai : une étoile dit « au prochain démarrage » |
+  | `extra` | pour `file` : `{'open': True, 'filter': 'Classeurs (*.xlsx)'}` |
+
+  F10 en fait les champs, les trouve par la recherche, les remet d’office par Réinitialiser et écrit à OK ceux qui ont
+  changé. Le plugin les lit par `vectordrive.ui.options.value(settings, clé)`, du bon type, valeur d’office comprise.
+  Les valeurs d’un `choice` sont du texte, des nombres, vrai ou faux ; `value` les rend du type déclaré.
+- **`build(window, settings)`** : un widget à vous quand les réglages simples ne suffisent pas. Il est fait à la première
+  ouverture de votre onglet (`window` peut être `None`). S’il a une méthode `apply()`, elle est appelée à OK ;
+  `restore_defaults()`, à Réinitialiser. Il n’écrit rien avant `apply()` : Annuler doit tout laisser en l’état. Faites-en
+  un neuf à chaque appel : F10 détruit le précédent en se fermant.
+- **`changed(window, valeurs)`** : après OK, `{clé: valeur}` des réglages d’`options` qui ont changé.
+- **`icon`** : nom d’une icône du cœur ; celle de la première carte sert aussi au bouton de l’onglet.
+- **`version`** : celle des réglages de plugin dont la carte a besoin. Le cœur dit la sienne dans
+  `api.options_version` (aujourd’hui 1) ; une carte qui demande plus récent n’est pas montrée, et c’est dit.
+
+Une erreur (option mal décrite, `build` qui échoue) s’écrit en rouge dans la carte : F10 s’ouvre, les autres réglages
+marchent. Une commande du plugin ouvre son onglet par `window.options_dialog(page='plugin:demo_cnc')`.
+
+```python
+def register(api):
+    if getattr(api, 'options_version', 0) >= 1:          # un cœur d'avant : pas d'onglet de réglages
+        api.add_options_page('Broche', (
+            {'key': 'demo_cnc/vitesse_max', 'label': 'Vitesse au plus', 'kind': 'int', 'default': 6000,
+             'lo': 100, 'hi': 60000, 'suffix': ' tr/min', 'tip': 'Au-delà, le programme est refusé'},
+            {'key': 'demo_cnc/arrosage', 'label': 'Arrosage', 'kind': 'choice', 'default': 'brouillard',
+             'choices': (('non', 'Sans'), ('brouillard', 'Brouillard'), ('eau', 'Eau'))},
+        ), icon='cam', changed=au_changement)
+
+
+def au_changement(window, valeurs):
+    if 'demo_cnc/vitesse_max' in valeurs and window is not None:
+        window.statusBar().showMessage('Démo CNC : nouvelle vitesse au plus', 4000)
+
+
+def vitesse_max(settings):
+    from vectordrive.ui.options import value
+    return value(settings, 'demo_cnc/vitesse_max')
+```
+
+Les autres entrées de F10 :
+
+- **F10 › Plugins** liste les plugins (nom, version, erreur), chacun avec son interrupteur ; rien à déclarer.
 - **`api.add_work_folder(key, label, *, last_key='', tip='')`** : une ligne dans F10 › Dossiers de travail (« le
   dernier utilisé » ou « toujours ce dossier »). Le plugin lit ensuite son dossier de départ par
   `vectordrive.ui.workdirs.start_folder(settings, key, fallback)` et retient le dernier dossier choisi dans le
@@ -609,6 +668,26 @@ Un thème de l’interface (`{'key', 'name', 'dark', 'colors', 'canvas'}` ; les 
   `[{cle, total, majoration, libelle, duree}]` (clés `standard`, `eco`, `garanti` ; seule la clé est obligatoire) :
   la page les montre en cases à cocher, remplissables dans le PDF (devis à choix multiple) ; libellé et durée vides :
   ceux de la mise en page (onglet « Délais »).
+  Réglages du devis (19/12) : un BAT reste ouvert pendant qu’on travaille dans un autre onglet ; il garde jusqu’au
+  bout les réglages du devis de son ouverture (`vectordrive.io.quote_hold`). Gardez les vôtres sous `devis/…`, lisez-les
+  et écrivez-les à chaque appel par `vectordrive.portable.settings()` (ou les réglages reçus) : depuis un BAT, ce sont
+  les siens. Un tarif ou un montant n’est alors pas écrit sur le poste : « Garder pour les prochains devis » y écrit ce
+  que l’utilisateur confirme.
+- `api.add_quote_options(cle, champs=None)` : réglages d’affichage (page 2 choisie, mise en page), retenus d’un BAT à
+  l’autre sans rien demander ; `champs` : ceux du JSON qui en sont (nom ou chemin), sinon toute la clé. Un réglage non
+  déclaré est traité comme un prix.
+- `api.add_quote_labels(fn)` : `fn(cle, chemin)` → le nom d’un de ces réglages dans cette liste, ou `None` (sa clé) ;
+  `chemin` : les champs dans son JSON. Des réglages de même nom vont ensemble.
+- `api.add_quote_page(fn, name='', chosen=None, choose=None, layout=None, prepare=None, note=None)` :
+  `fn(dessin, gravures, reglage_bat, devis)` → une page propre au plugin pour la page 2 du BAT (« Joindre le devis en
+  page 2 »), ou `None` : la page du devis. `devis` : le dict d’`add_quote`, complété (numéro, date, référence, client).
+  Appelée dans le fil de calcul. La page a `prims`, `width`, `height` (mm), `fields` et `pdf_fields()`, comme
+  `vectordrive.io.quote_page.QuotePage` (une case de `fields` avec `'coche': True` est cochée d’office), et peut avoir `rappels` (lignes dites une fois le BAT écrit). Une exception : le
+  BAT est écrit sans page 2, et la barre d’état dit pourquoi (tel quel pour `quote_page.PageRefused`).
+  Avec `name`, `chosen()` et `choose(on)` : la fenêtre du BAT propose « Page 2 : aucune / devis détaillé / `name` ».
+  `layout(fenetre, fenetre_bat, gravures, exec_dialog)` : la fenêtre de mise en page de cette page ;
+  `note(fenetre, dessin, gravures)` → `{'refus': '', 'rappels': []}`, dit sous le choix, sans long calcul ;
+  `prepare(fenetre)` : dans le fil de l’interface juste avant l’écriture ; rend, s’il faut, une fonction appelée après.
 - `api.add_blackbox_section(nom, libelle, actuel)` : les réglages de devis du plugin scellés dans la boîte noire du
   devis (`vectordrive.io.blackbox`) : paramètres figés pour les postes, programmés par la direction (mot de passe,
   dont seule une empreinte salée est gardée). `actuel(reglages)` → les réglages actuels du poste (dict JSON), repris
@@ -835,8 +914,8 @@ def register(api):
 
 | Niveau | Contenu | Promesse |
 |---|---|---|
-| **API publique** | `PLUGIN` (dont `requiert` et `depend`), `register(api)`, chaque méthode de `vectordrive.plugins.Api` et les signatures des fonctions qu’on lui donne (posts, lecteurs, fournisseurs…), `vectordrive.plugins.API_VERSION`, `vectordrive.plugins.default`, `vectordrive.plugins.version_ok` | un changement incompatible fait monter `API_VERSION` |
-| **Modèle de données** | `vectordrive.core.document` (`Document`, `Layer`, `Shape`, `Group`, `Text`), `vectordrive.core.geom` (`Path`, `Contour`, `Line`…), `vectordrive.cam.model` (`Toolpath`, `Move`, `CamTool`, `CamSetup`), `vectordrive.cam.post.PostResult`, `vectordrive.cam.catalog.Entry`, `vectordrive.i18n.tr`, `vectordrive.portable.settings` / `vectordrive.portable.data_dir`, `vectordrive.ui.workdirs.start_folder`, `vectordrive.cam.blank_tapping.register_writer`, l’accueil du premier lancement : `vectordrive.ui.welcome.apply_choices`, `vectordrive.ui.welcome.snapshot`, `vectordrive.ui.welcome.restore`, `vectordrive.ui.welcome.DONE` / `vectordrive.ui.welcome.LATER` / `vectordrive.ui.welcome.NEVER` (§ 5.11) | changements additifs ; un champ retiré est annoncé dans le CHANGELOG |
+| **API publique** | `PLUGIN` (dont `requiert` et `depend`), `register(api)`, chaque méthode de `vectordrive.plugins.Api` et les signatures des fonctions qu’on lui donne (posts, lecteurs, fournisseurs…), `vectordrive.plugins.API_VERSION`, `vectordrive.plugins.default`, `vectordrive.plugins.version_ok`, `vectordrive.plugins.OPTIONS_VERSION` | un changement incompatible fait monter `API_VERSION` |
+| **Modèle de données** | `vectordrive.core.document` (`Document`, `Layer`, `Shape`, `Group`, `Text`), `vectordrive.core.geom` (`Path`, `Contour`, `Line`…), `vectordrive.cam.model` (`Toolpath`, `Move`, `CamTool`, `CamSetup`), `vectordrive.cam.post.PostResult`, `vectordrive.cam.catalog.Entry`, `vectordrive.i18n.tr`, `vectordrive.portable.settings` / `vectordrive.portable.data_dir`, `vectordrive.ui.workdirs.start_folder`, `vectordrive.ui.options.value`, `vectordrive.cam.blank_tapping.register_writer`, l’accueil du premier lancement : `vectordrive.ui.welcome.apply_choices`, `vectordrive.ui.welcome.snapshot`, `vectordrive.ui.welcome.restore`, `vectordrive.ui.welcome.DONE` / `vectordrive.ui.welcome.LATER` / `vectordrive.ui.welcome.NEVER` (§ 5.11) | changements additifs ; un champ retiré est annoncé dans le CHANGELOG |
 | **Fenêtre (toléré)** | les attributs de la fenêtre du [§ 6](#6-agir-sur-le-dessin-et-la-fenêtre-depuis-une-commande) (stylet compris, § 6.1), `window.add_workspace`, `window.plugin_docks` | utilisable ; peut changer d’une version à l’autre |
 | **Interne** | tout nom qui commence par `_`, les tables de module (`vectordrive.ui.columns`, `vectordrive.ui.shortcuts`…), `REGISTRY` lu ou écrit directement, les classes de l’interface (`OptionsDialog`, `CamPanel`…) | aucune ; à ne pas employer |
 
@@ -947,7 +1026,6 @@ les employez pas avant qu’ils passent dans les parties précédentes de ce doc
   › Plugins et à l’ajout d’une archive).
 - **Façade de ressources** : `api.settings()` (réglages déjà préfixés par le nom du plugin), `api.data_dir()`
   (dossier de données du plugin, créé au besoin), `api.log(texte)` (journal du plugin, avec son nom).
-- **Pages d’options** : `api.add_options_page(titre, fabrique)` — un onglet du plugin dans F10.
 - **Interface sans attributs de la fenêtre** : `api.add_workspace_command(key, label, fabrique)`,
   `api.on_document_changed(fn)`, `api.on_selection_changed(fn)`, `api.add_icon(nom, chemin_svg)`.
 - **Mise à l’écart automatique** d’un plugin dont la commande échoue à répétition, avec un message (la case par

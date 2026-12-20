@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.235.0
+# Command guide — VectorDrive 1.281.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 
@@ -93,7 +93,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 
 | Command | Shortcut | Purpose |
 |---|---|---|
-| Selection | Esc |  |
+| Selection | Esc | Selection: a click on an object, or a rectangle dragged from an empty spot, in any direction. Button held, E: objects touched or fully enclosed; Shift at the start: bounding boxes touched; Ctrl: add |
 | All | Ctrl+L | Select all |
 | Invert |  | Invert selection |
 | Filter | F9 | Selection filter: only the chosen kinds of objects can be selected |
@@ -157,7 +157,9 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Intuitive snapping |  | Dimensioning: the cursor snaps to points, midpoints, centres and intersections even without snapping (F3) |
 | On contour |  | Snap: on contour |
 | Grid |  | Snap: grid |
-| Tracking | F11 | Snap tracking (F11): hovering snapped points acquires them; the cursor then snaps to their vertical and horizontal lines, and to where they cross |
+| Tracking | F11 | Snap tracking (F11): the cursor aligns with the verticals and horizontals of the markers you place (“Tracking marker” command), and with their crossings; right-click: markers by hand or automatic |
+| Tracking marker | W | Tracking (F11): places a marker on the snapped point under the cursor, or removes it, also while drawing or moving with the mouse button held; placed with the arrow, markers pass on to the tool picked next; they are cleared when the tool ends, or by Esc with the arrow |
+| Clear the tracking markers | Shift+W | Tracking (F11): removes all the markers placed, also while drawing or moving; Esc, with the arrow, removes them too |
 | Polar tracking | Shift+F12 | Polar tracking (Shift+F12): from the last clicked point, the cursor snaps to angles that are multiples of the step (15° by default; right-click the button: change the step) |
 
 ## View
@@ -180,7 +182,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Command | Shortcut | Purpose |
 |---|---|---|
 | Direction | Ctrl+7, Ctrl+È | Contour direction: closed ones in green (clockwise) or blue (counter-clockwise), open ones in black (white in the dark theme); rank of each object (“Contour numbers” hides it). Direction arrows: F10 › Display |
-| Fill | Ctrl+9, Ctrl+Ç | Closed contours filled with their tool colour |
+| Fill | Ctrl+9, Ctrl+Ç | Closed outlines filled with the colour of their tool. Right-click: density (tints add up) or even-odd (an outline grouped inside another one makes a hole, single tint) |
 | Engraving preview |  | Strokes at the real width of their tool (tool table): spots details too fine for the cutter or the laser |
 | Grid | Ctrl+G |  |
 | Contour numbers |  | With Direction (Ctrl+7): the rank of each object written at its start; unchecked: the direction colours only |
@@ -220,7 +222,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 
 | Command | Shortcut | Purpose |
 |---|---|---|
-| Selection | Esc |  |
+| Selection | Esc | Selection: a click on an object, or a rectangle dragged from an empty spot, in any direction. Button held, E: objects touched or fully enclosed; Shift at the start: bounding boxes touched; Ctrl: add |
 | Rectangle |  | Rectangle: drag from one corner to the other; Ctrl: square; Shift: from the centre |
 | Circle |  | Circle: click the centre, drag to the radius; F2: in figures; right-click: the diameter F2 suggests |
 | Ellipse |  | Ellipse: drag from one corner of its box to the other; Ctrl: circle; Shift: centred on the first point |
@@ -321,7 +323,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Command | Shortcut | Purpose |
 |---|---|---|
 | Node mode |  |  |
-| Delete node |  |  |
+| Delete node |  | Removes the chosen points and only them: the neighbouring off-curve points stay where they are, tied to the nearest on-curve points (F10 › Drawing) |
 | Cut |  | Break the contour at the selected node |
 | Join |  | Join two open contours |
 | To line |  | Segments between the selected points → lines |
@@ -330,8 +332,9 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Off curve |  | Selected on-curve points → off-curve: they pull the curve without it going through them |
 | Smooth |  | Selected points smooth (aligned handles) |
 | Symmetric |  | Selected points symmetric (aligned handles, same length) |
-| Align H |  | Selected points at the same height |
-| Align V |  | Selected points at the same abscissa |
+| Align H |  | Selected points, on or off the curve, at the same height; a single handle: level with its point; outside Point Mode: distributes the selected objects (Distribute H) |
+| Align V |  | Selected points, on or off the curve, at the same X; a single handle: at the X of its point; outside Point Mode: distributes the selected objects (Distribute V) |
+| Align on 2 points | Alt+J | The first two selected points give the direction and do not move; the next ones (Shift+click, Shift+rectangle), on or off the curve, move onto their line at right angles |
 | Average |  | Selected points gathered in one place: their average point (then Join to weld two open ends) |
 | Start point | O | The start of a contour, and of its machining (O, as in TypeEdit): in Point mode, the selected point (open contour: one of its ends); otherwise, a click near a contour |
 | Start point with the mouse |  | Start point with the mouse (O): a click near a contour — open: its nearest end becomes its start (the direction is reversed if needed); closed: its nearest point. Machining starts there; right click: quit |
@@ -366,7 +369,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Extend as arc |  | Extend as arc: one click near the end of a circular arc, then one click towards the point to reach, the first one the circle meets or a later one |
 | Boundary |  | Boundary: clicking in an area closed by strokes (open or closed, crossing) creates its shape, islands as holes (Shift: without islands); right-click on the button: gap tolerated between strokes |
 | Fillet between two strokes |  | Fillet between two strokes: click the 1st stroke then the 2nd, on the side to keep — extended or trimmed and joined by an arc (fillet radius; Shift: sharp corner) |
-| Eraser |  | Eraser: drag to erase what it covers (shapes of the selection, otherwise all); [ and ]: smaller, larger |
+| Eraser | Shift+G | Eraser: drag to erase what it covers (shapes of the selection, otherwise all); Alt+drag: a rectangle; [ and ]: smaller, larger; right-click on the button: diameter, shape, precision, target |
 | Punch-out |  | Punch-out: one click removes a given length from a contour (centred on the click), or what a rectangle or a circle covers; Tab: the shape; [ and ]: the size (shapes only: convert a text to curves first) |
 | Punch-out settings… |  | Punch-out: its shape (segment, rectangle, circle) and its sizes |
 | Chamfer between two strokes |  | Chamfer between two strokes: click the 1st stroke then the 2nd, on the side to keep — extended or trimmed and joined by a chamfer (chamfer size; Shift: sharp corner) |
@@ -410,6 +413,11 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Texture creation |  | A pattern (chevrons, waves, scales… or your strokes) repeated by symmetry inside the closed contours |
 | Vectorize |  | Contours of a black and white image (logo, stamp): selected image or file |
 | Edit image |  | Open the selected image in this computer's image editor; each time it is saved, it is taken back into the drawing, in place |
+| Images in the drawing |  | An image (photo, scan) behind the drawing: opacity, below the outlines, lock, two-point fitting, wireframe outlines above it to compare |
+| Compare with the image |  | The outlines as wireframe, in a contrasting colour, above the images: to check a path on the photo or the scan. The colour: “Images in the drawing” |
+| Fit the image |  | Two marks clicked on the image, and their place on the drawing: the image is moved, turned and scaled (Enter after the first pair: moved; Shift on the last click: same scale) |
+| Image / outline differences |  | In red, the dark parts of the image that no closed outline covers; in blue, the closed outlines with nothing dark below. Follows the drawing; the threshold: “Images in the drawing” (automatic otherwise) |
+| Crop the image |  | Drag a rectangle over the image: it keeps only what it covers, in the same place (can be undone) |
 | Hatching |  | Fill the selected closed contours with parallel lines (solid areas by laser or cutter) |
 | Scribble |  | Fill the chosen closed shapes with a continuous zigzag (engraving in one stroke, without lifting) |
 | Braille |  | French braille text (dots to engrave or drill) |
@@ -605,13 +613,13 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 
 | Command | Shortcut | Purpose |
 |---|---|---|
-| Left |  | Align: left |
-| Centre H |  | Align: centre h |
-| Right |  | Align: right |
-| Top |  | Align: top |
-| Centre V |  | Align: centre v |
-| Bottom |  | Align: bottom |
-| Centres |  | Align: centres |
+| Left |  | Align: left. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
+| Centre H |  | Align: centre h. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
+| Right |  | Align: right. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
+| Top |  | Align: top. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
+| Centre V |  | Align: centre v. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
+| Bottom |  | Align: bottom. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
+| Centres |  | Align: centres. Several objects: on the first one selected, which does not move and is then deselected; the next alignment uses it again as long as the selection does not change |
 | Left outside |  | Place to the left of the first selected object |
 | Right outside |  | Place to the right of the first selected object |
 | Top outside |  | Place above the first selected object |
@@ -624,12 +632,12 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Plate right |  | Each object against the right margin of the plate |
 | Plate top |  | Each object against the top margin of the plate |
 | Plate bottom |  | Each object against the bottom margin of the plate |
-| Distribute H |  | Equal spacing (the first and last objects stay in place) |
-| Distribute V |  | Equal spacing (the first and last objects stay in place) |
+| Distribute H |  | Objects, or points in Point Mode, evenly spaced: the first and the last stay in place; right-click: a gap of x mm from the first |
+| Distribute V |  | Objects, or points in Point Mode, evenly spaced: the first and the last stay in place; right-click: a gap of x mm from the first |
 | Centres H |  | Equal spacing (the first and last objects stay in place) |
 | Centres V |  | Equal spacing (the first and last objects stay in place) |
-| Space H |  | Objects placed left to right with a set gap |
-| Space V |  | Objects placed bottom to top with a set gap |
+| Space H |  | Objects, or points in Point Mode, placed from left to right with a set gap |
+| Space V |  | Objects, or points in Point Mode, placed from bottom to top with a set gap |
 | Same width |  | Give the objects the dimensions of the object selected first |
 | Same height |  | Give the objects the dimensions of the object selected first |
 | Same size |  | Give the objects the dimensions of the object selected first |

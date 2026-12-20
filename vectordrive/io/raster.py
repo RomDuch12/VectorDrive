@@ -10,13 +10,14 @@ import pathlib
 import struct
 from dataclasses import dataclass
 
+from ..core import safe_image, underlay
 from ..core.document import Document, Group, Image, Shape, Text
 from ..core.geom import Affine, Path
 from .heif import HEIF_EXT
 
 MM_PER_INCH = 25.4
 #: images lues (Ouvrir, Importer, Vectoriser, Photo, rapports, logos) ; HEIC, HEIF, AVIF : par `io.heif`
-IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif') + HEIF_EXT
+IMAGE_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif', '.webp') + HEIF_EXT
 
 
 def image_patterns(exts=IMAGE_EXT) -> str:
@@ -32,12 +33,11 @@ def _app():
 def qimage_of(item):
     """QImage d'un objet Image du dessin (DIB comme TypeEdit, PNG…) ; None
     si elle ne se lit pas."""
-    from PySide6.QtGui import QImage
     if item.fmt == 'dib':
         from ..ui.canvas import dib_to_qimage
         q = dib_to_qimage(item.data)
     else:
-        q = QImage.fromData(item.data)
+        q = safe_image.decode(item.data)
     return None if q is None or q.isNull() else q
 
 
@@ -53,6 +53,8 @@ def image_size_mm(img, default_dpi: float = 96.0) -> tuple[float, float]:
 
 #: pixels au-delà desquels une image est réduite à l'ouverture (≈ 7 000 × 7 000, 200 Mo décodés)
 MAX_PIXELS = 50_000_000
+#: pixels au-delà desquels une image n'est pas lue du tout ; un JPEG, réduit pendant le décodage, n'a pas cette limite
+MAX_SOURCE = safe_image.MAX_SOURCE
 
 
 def load_image(path, max_pixels: int | None = None):
@@ -71,7 +73,16 @@ def load_image(path, max_pixels: int | None = None):
     from PySide6.QtCore import QSize
     from PySide6.QtGui import QImageReader
     QImageReader.setAllocationLimit(0)
-    r = QImageReader(str(path))
+    r = safe_image.reader(path)                          # format d'après la signature, jamais un SVG ni un PDF
+    if r is None:
+        raise ValueError(f'image illisible : {pathlib.Path(path).name} (son contenu n\'est pas une image)')
+    w, h = safe_image.size_of(r)
+    if not w:
+        raise ValueError(f'image illisible : {pathlib.Path(path).name} ({r.errorString()})')
+    if w * h > MAX_SOURCE and bytes(r.format()) not in (b'jpg', b'jpeg'):
+        raise ValueError(f'image trop grande : {pathlib.Path(path).name} ({w} × {h} px, soit '
+                         f'{w * h / 1e6:.0f} millions de pixels ; {MAX_SOURCE / 1e6:.0f} au plus). La réduire dans un '
+                         'logiciel d\'images, ou la numériser à une résolution plus faible.')
     r.setAutoTransform(True)                         # photo de téléphone : redressée d'après l'orientation EXIF
     size = r.size()
     note = None
@@ -106,15 +117,17 @@ def pixel_size(path) -> tuple[int, int] | None:
     """(largeur, hauteur) en pixels d'une image, sans la décoder quand Qt sait la lire (HEIC : décodée une fois
     tant que le fichier ne change pas) ; None si elle ne se lit pas."""
     _app()
-    from PySide6.QtGui import QImageReader
     from . import heif
     if heif.is_heif(path) and not heif.qt_reads(path):
         try:
             return heif.pixel_size(path)
         except (ValueError, OSError):
             return None
-    size = QImageReader(str(path)).size()
-    return (size.width(), size.height()) if size.isValid() and size.width() > 0 and size.height() > 0 else None
+    try:
+        w, h = safe_image.size_of(safe_image.reader(path))
+    except OSError:
+        return None
+    return (w, h) if w else None
 
 
 def read(path) -> Document:
@@ -144,7 +157,7 @@ def to_dib(data: bytes, fmt: str) -> bytes | None:
     _app()
     from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QColor, QImage, QPainter
-    img = QImage.fromData(data)
+    img = safe_image.decode(data)
     if img.isNull():
         return None
     flat = QImage(img.size(), QImage.Format.Format_RGB888)
@@ -227,48 +240,55 @@ def render(doc: Document, spec: RasterSpec):
         p.setPen(QPen(QColor('#8a7a50'), 0))
         p.setBrush(QColor('#e8e2d0'))
         p.drawPath(qpath(Path([geom.rect(pl.x, pl.y, pl.width, pl.height, pl.corner_radius)])))
-    for L in doc.layers:
-        if not L.visible:
+    def filled(leaf) -> bool:
+        return bool(spec.filled or getattr(leaf, 'filled', False))
+
+    def look(leaf) -> tuple:                             # pour `underlay.sink`
+        if isinstance(leaf, Image):
+            return leaf, leaf.matrix
+        return None, (getattr(leaf, 'path', None) or getattr(leaf, 'outline', None)) if filled(leaf) else None
+    leaves = [leaf for L in doc.layers if L.visible for leaf in _leaves(L.items)]
+    for leaf in underlay.sink(leaves, look):             # 19/12 : les images sous les contours, comme à l'écran
+        p.setTransform(view)
+        if isinstance(leaf, Image):
+            from ..ui.canvas import dib_to_qimage
+            q = dib_to_qimage(leaf.data) if leaf.fmt == 'dib' else safe_image.decode(leaf.data)
+            if q is None or q.isNull():
+                continue
+            mm = leaf.matrix
+            t = QTransform(mm.a / q.width(), mm.b / q.width(), mm.c / q.height(), mm.d / q.height(), mm.e, mm.f)
+            p.setTransform(t * view)
+            p.setOpacity(underlay.view_of(leaf)['opacite'])
+            p.drawImage(0, 0, q)
+            p.setOpacity(1.0)
             continue
-        for leaf in _leaves(L.items):
-            p.setTransform(view)
-            if isinstance(leaf, Image):
-                from ..ui.canvas import dib_to_qimage
-                q = dib_to_qimage(leaf.data) if leaf.fmt == 'dib' else QImage.fromData(leaf.data)
-                if q is None or q.isNull():
-                    continue
-                mm = leaf.matrix
-                t = QTransform(mm.a / q.width(), mm.b / q.width(), mm.c / q.height(), mm.d / q.height(), mm.e, mm.f)
-                p.setTransform(t * view)
-                p.drawImage(0, 0, q)
-                continue
-            path = leaf.path if isinstance(leaf, Shape) else (leaf.outline if isinstance(leaf, Text) else None)
-            if not path:
-                continue
-            color = QColor(doc.item_color(leaf) if spec.tool_colors else '#000000')
-            tw = doc.tool_width(leaf.tool) if spec.tool_widths else 0.0
-            pen = QPen(color, tw if tw > 0 else max(spec.line_mm, 0.0))
-            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
-            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-            p.setPen(pen)
-            if spec.filled or getattr(leaf, 'filled', False):
-                c2 = QColor(color)
-                p.setBrush(c2)
-            else:
+        path = leaf.path if isinstance(leaf, Shape) else (leaf.outline if isinstance(leaf, Text) else None)
+        if not path:
+            continue
+        color = QColor(doc.item_color(leaf) if spec.tool_colors else '#000000')
+        tw = doc.tool_width(leaf.tool) if spec.tool_widths else 0.0
+        pen = QPen(color, tw if tw > 0 else max(spec.line_mm, 0.0))
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        if filled(leaf):
+            c2 = QColor(color)
+            p.setBrush(c2)
+        else:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+        if spec.orientation:
+            from ..core.orient import COLORS, split
+            if p.brush().style() != Qt.BrushStyle.NoBrush:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.drawPath(qpath(path))
                 p.setBrush(Qt.BrushStyle.NoBrush)
-            if spec.orientation:
-                from ..core.orient import COLORS, split
-                if p.brush().style() != Qt.BrushStyle.NoBrush:
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.drawPath(qpath(path))
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                for key, part in split(path).items():
-                    op = QPen(pen)
-                    op.setColor(QColor(COLORS[key]))
-                    p.setPen(op)
-                    p.drawPath(qpath(part))
-                continue
-            p.drawPath(qpath(path))
+            for key, part in split(path).items():
+                op = QPen(pen)
+                op.setColor(QColor(COLORS[key]))
+                p.setPen(op)
+                p.drawPath(qpath(part))
+            continue
+        p.drawPath(qpath(path))
     p.end()
     return img
 

@@ -190,6 +190,8 @@ class ImportOneArticle(unittest.TestCase):
 
     def test_pdf_white_fill_layer_stays_hidden(self):
         from vectordrive.core.document import Group
+        self.w.settings.setValue('import/traits', 'filaire')     # 19/12 : deux pages, la fenêtre les demanderait
+        self.addCleanup(self.w.settings.remove, 'import/traits')
         f = os.path.join(self.dir, 'deux_pages.pdf')
         pdf(f, ['0 g 10 10 100 100 re f 1 g 30 30 20 20 re f 0 G 120 10 m 190 10 l 190 80 l h S',
                 '0 g 20 20 50 50 re f 0 G 100 100 m 150 150 l S'])

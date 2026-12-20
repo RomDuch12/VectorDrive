@@ -27,7 +27,8 @@ Lecture et écriture, **mode de compatibilité** compris :
   archive .zip) : lecture des propriétés usuelles, **expérimentale** ;
 - process laser exportés de TauDrive (`*.process.json`, `cam.tauprocess`) :
   un outil laser par process — T, puissance, couple F-T, vitesse (pas des
-  fraises) ; l'opération se règle dans le formulaire laser.
+  fraises) ; l'opération se règle dans le formulaire laser. Écriture aussi
+  (15/12), relue par TauDrive ; dossiers gardés dans les deux sens.
 """
 from __future__ import annotations
 
@@ -359,7 +360,8 @@ IMPORT_FILTER = ('Outils (*.json *.Dbt *.dbt *.csv *.xml *.p21 *.stp *.step *.zi
                  'Base TypeEdit (*.Dbt *.dbt);;CSV (*.csv);;'
                  'Données fabricant GTC / ISO 13399 (*.xml *.p21 *.stp *.step *.zip)')
 EXPORT_FILTER = ('Bibliothèque VectorDrive (*.json);;Base TypeEdit, mode de compatibilité (*.Dbt);;'
-                 'CSV (*.csv);;tools.json de NeoDrive (*.neodrive.json)')
+                 'CSV (*.csv);;tools.json de NeoDrive (*.neodrive.json);;'
+                 'Process laser TauDrive (*.process.json)')
 #: fichiers lus par l'import d'un dossier entier
 IMPORT_EXTS = ('.json', '.dbt', '.dbtsav', '.csv', '.xml', '.p21', '.stp', '.step', '.zip')
 
@@ -374,7 +376,7 @@ def import_file(path) -> tuple[list[CamTool], list[str]]:
         return from_csv(p.read_text(encoding='utf-8-sig', errors='replace')), []
     if ext == '.json':
         from . import tauprocess
-        text = p.read_text(encoding='utf-8')
+        text = p.read_text(encoding='utf-8-sig')      # marque d'ordre des octets (Bloc-notes) : pas du JSON
         data = tauprocess.detect(p.name, text)       # process de TauDrive : des outils laser, pas des fraises (01/12)
         if data is not None:
             return tauprocess.import_data(data)
@@ -383,6 +385,15 @@ def import_file(path) -> tuple[list[CamTool], list[str]]:
         tools = read_manufacturer(p)
         return tools, ([] if tools else ['aucune propriété ISO 13399 (DC, OAL…) reconnue dans ce fichier'])
     raise ToolLibError(f'format non reconnu : {p.suffix}')
+
+
+def sub_folder(t: CamTool, path) -> str:
+    """Le sous-dossier de l'outil dans le fichier importé `path` : dossier d'une base TypeEdit, `folder` d'un process de
+    TauDrive ; '' : à la racine."""
+    if pathlib.Path(path).suffix.lower() in ('.dbt', '.dbtsav'):
+        return str(t.catalog.get('dossier_typeedit') or '')
+    from .tauprocess import file_folder
+    return file_folder(t)
 
 
 def folder_name(path) -> str:
@@ -416,6 +427,9 @@ def export_file(tools: list[CamTool], path) -> list[str]:
     if name.endswith('.csv'):
         p.write_text(to_csv(tools), encoding='utf-8-sig')
         return []
+    from . import tauprocess
+    if name.endswith(tauprocess.SUFFIX):                 # outils laser, pour TauDrive (15/12)
+        return tauprocess.write(p, tools)[2]
     save(tools, p)
     return []
 
@@ -479,9 +493,11 @@ def in_folder(t: CamTool, name: str) -> bool:
 def rename_folder(tools: list[CamTool], old: str, new: str) -> int:
     """Renomme (ou, vers un dossier existant, fusionne) un dossier et ses
     sous-dossiers ; rend le nombre d'outils déplacés."""
+    from .tauprocess import follow_rename
     moved = 0
     for t in tools:
         f = folder_of(t)
+        follow_rename(t, old, new)
         if f == old:
             set_folder([t], new)
             moved += 1
@@ -565,7 +581,7 @@ def import_tree(root, *, prefix: str = '') -> tuple[dict, list[str], list[str]]:
             continue
         base = join_folder(prefix, *rel.parent.parts, folder_name(f))
         for t in tools:
-            sub = str(t.catalog.get('dossier_typeedit') or '') if f.suffix.lower() in ('.dbt', '.dbtsav') else ''
+            sub = sub_folder(t, f)
             name = join_folder(base, sub) if sub else base
             t.id = new_id()
             t.folder = name
@@ -627,12 +643,25 @@ def import_files(paths, *, prefix: str = '') -> tuple[dict, list[str], list[str]
             continue
         base = join_folder(prefix, folder_name(f))
         for t in tools:
-            sub = str(t.catalog.get('dossier_typeedit') or '') if f.suffix.lower() in ('.dbt', '.dbtsav') else ''
+            sub = sub_folder(t, f)
             name = join_folder(base, sub) if sub else base
             t.id = new_id()
             t.folder = name
             out.setdefault(name, []).append(t)
         notes += [f'{f.name} : {x}' for x in n]
+    return out, notes, errors
+
+
+def import_paths(paths) -> tuple[dict, list[str], list[str]]:
+    """Fichiers et dossiers mêlés (glisser-déposer) : `import_files` et `import_tree` réunis."""
+    paths = [pathlib.Path(p) for p in paths]
+    out, notes, errors = import_files([p for p in paths if not p.is_dir()])
+    for d in (p for p in paths if p.is_dir()):
+        got, n, e = import_tree(d)
+        for k, ts in got.items():
+            out.setdefault(k, []).extend(ts)
+        notes += n
+        errors += e
     return out, notes, errors
 
 
@@ -895,7 +924,7 @@ def shows_number(key: str = '', settings=None) -> bool:
 def summary(t: CamTool, machine_labels: dict | None = None) -> str:
     """Fiche de l'outil en quelques lignes (infobulles, choix d'un outil)."""
     from .model import TOOL_KINDS
-    lines = [f'T{t.number}  {t.name}', f'{TOOL_KINDS.get(t.kind, t.kind)} — {specs(t)}']
+    lines = [('' if t.kind == 'laser' else f'T{t.number}  ') + t.name, f'{TOOL_KINDS.get(t.kind, t.kind)} — {specs(t)}']
     if t.kind == 'laser':                                # puissance, couple F-T (demande du 01/12)
         from ..i18n import tr
         from .model import as_number, couple
@@ -905,10 +934,12 @@ def summary(t: CamTool, machine_labels: dict | None = None) -> str:
         lines.append(tr('Laser : {0}').format(' — '.join(bits)))
         if couple(t):
             lines.append(tr('L’impulsion n’est pas écrite dans le programme : la machine la prend dans son magasin '
-                            '(T{0})').format(t.number))
+                            'laser, entrée n° {0}').format(t.number))
     if t.vendor or t.ref:
         lines.append(f'{t.vendor} {t.ref}'.strip())
-    if t.spindle or t.feed:
+    if t.kind == 'laser':                                # ni broche ni plongée (15/12)
+        lines.append(tr('Vitesse : {0} mm/min').format(f'{t.feed:g}'))
+    elif t.spindle or t.feed:
         lines.append(f'{t.spindle:g} tr/min — avance {t.feed:g} — plongée {t.plunge:g} mm/min')
     if folder_of(t) and folder_of(t) != 'Mes outils':
         lines.append(f'Dossier : {folder_of(t)}')

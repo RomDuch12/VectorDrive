@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .model import Move, arc_length, arc_points, move_feed
+from .model import Move, arc_length, arc_points, cut_op, move_feed
 
 
 @dataclass
@@ -50,7 +50,7 @@ def path_seconds(tp, setup, spec: TimingSpec | None = None) -> float:
     """Temps d'un parcours (s). (15/12 : 14,5 s pour 10 000 objets dans le fil de l'interface, refaite plus vite —
     les avances lues une fois par parcours, un segment droit sans liste de points — : le même temps, au bit près.)"""
     spec = spec or TimingSpec()
-    op = next((o for o in setup.operations if o.id == tp.op_id), None)
+    op = cut_op(next((o for o in setup.operations if o.id == tp.op_id), None), (tp,))
     tool = setup.tool(tp.tool_id)
     total = 0.0
     run_len, run_speed, has_dir = 0.0, 0.0, False
@@ -110,7 +110,7 @@ def cumulative(toolpaths, setup, spec: TimingSpec | None = None) -> list[float]:
     spec = spec or TimingSpec()
     out, t = [], 0.0
     for tp in toolpaths:
-        op = next((o for o in setup.operations if o.id == tp.op_id), None)
+        op = cut_op(next((o for o in setup.operations if o.id == tp.op_id), None), (tp,))
         tool = setup.tool(tp.tool_id)
         feeds = getattr(tp, 'feeds', None)
         feeds = feeds if feeds and len(feeds) == len(tp.moves) else None

@@ -7,7 +7,7 @@ de Windows, jamais les réglages), les consignes personnelles, la mémoire, les 
 import html
 import pathlib
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
@@ -151,7 +151,8 @@ def _searchable(dlg, form, box, *words) -> None:
     from .options import _fold
     rows = getattr(dlg, '_rows', None)
     if rows is not None:
-        rows.append((dlg.tabs.count(), form, box, _fold(' '.join(words))))
+        tab = getattr(dlg, 'building', None)             # la page en cours ; sinon l'onglet qui va être ajouté
+        rows.append((dlg.tabs.count() if tab is None else tab, form, box, _fold(' '.join(words))))
 
 
 #: le réglage de la mémoire de carte graphique trouvée (Go ; 0 : inconnue) par « Détecter la carte graphique »
@@ -759,6 +760,9 @@ def build(dlg, form, parent=None) -> None:
     table.setHorizontalHeaderLabels([tr('Fournisseur:modèle'), tr('Prix en entrée'), tr('Prix en sortie'),
                                      tr('Prix en entrée lue en cache')])
     table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+    head = table.horizontalHeader()                      # « Prix en entrée lue en cache » : sur deux lignes
+    head.setDefaultAlignment(Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap)
+    head.setMinimumHeight(2 * head.fontMetrics().lineSpacing() + 8)
     table.verticalHeader().hide()
     table.setMinimumHeight(160)
 

@@ -944,10 +944,15 @@ class ShapeSearchPanel(QWidget):
     def folders_dialog(self) -> QFileDialog:
         """La fenêtre de choix des dossiers à indexer : celle de Qt (celle du système n'en choisit qu'un), sa liste
         et son arbre en sélection multiple (Ctrl, Maj)."""
-        dlg = QFileDialog(self, tr('Dossiers à indexer (Ctrl ou Maj + clic : plusieurs)'), self.win._last_dir('ouvrir'))
+        from .filetypes import answering, set_light, tell_silent
+        last = self.win._last_dir('ouvrir')
+        start = answering(last, self)                    # un partage : sa réponse attendue, avec Annuler
+        dlg = QFileDialog(self, tr('Dossiers à indexer (Ctrl ou Maj + clic : plusieurs)'), start)
         dlg.setFileMode(QFileDialog.FileMode.Directory)
         dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
         dlg.setOption(QFileDialog.Option.ShowDirsOnly, True)
+        set_light(dlg)                                   # les fichiers, cachés ici, étaient ouverts un par un (15/12)
+        tell_silent(dlg, last, start)
         dlg.setLabelText(QFileDialog.DialogLabel.Accept, tr('Ajouter'))
         for view in (dlg.findChild(QListView, 'listView'), dlg.findChild(QTreeView, 'treeView')):
             if view is not None:

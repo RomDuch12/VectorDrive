@@ -111,7 +111,8 @@ def format_key(path) -> str:
 
 
 def _own_extra(extra: dict) -> dict:
-    return {k: v for k, v in (extra or {}).items()
+    # (copié d'un coup : la fenêtre peut y écrire pendant l'enregistrement, qui tourne à part ; 17/12)
+    return {k: v for k, v in dict(extra or {}).items()
             if not k.startswith('vnd') and k not in _FROM_VND and v not in (None, '', [], {})}
 
 
@@ -150,9 +151,10 @@ def _see_through(data: bytes) -> bool:
     RGBA entièrement opaque passe dans le VND sans perte.) Illisible ici : oui, dans le doute."""
     import numpy as np
     from PySide6.QtGui import QImage
+    from ..core import safe_image
     from .raster import _app
     _app()
-    q = QImage.fromData(data, 'PNG')
+    q = safe_image.decode(data)
     if q.isNull():
         return True
     if not q.hasAlphaChannel():

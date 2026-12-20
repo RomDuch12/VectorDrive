@@ -102,19 +102,11 @@ class ReliefMixin:
         if img is None:
             self.statusBar().showMessage(tr('Relief illisible (tourné ou étiré ?).'), 6000)
             return None
+        from ...core.combine import traced
         self.push_undo()
         ids = {id(s) for s in sel}
-        first = True
-        for L in self.canvas.doc.layers:
-            out = []
-            for it in L.items:
-                if id(it) in ids:
-                    if first:
-                        out.append(img)
-                        first = False
-                    continue
-                out.append(it)
-            L.items = out
+        low = next((it for L in self.canvas.doc.layers for it in L.items if id(it) in ids), sel[0])
+        self._replace_in_layers(sel, {id(low): [img]}, {img.id: traced(sel)})
         self.canvas.invalidate()
         self.canvas.select([img])
         self._on_doc_changed()
@@ -157,9 +149,10 @@ class ReliefMixin:
             return None
         if img is None:
             return None
+        from ...core.combine import traced
         self.push_undo(title)
-        for L in self.canvas.doc.layers:
-            L.items = [img if it is base else it for it in L.items if keep or it is not motif]
+        old = [base] if keep else [base, motif]
+        self._replace_in_layers(old, {id(base): [img]}, {img.id: traced(old)})
         self.canvas.invalidate()
         self.canvas.select([img])
         self._on_doc_changed()
@@ -188,9 +181,9 @@ class ReliefMixin:
         if img is None:
             self.statusBar().showMessage(tr('Relief illisible ou vide.'), 6000)
             return None
+        from ...core.combine import traced
         self.push_undo()
-        for L in self.canvas.doc.layers:
-            L.items = [img if it is sel[0] else it for it in L.items if it is not sel[1]]
+        self._replace_in_layers(sel, {id(sel[0]): [img]}, {img.id: traced(sel)})
         self.canvas.invalidate()
         self.canvas.select([img])
         self._on_doc_changed()
@@ -1103,7 +1096,7 @@ class ReliefMixin:
         if L is None:
             return False
         self.push_undo(label)
-        L.items[next(i for i, it in enumerate(L.items) if it is old)] = new
+        self._replace_in_layers([old], {id(old): [new]})
         self.canvas.invalidate()
         self.canvas.select([new])
         self._on_doc_changed()

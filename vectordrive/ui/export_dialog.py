@@ -258,6 +258,7 @@ class ExportDialog(QDialog):
 #: données du dessin qui ne suivent pas un export de la sélection (FAO des autres objets, lecture du VND)
 _NOT_EXPORTED = ('fao', 'fao_journal', 'work_time', 'compagnon', 'vnd_signature', 'vnd_partial', 'ia_credits')
 _NOT_EXPORTED += ('ia_conversations',)                   # ni les conversations de l'assistant (07/12)
+_NOT_EXPORTED += ('ia_marqueurs',)                       # ni ses marqueurs (17/12)
 _NOT_EXPORTED += ('demande_mail',)                       # ni la demande reçue par mail : ses coordonnées (08/12)
 
 
@@ -348,11 +349,11 @@ def verify_export(path: str, expected: int | None = None) -> tuple[bool, str]:
         return False, tr('Fichier vide : {0}').format(p)
     kb = f'{size / 1024:.0f} Ko' if size >= 1024 else f'{size} o'
     if p.suffix.lower() in RASTER_EXT:
-        from PySide6.QtGui import QImageReader
-        dims = QImageReader(str(p)).size()               # sans la décoder : une grande image passe la limite de Qt
-        if not dims.isValid() or dims.width() < 1 or dims.height() < 1:
+        from ..core import safe_image                    # sans la décoder : une grande image passe la limite de Qt
+        w, h = safe_image.size_of(safe_image.reader(p))
+        if not w:
             return False, tr('Image illisible : {0}').format(p.name)
-        return True, tr('Image {0} × {1} px, {2}').format(dims.width(), dims.height(), kb)
+        return True, tr('Image {0} × {1} px, {2}').format(w, h, kb)
     from ..io import registry
     fmt = next((f for f in registry.all_formats() if p.suffix.lower() in f.extensions), None)
     if fmt is None or fmt.reader is None:
@@ -444,6 +445,10 @@ def run(win) -> str | None:
     from .reveal import done_message
     text = tr('Exporté : {0}').format(path) + '\n' + (tr('Vérifié : {0}').format(report) if ok
                                                      else tr('À vérifier : {0}').format(report))
+    if expected is not None:                             # image retouchée à l'écran, écrite telle quelle : dit (19/12)
+        from ..core.underlay import file_note
+        note = file_note(written, path)
+        text += '\n' + note if note else ''
     box = done_message(win, tr('Exporter'), text, path)
     if not ok:
         box.setIcon(QMessageBox.Icon.Warning)

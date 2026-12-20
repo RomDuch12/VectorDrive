@@ -672,7 +672,7 @@ class EditingMixin:
         l'assistant) : l'outil Tronquer, comme avant."""
         from ...core import trim as TR
         tool = self.canvas.tool_obj
-        if type(tool).__name__ != 'NodeTool' or not (tool.sel or tool.hsel) or self.agent_tab_locked():
+        if type(tool).__name__ != 'NodeTool' or not (tool.sel or tool.hsel) or self.tab_locked():
             return False
         sh = tool.shape()
         if sh is None or sh.locked or not sh.path:
@@ -714,7 +714,9 @@ class EditingMixin:
             self.canvas.tool_obj.cancel()
         prev = self.canvas.tool
         self.canvas.tool = key
-        self.canvas.snap.clear_tracking()               # nouveau mode : points repérés oubliés
+        self.canvas.snap.clear_tracking()               # nouveau mode : points repérés oubliés (pas les marqueurs
+        if key == 'select' and prev != 'select':        # posés à la main : ils passent à l'outil, jusqu'à sa fin)
+            self.canvas.forget_marks()
         self.A[f'tool_{key}'].setChecked(True)
         self._point_ribbon(prev, key)
         makers = {'polygon': lambda: T.RadialTool(self.canvas, 'polygon'),

@@ -31,6 +31,7 @@ Boîte noire (`io.blackbox`) : quand le poste en a une, la mise en page en vigue
 « laissés au technicien » se règlent sur le poste (`CHOICES_KEY`) et passent avant la valeur scellée."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import datetime as dt
 import json
@@ -904,6 +905,66 @@ def quote_for(doc, info=None, items=None, errors: list | None = None) -> dict | 
     return None
 
 
+class PageRefused(Exception):
+    """La page 2 d'un plugin ne peut pas être écrite (`Api.add_quote_page`) : son message, dit tel quel à l'utilisateur,
+    dit quoi faire."""
+
+
+def page_choices() -> list:
+    """Les pages 2 du BAT que des plugins proposent au choix (16/12) : celles qui ont un nom et se choisissent."""
+    from ..plugins import REGISTRY
+    known = getattr(REGISTRY, 'quote_page_choices', {}) or {}
+    got = [known.get(fn) for fn in getattr(REGISTRY, 'quote_pages', []) or []]
+    return [d for d in got if d and d['name'] and d['chosen'] is not None and d['choose'] is not None]
+
+
+@contextlib.contextmanager
+def prepared(win):
+    """Autour de l'écriture d'un BAT, dans le fil de l'interface (16/12) : `prepare` des plugins avant, ce qu'elles ont
+    rendu après. Un plugin en défaut n'arrête pas le BAT : sa page dira ce qui lui manque."""
+    from ..plugins import REGISTRY
+    after = []
+    for d in list((getattr(REGISTRY, 'quote_page_choices', {}) or {}).values()):
+        try:
+            after.append(d['prepare'](win) if d['prepare'] is not None else None)
+        except Exception:                                # noqa: BLE001 — plugin en défaut
+            pass
+    try:
+        yield
+    finally:
+        for fn in after:
+            try:
+                if fn is not None:
+                    fn()
+            except Exception:                            # noqa: BLE001
+                pass
+
+
+def plugin_page(doc, info, items, data: dict, errors: list | None = None):
+    """La page 2 du BAT donnée par un plugin (`Api.add_quote_page`, 16/12) : (vrai, page) si l'un d'eux la donne, ou si
+    elle est en défaut (page : None, la raison dans `errors`) ; (faux, None) sinon : la page du devis."""
+    from ..plugins import REGISTRY
+    fns = list(getattr(REGISTRY, 'quote_pages', []) or [])
+    if not fns:
+        return False, None
+    try:
+        eng = [it for it in proof.engravings(doc, info or proof.ProofInfo(), items) if it.bbox()]
+    except Exception:                                    # noqa: BLE001 — sans gravures : le plugin décide
+        eng = []
+    for fn in fns:
+        try:
+            page = fn(doc, eng, info, dict(data))
+        except Exception as ex:                          # noqa: BLE001 — page en défaut : jamais une autre à sa place
+            from .blackbox import BlackBoxError
+            if errors is not None:
+                errors.append(Refusal(ex) if isinstance(ex, (BlackBoxError, PageRefused)) else
+                              Refusal(tr('page du module illisible ({0})').format(ex)))
+            return True, None
+        if page is not None:
+            return True, page
+    return False, None
+
+
 def bat_page(doc, info, items=None, layout: QuoteLayout | None = None, errors: list | None = None) -> QuotePage | None:
     """La page du devis pour le BAT (« Joindre le devis en page 2 » coché) ; None si la case est décochée ou
     qu'aucun devis n'est disponible (la raison d'un devis refusé ajoutée à `errors`). La mise en page : celle en
@@ -913,5 +974,8 @@ def bat_page(doc, info, items=None, layout: QuoteLayout | None = None, errors: l
     data = quote_for(doc, info, items, errors)
     if data is None:
         return None
+    given, page = plugin_page(doc, info, items, data, errors)        # 16/12 : celle d'un plugin, s'il en donne une
+    if given:
+        return page
     return build(data, layout or saved_layout())
 

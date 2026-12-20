@@ -338,6 +338,14 @@ class F2Points(Win):
 
 # --- 2. suppression dans la fenêtre ---------------------------------------------------------------------------------
 class DeletePoints(Win):
+    """Règle du 09/12 : case « garde ses points hors courbe voisins » décochée (F10 › Dessin ; d'office cochée depuis
+    le 16/12, voir l'essai du round de ce jour)."""
+
+    def setUp(self):
+        super().setUp()
+        self.w.settings.setValue('dessin/garder_hors_courbe', False)
+        self.addCleanup(self.w.settings.remove, 'dessin/garder_hors_courbe')
+        self.w.apply_options()
 
     def test_several_nodes_menu_one_undo_step(self):
         self.put(te_circle())

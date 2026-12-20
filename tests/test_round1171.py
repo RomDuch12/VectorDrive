@@ -189,7 +189,8 @@ class Brush(unittest.TestCase):
         from vectordrive.core.document import Image
         doc = self.w.canvas.doc
         far = Shape(path=geom.Path([geom.rect(30, 12, 3, 3)]), tool=0)
-        pic = Group(children=[Image(data=png(), fmt='png', matrix=Affine(4, 0, 0, 4, -2, 3)), far], tool=0)
+        pic = Group(children=[Image(data=png(), fmt='png', matrix=Affine(4, 0, 0, 4, -2, 3),
+                                    extra={'image_vue': {'dessus': True}}), far], tool=0)
         hidden = Shape(path=geom.Path([geom.rect(20, 0, 10, 10)]), tool=0, visible=False)
         veil = Group(children=[hidden, Shape(path=geom.Path([geom.rect(35, 12, 3, 3)]), tool=0)], tool=0)
         doc.add(pic)

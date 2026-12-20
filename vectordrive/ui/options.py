@@ -10,9 +10,10 @@ from __future__ import annotations
 import pathlib
 from dataclasses import dataclass, field
 
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFontComboBox, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSpinBox,
+                               QFontComboBox, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSpinBox,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from ..app_update import DEFAULT_SOURCE
@@ -99,6 +100,11 @@ SPEC: list[tuple[str, list[Opt]]] = [
         I('vue/taille_police_ui', 'Taille du texte de l\'interface (0 : celle du système)', 0, 0, 24, ' pt'),
         C('vue/densite', 'Densité', 'normale', [('compacte', 'Compacte'), ('normale', 'Normale'), ('aeree', 'Aérée')]),
         I('vue/arrondi', 'Arrondi des boutons', 3, 0, 12, ' px'),
+        C('vue/onglets_panneaux', 'Taille des onglets des panneaux', '150',
+          [('100', '100 %'), ('125', '125 %'), ('150', '150 %'), ('175', '175 %')],
+          tip='Onglets des colonnes de panneaux (Calques, Opérations…) : hauteur, icône et texte. Dans une colonne '
+              'trop étroite, leurs marges se resserrent, puis les onglets autres que l’onglet courant ne montrent que '
+              'leur icône'),
         C('vue/ruban_icones', 'Icônes du ruban', 'normales',
           [('petites', 'Petites'), ('normales', 'Normales'), ('grandes', 'Grandes')]),
         B('vue/ruban_libelles', 'Libellés sous les icônes du ruban', True),
@@ -123,6 +129,20 @@ SPEC: list[tuple[str, list[Opt]]] = [
         B('options/proportions', 'Respecter les proportions (case cochée par défaut)', True,
           tip='État de la case « Conserver les proportions » du panneau Dimensions'),
         B('meme_taille/proportions', 'Même taille : garder les proportions', False),
+        C('dessin/rectangle_selection', 'Rectangle de sélection', 'touche',
+          [('touche', 'Objets touchés'), ('inclus', 'Objets entièrement inclus')],
+          tip='Ce que prend un rectangle tiré dans le dessin, dans n’importe quel sens. La touche E le change pendant '
+              'le geste, bouton tenu : le choix est gardé. Maj au départ : les objets dont le cadre englobant est '
+              'touché'),
+        B('dessin/garder_hors_courbe', 'Mode Point : supprimer un point en courbe garde ses points hors courbe voisins, '
+          'rattachés au point le plus proche', True,
+          tip='Coché : ils restent à leur place, liés aux points en courbe les plus proches, et tirent encore la '
+              'courbe. Décoché : ils partent avec le point. Un point hors courbe supprimé part toujours seul'),
+        C('repartir/mode', 'Répartir H, Répartir V', 'egal',
+          [('egal', 'Entre le premier et le dernier'), ('espace', 'À un espace de x mm, depuis le premier')],
+          tip='Objets (entre leurs bords), ou points en Mode Point. Aussi au clic droit sur Répartir H et Répartir V'),
+        F('espacer/ecart', 'Espace de Répartir, Espacer H et Espacer V', 2.0, -10000, 10000, ' mm',
+          tip='Pour Répartir : quand il se fait à un espace de x mm. Négatif : les objets se recouvrent d’autant'),
         F('options/deplacement', 'Déplacement au clavier (flèches)', 1.0, 0.001, 1000, ' mm'),
         F('options/ecart_pas', 'Écart ajouté au pas proposé par Ctrl+flèche', 0.0, -1000, 1000, ' mm'),
         I('options/delai_deplacement', 'Maintien avant déplacement à la souris', 250, 0, 3000, ' ms',
@@ -139,6 +159,11 @@ SPEC: list[tuple[str, list[Opt]]] = [
         B('accrochage/retenir', 'Reprendre les accrochages de la dernière fois', True,
           tip='Au lancement, les accrochages reviennent comme à la fermeture : actifs ou non, points accrochés, '
               'repérage et repérage polaire. Décoché : ceux d’office à chaque lancement'),
+        C('accrochage/marqueurs', 'Marqueurs du repérage (F11)', 'main',
+          [('main', 'À la main'), ('auto', 'Automatiques, au survol')],
+          tip='À la main : vous posez et retirez les marqueurs sur lesquels le curseur s’aligne (commande « Marqueur '
+              'de repérage », touche W d’office ; Maj+W les efface tous). Automatiques : les quatre derniers points '
+              'accrochés survolés. Aussi dans le panneau des accrochages (F3) et au clic droit sur Repérage'),
         Opt('texte/police', 'Police par défaut', 'font', 'Arial'),
         F('texte/hauteur', 'Hauteur de texte par défaut', 5.0, 0.05, 2000, ' mm'),
         I('polices/propositions', 'Reconnaissance de police : nombre de propositions', 5, 1, 50,
@@ -180,6 +205,15 @@ SPEC: list[tuple[str, list[Opt]]] = [
           tip='Une flèche au point de départ de chaque contour, dans le sens du parcours. À part de « Sens » '
               '(Ctrl+7), qui colore les contours selon leur sens, sans flèche'),
         B('vue/remplissage', 'Contours fermés remplis au démarrage', False),
+        C('vue/remplissage_mode', 'Mode du remplissage (Ctrl+9)', 'densite',
+          [('densite', 'Densité'), ('pair', 'Pair-impair')],
+          tip='Densité : chaque contour fermé est rempli de sa couleur, translucide ; les teintes s’ajoutent là où ils '
+              'se recouvrent. Pair-impair : dans un groupe, un contour inclus dans un autre y fait un trou, seule la '
+              'surface entre les deux est colorée, d’une teinte unie. Aussi au clic droit sur Remplissage'),
+        B('vue/images_dessous', 'Images toujours sous les contours', True,
+          tip='Une image (photo, scan) ne cache jamais un contour, quel que soit son calque ; une image peut rester à '
+              'son rang (« Images du dessin »). Les images exportées, le PDF, l’AI et le BAT font de même, sauf '
+              'qu’une image posée sur une surface pleine y reste au-dessus d’elle'),
         B('vue/onglets_calques', 'Calques en onglets', False),
         B('vue/panneau_fao', 'Panneau FAO ouvert au démarrage', False),
         F('vue/zoom_pas', 'Pas du zoom (Rapprocher / Éloigner)', 1.4, 1.05, 4, '×', 2),
@@ -191,6 +225,16 @@ SPEC: list[tuple[str, list[Opt]]] = [
         B('import/couleurs', 'Couleurs des fichiers lus gardées (DXF, SVG, PDF, EPS, AI : une couleur = un outil)', True,
           tip='Chaque couleur du fichier devient un outil du dessin, dans l\'ordre où elle apparaît (le blanc '
               'des DAO compte pour le noir) ; décoché : tout à l\'outil 1'),
+        C('import/traits', 'Traits des PDF et AI', 'demander',
+          [('demander', 'Demander quand le fichier offre le choix'),
+           ('filaire', 'Filaire seul (le tracé)'),
+           ('les_deux', 'Filaire + contours fermés des traits (calque à part)'),
+           ('contours', 'Contours fermés des traits seuls')],
+          tip='Un tracé peint d’un trait épais (Illustrator, PDF) : ses contours fermés suivent l’épaisseur, '
+              'les bouts, les jointures et les tirets du fichier, comme « Vectoriser le contour » ; '
+              'ajoutés dans un calque « … · contours des traits », ou à la place du tracé. « Demander » : une fenêtre '
+              'propose les versions (et les pages) du fichier ouvert ou importé seul ; plusieurs fichiers ensemble, '
+              'mails et traitements automatiques : filaire seul'),
         C('import/articles', 'Importer (Ctrl+I, glisser-déposer) : le fichier importé', 'un',
           [('un', 'Un article (un groupe par calque du fichier)'),
            ('objet', 'Un objet par contour (comme le fichier)')],
@@ -360,6 +404,9 @@ SPEC: list[tuple[str, list[Opt]]] = [
                 'plusieurs correspondances séparées par ; (sinon : chemin tel quel, puis dossier du programme)'),
     ]),
     ('BAT', [
+        C('bat/after_pdf', 'Une fois un PDF écrit (BAT, devis)', 'ouvrir',
+          [('ouvrir', 'Ouvrir le PDF'), ('dossier', 'Ouvrir le dossier contenant'), ('rien', 'Ne rien ouvrir')],
+          tip='Le PDF s’ouvre dans le lecteur de PDF de Windows ; le dossier s’ouvre avec le PDF sélectionné'),
         C('bat/page', 'Format', 'A4', [('A4', 'A4'), ('A3', 'A3'), ('A5', 'A5'), ('Letter', 'Letter')]),
         C('bat/orientation', 'Orientation', 'portrait', [('portrait', 'Portrait'), ('paysage', 'Paysage'),
                                                          ('auto', 'Selon le dessin')]),
@@ -630,6 +677,143 @@ def add_workdir(u) -> Opt:
     return o
 
 
+#: natures d'un réglage de plugin (`plugins.Api.add_options_page`) : sa valeur d'office quand il n'en donne pas
+PLUGIN_KINDS = {'bool': False, 'int': 0, 'float': 0.0, 'choice': '', 'text': '', 'folder': '', 'folders': '',
+                'file': '', 'color': '', 'font': ''}
+
+
+def plugin_opt(raw) -> Opt:
+    """Une option déclarée par un plugin : un dict aux noms des champs d'`Opt` (« key », « label », « kind »…) ou un
+    `Opt` (B, C, F, I…). Incomplète, d'une nature inconnue, ou à la clé d'une option du cœur : ValueError."""
+    d = dict(raw) if isinstance(raw, dict) else dict(raw.__dict__) if isinstance(raw, Opt) else None
+    if d is None:
+        raise ValueError(f'option attendue en dict ou en Opt, pas {type(raw).__name__}')
+    key, kind = str(d.get('key') or ''), d.get('kind')
+    if not key or not d.get('label'):
+        raise ValueError(f'option sans key ou sans label : {d}')
+    if '/' not in key:
+        raise ValueError(f'{key} : clé attendue « plugin/reglage »')
+    if key in BY_KEY:
+        raise ValueError(f'{key} : c’est un réglage de VectorDrive (set_defaults change sa valeur d’office)')
+    if kind not in PLUGIN_KINDS:
+        raise ValueError(f'{key} : nature inconnue {kind!r} ({", ".join(PLUGIN_KINDS)})')
+    unknown = sorted(set(d) - set(Opt.__dataclass_fields__))
+    if unknown:
+        raise ValueError(f'{key} : champ inconnu {", ".join(unknown)}')
+    if kind == 'choice':
+        d['choices'] = tuple((v, str(lab)) for v, lab in d.get('choices') or ())
+        values = [v for v, _lab in d['choices']]
+        if not values:
+            raise ValueError(f'{key} : choix sans valeurs (choices)')
+        if not all(v is None or isinstance(v, (str, int, float)) for v in values):
+            raise ValueError(f'{key} : valeur de choix attendue en texte, nombre, vrai ou faux')
+        if len({_choice_text(v) for v in values}) < len(values):
+            raise ValueError(f'{key} : deux choix à la même valeur une fois écrits dans les réglages')
+        if d.get('default') not in values:
+            d['default'] = values[0]
+    elif d.get('default') is None:
+        d['default'] = PLUGIN_KINDS[kind]
+    elif kind in ('int', 'float'):                       # illisible : ValueError, dite dans la carte
+        d['default'] = int(float(d['default'])) if kind == 'int' else float(d['default'])
+    elif kind != 'bool':
+        d['default'] = str(d['default'])
+    return Opt(**d)
+
+
+def _choice_text(v) -> str:
+    """Une valeur de choix telle que le fichier des réglages la rend : en texte."""
+    if v is None or isinstance(v, bool):
+        return {None: '', True: 'true', False: 'false'}[v]
+    return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+
+def choice_index(o: Opt, v) -> int:
+    """Le rang de la valeur `v` dans les choix de `o`, du même type (1 n'est pas vrai) ; -1 : aucun."""
+    return next((i for i, (x, _lab) in enumerate(o.choices) if type(x) is type(v) and x == v), -1)
+
+
+def plugin_choice(o: Opt, v):
+    """La valeur d'un choix de plugin, du type déclaré, d'après `v` relu dans les réglages ; inconnue : celle
+    d'office."""
+    i = choice_index(o, v)
+    if i < 0:
+        i = next((k for k, (x, _lab) in enumerate(o.choices) if _choice_text(x) == _choice_text(v)), -1)
+    if i < 0:
+        i = choice_index(o, default_of(o))
+    return o.choices[i][0] if i >= 0 else o.default
+
+
+def option_of(key: str) -> Opt:
+    """L'option de clé `key` : du cœur, sinon déclarée par un plugin chargé. Inconnue : KeyError."""
+    if key in BY_KEY:
+        return BY_KEY[key]
+    from ..plugins import REGISTRY
+    for spec in REGISTRY.options_pages:
+        for raw in spec.options:
+            if (raw.get('key') if isinstance(raw, dict) else getattr(raw, 'key', None)) == key:
+                return plugin_opt(raw)
+    raise KeyError(key)
+
+
+def window_state(raw) -> dict:
+    """L'état gardé de la fenêtre des options : {'etat': 'max', 'normale' ou 'plein', 'taille': (l, h) ou None} ; {} :
+    rien de gardé, illisible, ou d'une autre version."""
+    import json
+    try:
+        d = json.loads(str(raw or ''))
+        if d['version'] != 1 or d['etat'] not in ('max', 'normale', 'plein'):
+            return {}
+        size = d.get('taille')
+        size = (int(size[0]), int(size[1])) if size else None
+        if size is not None and (size[0] < 400 or size[1] < 300):
+            size = None
+        return {'etat': d['etat'], 'taille': size}
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError):
+        return {}
+
+
+class _Widgets(dict):
+    """Réglage → son champ. Lire celui d'une page pas encore bâtie la bâtit ; les parcourir les bâtit toutes."""
+
+    def __init__(self, dlg):
+        super().__init__()
+        self._dlg = dlg
+
+    def __iter__(self):
+        self._dlg.build_all(plugins=False)
+        return dict.__iter__(self)
+
+    def __len__(self):
+        return len(self._dlg._page_keys)
+
+    def keys(self):
+        self._dlg.build_all(plugins=False)
+        return dict.keys(self)
+
+    def values(self):
+        self._dlg.build_all(plugins=False)
+        return dict.values(self)
+
+    def items(self):
+        self._dlg.build_all(plugins=False)
+        return dict.items(self)
+
+    def __missing__(self, key):
+        i = self._dlg._page_keys.get(key)
+        if i is None or not self._dlg.build_page(i):
+            raise KeyError(key)
+        return dict.__getitem__(self, key)
+
+    def get(self, key, default=None):
+        try:
+            return self[key]
+        except KeyError:
+            return default
+
+    def __contains__(self, key):
+        return dict.__contains__(self, key) or self._dlg._page_keys.get(key) in self._dlg._todo
+
+
 def _fold(text: str) -> str:
     """Texte sans accents ni casse, pour chercher un réglage."""
     import unicodedata
@@ -645,8 +829,10 @@ def default_of(o: Opt):
 
 def value(settings, key: str):
     """Valeur d'une option (type de sa définition)."""
-    o = BY_KEY[key]
+    o = option_of(key)
     v = settings.value(key, default_of(o))
+    if o.kind == 'choice' and key not in BY_KEY:
+        return plugin_choice(o, v)
     if o.kind == 'bool':
         return v in (True, 'true', 1, '1')
     if o.kind == 'float':
@@ -702,7 +888,7 @@ class MachineChecks(QWidget):
 
 
 class OptionsDialog(QDialog):
-    """F10 : options générales, par onglets (enregistrées dans le profil)."""
+    """F10 : options générales, une page par famille et une par plugin (enregistrées dans le profil)."""
 
     def measure_machine(self):
         """Mesure rapide du poste (fils, processus) et conseil de réglage."""
@@ -718,7 +904,7 @@ class OptionsDialog(QDialog):
     def clear_memories(self) -> None:
         from . import resources
         resources.clear_all()
-        if getattr(self, 'usage', None) is not None:
+        if 'usage' in self.__dict__:
             self.usage.setText(resources.usage_text())
 
     @staticmethod
@@ -777,146 +963,370 @@ class OptionsDialog(QDialog):
         timer.timeout.connect(check)
         timer.start()
 
+    #: réglage de la fenêtre elle-même : son état et sa taille (JSON, `window_state`)
+    KEY_WINDOW = 'options/fenetre_f10'
+    #: ce qu'une page apporte à la fenêtre, pour qui le lit avant qu'elle soit bâtie (début du nom → page)
+    PARTS = {'plugin_': 'Plugins', 'app_update_button': 'Mises à jour', 'config_': 'Mises à jour',
+             'adopt_button': 'Mises à jour', 'usage': 'Performances', 'measure': 'Performances',
+             'freeze_button': 'Performances', 'simple_mode_button': 'Général', 'agent_button': 'Général',
+             'shortcuts_editor': 'Raccourcis', 'assistant_': 'Assistant', 'local_': 'Assistant',
+             'key_rows': 'Assistant'}
+
     def __init__(self, settings, parent=None, page: str | None = None):
         super().__init__(parent)
+        from PySide6.QtCore import QTimer
+        from PySide6.QtGui import QKeySequence, QShortcut
+        from . import option_cards as OC
+        from .. import plugins as PL
         from .fit import no_hscroll
         no_hscroll(self)                                 # pas de défilement horizontal à l'ouverture
-        page_title = page                               # onglet à montrer (titre de SPEC)
         self.setWindowTitle(tr('Options'))
         self.setSizeGripEnabled(True)
-        avail = self.screen().availableGeometry() if self.screen() is not None else None
-        self.resize(min(980, avail.width() - 80) if avail else 980, min(740, avail.height() - 80) if avail else 740)
-        from PySide6.QtCore import Qt                    # demande du 25/11 : ouverte en plein écran (maximisée) ;
-        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)    # restaurée : la taille ci-dessus
-        self.setWindowState(self.windowState() | Qt.WindowState.WindowMaximized)
         self.settings = settings
-        self.widgets: dict[str, QWidget] = {}
+        self._open_size()
+        self.setStyleSheet(OC.sheet())
+        self.widgets = _Widgets(self)                    # réglage → son champ ; le lire bâtit sa page
+        self.plugin_fields: dict = {}                    # réglage d'un plugin → (option, champ)
+        self._plugin_start: dict = {}                    # réglage d'un plugin → ce que son champ montrait au départ
+        self._seen: list = []                            # (champ, sa valeur au départ), pages bâties (`has_changes`)
+        self._shortcuts_changed = None                   # dit si l'éditeur des raccourcis a été touché
+        self._theme_due = False
+        self._plugin_parts: list = []                    # (plugin, carte déclarée, son widget ou None)
         self._rows: list = []                            # (onglet, formulaire, champ, texte cherché)
         self.on_accept: list = []                        # à OK : ce que les parties faites à part gardent
+        self.building = None                             # l'onglet de la page en train d'être bâtie
         lay = QVBoxLayout(self)
-        from PySide6.QtWidgets import QLineEdit
         self.search = QLineEdit()
         self.search.setPlaceholderText(tr('Chercher un réglage (ex. : fils, vignettes, VND, outil)…'))
         self.search.setClearButtonEnabled(True)
+        self.search.setMinimumHeight(30)
         self.search.textChanged.connect(self.filter_options)
-        lay.addWidget(self.search)
+        self.full_button = QToolButton()
+        self.full_button.setObjectName('optFullScreen')
+        self.full_button.setCheckable(True)
+        self.full_button.setText(tr('Plein écran (F11)'))
+        self.full_button.setToolTip(tr('Les options sur tout l’écran, sans barre de titre ; F11 ou le même bouton pour '
+                                       'en sortir. La taille de la fenêtre est gardée'))
+        self.full_button.setMinimumHeight(30)
+        self.full_button.setChecked(self.isFullScreen())
+        self.full_button.clicked.connect(lambda _=False: self.toggle_full_screen())
+        QShortcut(QKeySequence('F11'), self, activated=lambda: self.toggle_full_screen())
+        top = QHBoxLayout()
+        top.addWidget(self.search, 1)
+        top.addWidget(self.full_button)
+        lay.addLayout(top)
+        # --- les pages : un onglet chacune (la barre d'onglets est remplacée par les boutons de gauche), bâtie quand
+        #     on la montre, quand on lit un de ses réglages, ou pendant les temps morts
         self.tabs = QTabWidget()
+        self.tabs.setObjectName('optPages')
+        self.tabs.tabBar().hide()
+        self.tabs.setFocusPolicy(Qt.FocusPolicy.NoFocus)  # sinon Tab s'y arrête : il rend le focus à sa barre, cachée
+        self.nav = OC.Nav()
+        self._todo: dict = {}                            # onglet → ce qui bâtit sa page
+        self._page_keys: dict = {}                       # réglage → son onglet
         for title, opts in SPEC:
-            page = QWidget()
-            form = QFormLayout(page)
-            for o in opts:
-                w = self._widget(o)
-                self.widgets[o.key] = w
-                label = tr(o.label) + (' *' if o.restart else '')
-                if o.kind == 'bool':
-                    w.setText(label)
-                    form.addRow(w)
-                else:
-                    form.addRow(label, w)
-                if o.tip:
-                    w.setToolTip(tr(o.tip))
-                self._rows.append((self.tabs.count(), form, w, _fold(' '.join(
-                    (label, tr(o.tip) if o.tip else '', o.label, o.tip or '', o.key)))))
-            if title == 'Plugins':
-                self._plugin_rows(form)
-                from PySide6.QtWidgets import QPushButton
-                add = QPushButton(tr('Ajouter un plugin…'))
-                add.setObjectName('addPluginButton')
-                add.setToolTip(tr('Choisir l’archive .zip d’un plugin : elle est décompressée dans le dossier des '
-                                  'plugins de VectorDrive ; le plugin est chargé au prochain démarrage'))
-                add.clicked.connect(lambda: self.add_plugin())
-                folder = QPushButton(tr('Ouvrir le dossier des plugins'))
-                folder.setObjectName('pluginFolderButton')
-                folder.clicked.connect(self.open_plugins_folder)
-                row = QHBoxLayout()
-                row.addWidget(add)
-                row.addWidget(folder)
-                row.addStretch(1)
-                form.addRow(row)
-                self.plugin_status = QLabel()
-                self.plugin_status.setObjectName('pluginStatus')
-                self.plugin_status.setWordWrap(True)
-                form.addRow(self.plugin_status)
-            if title == WORKDIRS:
-                note = QLabel(tr('Le dossier où s’ouvre chaque fenêtre de fichiers : le dernier utilisé (toujours '
-                                 'retenu, même quand un dossier est fixé) ou toujours le même dossier. Un dossier fixé '
-                                 'hors d’atteinte (lecteur réseau débranché) : le dernier utilisé, après une attente '
-                                 'de 0,8 s au plus la première fois.'))
-                note.setWordWrap(True)
-                form.insertRow(0, note)
-            if title == 'Mises à jour' and hasattr(parent, 'update_application'):
-                self._app_update_row(form, parent)
-            if title == 'Mises à jour' and hasattr(parent, 'adopt_previous_version'):
-                self._config_group(form, parent)
-            if title == 'Performances':
-                gpu_label = QLabel(self._gpu_text(wait=False))     # cartes pas encore lues : pas attendues
-                form.addRow(gpu_label)
-                self._gpu_follow(gpu_label)
-                from PySide6.QtWidgets import QPushButton
-                from . import resources
-                self.usage = QLabel(resources.usage_text())
-                form.addRow(self.usage)
-                b = QPushButton(tr('Vider les mémoires'))
-                b.setToolTip(tr('Vignettes, simulations 3D, parcours et caractères gardés pour la séance : '
-                                'oubliés, recalculés au besoin'))
-                b.clicked.connect(self.clear_memories)
-                form.addRow(b)
-                m = QPushButton(tr('Mesurer le poste'))
-                m.setToolTip(tr('Quelques secondes de calcul pour voir ce que les fils et les processus apportent '
-                                'sur ce poste'))
-                m.clicked.connect(self.measure_machine)
-                form.addRow(m)
-                self.measure = QLabel()
-                self.measure.setWordWrap(True)
-                form.addRow(self.measure)
-                if hasattr(parent, 'freeze_journal_dialog'):     # la sonde des gels (15/12)
-                    g = self.freeze_button = QPushButton(tr('Journal des gels…'))
-                    g.setToolTip(tr('Les moments où la fenêtre n’a pas répondu : commande en cours, fonction en '
-                                    'cause, durée ; à copier dans un rapport'))
-                    g.clicked.connect(lambda _=False: parent.freeze_journal_dialog())
-                    form.addRow(g)
-            if title == 'Général' and hasattr(parent, 'simple_mode_dialog'):
-                from PySide6.QtWidgets import QPushButton
-                b = self.simple_mode_button = QPushButton(tr('Commandes du mode simple…'))
-                b.setToolTip(tr('Choisir, onglet par onglet, les commandes du ruban que le mode simple montre'))
-                b.clicked.connect(lambda _=False: parent.simple_mode_dialog())
-                form.addRow(b)
-            if title == 'Général':                     # « Relancer l’accueil » des plugins (07/12)
-                from . import welcome
-                welcome.options_buttons(self, form, parent)
-            if title == 'Général' and hasattr(parent, 'agent_dialog'):
-                from PySide6.QtWidgets import QPushButton
-                b = self.agent_button = QPushButton(tr('Assistant (serveur MCP)…'))
-                b.setToolTip(tr('Brancher un assistant (Claude Code…) sur le dessin ouvert : il le lit et peut y dessiner'))
-                b.clicked.connect(lambda _=False: parent.agent_dialog())
-                form.addRow(b)
-            if title == 'Apparence' and hasattr(parent, 'theme_editor'):
-                from PySide6.QtWidgets import QPushButton
-                b = QPushButton(tr('Éditeur de thèmes…'))
-                b.clicked.connect(self._theme_editor)
-                form.addRow(b)
-            if title == 'Assistant':
-                from . import assistant_options
-                assistant_options.build(self, form, parent)
-            if title == 'Raccourcis' and hasattr(parent, 'shortcuts_dialog'):
-                self._shortcuts_page(form, parent)
-            sc = QScrollArea()
-            sc.setWidgetResizable(True)
-            sc.setWidget(page)
-            self.tabs.addTab(sc, tr(title))
-        lay.addWidget(self.tabs, 1)
-        mode = self.widgets.get('assistant/mode')
-        if mode is not None:                             # Débutant : les réglages courants de l'assistant seulement
-            mode.currentIndexChanged.connect(lambda _i: self.filter_options(self.search.text()))
-            self.filter_options('')
-        self.show_page(page_title)
-        lay.addWidget(QLabel(tr('* au prochain démarrage')))
+            i = self._add_tab(tr(title), PAGES[title][1])
+            self._todo[i] = lambda t=title, o=tuple(opts): self._core_page(t, o)
+            self._page_keys.update({o.key: i for o in opts})
+        self._core_tabs = self.tabs.count()
+        self.plugin_tabs: dict = {}                      # module du plugin → son onglet
+        if PL.REGISTRY.plugins:
+            self.nav.heading(tr('Plugins installés'))
+        for p in PL.REGISTRY.plugins:
+            i = self.plugin_tabs[p.module] = self._add_tab(p.name or p.module, self._plugin_icon(p), self._plugin_line(p))
+            self._todo[i] = lambda p=p: self._plugin_page(p)
+            if p.disabled:                               # décoché : son bouton en gris (en erreur : pastille rouge)
+                OC.picture(self.nav.tiles[i], self._plugin_icon(p), 26, gray=True)
+        self.nav.finish()
+        self.nav.chosen.connect(self.tabs.setCurrentIndex)
+        self.tabs.currentChanged.connect(self._tab_shown)
+        side = QScrollArea()
+        side.setObjectName('optScroll')
+        side.setWidgetResizable(True)
+        side.setFrameShape(QScrollArea.Shape.NoFrame)
+        side.setWidget(self.nav)
+        side.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        side.setFixedWidth(self.nav.sizeHint().width() + side.verticalScrollBar().sizeHint().width() + 2)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        row.addWidget(side)
+        row.addWidget(self.tabs, 1)
+        lay.addLayout(row, 1)
+        self.show_page(page)                             # `page` : titre de SPEC, ou « plugin:<module> »
+        self._tab_shown(self.tabs.currentIndex())
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
                               | QDialogButtonBox.StandardButton.RestoreDefaults)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         bb.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self.restore_defaults)
-        lay.addWidget(bb)
+        bottom = QHBoxLayout()
+        bottom.addWidget(QLabel(tr('* au prochain démarrage')))
+        bottom.addWidget(bb, 1)
+        lay.addLayout(bottom)
+        self._idle = QTimer(self)                        # les autres pages, une à une, fenêtre montrée
+        self._idle.setInterval(60)
+        self._idle.timeout.connect(self._build_next)
+
+    def __getattr__(self, name: str):
+        """Ce qu'une page pose sur la fenêtre (`plugin_status`, `key_rows`…), lu avant qu'elle soit bâtie : elle
+        l'est alors."""
+        if not name.startswith('_') and self.__dict__.get('_todo'):
+            for start, title in self.PARTS.items():
+                i = next(k for k, (t, _o) in enumerate(SPEC) if t == title)
+                if name.startswith(start) and i in self._todo:
+                    self.build_page(i)
+                    if name in self.__dict__:
+                        return self.__dict__[name]
+        raise AttributeError(f'{type(self).__name__!r} object has no attribute {name!r}')
+
+    # --- la fenêtre : sa taille, le plein écran ------------------------------------------------------------------
+    def _open_size(self) -> None:
+        """Grande d'office (demande du 15/12) : maximisée, comme depuis le 25/11 ; restaurée, neuf dixièmes de l'écran.
+        Ensuite, comme on l'a laissée : maximisée, plein écran, ou à sa taille. Un réglage illisible ou d'une autre
+        version : la taille d'office."""
+        avail = self.screen().availableGeometry() if self.screen() is not None else None
+        big = (avail.width(), avail.height()) if avail is not None else (1366, 728)
+        kept = window_state(self.settings.value(self.KEY_WINDOW, ''))
+        w, h = kept.get('taille') or (min(1640, big[0] * 92 // 100), min(1040, big[1] * 90 // 100))
+        self.resize(min(w, big[0] - 20), min(h, big[1] - 40))
+        self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
+        state = {'normale': Qt.WindowState.WindowNoState, 'plein': Qt.WindowState.WindowFullScreen}.get(
+            kept.get('etat'), Qt.WindowState.WindowMaximized)
+        self._before_full = Qt.WindowState.WindowMaximized
+        self.setWindowState(state)
+
+    def toggle_full_screen(self) -> bool:
+        """Plein écran, ou retour à l'état d'avant (maximisée ou à sa taille) ; rend vrai en plein écran."""
+        on = not self.windowState() & Qt.WindowState.WindowFullScreen
+        if on:
+            self._before_full = self.windowState()
+            self.setWindowState(Qt.WindowState.WindowFullScreen)
+        else:
+            self.setWindowState(self._before_full)
+        self.full_button.setChecked(on)
+        return on
+
+    def keyPressEvent(self, ev) -> None:                 # noqa: N802 (API Qt)
+        """Échap en plein écran : en sortir d'abord ; la fenêtre reste ouverte."""
+        if ev.key() == Qt.Key.Key_Escape and self.windowState() & Qt.WindowState.WindowFullScreen:
+            self.toggle_full_screen()
+            ev.accept()
+            return
+        super().keyPressEvent(ev)
+
+    def has_changes(self) -> bool:
+        """Un champ des pages déjà bâties (les autres n'ont pas pu changer) n'a plus sa valeur d'ouverture ?"""
+        from shiboken6 import isValid
+        from .option_cards import field_state
+        return any(isValid(w) and field_state(w) != v for w, v in self._seen)             or bool(self._shortcuts_changed is not None and self._shortcuts_changed())
+
+    def _note_state(self, root) -> None:
+        """Retient ce que valent les champs de `root` (une page qui vient d'être bâtie)."""
+        from .option_cards import field_state
+        ed = self.__dict__.get('shortcuts_editor')       # l'éditeur des raccourcis dit lui-même s'il a changé
+        if ed is not None and root.isAncestorOf(ed):
+            return
+        for w in root.findChildren(QWidget):
+            v = field_state(w)
+            if v is not None and w.objectName() != 'pluginSwitch':   # (il suit celui de la page Plugins)
+                self._seen.append((w, v))
+
+    def ask_discard(self) -> bool:
+        """« Fermer sans garder les changements ? » ; vrai : oui."""
+        from PySide6.QtWidgets import QMessageBox
+        yes, no = QMessageBox.StandardButton.Yes, QMessageBox.StandardButton.No
+        return QMessageBox.question(self, tr('Options'), tr('Des réglages ont été changés. Fermer sans les garder ?'),
+                                    yes | no, no) == yes
+
+    def reject(self) -> None:
+        """Annuler, Échap ou la croix : confirmé s'il y a des changements, sinon fermé tout de suite."""
+        if self.isVisible() and self.has_changes() and not self.ask_discard():
+            return
+        super().reject()
+
+    def _close_unasked(self) -> None:
+        """Fermée sans écrire ses champs ni rien demander : les réglages viennent d'être repris d'ailleurs."""
+        self._seen.clear()
+        self._shortcuts_changed = None
+        self.reject()
+
+    def done(self, result: int) -> None:
+        """Fermée, par OK, Annuler ou la croix : sa taille est gardée pour la prochaine fois."""
+        self._idle.stop()
+        if self.isVisible():
+            import json
+            state = self.windowState()
+            kept = ('plein' if state & Qt.WindowState.WindowFullScreen else
+                    'max' if state & Qt.WindowState.WindowMaximized else 'normale')
+            size = self.size() if kept == 'normale' else self.normalGeometry().size()
+            if size.width() < 200 or size.height() < 150:     # jamais restaurée : pas de taille normale connue
+                size = None
+            self.settings.setValue(self.KEY_WINDOW, json.dumps(
+                {'version': 1, 'etat': kept, 'taille': [size.width(), size.height()] if size else None}))
+        super().done(result)
+
+    def showEvent(self, ev) -> None:                     # noqa: N802 (API Qt)
+        super().showEvent(ev)
+        if self._todo:
+            self._idle.start()
+
+    # --- les pages -----------------------------------------------------------------------------------------------
+    def _add_tab(self, title: str, icon_name: str, tip: str = '') -> int:
+        sc = QScrollArea()
+        sc.setObjectName('optScroll')
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.nav.add(title, icon_name, tip)
+        return self.tabs.addTab(sc, title)
+
+    def _tab_shown(self, i: int) -> None:
+        self.build_page(i)
+        self.nav.show_current(i)
+
+    def build_page(self, i: int) -> bool:
+        """Bâtit la page de l'onglet `i` si elle ne l'est pas encore ; rend vrai si elle vient de l'être."""
+        job = self._todo.pop(i, None)
+        if job is None:
+            return False
+        before, self.building = self.building, i
+        try:
+            page = job()
+        finally:
+            self.building = before
+        self.tabs.widget(i).setWidget(page)
+        self._filter_rows(i)
+        self._note_state(page)
+        return True
+
+    def build_all(self, plugins: bool = True) -> None:
+        """Toutes les pages (recherche, OK, Réinitialiser) ; `plugins` faux : celles du cœur seulement."""
+        for i in sorted(self._todo):
+            if plugins or i < self._core_tabs:
+                self.build_page(i)
+
+    def _build_next(self) -> None:
+        """Un temps mort : une page du cœur de plus (celles des plugins attendent qu'on les demande)."""
+        left = [i for i in sorted(self._todo) if i < self._core_tabs]
+        if left:
+            self.build_page(left[0])
+        if len(left) < 2:
+            self._idle.stop()
+
+    def _add_option(self, card, o: Opt, *, bare: bool = False) -> QWidget:
+        """Le champ de l'option `o` dans la carte `card` (posé par `card.finish()`) ; `bare` : sans libellé (le titre
+        de la carte)."""
+        from .option_cards import wanted_width
+        w = self._widget(o)
+        label = tr(o.label) + (' *' if o.restart else '')
+        if o.kind == 'bool':
+            w.setText(label)
+            card.add_field(None, w)
+        elif bare:
+            card.add_field(None, w)
+        else:
+            lab = QLabel(label)
+            lab.setBuddy(w)
+            if o.tip:
+                lab.setToolTip(tr(o.tip))
+            card.add_field(lab, w, wanted_width(w, o.kind))
+        if o.tip:
+            w.setToolTip(tr(o.tip))
+        card.rows.append(w)
+        card.keys.append(o.key)
+        self._rows.append((self.building, card.form, w, _fold(' '.join(
+            (label, tr(o.tip) if o.tip else '', o.label, o.tip or '', o.key)))))
+        return w
+
+    def _core_page(self, title: str, opts) -> QWidget:
+        """Une page du cœur : ses cartes (`option_cards.CARDS`), puis ce qu'elle a d'autre que des réglages."""
+        from . import option_cards as OC
+        from PySide6.QtWidgets import QPushButton
+        page = OC.CardPage(tr(title), PAGES[title][1])
+        parent = self.parent()
+        by = {o.key: o for o in opts}
+        if title == WORKDIRS:                            # une carte par usage : son nom est son titre
+            for o in opts:
+                card = page.card(tr(o.label), 'open')
+                if o.tip:
+                    card.title.setToolTip(tr(o.tip))
+                self.widgets[o.key] = self._add_option(card, o, bare=True)
+                card.finish()
+            page.note(tr('Le dossier où s’ouvre chaque fenêtre de fichiers : le dernier utilisé (toujours '
+                         'retenu, même quand un dossier est fixé) ou toujours le même dossier. Un dossier fixé '
+                         'hors d’atteinte (lecteur réseau débranché) : le dernier utilisé, après une attente '
+                         'de 0,8 s au plus la première fois.'))
+            return page
+        for name, icon_name, keys in OC.cards_of(title, by):
+            card = page.card(tr(name) if name else '', icon_name)
+            for k in keys:
+                self.widgets[k] = self._add_option(card, by[k])
+            card.finish()
+
+        def card_of(key):
+            return next((c for c in page.cards if key in c.keys), None) or page.card()
+        if title == 'Plugins':
+            self._plugins_page(page)
+        if title == 'Mises à jour' and hasattr(parent, 'update_application'):
+            self._app_update_row(page.card(tr('Cette version'), 'update', at=0).form, parent)
+        if title == 'Mises à jour' and hasattr(parent, 'adopt_previous_version'):
+            self._config_group(page, parent)
+        if title == 'Performances':
+            from . import resources
+            self.usage = QLabel(resources.usage_text())
+            self.usage.setWordWrap(True)
+            b = QPushButton(tr('Vider les mémoires'))
+            b.setToolTip(tr('Vignettes, simulations 3D, parcours et caractères gardés pour la séance : '
+                            'oubliés, recalculés au besoin'))
+            b.clicked.connect(self.clear_memories)
+            form = card_of('perf/cache_vignettes').form
+            form.addRow(self.usage)
+            form.addRow(b)
+            form = page.card(tr('Ce poste'), 'dial').form
+            gpu_label = QLabel(self._gpu_text(wait=False))     # cartes pas encore lues : pas attendues
+            gpu_label.setWordWrap(True)
+            form.addRow(gpu_label)
+            self._gpu_follow(gpu_label)
+            m = QPushButton(tr('Mesurer le poste'))
+            m.setToolTip(tr('Quelques secondes de calcul pour voir ce que les fils et les processus apportent '
+                            'sur ce poste'))
+            m.clicked.connect(self.measure_machine)
+            form.addRow(m)
+            self.measure = OC.Status()
+            form.addRow(self.measure)
+            if hasattr(parent, 'freeze_journal_dialog'):     # la sonde des gels (15/12)
+                g = self.freeze_button = QPushButton(tr('Journal des gels…'))
+                g.setToolTip(tr('Les moments où la fenêtre n’a pas répondu : commande en cours, fonction en '
+                                'cause, durée ; à copier dans un rapport'))
+                g.clicked.connect(lambda _=False: parent.freeze_journal_dialog())
+                form.addRow(g)
+        if title == 'Général':
+            card = page.card(tr('Accueil, mode simple et assistant'), 'ribbon')
+            if hasattr(parent, 'simple_mode_dialog'):
+                b = self.simple_mode_button = QPushButton(tr('Commandes du mode simple…'))
+                b.setToolTip(tr('Choisir, onglet par onglet, les commandes du ruban que le mode simple montre'))
+                b.clicked.connect(lambda _=False: parent.simple_mode_dialog())
+                card.form.addRow(b)
+            from . import welcome                        # « Relancer l’accueil » des plugins (07/12)
+            welcome.options_buttons(self, card.form, parent)
+            if hasattr(parent, 'agent_dialog'):
+                b = self.agent_button = QPushButton(tr('Assistant (serveur MCP)…'))
+                b.setToolTip(tr('Brancher un assistant (Claude Code…) sur le dessin ouvert : il le lit et peut y dessiner'))
+                b.clicked.connect(lambda _=False: parent.agent_dialog())
+                card.form.addRow(b)
+            card.setVisible(card.form.rowCount() > 0)    # (la fenêtre seule, sans application : rien à y mettre)
+        if title == 'Apparence' and hasattr(parent, 'theme_editor'):
+            b = QPushButton(tr('Éditeur de thèmes…'))
+            b.clicked.connect(self._theme_editor)
+            card_of('vue/theme').form.addRow(b)
+        if title == 'Assistant':
+            from . import assistant_options
+            assistant_options.build(self, page, parent)
+            # Débutant : les réglages courants de l'assistant seulement
+            self.widgets['assistant/mode'].currentIndexChanged.connect(
+                lambda _i: self.filter_options(self.search.text()))
+        if title == 'Raccourcis' and hasattr(parent, 'shortcuts_dialog'):
+            self._shortcuts_page(page.card(full=True).form, parent)
+        return page
 
     #: les réglages de l'onglet Mises à jour dont se sert le bouton « Mettre à jour l’application… »
     APP_UPDATE_KEYS = ('maj/source', 'maj/dossier_source', 'maj/dossier_vd', 'maj/raccourcis')
@@ -946,16 +1356,17 @@ class OptionsDialog(QDialog):
             self.settings.setValue(key, self.read(key))
         return parent.update_application()
 
-    def _config_group(self, form, parent) -> None:
+    def _config_group(self, page, parent) -> None:
         """Onglet Mises à jour, sous « Mettre à jour l’application… » (demandes du 27/11 : « import depuis ancienne
         version », « ajouter boutons exports/imports configuration/réglages ») : le groupe « Configuration » —
         exporter et importer (les commandes `settings_export` / `settings_import`, fichier .vdparam), reprendre
         d’une ancienne version portable (`MainWindow.adopt_previous_version` ; grisé hors version portable)."""
-        from PySide6.QtWidgets import QGroupBox, QHBoxLayout, QPushButton
+        from PySide6.QtWidgets import QGroupBox, QPushButton
         from .. import portable
         box = self.config_group = QGroupBox(tr('Configuration'))
         box.setObjectName('configGroup')
-        row = QHBoxLayout(box)
+        box.setProperty('icone', 'export')
+        row = QVBoxLayout(box)
         ex = self.config_export_button = QPushButton(tr('Exporter la configuration…'))
         ex.setObjectName('configExportButton')
         ex.setToolTip(tr('Un fichier .vdparam : réglages, Mes outils, modèles, thèmes, bibliothèque interne, polices '
@@ -979,15 +1390,14 @@ class OptionsDialog(QDialog):
         ad.clicked.connect(lambda _=False: self.run_adopt(parent))
         for b in (ex, im, ad):
             row.addWidget(b)
-        row.addStretch(1)
-        form.insertRow(1 if getattr(self, 'app_update_button', None) is not None else 0, box)
+        page.addRow(box)
 
     def run_config_import(self, parent):
         """« Importer une configuration… » ; des réglages repris : la fenêtre des options se ferme sans écrire ses
         champs (lus avant l'import, ils remettraient les anciennes valeurs)."""
         counts = parent.import_params_dialog()
         if counts and counts.get('reglages'):
-            self.reject()
+            self._close_unasked()
         return counts
 
     def run_adopt(self, parent):
@@ -995,7 +1405,7 @@ class OptionsDialog(QDialog):
         champs (lus avant la reprise, ils remettraient les anciennes valeurs)."""
         res = parent.adopt_previous_version()
         if isinstance(res, dict) and res.get('etat') == 'repris':
-            self.reject()
+            self._close_unasked()
         return res
 
     def _shortcuts_page(self, form, parent) -> None:
@@ -1018,47 +1428,76 @@ class OptionsDialog(QDialog):
             SC.save(parent.settings, ed.scheme, ed.te_entries, ed.custom)
             parent._apply_shortcuts()
         self.on_accept.append(keep)
+        self._shortcuts_changed = lambda: json.dumps(
+            [ed.scheme, ed.te_entries, ed.custom], sort_keys=True, default=list) != start
 
     def filter_options(self, text: str = '') -> int:
         """Seuls les réglages dont le libellé, l'info-bulle ou la clé contient
         le texte (sans accents ni casse) ; onglets sans réglage trouvé grisés,
         le premier qui en a au premier plan. Rend le nombre trouvé."""
         q = _fold(text.strip())
-        found = 0
-        per_tab: dict = {}
-        hidden = self._assistant_hidden()                # la note suit le mode, recherche ou non
         if q:
-            hidden = set()                               # une recherche : tout ; sans : le mode Débutant les cache
-        for tab, form, w, hay in self._rows:
-            on = (not q or q in hay) and id(w) not in hidden
-            form.setRowVisible(w, on)
-            per_tab[tab] = per_tab.get(tab, 0) + on
-            found += on
-        ed = getattr(self, 'shortcuts_editor', None)       # l'onglet Raccourcis : jamais grisé par la recherche
+            self.build_all()                             # la recherche voit toutes les pages, celles des plugins aussi
+        per_tab = self._filter_rows(q=q)
+        found = sum(per_tab.values())
+        ed = self.__dict__.get('shortcuts_editor')       # l'onglet Raccourcis : jamais grisé par la recherche
         for i in range(self.tabs.count()):
             if ed is not None and self.tabs.widget(i).isAncestorOf(ed):
                 per_tab[i] = per_tab.get(i, 0) or (self.tabs.currentIndex() == i or not q)
         for i in range(self.tabs.count()):
-            self.tabs.setTabEnabled(i, not q or per_tab.get(i, 0) > 0)
+            on = not q or per_tab.get(i, 0) > 0
+            self.tabs.setTabEnabled(i, on)
+            self.nav.tiles[i].setEnabled(on)
         if q and found and not per_tab.get(self.tabs.currentIndex(), 0):
             self.tabs.setCurrentIndex(next(i for i in range(self.tabs.count()) if per_tab.get(i, 0)))
+        self.nav.show_current(self.tabs.currentIndex())
         return found
+
+    def _filter_rows(self, only: int | None = None, q: str | None = None) -> dict:
+        """Montre et cache les lignes selon le texte cherché `q` (d'office celui du champ) et le mode de l'assistant ;
+        `only` : celles de cet onglet. Rend {onglet : réglages montrés}."""
+        if q is None:
+            q = _fold(self.search.text().strip())
+        from shiboken6 import isValid
+        per_tab: dict = {}
+        shown: list = []                                 # les formulaires qui gardent une ligne
+        hidden = self._assistant_hidden()                # la note suit le mode, recherche ou non
+        if q:
+            hidden = set()                               # une recherche : tout ; sans : le mode Débutant les cache
+        for tab, form, w, hay in self._rows:
+            if only is not None and tab != only or not isValid(w) or not isValid(form):
+                continue                                 # (autre onglet ; widget détruit par son plugin)
+            on = (not q or q in hay) and id(w) not in hidden
+            if form.isRowVisible(w) != on:
+                form.setRowVisible(w, on)
+            per_tab[tab] = per_tab.get(tab, 0) + on
+            if on:
+                shown.append(form)
+        for i in per_tab:
+            page = self.tabs.widget(i).widget()
+            if hasattr(page, 'refresh'):
+                page.refresh(shown)
+        return per_tab
 
     def _assistant_hidden(self) -> set:
         """Les widgets des réglages de l'assistant cachés : ceux du mode Avancé, quand le mode choisi (dans cette
         fenêtre) est Débutant."""
-        mode = self.widgets.get('assistant/mode')
+        mode = dict.get(self.widgets, 'assistant/mode')  # (page pas encore bâtie : rien à cacher)
         beginner = mode is not None and mode.currentData() == 'debutant'
-        note = getattr(self, 'assistant_note', None)
+        note = self.__dict__.get('assistant_note')
         if note is not None:
             note.setVisible(beginner)
         if not beginner:
             return set()
-        return {id(self.widgets[k]) for k in ASSISTANT_ADVANCED if k in self.widgets}
+        return {id(self.widgets[k]) for k in ASSISTANT_ADVANCED if dict.__contains__(self.widgets, k)}
 
     def show_page(self, title: str | None) -> bool:
-        """Onglet `title` (titre de SPEC, en français) au premier plan."""
+        """Onglet `title` au premier plan : titre de SPEC, en français, ou « plugin:<module> » pour celui d'un
+        plugin."""
         titles = [t for t, _o in SPEC]
+        if str(title or '').startswith('plugin:') and title[7:] in self.plugin_tabs:
+            self.tabs.setCurrentIndex(self.plugin_tabs[title[7:]])
+            return True
         if title not in titles:
             return False
         self.tabs.setCurrentIndex(titles.index(title))
@@ -1072,6 +1511,7 @@ class OptionsDialog(QDialog):
                 cur = w.currentData()
                 w.clear()
                 self._fill_themes(w, o, cur)
+        self._follow_theme()                             # (le thème appliqué a pu être modifié)
 
     def _fill_themes(self, w, o: Opt, v) -> None:
         from . import themes as T
@@ -1122,6 +1562,7 @@ class OptionsDialog(QDialog):
         for n in names:
             if n in getattr(self, 'plugin_boxes', {}):
                 self.plugin_boxes[n].setChecked(True)   # sinon OK le décocherait de nouveau
+                self._seen[:] = [(w, w.isChecked() if w is self.plugin_boxes[n] else v) for w, v in self._seen]
         if back:
             text += ' ' + tr('Il était désactivé : il est réactivé.')
         # seul le dossier plugins/ de la version portable passe avant celui de l'utilisateur (plugins.search_dirs)
@@ -1178,24 +1619,234 @@ class OptionsDialog(QDialog):
             return line + ' — ' + tr('dépend de {0}').format(', '.join(p.depends))
         return line
 
-    def _plugin_rows(self, form) -> None:
-        """F10 › Plugins (demande du 05/12) : une case par plugin vu au démarrage — décochée, il n'est plus chargé au
-        démarrage suivant (réglage `plugins/desactives`, écrit à OK) — et son état à côté."""
+    # --- les plugins (demande du 15/12 : « Chaque plugin chargé a son onglet de réglage avec bouton on/off ») ---------
+    @staticmethod
+    def _plugin_icon(p) -> str:
+        """L'icône du bouton d'un plugin : celle de sa première carte de réglages, sinon une pièce de puzzle."""
         from .. import plugins as PL
-        self.plugin_boxes: dict = {}                 # module → case
-        if not PL.REGISTRY.plugins:
-            form.addRow(QLabel(self._plugins_text()))
-            return
-        off = PL.disabled_names(self.settings)       # le réglage (un OK plus tôt dans la séance), pas le démarrage
-        for p in PL.REGISTRY.plugins:
-            b = QCheckBox(self._plugin_line(p) + ' *')
+        from . import icons
+        from .option_icons import PLUGIN, PLUGIN_ERROR   # (range aussi les icônes « opt_… » dans la table)
+        if p.error and not p.disabled:
+            return PLUGIN_ERROR
+        for spec in PL.REGISTRY.options_pages:
+            if spec.module == p.module and spec.icon in icons.ICONS:
+                return spec.icon
+        return PLUGIN
+
+    def _plugins_page(self, page) -> None:
+        """F10 › Plugins (demandes du 05/12 et du 15/12) : une carte par plugin vu au démarrage, son interrupteur (le
+        réglage `plugins/desactives`, écrit à OK) et l'accès à ses réglages ; puis « Ajouter un plugin… »."""
+        from PySide6.QtWidgets import QPushButton
+        from .. import plugins as PL
+        from .option_cards import Status, Switch, button_column
+        self.plugin_boxes: dict = {}                     # module → interrupteur
+        self.plugin_effects: dict = {}                   # module → les lignes qui disent ce que fait l'interrupteur
+        bad = [p.name or p.module for p in PL.REGISTRY.plugins if p.error and not p.disabled]
+        if bad:
+            page.note(tr('Pas chargé au démarrage (erreur ou refus) : {0}. La raison est écrite en rouge dans sa carte '
+                         'et dans son onglet.').format(', '.join(bad)), warn=True)
+        off = PL.disabled_names(self.settings)           # le réglage (un OK plus tôt dans la séance), pas le démarrage
+        for k, p in enumerate(PL.REGISTRY.plugins):
+            card = page.card(at=k)
+            b = Switch(self._plugin_line(p) + ' *')
             b.setObjectName('pluginActive')
+            b.alert = bool(p.error) and not p.disabled
             b.setChecked(p.module not in off)
             b.setToolTip(tr('Décochée : le plugin n’est plus chargé au prochain démarrage (ses commandes, panneaux et '
                             'machines disparaissent) ; recochée : il revient'))
             self.plugin_boxes[p.module] = b
-            form.addRow(b)
-        self.on_accept.append(self._keep_plugins_off)
+            card.form.addRow(b)
+            card.rows.append(b)
+            self._rows.append((self.building, card.form, b, _fold(' '.join((b.text(), p.module, p.description)))))
+            self._effect_labels(p, card.form)
+            go = QPushButton(tr('Réglages du plugin…'))
+            go.clicked.connect(lambda _=False, m=p.module: self.show_page('plugin:' + m))
+            card.form.addRow(go)
+            b.toggled.connect(lambda _on: self._plugin_effects_changed())
+        if not PL.REGISTRY.plugins:
+            page.card(at=0).form.addRow(QLabel(self._plugins_text()))
+        else:
+            self.on_accept.append(self._keep_plugins_off)
+        add = QPushButton(tr('Ajouter un plugin…'))
+        add.setObjectName('addPluginButton')
+        add.setToolTip(tr('Choisir l’archive .zip d’un plugin : elle est décompressée dans le dossier des '
+                          'plugins de VectorDrive ; le plugin est chargé au prochain démarrage'))
+        add.clicked.connect(lambda: self.add_plugin())
+        folder = QPushButton(tr('Ouvrir le dossier des plugins'))
+        folder.setObjectName('pluginFolderButton')
+        folder.clicked.connect(self.open_plugins_folder)
+        form = next(c for c in page.cards if 'plugins/dossiers' in c.keys).form
+        form.addRow(button_column(add, folder))
+        self.plugin_status = Status()
+        self.plugin_status.setObjectName('pluginStatus')
+        form.addRow(self.plugin_status)
+        self._plugin_effects_changed()
+
+    def _effect_labels(self, p, form) -> None:
+        """Les deux lignes sous un interrupteur : quand il prend effet, et les plugins qui dépendent de celui-ci."""
+        when, warn = QLabel(), QLabel()
+        when.setObjectName('optNote')
+        warn.setObjectName('optWarn')
+        for lab in (when, warn):
+            lab.setWordWrap(True)
+            form.addRow(lab)
+        self.plugin_effects.setdefault(p.module, []).append((form, when, warn))
+
+    def _plugin_effects_changed(self) -> None:
+        from .. import plugins as PL
+        on = {m: b.isChecked() for m, b in self.plugin_boxes.items()}
+        names = {p.module: p.name or p.module for p in PL.REGISTRY.plugins}
+        for p in PL.REGISTRY.plugins:
+            if p.module not in on:
+                continue
+            if on[p.module] == (not p.disabled):
+                when = tr('L’activer ou le désactiver prend effet au prochain démarrage de VectorDrive.')
+            elif on[p.module]:
+                when = tr('Après OK, il sera chargé au prochain démarrage de VectorDrive.')
+            else:
+                when = tr('Après OK, il ne sera plus chargé au prochain démarrage de VectorDrive ; jusque-là, il reste '
+                          'en service.')
+            warn = ''
+            if not on[p.module]:
+                users = [names[q.module] for q in PL.REGISTRY.plugins if p.module in q.depends and on.get(q.module)]
+                if users:
+                    warn = tr('Attention : {0} en dépend et ne sera pas chargé non plus.').format(', '.join(users))
+            else:
+                asleep = [names[m] for m in p.depends if on.get(m) is False]
+                if asleep:
+                    warn = tr('Attention : il dépend de {0}, désactivé : activez-le aussi.').format(', '.join(asleep))
+            for form, a, b in self.plugin_effects.get(p.module, ()):
+                a.setText(when)
+                b.setText(warn)
+                form.setRowVisible(b, bool(warn))
+
+    def _plugin_page(self, p) -> QWidget:
+        """L'onglet d'un plugin : sa fiche et son interrupteur, puis les cartes qu'il déclare
+        (`Api.add_options_page`). Une erreur dans l'une d'elles est dite à sa place : le reste de F10 marche."""
+        from .. import plugins as PL
+        from .option_cards import CardPage, Switch
+        boxes = self.plugin_boxes                        # (la page Plugins, bâtie au besoin : le même interrupteur)
+        page = CardPage(p.name or p.module, self._plugin_icon(p))
+        card = page.card(tr('Le plugin'), 'opt_interrupteur')
+        sw = Switch('', big=True)
+        sw.setObjectName('pluginSwitch')
+        box = boxes[p.module]
+
+        def said(on):
+            sw.setText(tr('Activé *') if on else tr('Désactivé *'))
+            sw.updateGeometry()
+        sw.setChecked(box.isChecked())
+        said(box.isChecked())
+        sw.toggled.connect(said)
+        sw.toggled.connect(box.setChecked)
+        box.toggled.connect(sw.setChecked)
+        sw.setToolTip(box.toolTip())
+        card.form.addRow(sw)
+        card.rows.append(sw)
+        self._rows.append((self.building, card.form, sw, _fold(' '.join((p.name, p.module, p.description)))))
+        self._effect_labels(p, card.form)
+        state = (tr('Désactivé : pas chargé pendant cette séance') if p.disabled else
+                 tr('En erreur, pas chargé : {0}').format(p.error) if p.error else tr('Chargé'))
+        users = [q.name or q.module for q in PL.REGISTRY.plugins if p.module in q.depends]
+        names = {q.module: q.name or q.module for q in PL.REGISTRY.plugins}
+        for label, text in ((tr('État'), state), (tr('Version'), p.version), (tr('Licence'), p.licence),
+                            (tr('Description'), p.description if p.ok else ''),
+                            (tr('Dépend de'), ', '.join(names.get(m, m) for m in p.depends)),
+                            (tr('Utilisé par'), ', '.join(users)), (tr('Module'), p.module),
+                            (tr('Dossier'), p.path)):
+            if text:
+                lab = QLabel(text)
+                lab.setWordWrap(True)
+                lab.setTextFormat(Qt.TextFormat.PlainText)
+                lab.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                if text is state and p.error and not p.disabled:
+                    lab.setObjectName('optWarn')
+                card.form.addRow(label, lab)
+        specs = [s for s in PL.REGISTRY.options_pages if s.module == p.module]
+        for spec in specs:
+            self._plugin_card(page, p, spec)
+        if not specs:
+            page.note(tr('Désactivé, ce plugin ne montre pas ses réglages : ils reviennent quand il est chargé.')
+                      if p.disabled else tr('Ce plugin n’a pas été chargé : ses réglages ne sont pas montrés.')
+                      if p.error else tr('Ce plugin ne déclare pas de réglages ici.'), warn=bool(p.error))
+        self._plugin_effects_changed()
+        return page
+
+    def _plugin_card(self, page, p, spec) -> None:
+        """Une carte de réglages déclarée par un plugin : ses options, puis son widget s'il en fournit un."""
+        from .. import plugins as PL
+        from .icons import ICONS
+
+        def wrong(what):
+            lab = QLabel(tr('Réglage du plugin en erreur : {0}').format(what))
+            lab.setObjectName('optWarn')
+            lab.setWordWrap(True)
+            card.form.addRow(lab)
+        card = page.card(tr(spec.title), spec.icon if spec.icon in ICONS else 'options')
+        if spec.tip:
+            card.title.setToolTip(tr(spec.tip))
+        if spec.version > PL.OPTIONS_VERSION:
+            wrong(tr('il demande la version {0} des réglages de plugin, VectorDrive a la version {1}').format(
+                spec.version, PL.OPTIONS_VERSION))
+            return
+        bad = []
+        for raw in spec.options:
+            try:
+                o = plugin_opt(raw)
+                if o.key in self.plugin_fields:
+                    raise ValueError(f'{o.key} : réglage déclaré deux fois')
+                self.plugin_fields[o.key] = (o, self._add_option(card, o))
+                self._plugin_start[o.key] = self._read(*self.plugin_fields[o.key])
+            except Exception as ex:                      # noqa: BLE001 — un plugin n'empêche jamais F10 de s'ouvrir
+                bad.append(f'{type(ex).__name__} : {ex}')
+        card.finish()
+        for what in bad:
+            wrong(what)
+        w = None
+        if spec.build is not None:
+            try:
+                w = spec.build(self.parent(), self.settings)
+                if not isinstance(w, QWidget):
+                    raise TypeError('build(window, settings) doit rendre un QWidget')
+                card.form.addRow(w)
+                card.rows.append(w)
+                self._rows.append((self.building, card.form, w, _fold(' '.join(
+                    (tr(spec.title), spec.title, tr(spec.tip), spec.tip, p.name)))))
+            except Exception as ex:                      # noqa: BLE001
+                w = None
+                wrong(f'{type(ex).__name__} : {ex}')
+        self._plugin_parts.append((p, spec, w))
+
+    def _keep_plugin_options(self) -> None:
+        """À OK : les réglages de plugins changés dans la fenêtre (les autres ne sont pas réécrits), puis leurs fonctions
+        (`apply()` de leur widget, `changed(fenêtre, {clé: valeur})` pour ce qui a changé). Une erreur est dite dans la
+        barre d'état, jamais un OK refusé."""
+        import traceback
+        from shiboken6 import isValid
+        new = {}
+        for key, (o, w) in self.plugin_fields.items():
+            if not isValid(w):                           # détruit par le plugin
+                continue
+            now = self._read(o, w)
+            if now != self._plugin_start[key] or type(now) is not type(self._plugin_start[key]):
+                new[key] = self._plugin_start[key] = now
+                self.settings.setValue(key, '' if now is None else now)
+        for p, spec, w in self._plugin_parts:
+            mine = {}
+            for raw in spec.options:
+                k = raw.get('key') if isinstance(raw, dict) else getattr(raw, 'key', None)
+                if k in new:
+                    mine[k] = new[k]
+            try:
+                if callable(getattr(w, 'apply', None)):
+                    w.apply()
+                if mine and spec.changed is not None:
+                    spec.changed(self.parent(), mine)
+            except Exception as ex:                      # noqa: BLE001 — le plugin, pas F10
+                traceback.print_exc()
+                bar = getattr(self.parent(), 'statusBar', None)
+                if callable(bar):
+                    bar().showMessage(tr('Plugin {0} : réglages pas tous appliqués ({1})').format(p.name, ex), 10000)
 
     def _keep_plugins_off(self) -> None:
         """À OK : les plugins décochés dans `plugins/desactives` (ceux qui ne sont plus là y restent) ; aucun : réglage
@@ -1220,7 +1871,8 @@ class OptionsDialog(QDialog):
             from .assistant_panel import mode_of         # retenue), écrit tel quel par OK
             v = mode_of(self.settings, _keys)
         if o.kind == 'bool':
-            w = QCheckBox()
+            from .option_cards import Switch
+            w = Switch()
             w.setChecked(bool(v))
         elif o.kind in ('float', 'int'):
             w = QDoubleSpinBox() if o.kind == 'float' else QSpinBox()
@@ -1229,11 +1881,16 @@ class OptionsDialog(QDialog):
                 w.setDecimals(o.decimals)
             w.setSuffix(o.suffix)
             w.setValue(v)
+            w.setMaximumWidth(190)                       # un nombre n'a pas besoin de toute la carte
         elif o.kind == 'choice':
-            w = QComboBox()
+            from .icons import icon
+            from .option_cards import Segments, short_choice
+            from .option_icons import CHOICE_ICONS
+            pics = CHOICE_ICONS.get(o.key, {})
+            w = Segments() if short_choice([tr(lab) for _val, lab in o.choices], bool(pics)) else QComboBox()
             for val, lab in o.choices:
-                w.addItem(tr(lab), val)
-            w.setCurrentIndex(max(0, w.findData(v)))
+                w.addItem(icon(pics[val]), tr(lab), val) if val in pics else w.addItem(tr(lab), val)
+            w.setCurrentIndex(max(0, w.findData(v) if o.key in BY_KEY else choice_index(o, v)))
         elif o.kind == 'post':
             w = QComboBox()
             self._fill_posts(w, v)
@@ -1246,6 +1903,8 @@ class OptionsDialog(QDialog):
         elif o.kind == 'font':
             w = QFontComboBox()
             w.setCurrentFont(QFont(v or 'Arial'))
+            if not v and o.key not in BY_KEY:            # un plugin sans police d'office : la montrée n'est pas choisie
+                w.setProperty('vd_sans_police', w.currentFont().family())
         elif o.kind == 'theme':
             w = QComboBox()
             w.setMaxVisibleItems(20)
@@ -1253,6 +1912,7 @@ class OptionsDialog(QDialog):
         elif o.kind == 'color':
             from .theme_editor import ColorButton
             w = ColorButton(v)
+            w.setMaximumWidth(220)
         elif o.kind == 'workdir':
             w = self._workdir_row(o, v)
         elif o.kind in ('folder', 'folders', 'file'):
@@ -1271,6 +1931,9 @@ class OptionsDialog(QDialog):
             w.edit = edit
         else:
             w = QLineEdit(v)
+        if isinstance(w, QComboBox):
+            from .option_cards import short_combo
+            short_combo(w)
         return w
 
     def changeEvent(self, ev) -> None:                   # noqa: N802 (API Qt)
@@ -1279,20 +1942,38 @@ class OptionsDialog(QDialog):
         super().changeEvent(ev)
         from PySide6.QtCore import QEvent, QTimer
         if ev.type() == QEvent.Type.WindowStateChange:
-            was, self._was_max = getattr(self, '_was_max', False), self.isMaximized()
+            was, self._was_max = self.__dict__.get('_was_max', False), self.isMaximized()
+            if 'full_button' in self.__dict__:
+                self.full_button.setChecked(self.isFullScreen())
             if was and not self._was_max:
                 from . import fit
                 QTimer.singleShot(0, lambda d=self: fit._safe_widen(d))
+        elif ev.type() in (QEvent.Type.PaletteChange, QEvent.Type.StyleChange) and '_seen' in self.__dict__ \
+                and not self._theme_due:                 # la palette change avant `theme.current()` : au tour suivant
+            self._theme_due = True
+            QTimer.singleShot(0, self._follow_theme)
+
+    def _follow_theme(self) -> None:
+        """Le thème de l'application a changé pendant que la fenêtre est ouverte : ses couleurs et ses icônes suivent."""
+        from shiboken6 import isValid
+        from . import option_cards as OC
+        if not isValid(self):                            # fermée entre-temps
+            return
+        self._theme_due = False
+        css = OC.sheet()
+        if css != self.styleSheet():
+            self.setStyleSheet(css)
+            OC.repaint(self)
 
     def _workdir_row(self, o: Opt, mode) -> QWidget:
-        """Une ligne des dossiers de travail : « Le dernier utilisé » ou « Toujours ce dossier », le dossier (« … »
+        """Un dossier de travail : « Le dernier utilisé » ou « Toujours ce dossier », dessous le dossier (« … »
         pour le choisir), « ↺ » pour revenir à l'origine (le dernier utilisé, sans dossier fixé) ; dessous, en rouge,
         ce qui ne va pas à OK. Le champ vide montre le dernier dossier utilisé (lu dans les réglages, sans disque)."""
         usage = o.extra['usage']
         w = QWidget()
         box = QVBoxLayout(w)
         box.setContentsMargins(0, 0, 0, 0)
-        box.setSpacing(2)
+        box.setSpacing(5)
         row = QHBoxLayout()
         box.addLayout(row)
         w.warn = QLabel()
@@ -1317,10 +1998,12 @@ class OptionsDialog(QDialog):
         w.reset.setText('↺')
         w.reset.setToolTip(tr('Revenir à l’origine : le dernier utilisé, sans dossier fixé'))
         w.reset.clicked.connect(lambda _=False, r=w: self._reset_workdir(r))
-        row.addWidget(w.mode)
-        row.addWidget(w.edit, 1)
-        row.addWidget(w.browse)
+        row.addWidget(w.mode, 1)
         row.addWidget(w.reset)
+        second = QHBoxLayout()
+        second.addWidget(w.edit, 1)
+        second.addWidget(w.browse)
+        box.insertLayout(1, second)
         w.start = (w.mode.currentData(), w.edit.text())  # à OK, seules les lignes modifiées sont contrôlées
         return w
 
@@ -1358,7 +2041,7 @@ class OptionsDialog(QDialog):
             else:
                 continue
             w.warn.show()
-        warned = getattr(self, '_workdirs_warned', frozenset())
+        warned = self.__dict__.get('_workdirs_warned', frozenset())
         if not bad and absent <= warned:
             return True
         self._workdirs_warned = warned | absent
@@ -1427,7 +2110,12 @@ class OptionsDialog(QDialog):
             edit.setText(path)
 
     def read(self, key: str):
-        o, w = BY_KEY[key], self.widgets[key]
+        if key in self.plugin_fields:
+            return self._read(*self.plugin_fields[key])
+        return self._read(BY_KEY[key], self.widgets[key])
+
+    def _read(self, o: Opt, w):
+        """La valeur du champ `w` de l'option `o`."""
         if o.kind == 'bool':
             return w.isChecked()
         if o.kind in ('float', 'int'):
@@ -1439,7 +2127,8 @@ class OptionsDialog(QDialog):
         if o.kind == 'font' and o.key in self.DRAWING_FONTS:
             return w.currentText().strip() or o.default
         if o.kind == 'font':
-            return w.currentFont().family()
+            family = w.currentFont().family()
+            return '' if family == w.property('vd_sans_police') else family
         if o.kind == 'workdir':
             return w.mode.currentData()
         if o.kind == 'machines':
@@ -1449,15 +2138,29 @@ class OptionsDialog(QDialog):
         return w.text().strip()
 
     def restore_defaults(self) -> None:
+        self.build_all()
+        rows = []
         for o in BY_KEY.values():
             if o.kind == 'workdir' and o.key not in self.widgets:   # ligne ajoutée (plugin) après l'ouverture
                 continue
-            w = self.widgets[o.key]
+            rows.append((o, self.widgets[o.key]))
+        from shiboken6 import isValid
+        rows += [(o, w) for o, w in self.plugin_fields.values() if isValid(w)]
+        for _p, _spec, w in self._plugin_parts:          # les widgets des plugins, s'ils savent le faire
+            try:
+                if callable(getattr(w, 'restore_defaults', None)):
+                    w.restore_defaults()
+            except Exception:                            # noqa: BLE001 — le plugin, pas F10
+                import traceback
+                traceback.print_exc()
+        for o, w in rows:
             o = Opt(**{**o.__dict__, 'default': default_of(o)})
             if o.kind == 'bool':
                 w.setChecked(bool(o.default))
             elif o.kind in ('float', 'int'):
                 w.setValue(o.default)
+            elif o.kind == 'choice' and o.key not in BY_KEY:
+                w.setCurrentIndex(max(0, choice_index(o, o.default)))
             elif o.kind in ('choice', 'theme'):
                 w.setCurrentIndex(max(0, w.findData(o.default)))
             elif o.kind == 'post':                       # le post-processeur n'a pas de « défaut » : gardé
@@ -1467,7 +2170,7 @@ class OptionsDialog(QDialog):
             elif o.kind == 'color':
                 w.setValue(o.default)
             elif o.kind == 'font':
-                w.setCurrentFont(QFont(o.default))
+                w.setCurrentFont(QFont(o.default or w.property('vd_sans_police') or ''))
             elif o.kind == 'workdir':
                 self._reset_workdir(w)
             elif o.kind in ('folder', 'folders', 'file'):
@@ -1476,6 +2179,7 @@ class OptionsDialog(QDialog):
                 w.setText(o.default)
 
     def accept(self) -> None:
+        self.build_all(plugins=False)                    # (pas encore montrées : leurs réglages s'écrivent aussi)
         if not self._workdirs_ok():                      # dossier de travail incomplet, ou absent (1er OK)
             return
         for key in self.widgets:
@@ -1485,6 +2189,7 @@ class OptionsDialog(QDialog):
                 folder, _ok = WD.clean_path(self.widgets[key].edit.text())
                 pk = WD.path_key(o.extra['usage'])
                 self.settings.setValue(pk, folder) if folder else self.settings.remove(pk)
+        self._keep_plugin_options()
         for keep in self.on_accept:
             keep()
         super().accept()

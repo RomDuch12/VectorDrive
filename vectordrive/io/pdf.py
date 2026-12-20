@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import pathlib
 
-from ..core.document import Document, Group, Image, Layer, Shape, Text
+from ..core.document import Document, Image, Layer, Shape, Text
 from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, PathBuilder, close_returning, dist
+from . import import_choice, pdf_stroke
 
 PT_MM = 25.4 / 72
 
@@ -59,7 +60,11 @@ def read(path) -> Document:
     ocgs = _optional_groups(reader, doc.report)
     by_name: dict[str, Layer] = {}
     seen: dict = {}                                      # images décodées : une fois par import (round 1160)
+    strokes = [0, 0]                                     # contours de traits faits, traits sans contour (17/12)
+    probe = import_choice.current_probe()                # ce que le fichier offre, noté au passage (19/12)
     for n, page in enumerate(reader.pages, 1):
+        if not import_choice.wanted(n):                  # pages choisies à l'import (19/12)
+            continue
         layer = Layer(name=f'Page {n}')
         box = page.mediabox
         base = Affine.scaling(PT_MM) @ Affine.translation(-float(box.left), -float(box.bottom))
@@ -70,10 +75,13 @@ def read(path) -> Document:
         _run(_operations(contents, reader), base, page.get('/Resources'), reader, layer.items, doc.report, 0,
              colors, ocgs, images=seen)
         if TEXT_REMARK in doc.report:
-            n = _texts(page, base, layer.items, font_notes)
-            texts += n
-            if n:
+            found = _texts(page, base, layer.items, font_notes)
+            texts += found
+            if found:
                 doc.report.remove(TEXT_REMARK)
+        strokes = [a + b for a, b in zip(strokes, pdf_stroke.expand(layer.items))]   # réglage import/traits
+        if probe is not None:
+            probe.page(n, layer.items)
         _place_page(doc, layer, ocgs, by_name)
     if texts:
         doc.report.append(f'{texts} texte(s) PDF repris en textes vivants')
@@ -84,6 +92,8 @@ def read(path) -> Document:
         doc.report.append(tr('{0} image(s) matricielle(s) reprise(s) à leur place').format(images))
     if not doc.layers:
         doc.layers.append(Layer())
+    pdf_stroke.finish(doc, *strokes)                     # calque des contours des traits, remarques (17/12)
+    _show_white(doc)
     from .colors import black_first
     black_first(doc, colors)
     return doc
@@ -489,7 +499,7 @@ def _nonzero(p: Path, budget: list) -> Path:
 
 
 def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: int, colors=None, ocgs=None,
-         group=None, budget=None, images=None) -> None:
+         group=None, budget=None, images=None, pen=None) -> None:
     from .colors import from_operands
     stack: list = []
     b = PathBuilder(ctm)
@@ -500,6 +510,10 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
     images = {} if images is None else images            # images déjà décodées de l'import (round 1160)
     text_seen = False
     paint = [None, None]                                 # couleurs du trait et du fond (état graphique)
+    # plume du trait (17/12), lue seulement si le réglage import/traits demande les contours : d'office, lecture
+    # identique à avant ; un formulaire (Do) part de la plume de la page qui le peint
+    strokes = pdf_stroke.active() or import_choice.current_probe() is not None
+    pen = list(pdf_stroke.PEN if pen is None else pen)
 
     def current_group():
         return next((m for m in reversed(marks) if m), group)
@@ -518,6 +532,7 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
     def emit(fill: bool, stroke: bool = True, nonzero: bool = False):
         nonlocal b, clip
         p = b.path()
+        raw = p                                          # le tracé tel que le trait le suit (sans fermeture ajoutée)
         if p:
             if fill:
                 p = _closed_surface(p)                   # une surface peinte se ferme d'elle-même
@@ -535,6 +550,9 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
             g = current_group()
             if g:
                 shape.extra['pdf_calque'] = g
+            if strokes and stroke and pen[0] > 0 and not mask and (paint[0] or '').lower() != _WHITE:
+                shape.extra[pdf_stroke.KEY] = (raw, tuple(pen), ctm, colors.tool(paint[0])
+                                               if colors is not None and paint[0] else shape.tool, clip)
             if clip is not None:
                 shape = _clipped(shape, clip, budget)
             if shape is not None:
@@ -547,10 +565,10 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
         o = op.decode('latin-1') if isinstance(op, bytes) else op
         try:
             if o == 'q':
-                stack.append((ctm, list(paint), clip))
+                stack.append((ctm, list(paint), clip, list(pen)))
             elif o == 'Q':
                 if stack:
-                    ctm, paint[:], clip = stack.pop()
+                    ctm, paint[:], clip, pen[:] = stack.pop()
                 b.matrix = ctm
             elif o == 'BMC':
                 marks.append(None)
@@ -565,6 +583,9 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
             elif o in ('rg', 'g', 'k', 'sc', 'scn'):
                 c = from_operands([v for v in operands if not isinstance(v, str) or v[:1] != '/'])
                 paint[1] = c or paint[1]
+            elif o in pdf_stroke.PEN_OPS:                 # plume du trait (17/12) : jamais d'erreur ni de remarque
+                if strokes:
+                    pdf_stroke.pen_op(pen, o, operands, resources)
             elif o == 'cm':
                 ctm = ctm @ Affine(*(_num(v) for v in operands))
                 b.matrix = ctm
@@ -637,7 +658,7 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
                 fm = Affine(*(float(v) for v in m)) if m else Affine()
                 own = _oc_group(xo.raw_get('/OC'), ocgs) if '/OC' in xo else None
                 _run(_operations(xo, reader), ctm @ fm, xo.get('/Resources') or resources, reader, out,
-                     report, depth + 1, colors, ocgs, own or current_group(), budget, images)
+                     report, depth + 1, colors, ocgs, own or current_group(), budget, images, pen)
         except (IndexError, ValueError, TypeError) as ex:
             report.append(f'opérateur {o} ignoré : {ex}')
     if text_seen and TEXT_REMARK not in report:
@@ -727,6 +748,17 @@ def _place_page(doc: Document, page: Layer, ocgs: dict, by_name: dict) -> None:
             layer(f'{L.name} (blanc)', False, known=True).items.extend(masks)
 
 
+def _show_white(doc: Document) -> None:
+    """Rien à voir que des aplats blancs (logo blanc fait pour un fond sombre) : leurs calques sont montrés — masqués,
+    le fichier s'ouvrait vide (16/12)."""
+    white = [L for L in doc.layers if L.name.endswith(' (blanc)') and L.items]
+    if white and not any(L.visible and L.items for L in doc.layers):
+        for L in white:
+            L.visible = True
+        from ..i18n import tr
+        doc.report.insert(0, tr('dessin entièrement blanc : ses formes sont montrées telles quelles'))
+
+
 # --- écriture ----------------------------------------------------------------
 
 def _hex_rgb(c: str) -> tuple[float, float, float]:
@@ -785,14 +817,7 @@ def write(doc: Document, path, *, margin_mm: float = 5.0, line_width_mm: float =
     images = []
 
     def emit(it):
-        if not it.visible:
-            return
-        if isinstance(it, Group):
-            for ch in it.children:
-                emit(ch)
-            return
         if isinstance(it, Image):
-            from .proof import PDF_UNIT, image_streams
             st = image_streams(it)
             if st is not None:
                 t = m @ it.matrix @ PDF_UNIT
@@ -809,9 +834,13 @@ def write(doc: Document, path, *, margin_mm: float = 5.0, line_width_mm: float =
         ops.extend(path_ops(p, m))
         ops.append('f*' if getattr(it, 'filled', False) else 'S')
 
-    for L in doc.layers:
-        if L.visible:
-            for it in L.items:
-                emit(it)
-    from .proof import pdf_bytes
+    def look(it) -> tuple:                               # pour `underlay.sink`
+        if isinstance(it, Image):
+            return it, it.matrix
+        return None, ((getattr(it, 'path', None) or getattr(it, 'outline', None))
+                      if getattr(it, 'filled', False) else None)
+    from ..core.underlay import sink
+    from .proof import PDF_UNIT, _leaves, image_streams, pdf_bytes
+    for it in sink([leaf for L in doc.layers if L.visible for leaf in _leaves(L.items)], look):
+        emit(it)                                         # 19/12 : les images sous les contours, comme à l'écran
     pathlib.Path(path).write_bytes(pdf_bytes(ops, W, H, images, pathlib.Path(path).stem))

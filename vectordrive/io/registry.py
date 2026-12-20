@@ -64,6 +64,7 @@ FORMATS: tuple[Format, ...] = (
     Format('vnm', 'Modèle TypeEdit', ('.vnm',), _lazy('vnd', 'read'), _lazy('vnd_write', 'write')),
     Format('image', 'Image (PNG, JPEG…)', ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif'),
            _lazy('raster', 'read'), _lazy('raster', 'write')),
+    Format('image', 'Image WebP', ('.webp',), _lazy('raster', 'read'), None),
     # photos de téléphone : lues par le décodeur du poste (`io.heif`), jamais écrites ; une image comme les autres
     Format('image', 'Image HEIC, HEIF, AVIF (photos de téléphone)', ('.heic', '.heif', '.avif'),
            _lazy('raster', 'read'), None),
@@ -130,29 +131,44 @@ def _library_error(ex: ValueError) -> bool:
         (type(ex) is ValueError and str(ex).startswith(_BUILTIN))
 
 
-def read_for_open(path: str):
+def read_for_open(path: str, traits: str | None = None):
     """Document lu pour l'ouverture, ou l'exception rencontrée (rendue, pas
-    levée : une lecture de plusieurs fichiers en processus continue)."""
+    levée : une lecture de plusieurs fichiers en processus continue) ;
+    `traits` : le réglage des traits des PDF et AI (`pdf_stroke.MODE`), que
+    les processus de calcul ne connaissent pas."""
+    from . import import_choice
     try:
-        return open_document(path)
+        with import_choice.reading(import_choice.Choice(traits) if traits else None):
+            return open_document(path)
     except Exception as ex:                              # noqa: BLE001 — rendue à l'appelant
         return ex
 
 
 def open_document(path) -> Document:
+    from . import file_check
     f = by_extension(path)
-    if f is None or f.reader is None:
+    known = f is not None and f.reader is not None
+    other = file_check.check(path, known)         # fiche de Mac, fichier vide, coupé… : refusé, avec quoi faire (16/12)
+    if other:                                     # contenu d'un autre format que l'extension : son lecteur
+        f = by_extension('x' + other)
+    elif not known:
         raise ValueError(f'format non pris en charge en lecture : {pathlib.Path(path).suffix}')
     try:
         doc = f.reader(str(path))
+        file_check.review(doc, path)
     except (OSError, MemoryError):
         raise
-    except ValueError as ex:
-        if not _library_error(ex):                # le lecteur dit lui-même ce qu'il refuse
+    except Exception as ex:
+        why = file_check.explain(path, ex)        # PDF protégé, fichier coupé… : dit en clair
+        if why is not None:
+            raise why from ex
+        if isinstance(ex, ValueError) and not _library_error(ex):     # le lecteur dit lui-même ce qu'il refuse
             raise
-        raise UnreadableFile(path, f.label, ex) from ex
-    except Exception as ex:                       # fichier abîmé : erreur interne d'une bibliothèque de lecture
-        raise UnreadableFile(path, f.label, ex) from ex
+        raise UnreadableFile(path, f.label, ex) from ex     # abîmé : erreur interne d'une bibliothèque de lecture
+    if other:
+        from ..i18n import tr
+        doc.report.insert(0, tr('contenu {0} malgré son extension : lu comme tel').format(
+            file_check.content_label(other)))
     doc.source_path = str(path)
     doc.source_format = doc.source_format or f.key
     if f.key not in ('vnd', 'vnl', 'vdz'):

@@ -114,6 +114,12 @@ _INPUT = {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.T
           QEvent.Type.ShortcutOverride, QEvent.Type.Shortcut, QEvent.Type.Drop, QEvent.Type.DragEnter}
 
 
+#: pendant un outil de l'assistant (`agent.windows.NoWindow.keep`, 19/12) : `KEEP[-1](obj, ev)` rend vrai s'il garde
+#: l'événement pour le rendre après (l'utilisateur tape dans sa fenêtre pendant un calcul qui n'est pas le sien), faux
+#: s'il doit passer, None s'il n'a pas d'avis
+KEEP: list = []
+
+
 class _InputGuard(QObject):
     """Pendant un calcul, le dessin ne doit pas changer : clics, touches et
     molette sont ignorés, sauf dans la fenêtre de progression (Annuler)."""
@@ -121,7 +127,8 @@ class _InputGuard(QObject):
     def eventFilter(self, obj, ev) -> bool:
         if ev.type() not in _INPUT:
             return False
-        return not self.inside(obj)
+        kept = KEEP[-1](obj, ev) if KEEP else None
+        return not self.inside(obj) if kept is None else kept
 
     def inside(self, obj) -> bool:
         """obj appartient à la fenêtre de progression (widget ou fenêtre

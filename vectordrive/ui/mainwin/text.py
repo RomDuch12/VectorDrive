@@ -617,6 +617,8 @@ class TextMixin:
             return None
         out.outline = TX.outline_for(out)
         self.push_undo()
+        from ...core.combine import traced
+        before, made = self._ops_before(sel), {out.id: traced(sel)}
         ids = {id(t) for t in sel}
         target, index = None, None
         for L in self.canvas.doc.layers:
@@ -626,6 +628,7 @@ class TextMixin:
             L.items = [it for it in L.items if id(it) not in ids]
         target = target or self.canvas.doc.active_layer
         target.items.insert(min(index or 0, len(target.items)), out)
+        self._ops_follow(before, made, lost=True)        # comme Combiner : si l'opération les visait tous (19/12)
         self.canvas.invalidate()
         self.canvas.select([out])
         self._on_doc_changed()

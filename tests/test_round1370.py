@@ -335,7 +335,7 @@ class GpuCards(unittest.TestCase):
 
     def test_f10_opens_without_waiting_for_powershell(self):
         t0 = time.perf_counter()
-        dlg = self.w.options_dialog(exec_dialog=False)
+        dlg = self.w.options_dialog(exec_dialog=False, page='Performances')
         took = time.perf_counter() - t0
         self.addCleanup(dlg.deleteLater)
         self.assertFalse(self.go.is_set())
@@ -369,7 +369,7 @@ class GpuCards(unittest.TestCase):
         end = time.perf_counter() + 3
         while not self.calls and time.perf_counter() < end:
             time.sleep(0.01)
-        dlg = self.w.options_dialog(exec_dialog=False)
+        dlg = self.w.options_dialog(exec_dialog=False, page='Performances')
         self.addCleanup(dlg.deleteLater)
         self.assertEqual(len(self.calls), 1, BEFORE_GPU)                    # pas de seconde lecture de PowerShell
         self.go.set()
@@ -394,7 +394,7 @@ class GpuCards(unittest.TestCase):
         pas « lecture en cours… » sans fin."""
         self.fail = RuntimeError('panne imprévue')
         self.go.set()
-        dlg = self.w.options_dialog(exec_dialog=False)                      # avant : l'erreur sortait de F10
+        dlg = self.w.options_dialog(exec_dialog=False, page='Performances')                      # avant : l'erreur sortait de F10
         self.addCleanup(dlg.deleteLater)
         self.wait_unknown(dlg)
 
@@ -409,7 +409,7 @@ class GpuCards(unittest.TestCase):
         end = time.perf_counter() + 3
         while not self.calls and time.perf_counter() < end:
             time.sleep(0.01)
-        dlg = self.w.options_dialog(exec_dialog=False)
+        dlg = self.w.options_dialog(exec_dialog=False, page='Performances')
         self.addCleanup(dlg.deleteLater)
         self.assertIn('lecture en cours', self.label(dlg).text())
         self.go.set()

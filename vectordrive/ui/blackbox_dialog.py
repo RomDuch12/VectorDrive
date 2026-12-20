@@ -357,8 +357,13 @@ class PolicyDialog(QDialog):
 
 
 def open_blackbox(parent=None, settings=None, exec_dialog: bool = True, ask=None, pick=None,
-                  confirm=None) -> BlackBoxDialog:
-    """La fenêtre de la boîte noire du devis ; `exec_dialog=False` : rendue sans être montrée (essais)."""
+                  confirm=None) -> BlackBoxDialog | None:
+    """La fenêtre de la boîte noire du devis ; `exec_dialog=False` : rendue sans être montrée (essais). Depuis un BAT
+    ouvert : refusée, avec où aller (None)."""
+    if BB.from_bat(settings):
+        from PySide6.QtWidgets import QMessageBox
+        QMessageBox.information(parent, tr('Boîte noire du devis'), BB.bat_refusal())
+        return None
     dlg = BlackBoxDialog(parent, settings, ask, pick, confirm)
     if exec_dialog:
         dlg.exec()

@@ -171,7 +171,7 @@ class Picker(Base):
         self.assertEqual((h.sortIndicatorSection(), h.sortIndicatorOrder()),
                          (self.column('diameter'), Qt.SortOrder.DescendingOrder))
         self.assertEqual(again.visible_names()[0], 'Alu ébauche')               # Ø 6 d'abord
-        self.assertEqual(again.wanted_size(200), (700, 300))
+        self.assertEqual(again.wanted_size(200)[0], 700)          # la largeur ; la hauteur suit les modèles (16/12)
         self.assertEqual(again.wanted_size(1200)[0], 1200)                      # jamais plus étroite que la liste
 
     def test_a_saved_template_joins_the_table(self):

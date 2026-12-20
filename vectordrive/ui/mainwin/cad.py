@@ -92,7 +92,7 @@ class CadMixin:
               'twist': lambda q: D.twist(q, float(p['angle'])),
               'scallop': lambda q: D.scallop(q, float(p['step']), float(p['bulge']), bool(p['inward']))}[kind]
         new = [Shape(path=fn(s.path), tool=s.tool) for s in shapes]
-        self._replace_selection(new)
+        self._replace_selection(new, one=self._selected_leaves())
         return new
 
     def export_stl(self, path: str | None = None, params: dict | None = None) -> int:

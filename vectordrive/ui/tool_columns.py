@@ -171,7 +171,7 @@ def values(t) -> list:
         if k == 'name':
             out.append((f'{t.name} — {toollib.specs(t)}', t.name))
         elif k == 'number':
-            out.append((f'T{t.number}', int(t.number or 0)))
+            out.append(('' if t.kind == 'laser' else f'T{t.number}', int(t.number or 0)))
         elif k == 'kind':
             text = tr(TOOL_KINDS.get(t.kind, t.kind))
             out.append((text, text))

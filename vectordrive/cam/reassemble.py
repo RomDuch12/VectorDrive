@@ -75,6 +75,15 @@ def flatten(moves) -> list[tuple[str, float, float, float]]:
     return out
 
 
+def _fins(moves) -> list[bool]:
+    """La passe de finition (`Move.fin`) de chaque ligne de `flatten`, dans le même ordre."""
+    out, prev = [], None
+    for m in moves:
+        out += [m.fin] * (len(arc_points(prev, m, 0.01)) if m.is_arc and prev is not None else 1)
+        prev = (m.x, m.y, m.z)
+    return out
+
+
 def reassemble(doc, toolpaths, operations) -> list:
     """Les trajectoires `toolpaths`, celles d'une autre prise ou d'un corps
     seul ramenées sur la pièce posée comme le dessin (copies, arcs
@@ -101,7 +110,8 @@ def reassemble(doc, toolpaths, operations) -> list:
             continue
         P = np.asarray([f[1:] for f in flat], dtype=np.float64) @ A.T + b
         c = copy.copy(tp)
-        c.moves = [Move(k, float(p[0]), float(p[1]), float(p[2])) for (k, *_xyz), p in zip(flat, P)]
+        fins = _fins(tp.moves)
+        c.moves = [Move(k, float(p[0]), float(p[1]), float(p[2]), fin=f) for (k, *_xyz), p, f in zip(flat, P, fins)]
         c.cycles = []
         out.append(c)
     return out

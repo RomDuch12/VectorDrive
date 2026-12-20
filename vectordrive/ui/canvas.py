@@ -17,6 +17,7 @@ from PySide6.QtGui import (QBrush, QFont, QPolygonF, QColor, QKeyEvent, QMouseEv
                            QWheelEvent)
 from PySide6.QtWidgets import QWidget
 
+from ..cam import travel
 from ..core import geom
 from ..core.document import Document, Group, Image, Item, Shape, Text
 from ..core.geom import Affine, Conic, Cubic, Line, Path
@@ -42,7 +43,13 @@ def own_selection_drag(ev) -> bool:
 
 
 PICK_PX = 5
-#: rectangle de sélection tiré du bas vers le haut (sélectionne ce qu'il touche)
+#: réglages de la gomme d'office (clic droit sur son bouton, `Canvas.eraser_opts`) : bout (angle en degrés, rondeur
+#: en %), écart des courbes réajustées (mm), cible (« auto » : la sélection s'il y en a une, sinon tout)
+ERASER_OPTS = {'angle': 0.0, 'roundness': 100.0, 'precision': 0.01, 'target': 'auto'}
+#: au-delà de ce nombre de formes approchées (≈ 0,3 s de calcul), la gomme calcule hors du fil de l'interface, avec
+#: la barre d'attente (et Annuler)
+ERASE_THREAD_SHAPES = 250
+#: rectangle de sélection qui prend les objets touchés (touche E : entièrement inclus)
 CROSSING_COLOR = '#2e9e4f'
 
 
@@ -122,15 +129,16 @@ def dib_to_qimage(data: bytes):
     """DIB (BITMAPINFOHEADER + palette + pixels) → QImage, via un en-tête
     de fichier BMP reconstitué."""
     import struct
-    from PySide6.QtGui import QImage
+    from ..core import safe_image
     if len(data) < 40:
         return None
     hsize, _w, _h, _pl, bpp, _comp, _sz, _x, _y, clr_used = struct.unpack_from('<IiiHHIIiiI', data, 0)
     ncol = clr_used or (1 << bpp if bpp <= 8 else 0)
     off = 14 + hsize + 4 * ncol
+    if off > 14 + len(data):                             # palette plus longue que l'image : abîmée
+        return None
     bmp = b'BM' + struct.pack('<IHHI', 14 + len(data), 0, 0, off) + data
-    img = QImage()
-    img.loadFromData(bmp, 'BMP')
+    img = safe_image.decode(bmp)
     return None if img.isNull() else img
 
 
@@ -192,28 +200,35 @@ def _transformed_shapes(items: list, m: Affine, qt: QTransform, entries: list) -
     return out
 
 
-def _bands_of(tp, tol: float, n: int) -> tuple:
+def _bands_of(tp, tol: float, n: int, top=None, air=None, danger=None) -> tuple:
     """Tracés d'un parcours (`Canvas._toolpath_bands`) : ([avances par tranche de profondeur], rapides). Fonction du
-    module : bâtie aussi dans un fil de travail (QPainterPath seulement, rien de l'écran)."""
+    module : bâtie aussi dans un fil de travail (QPainterPath seulement, rien de l'écran). `top` (haut du brut, s'il
+    est connu) : les avances hors matière (`cam.travel`) vont dans le tracé `air` ; avec lui, les rapides dans la
+    matière dans le tracé `danger`."""
     bands = [QPainterPath() for _ in range(n)]
     rapid = QPainterPath()
     lines = tp.polylines(tol)
+    if air is not None:
+        lines = travel.split(lines, top)
     deep = min((z for kind, pts in lines if kind != 'rapid' for _x, _y, z in pts), default=0.0)
     span = -deep if deep < -1e-9 else 0.0
     for kind, pts in lines:
-        if kind == 'rapid':
-            rapid.moveTo(pts[0][0], pts[0][1])
+        if kind != 'feed':
+            way = rapid if kind == 'rapid' else (air if kind == 'air' else danger)
+            way.moveTo(pts[0][0], pts[0][1])
             for x, y, _z in pts[1:]:
-                rapid.lineTo(x, y)
+                way.lineTo(x, y)
             continue
-        cur = None
+        cur = at = None
         px, py = pts[0][0], pts[0][1]
         for x, y, z in pts[1:]:
-            b = min(n - 1, int(-z / span * n)) if span and z < 0 else 0
-            if b != cur:
-                bands[b].moveTo(px, py)
-                cur = b
-            bands[b].lineTo(x, y)
+            if z != at:                                  # la tranche ne change qu'avec la cote
+                at = z
+                b = min(n - 1, int(-z / span * n)) if span and z < 0 else 0
+                if b != cur:
+                    bands[b].moveTo(px, py)
+                    cur, line = b, bands[b].lineTo
+            line(x, y)
             px, py = x, y
     return bands, rapid
 
@@ -251,13 +266,14 @@ def _polyline_touches(P, rect) -> bool:
 def touches_rect(item: Item, rect, tol: float = 0.01) -> bool:
     """L'objet touche-t-il le rectangle (x0, y0, x1, y1) en mm : un de ses
     traits y entre ou le traverse (`tol` : aplatissement des courbes) ;
-    objet plein : le rectangle est dans sa surface ; image : encombrement."""
+    objet plein : le rectangle est dans sa surface ; image : son cadre, tourné avec elle."""
     import numpy as np
     x0, y0, x1, y1 = rect
     for leaf in _leaves([item], visible_only=True):
         if isinstance(leaf, Image):
-            b = leaf.bbox()
-            if b and b[0] <= x1 and b[2] >= x0 and b[1] <= y1 and b[3] >= y0:
+            P = leaf.corners()
+            if _polyline_touches(np.asarray(P + P[:1], float), rect) or QPolygonF(
+                    [QPointF(*q) for q in P]).containsPoint(QPointF(x0, y0), Qt.FillRule.OddEvenFill):
                 return True
             continue
         p = item_path(leaf)
@@ -282,8 +298,11 @@ class Canvas(QWidget):
     cursorMoved = Signal(float, float)
     snapMoved = Signal(float, float, str)   # point accroché (sinon le pointeur) et sa nature ('' : aucune)
     selectionChanged = Signal()
+    picked = Signal()                       # objets cliqués ou pris au rectangle, même déjà sélectionnés
     documentChanged = Signal()
     toolFinished = Signal()
+    marksChanged = Signal()           # repérage (F11) : marqueurs oubliés, ou ceux d'un autre dessin
+    filesDropped = Signal(list, float, float)            # plusieurs fichiers lâchés ensemble (16/12)
     fileDropped = Signal(str, float, float)
     mailDropped = Signal(object)                         # un message glissé sans fichier (`mail_drop.Dropped`, 09/12)
     textRequested = Signal(float, float)
@@ -298,6 +317,7 @@ class Canvas(QWidget):
     rightClicked = Signal(str)        # clic droit (sans glisser) en sélection : action réglée (F5)
     stepRequested = Signal(int, int)  # Ctrl+flèche : demander le pas, puis déplacer dans ce sens (dx, dy)
     originChanged = Signal()          # origine du dessin déplacée
+    bandModeChanged = Signal(bool)    # touche E pendant le rectangle de sélection (vrai : objets touchés)
     #: filtre de sélection (F9) : les natures choisies, None sans filtre. Posé ici, d'office : un attribut absent d'un
     #: objet Qt coûte 14 µs à lire, et `_passes_filter` le lit pour chaque objet du dessin à chaque clic, rectangle de
     #: sélection ou Ctrl+A (09/12 : 0,07 s sur 5 000 objets)
@@ -338,7 +358,14 @@ class Canvas(QWidget):
         self.show_starts = False          # points de départ des contours (carrés), comme TypeEdit
         self.show_nodes = False           # points de contrôle de tous les contours (carré : angle, rond : lisse)
         self.show_fill = False
+        self.fill_mode = 'densite'        # Ctrl+9 : 'densite' (teintes qui s'ajoutent) ou 'pair' (par groupe)
+        self._parity = None               # … ses tracés (`parity_fill.ParityFill`), au premier usage
         self.tool_colors = True           # Ctrl+8 : traits à la couleur de leur outil (sinon tous à l'encre)
+        self.images_under = True          # images peintes sous tous les contours (F10 › Affichage ; `core.underlay`)
+        self.image_compare = False        # contours en filaire, d'une couleur contrastée, au-dessus des images
+        self.image_ink = self.IMAGE_INK   # … cette couleur
+        self._images_seen: dict = {}      # images retouchées pour l'affichage : {id : (image, QImage, octets, réglages)}
+        self._retouched_now = None        # … celles du dessin, pour le repeint en cours
         self._light_images: dict = {}     # images claires sur fond transparent (affichées sur fond sombre)
         self._orient: dict = {}           # Ctrl+7 : tracés rangés par sens, par objet
         self.show_grid = False
@@ -355,6 +382,7 @@ class Canvas(QWidget):
         self.compare = None
         self._cmp_q: dict = {}
         self.show_rapids = True
+        self.toolpath_tops: dict = {}      # id(parcours) → haut de son brut (`cam.travel`), s'il est connu
         self._tp_cache: dict = {}
         self._tp_old: dict = {}        # tracés mis de côté par `set_toolpaths`, repris s'ils valent encore
         self._tp_pending: dict = {}    # id(parcours) → tracés en cours dans un fil de travail (`_toolpath_bands`)
@@ -367,6 +395,7 @@ class Canvas(QWidget):
         self._drag = None                 # état du geste en cours
         self._last_mouse = QPointF()
         self.undo_push = None             # rappel fourni par la fenêtre
+        self.ops_guard = None             # de même : les opérations FAO des objets retirés (`_ops_guard`)
         #: stylet d'une tablette graphique (round rtab) : écouteurs fn(canvas, QTabletEvent) → vrai si l'événement est
         #: pris (sinon Qt le rejoue en souris, comme avant) ; `pressure` : facteur de pression posé par un écouteur, lu
         #: par les outils à pinceau (`pressure_scale`) ; None : souris, les tailles réglées
@@ -390,11 +419,15 @@ class Canvas(QWidget):
         self.snap = Snap()                # accrochage F3
         self.snap_px = 8
         self._snap_hit = None
+        self.band_touch = True                           # rectangle de sélection : objets touchés, sinon inclus
+        self._band_key_held = False                      # E enfoncée pendant le rectangle : ses répétitions après lui
         self._tab_held = False                           # Tab enfoncée : échelle depuis le centre (TypeEdit)
         self._snap_cycle = 0                             # Alt : rang du point d'accrochage choisi
         self._snap_cycle_at = None
         self._snap_at = None                             # dernière position accrochée, et ce qu'elle excluait
         self._snap_exclude = ()
+        self._mark_pos = None                            # le pointeur, pour poser un marqueur de repérage (F11)
+        self._mark_stash = []                            # (dessin, marqueurs) des autres dessins, rendus à leur retour
         # scène en cache : les repeints dus à la souris (aperçus, accrochage,
         # glissés) ne redessinent que les surimpressions
         self._scene = None
@@ -486,6 +519,44 @@ class Canvas(QWidget):
             self.snap_doc(pos, self._snap_exclude)
         self.overlay_update()
         return True
+
+    def toggle_snap_mark(self) -> tuple:
+        """Repérage (F11) : marqueur posé sur le point accroché sous le pointeur, ou retiré s'il y en a un — aussi
+        pendant un tracé, un déplacement ou une mise à l'échelle (demande du 19/12). Rend (ce qui s'est passé, point) :
+        'pose', 'retire', 'plein', 'aucun' (pas de point précis sous le pointeur), 'eteint', 'accrochage' (repérage
+        allumé, accrochage éteint), 'auto'."""
+        sn, pos, d = self.snap, self._mark_pos, self._drag or {}
+        if not (sn.enabled and sn.tracking):
+            return 'accrochage' if sn.tracking else 'eteint', None
+        if sn.auto_marks:
+            return 'auto', None
+        if pos is None:
+            return 'aucun', None
+        kind = d.get('kind')
+        skip = {f'skip_{kind}': d['index']} if kind in ('guide', 'oblique') else {}    # celui qu'on tire
+        exclude = self._tool_exclude() if self.tool_obj is not None else \
+            self.selection if kind in ('move', 'scale') else ()
+        self.snap_doc(pos, exclude, **skip)
+        hit = self._snap_hit
+        at = (float(hit.x), float(hit.y)) if sn.is_point(hit) else \
+            sn.mark_near(*self.to_doc(pos), self.snap_px / self.scale)
+        if at is None:
+            return 'aucun', None
+        what = sn.toggle_mark(*at)
+        self.snap_doc(pos, exclude, **skip)              # le repère et ses lignes, sans le marqueur retiré
+        self.overlay_update()
+        return what, at
+
+    def forget_marks(self, everywhere: bool = False) -> int:
+        """Marqueurs du repérage oubliés (fin de l'outil, Échap avec la flèche) ; `everywhere` : aussi ceux mis de
+        côté avec les autres dessins. Leur nombre dans ce dessin."""
+        n = self.snap.clear_marks()
+        if everywhere:
+            self._mark_stash = []
+        if n:
+            self.marksChanged.emit()                     # la barre d'état se relit tout de suite
+            self.overlay_update()
+        return n
 
     def _tool_exclude(self):
         f = getattr(self.tool_obj, 'snap_exclude', None)
@@ -654,10 +725,23 @@ class Canvas(QWidget):
 
     # --- document -----------------------------------------------------------
     def set_document(self, doc: Document) -> None:
+        self.drop_band()                                 # un rectangle tiré dans l'autre dessin
+        old, sn = self.doc, self.snap
         self.doc = doc
+        if doc is not old and not sn.auto_marks:         # les marqueurs posés restent avec leur dessin : rendus à son
+            import weakref                               # retour (onglet, passage de l'assistant dans le sien)
+            n, kept = len(sn.tracked), [(r, m) for r, m in self._mark_stash if r() is not None]
+            if n:
+                kept.append((weakref.ref(old), sn.tracked))
+            sn.clear_marks()
+            sn.tracked = next((m for r, m in kept if r() is doc), [])
+            self._mark_stash = [(r, m) for r, m in kept if r() is not doc]
+            if len(sn.tracked) != n:
+                self.marksChanged.emit()
         self.selection = []
         self._bb_memo = None
         self._cache.clear()
+        self._images_seen.clear()        # celles de l'autre dessin (200 Mo parfois)
         self._views = []                 # zoom précédent : jamais la vue d'un autre dessin
         self.fit()
         self._views = []
@@ -690,6 +774,7 @@ class Canvas(QWidget):
         for d in (self._cache, self._images):
             for k in [k for k in d if k not in live]:
                 del d[k]
+        self._prune_seen()
         self._prune = False
 
     def update(self, *args) -> None:
@@ -859,6 +944,18 @@ class Canvas(QWidget):
         self._paint_snap(p)
         p.end()
 
+    def _parity_plan(self, under=()) -> tuple[dict, dict]:
+        """Remplissage pair-impair : quand peindre les teintes, et les images à avancer (`parity_fill.plan`) ; rien dans
+        l'autre mode, ni quand les contours sont comparés à une image (leur trait seul). `under` : {id : image} de
+        celles déjà peintes sous les contours."""
+        if not self.show_fill or self.fill_mode != 'pair' or self.image_compare:
+            return {}, {}
+        if self._parity is None:
+            from .parity_fill import ParityFill
+            self._parity = ParityFill(self)
+        return self._parity.plan((it for L in self.doc.layers if self.layer_shown(L) for it in L.items),
+                                 lambda top: [it for it in _leaves([top], visible_only=True) if id(it) not in under])
+
     def _paint_scene(self, p: QPainter) -> None:
         """Fond, page, grille, plaque, objets, sens, cadre de sélection."""
         self._inks = {}                                  # encres du repeint : une par couleur d'outil
@@ -904,18 +1001,34 @@ class Canvas(QWidget):
         sel_ids = {id(x) for x in _leaves(self.selection)}
         hi_px = self._highlight_px(len(sel_ids))
         ocolors = self.orient_colors() if self.show_direction else None    # Ctrl+7 : thème lu une fois par repeint
+        self._prune_seen()
+        under = self._images_below()                     # les images d'abord : aucun contour caché dessous (19/12)
+        for leaf in under.values():
+            self._paint_image(p, leaf, id(leaf) in sel_ids)
+        wire = self._wire_pens() if self.image_compare else None
+        pair = self.show_fill and self.fill_mode == 'pair'
+        fills, early = self._parity_plan(under)          # (après `under` : ces images-là ne coupent rien)
         for L in self.doc.layers:
             if not self.layer_shown(L):
                 continue
             for leaf in _leaves(L.items, visible_only=True):
+                if fills and id(leaf) in fills:
+                    for im in early.get(id(leaf), ()):   # au-dessus, mais ne recouvrant rien : avant les teintes
+                        self._paint_image(p, im, id(im) in sel_ids)
+                        under[id(im)] = im               # (déjà peinte)
+                    self._parity.paint(p, v, vis_doc, fills.pop(id(leaf)))
                 if isinstance(leaf, Image):
-                    self._paint_image(p, leaf, id(leaf) in sel_ids)
+                    if id(leaf) not in under:
+                        self._paint_image(p, leaf, id(leaf) in sel_ids)
                     continue
                 e = self._entry(leaf)
                 if e is None:
                     continue
                 q, r = e[1], e[2]
                 if not r.intersects(vis_doc):
+                    continue
+                if wire is not None:                     # comparer à l'image : le trait seul, ni remplissage ni sens
+                    self._paint_wire(p, e, wire, id(leaf) in sel_ids)
                     continue
                 color = QColor(self._color(leaf) if self.tool_colors else self._black_ink())
                 if self.engrave_preview:
@@ -940,7 +1053,7 @@ class Canvas(QWidget):
                     c2 = QColor(color)                     # volume 3D : silhouette hachurée (même en Remplissage)
                     c2.setAlpha(110)
                     p.setBrush(QBrush(c2, Qt.BrushStyle.BDiagPattern))
-                elif self.show_fill or getattr(leaf, 'filled', False):
+                elif not pair and (self.show_fill or getattr(leaf, 'filled', False)):     # (pair-impair : déjà fait)
                     c2 = QColor(color)                   # Ctrl+9 : rempli de la couleur de l'outil
                     c2.setAlpha(90)                      # translucide : les formes dedans restent visibles
                     p.setBrush(c2)
@@ -963,6 +1076,8 @@ class Canvas(QWidget):
                     c, h = r.center(), 0.7 * r.width()
                     p.drawLine(QPointF(c.x() - h, c.y()), QPointF(c.x() + h, c.y()))
                     p.drawLine(QPointF(c.x(), c.y() - h), QPointF(c.x(), c.y() + h))
+        if None in fills:                                # groupe fini par une image : ses teintes, par-dessus
+            self._parity.paint(p, v, vis_doc, fills.pop(None))
         p.restore()
         self._paint_bruts(p, v)
         if self.toolpaths and self.toolpaths_visible:
@@ -1045,9 +1160,11 @@ class Canvas(QWidget):
             x += w + 4
 
     # --- FAO : parcours affichés --------------------------------------------
-    def set_toolpaths(self, items) -> None:
-        """Parcours à afficher : [(Toolpath, couleur)]."""
+    def set_toolpaths(self, items, tops=None) -> None:
+        """Parcours à afficher : [(Toolpath, couleur)] ; `tops` : le haut du brut de chacun (`cam.travel.tops_of`), pour
+        tracer ses avances hors matière comme des déplacements."""
         self.toolpaths = list(items)
+        self.toolpath_tops = dict(tops or {})
         # les tracés déjà faits des parcours encore montrés sont mis de côté : `_toolpath_bands` les reprend s'ils
         # valent encore, au lieu de les refaire tous (10/12 : un œil cliqué refaisait les tracés de tous les autres
         # parcours — 600 000 mouvements, 0,6 s par clic)
@@ -1068,23 +1185,25 @@ class Canvas(QWidget):
             moves = getattr(tp, 'moves', None)
             count = len(moves) if moves is not None else -1
             e = self._tp_old.pop(key, None)
+            top = self.toolpath_tops.get(key)
             # mis de côté par `set_toolpaths` : repris si c'est le même parcours, la même liste de mouvements (un
             # calcul, une reprise, des liaisons refaites la remplacent : `tp.moves = …`), de même longueur, et la même
             # finesse des arcs — le tracé refait serait le même
-            if e is not None and e[0] is tp and e[3] is moves and e[4] == count and e[5] == tol:
+            if e is not None and e[0] is tp and e[3] is moves and e[4] == count and e[5] == tol and e[7] == top:
                 self._tp_cache[key] = e
                 return e[1:3]
             if not sync and count > self.TP_THREAD_MOVES:
-                return self._toolpath_bands_later(tp, moves, count, tol)
-            bands, rapid = _bands_of(tp, tol, self.DEPTH_BANDS)
-            self._tp_cache[key] = (tp, bands, rapid, moves, count, tol)
+                return self._toolpath_bands_later(tp, moves, count, tol, top)
+            air, danger = QPainterPath(), QPainterPath()
+            bands, rapid = _bands_of(tp, tol, self.DEPTH_BANDS, top, air, danger)
+            self._tp_cache[key] = (tp, bands, rapid, moves, count, tol, air, top, danger)
         return self._tp_cache[key][1:3]
 
     #: parcours de plus de mouvements : leurs tracés sont bâtis dans un fil de travail, le parcours paraît une fois
     #: prêt (4,2 millions de mouvements : 8,5 s de gel de la fenêtre après « Calculer les parcours »)
     TP_THREAD_MOVES = 200_000
 
-    def _toolpath_bands_later(self, tp, moves, count: int, tol: float):
+    def _toolpath_bands_later(self, tp, moves, count: int, tol: float, top=None):
         """`_toolpath_bands` d'un gros parcours : les mêmes tracés (`_bands_of`), bâtis dans un fil de travail
         (QPainterPath : permis hors du fil de l'interface), puis gardés et le canevas repeint ; d'ici là, des tracés
         vides (rien n'est montré pour ce parcours). Gardés seulement si le parcours est encore montré, avec la même
@@ -1095,14 +1214,15 @@ class Canvas(QWidget):
         key = id(tp)
         job = self._tp_pending.get(key)
         if job is None or job['tp'] is not tp or job['moves'] is not moves or job['count'] != count \
-                or job['tol'] != tol:
-            job = {'tp': tp, 'moves': moves, 'count': count, 'tol': tol, 'done': False}
+                or job['tol'] != tol or job['top'] != top:
+            job = {'tp': tp, 'moves': moves, 'count': count, 'tol': tol, 'top': top, 'air': QPainterPath(),
+                   'danger': QPainterPath(), 'done': False}
             self._tp_pending[key] = job
             n = self.DEPTH_BANDS
 
             def work():
                 try:
-                    job['got'] = _bands_of(tp, tol, n)
+                    job['got'] = _bands_of(tp, tol, n, top, job['air'], job['danger'])
                 except Exception:                        # noqa: BLE001 (refait dans le fil de l'interface)
                     pass
                 finally:
@@ -1129,8 +1249,9 @@ class Canvas(QWidget):
                 shown = any(t is tp for t, _c in self.toolpaths)
                 if shown and key not in self._tp_cache and tp.moves is moves and len(moves) == count:
                     if got is None:                      # en faute : ici, comme avant (l'erreur se voit)
-                        got = _bands_of(tp, tol, n)
-                    self._tp_cache[key] = (tp, got[0], got[1], moves, count, tol)
+                        job['air'], job['danger'] = QPainterPath(), QPainterPath()
+                        got = _bands_of(tp, tol, n, top, job['air'], job['danger'])
+                    self._tp_cache[key] = (tp, got[0], got[1], moves, count, tol, job['air'], top, job['danger'])
                 self.update()
             timer.timeout.connect(lambda: poll())
             timer.destroyed.connect(lambda _o=None: release())
@@ -1146,6 +1267,24 @@ class Canvas(QWidget):
         for b in bands:
             feed.addPath(b)
         return feed, rapid
+
+    def _toolpath_air(self, tp) -> QPainterPath:
+        """Les avances hors matière d'un parcours (approches, liaisons, dégagements au-dessus du brut, cam.travel)."""
+        self._toolpath_bands(tp)
+        e = self._tp_cache.get(id(tp))
+        return e[6] if e is not None else QPainterPath()
+
+    def _toolpath_danger(self, tp) -> QPainterPath:
+        """Les rapides non verticaux sous le haut du brut (cam.travel) : l'alerte, jamais grise."""
+        self._toolpath_bands(tp)
+        e = self._tp_cache.get(id(tp))
+        return e[8] if e is not None else QPainterPath()
+
+    @staticmethod
+    def travel_color() -> str:
+        """Le gris des déplacements sur la page et la plaque du thème."""
+        cc = canvas_colors()
+        return travel.color(cc['page'], cc['blank'], cc['plate'])
 
     #: au-delà de ce nombre de segments affichés, les parcours sont tracés au trait fin
     HEAVY_PATHS = 200_000
@@ -1167,13 +1306,14 @@ class Canvas(QWidget):
         p.setBrush(Qt.BrushStyle.NoBrush)
         width = 0 if self.heavy_toolpaths() else 1.2
         n = self.DEPTH_BANDS
+        p.setPen(travel.pen(self.travel_color()))      # les déplacements d'abord : l'usinage passe dessus
+        for tp, _color in self.toolpaths if self.show_rapids else ():     # « Rapides » : tous les déplacements
+            p.drawPath(self._toolpath_bands(tp)[1])
+            air = self._toolpath_air(tp)               # approches, liaisons au-dessus du brut
+            if not air.isEmpty():
+                p.drawPath(air)
         for tp, color in self.toolpaths:
-            bands, rapid = self._toolpath_bands(tp)
-            if self.show_rapids:
-                pen = QPen(QColor(canvas_colors()['frame']), 0, Qt.PenStyle.DashLine)
-                pen.setCosmetic(True)
-                p.setPen(pen)
-                p.drawPath(rapid)
+            bands, _rapid = self._toolpath_bands(tp)
             base = QColor(color)
             for i, b in enumerate(bands):              # 2.5D : clair en surface, foncé au fond
                 if b.isEmpty():
@@ -1183,6 +1323,11 @@ class Canvas(QWidget):
                 pen.setCosmetic(True)
                 p.setPen(pen)
                 p.drawPath(b)
+        p.setPen(travel.alert_pen())                   # rapides dans la matière : par-dessus tout, toujours montrés
+        for tp, _color in self.toolpaths:
+            danger = self._toolpath_danger(tp)
+            if not danger.isEmpty():
+                p.drawPath(danger)
         zones = [z for tp, _c in self.toolpaths for z in (getattr(tp, 'zones', None) or []) if len(z.get('pts') or ()) >= 3]
         if zones:                                      # zones que signalent les parcours (îles gardées…) : orange
             fill = QColor(self.ZONE_COLOR)
@@ -1306,12 +1451,17 @@ class Canvas(QWidget):
         if not self.snap.enabled:
             return
         col = QColor(canvas_colors()['snap'])
-        if self.snap.tracking and self.snap.tracked:      # points acquis : petites croix
-            p.setPen(QPen(col, 1.2))
+        if self.snap.tracking and self.snap.tracked:      # marqueurs : petites croix, entourées si posées à la main
+            auto = self.snap.auto_marks
+            r = 3.0 if auto else 7.0
+            p.setPen(QPen(col, 1.2 if auto else 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
             for x, y in self.snap.tracked:
                 c = self.to_screen(x, y)
-                p.drawLine(c - QPointF(3, 0), c + QPointF(3, 0))
-                p.drawLine(c - QPointF(0, 3), c + QPointF(0, 3))
+                p.drawLine(c - QPointF(r, 0), c + QPointF(r, 0))
+                p.drawLine(c - QPointF(0, r), c + QPointF(0, r))
+                if not auto:
+                    p.drawEllipse(c, 4.5, 4.5)
         if h is None:
             return
         c = self.to_screen(h.x, h.y)
@@ -1366,26 +1516,141 @@ class Canvas(QWidget):
     #: rayon du cercle qui entoure le point accroché (px)
     SNAP_RING_PX = 9.0
 
+    # --- images sous les contours, contours en filaire (demande du 19/12) ----------------------------------------
+    #: couleur des contours comparés à une image, tant qu'on n'en choisit pas une autre (rare sur une photo)
+    IMAGE_INK = '#ff00d4'
+
+    def _under_rule(self) -> bool:
+        """Les images passent-elles dessous ? (toujours pendant une comparaison)"""
+        return self.images_under or self.image_compare
+
+    def _goes_under(self, im) -> bool:
+        from ..core.underlay import goes_under
+        return self.image_compare or goes_under(im, self.images_under)
+
+    def _images_below(self) -> dict:
+        """{id: image} des images montrées qui se peignent avant tous les contours, dans l'ordre du dessin."""
+        if not self._under_rule():
+            return {}
+        return {id(leaf): leaf for L in self.doc.layers if self.layer_shown(L)
+                for leaf in _leaves(L.items, visible_only=True) if isinstance(leaf, Image) and self._goes_under(leaf)}
+
+    #: segments du dessin au-delà desquels le filaire passe au trait fin, sans liseré (200 000 : 0,3 s par repeint)
+    WIRE_SEGMENTS = 200_000
+
+    def _wire_is_heavy(self) -> bool:
+        """Trop d'objets montrés, ou trop de segments, pour un trait épais et son liseré ?"""
+        shapes = segments = 0
+        for L in self.doc.layers:
+            if not self.layer_shown(L):
+                continue
+            for leaf in _leaves(L.items, visible_only=True):
+                src = None if isinstance(leaf, Image) else item_path(leaf)
+                shapes += 1
+                segments += src.segment_count() if src else 0
+                if shapes > self.HIGHLIGHT_MAX or segments > self.WIRE_SEGMENTS:
+                    return True
+        return False
+
+    def _wire_pens(self) -> dict:
+        """Les crayons du filaire : le trait, et le liseré qui le détache d'une image de la même teinte (aucun sur un
+        gros dessin : trait fin, cent fois plus rapide)."""
+        line = QColor(self.image_ink)
+        if not line.isValid():
+            line = QColor(self.IMAGE_INK)
+        bright = 0.3 * line.redF() + 0.59 * line.greenF() + 0.11 * line.blueF() > 0.55
+        halo = QColor('#000000' if bright else '#ffffff')
+        halo.setAlpha(150)
+        light = self._wire_is_heavy()
+
+        def pen(color, width):
+            q = QPen(QColor(color), width)
+            q.setCosmetic(True)
+            return q
+        return {'light': light, 'halo': pen(halo, 3.4), 'line': pen(line, 1.6), 'thin': pen(line, 0),
+                'sel': pen(canvas_colors()['selection'], 2.4), 'sel_thin': pen(canvas_colors()['selection'], 0)}
+
+    def _paint_wire(self, p: QPainter, entry, pens: dict, selected: bool) -> None:
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if pens['light'] or entry[0].segment_count() > self.HIGHLIGHT_PATH_SEGMENTS:
+            p.setPen(pens['sel_thin' if selected else 'thin'])
+        else:
+            p.setPen(pens['halo'])
+            p.drawPath(entry[1])
+            p.setPen(pens['sel' if selected else 'line'])
+        p.drawPath(entry[1])
+
+    def shown_paths(self, box=None) -> list:
+        """Les tracés montrés (formes, textes) ; `box` : ceux dont le rectangle y touche seulement."""
+        out = []
+        for L in self.doc.layers:
+            if not self.layer_shown(L):
+                continue
+            for leaf in _leaves(L.items, visible_only=True):
+                path = None if isinstance(leaf, Image) else item_path(leaf)
+                b = path.bbox() if path else None
+                if b and (box is None or (b[0] <= box[2] and b[2] >= box[0] and b[1] <= box[3] and b[3] >= box[1])):
+                    out.append(path)
+        return out
+
+    def _image_as_seen(self, im, q):
+        """L'image retouchée pour l'affichage, gardée d'un repeint à l'autre : une seule par image, la dernière."""
+        from ..core import underlay
+        from . import raster_ops
+        view = underlay.view_of(im)
+        want = tuple(view[k] for k in ('lumiere', 'contraste', 'seuil', 'inverser'))
+        if not any(want):
+            self._images_seen.pop(id(im), None)
+            return q
+        limit = raster_ops.share(len(self._retouched()))
+        want += (min(limit, q.width() * q.height()),)
+        e = self._images_seen.get(id(im))
+        if e is None or e[0] is not im or e[2] is not im.data or e[3] != want:
+            e = self._images_seen[id(im)] = (im, raster_ops.adjusted(q, view, limit), im.data, want)
+        return e[1]
+
+    def _retouched(self) -> list:
+        """Les images du dessin montrées autrement que telles quelles (comptées une fois par repeint)."""
+        if self._retouched_now is None:
+            from ..core import underlay
+            self._retouched_now = [im for _top, im in underlay.images(self.doc) if underlay.KEY in im.extra and any(
+                underlay.view_of(im)[k] for k in ('lumiere', 'contraste', 'seuil', 'inverser'))]
+        return self._retouched_now
+
+    def _prune_seen(self) -> None:
+        """Rend la mémoire des images retouchées qui ne sont plus dans le dessin, ou plus retouchées."""
+        self._retouched_now = None
+        if self._images_seen:
+            live = {id(im) for im in self._retouched()}
+            for k in [k for k in self._images_seen if k not in live]:
+                del self._images_seen[k]
+
     def _paint_image(self, p: QPainter, im: Image, selected: bool) -> None:
         e = self._images.get(id(im.data))
         q = e[1] if e is not None and e[0] is im.data else None
         if q is None:
             q = dib_to_qimage(im.data) if im.fmt == 'dib' else None
             if q is None:
-                from PySide6.QtGui import QImage
-                q = QImage.fromData(im.data)
+                from ..core import safe_image
+                q = safe_image.decode(im.data)
             self._images[id(im.data)] = (im.data, q)
         if q is None or q.isNull():
             return
+        raw = q
+        if 'image_vue' in im.extra:                      # luminosité, contraste, seuil, inversée : à l'affichage
+            q = self._image_as_seen(im, q)
         m = im.matrix
         # carré unité (u vers la droite, v vers le bas) → document
         t = QTransform(m.a / q.width(), m.b / q.width(), m.c / q.height(), m.d / q.height(), m.e, m.f)
         p.save()
         p.setTransform(t * p.transform())
+        if 'image_vue' in im.extra:                      # réglée dans « Images du dessin »
+            from ..core.underlay import view_of
+            p.setOpacity(view_of(im)['opacite'])
         light = self._light_images.get(id(im.data))
         if light is None or light[0] is not im.data:
             from .dialogs import light_on_transparent
-            light = self._light_images[id(im.data)] = (im.data, light_on_transparent(q))
+            light = self._light_images[id(im.data)] = (im.data, light_on_transparent(raw))
         if light[1]:                                     # blanc sur transparent : fond sombre, sinon invisible
             p.fillRect(QRectF(0, 0, q.width(), q.height()), QColor(70, 70, 70))
         p.drawImage(0, 0, q)
@@ -1826,13 +2091,17 @@ class Canvas(QWidget):
         if d['kind'] == 'band':
             self._band_follow_view(d)
             r = QRectF(d['start'], d['now']).normalized()
-            crossing = self.band_is_crossing(d)
-            # du bas vers le haut (objets touchés) : vert, tirets longs ; sinon (objets dedans) : couleur d'aperçu
-            band = QColor(CROSSING_COLOR) if crossing else QColor(canvas_colors()['preview'])
-            p.setPen(QPen(band, 1, Qt.PenStyle.DashDotLine if crossing else Qt.PenStyle.DashLine))
-            band.setAlpha(30)
-            p.setBrush(band)
+            touch = self.band_touch or d.get('boxes', False)
+            # objets touchés : vert, tirets longs ; objets inclus : couleur d'aperçu
+            band = QColor(CROSSING_COLOR) if touch else QColor(canvas_colors()['preview'])
+            p.setPen(QPen(band, 1, Qt.PenStyle.DashDotLine if touch else Qt.PenStyle.DashLine))
+            fill = QColor(band)
+            fill.setAlpha(30)
+            p.setBrush(fill)
             p.drawRect(r)
+            if r.width() >= 3 or r.height() >= 3 or d.get('toggled'):    # un simple clic ne montre rien
+                from .band_note import paint_note
+                paint_note(p, self, d['now'], band, self.band_touch, d.get('boxes', False))
         elif d['kind'] == 'move':
             dx, dy = d['delta']
             p.save()
@@ -1867,23 +2136,78 @@ class Canvas(QWidget):
                 p.restore()
 
     # --- sélection ----------------------------------------------------------
-    @staticmethod
-    def band_is_crossing(d: dict) -> bool:
-        """Rectangle de sélection tiré du bas vers le haut : il sélectionne
-        les objets qu'il touche (pas seulement ceux qu'il contient)."""
-        return d['now'].y() < d['start'].y()
+    def toggle_band_mode(self) -> bool:
+        """Rectangle de sélection : objets touchés ↔ entièrement inclus (touche E pendant le geste, quel que soit le
+        sens du glisser) ; gardé pour les suivants (`bandModeChanged` : la fenêtre le retient). Rend le mode."""
+        self.band_touch = not self.band_touch
+        self.bandModeChanged.emit(self.band_touch)
+        self.overlay_update()
+        return self.band_touch
+
+    @property
+    def tool(self) -> str:
+        """Le nom de l'outil (`tool_obj` : l'outil lui-même) ; en changer abandonne le rectangle de sélection."""
+        return self._tool
+
+    @tool.setter
+    def tool(self, name: str) -> None:
+        if name != getattr(self, '_tool', name):
+            self.drop_band()
+        self._tool = name
+
+    def drop_band(self) -> bool:
+        """Le rectangle de sélection (objets ou points) interrompu : fenêtre quittée, autre onglet, autre outil, bouton
+        relâché ailleurs. Il disparaît, rien n'est choisi, et E retrouve son raccourci. Rend vrai s'il y en avait un."""
+        if self._drag and self._drag.get('kind') == 'band':
+            self._drag = None
+        elif getattr(self.tool_obj, 'band', None) is not None:
+            t = self.tool_obj                            # Mode Point : les points d'avant le rectangle
+            t.sel, t.hsel = (set(x) for x in t.band[3])
+            t.band = None
+        else:
+            return False
+        self.overlay_update()
+        return True
+
+    def _band_key(self, ev) -> bool:
+        """La touche E pendant un rectangle de sélection : prise avant les raccourcis (ShortcutOverride), elle bascule
+        le mode. Le rectangle des points (Mode Point) n'a pas de mode, celui de Maj non plus (cadres englobants) : elle
+        y est prise sans effet. Encore tenue après le geste, ses répétitions ne lancent rien non plus."""
+        t = ev.type()
+        if t in (QEvent.Type.FocusOut, QEvent.Type.WindowDeactivate, QEvent.Type.Hide):
+            self._band_key_held = False
+            self.drop_band()
+            return False
+        if t not in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease) \
+                or ev.key() != Qt.Key.Key_E:
+            return False
+        if t == QEvent.Type.KeyRelease:
+            if not ev.isAutoRepeat():
+                self._band_key_held = False
+            return False
+        d = self._drag if self._drag and self._drag.get('kind') == 'band' else None
+        if d is None and getattr(self.tool_obj, 'band', None) is None \
+                and not (self._band_key_held and ev.isAutoRepeat()):
+            return False
+        ev.accept()
+        if t == QEvent.Type.KeyPress and not ev.isAutoRepeat():
+            self._band_key_held = True
+            if d is not None and not d.get('boxes', False):
+                d['toggled'] = True
+                self.toggle_band_mode()
+        return True
 
     def band_items(self, start: QPointF, now: QPointF, boxes: bool = False) -> list[Item]:
         """Objets de premier niveau pris par le rectangle de sélection
-        (coins à l'écran) : ceux qu'il contient ; tiré du bas vers le haut,
-        aussi ceux qu'il touche (un trait y entre ou le traverse). `boxes`
-        (Maj, TypeEdit) : aussi ceux dont la boîte englobante y entre."""
+        (coins à l'écran, dans n'importe quel sens) : ceux qu'il contient ;
+        `band_touch` (touche E) : aussi ceux qu'il touche (un trait y entre
+        ou le traverse). `boxes` (Maj, TypeEdit) : aussi ceux dont la boîte
+        englobante y entre."""
         r = QRectF(start, now).normalized()
         a = self.to_doc(r.topLeft())
         b = self.to_doc(r.bottomRight())
         x0, x1 = min(a[0], b[0]), max(a[0], b[0])
         y0, y1 = min(a[1], b[1]), max(a[1], b[1])
-        crossing = self.band_is_crossing({'start': start, 'now': now})
         tol = max(0.5 / self.scale, 1e-4)
         out = []
         for L in self.doc.layers:
@@ -1897,7 +2221,7 @@ class Canvas(QWidget):
                     out.append(it)
                 elif boxes and bb[0] <= x1 and bb[2] >= x0 and bb[1] <= y1 and bb[3] >= y0:
                     out.append(it)
-                elif (crossing and bb[0] <= x1 and bb[2] >= x0 and bb[1] <= y1 and bb[3] >= y0
+                elif (self.band_touch and bb[0] <= x1 and bb[2] >= x0 and bb[1] <= y1 and bb[3] >= y0
                       and touches_rect(it, (x0, y0, x1, y1), tol)):
                     out.append(it)
         return out
@@ -1958,6 +2282,7 @@ class Canvas(QWidget):
             self.select(items, add=ctrl)
         else:
             self.select(combine(self.selection, items, op, ctrl))
+        self.picked.emit()
 
     def pick(self, pos: QPointF) -> Item | None:
         """Objet de premier niveau sous le curseur (le plus haut d'abord)."""
@@ -1966,8 +2291,9 @@ class Canvas(QWidget):
 
     def pick_all(self, pos: QPointF, first_only: bool = False, frozen: bool = False) -> list:
         """Objets de premier niveau sous le curseur, du plus haut au plus bas
-        (sélection cyclique) ; `frozen` : seulement les objets gelés."""
-        out = []
+        (sélection cyclique) ; `frozen` : seulement les objets gelés. Une image peinte sous les contours vient après
+        eux, quel que soit son rang."""
+        out, below = [], []
         x, y = self.to_doc(pos)
         tol = PICK_PX / self.scale
         stroker = QPainterPathStroker()
@@ -1982,10 +2308,14 @@ class Canvas(QWidget):
                 bb = top.bbox()
                 if not bb or not (bb[0] - tol <= x <= bb[2] + tol and bb[1] - tol <= y <= bb[3] + tol):
                     continue
+                image = False                            # une image de cet objet, peinte dessous, est sous le pointeur
                 for leaf in _leaves([top]):
                     if isinstance(leaf, Image):
                         b2 = leaf.bbox()
                         if b2[0] <= x <= b2[2] and b2[1] <= y <= b2[3]:
+                            if self._goes_under(leaf):
+                                image = True
+                                continue
                             out.append(top)
                             break
                         continue
@@ -1995,9 +2325,12 @@ class Canvas(QWidget):
                     if stroker.createStroke(q).contains(pt) or (getattr(leaf, 'filled', False) and q.contains(pt)):
                         out.append(top)
                         break
+                else:
+                    if image:
+                        below.append(top)
                 if first_only and out:
                     return out
-        return out
+        return out + below
 
     def _say_cycled(self, k: int, n: int) -> None:
         from ..i18n import tr
@@ -2227,6 +2560,27 @@ class Canvas(QWidget):
 
     #: rayon de la gomme (mm)
     eraser_radius = 1.0
+    #: textes non vectorisés que le dernier passage de la gomme a épargnés
+    erase_spared = 0
+    #: le dernier passage a été annulé pendant la barre d'attente (rien n'est posé)
+    erase_cancelled = False
+
+    def _erase_texts(self, region, among) -> int:
+        """Les textes (non vectorisés) sous la gomme, que la gomme ne détruit pas : leur nombre (ils sont épargnés,
+        la barre d'état le dit ; Vectoriser d'abord pour les gommer)."""
+        import shapely
+        pool = self.selection if among is None and self.selection else None
+        chosen = {id(s) for s in _leaves(pool)} if pool else None
+        n = 0
+        for L in self.doc.layers:
+            if not self.layer_shown(L) or getattr(L, 'locked', False):
+                continue
+            for it in _leaves(L.items, True):
+                if isinstance(it, Text) and it.visible and (chosen is None or id(it) in chosen):
+                    b = it.bbox()
+                    if b and region.intersects(shapely.box(*b)):             # la zone réelle, pas sa boîte
+                        n += 1
+        return n
 
     def blob_paint(self, points, radius) -> int:
         """Pinceau à aplat (core.eraser.paint) : la zone peinte, réunie aux
@@ -2253,27 +2607,72 @@ class Canvas(QWidget):
         if self.undo_push:
             self.undo_push()
         ids = {id(s) for s in touched}
+        follow = self.ops_guard(touched) if self.ops_guard else None
         for L in self.doc.layers:
             L.items = [it for it in L.items if id(it) not in ids]
         sh = Shape(path=new, tool=tool, filled=True)
         self.doc.add(sh)
+        if follow:
+            follow()                                     # peinte en plus : aucune opération ne visait cette forme
         self.select([sh])
         self.invalidate()
         self.documentChanged.emit()
         self.update()
         return len(touched)
 
-    def erase(self, points, radius) -> int:
+    def erase(self, points, radius, rect=None) -> int:
         """Gomme (core.eraser) sur les formes de la sélection, sinon toutes
         les formes visibles et libres ; annulable. Rend le nombre d'objets
-        touchés. `radius` : un rayon, ou un par point (pression du stylet)."""
+        touchés. `radius` : un rayon, ou un par point (pression du stylet).
+        `rect` : (a, b), le rectangle d'Alt+glisser à la place du passage.
+        Réglages (`eraser_opts`, clic droit sur le bouton) : bout (angle,
+        rondeur), précision des courbes réajustées, cible (« auto » : la
+        sélection s'il y en a une, sinon tout ; « selection » ; « tout »).
+        Les textes non vectorisés sont épargnés (`erase_spared`)."""
         from ..core import eraser as ER
-        region = ER.eraser_region(points, radius)
-        changes = []
-        for s in self._punch_targets():                  # comme l'emporte-pièce : ni caché, ni verrouillé
-            new = ER.erase(s.path, region)
-            if new is not None:
-                changes.append((s, new))
+        o = dict(ERASER_OPTS, **(getattr(self, 'eraser_opts', None) or {}))
+        prec = max(0.001, float(o['precision']))
+        smooth = 1.0 / max(self.scale, 1e-9)            # un pixel à l'écran
+        self.erase_spared = 0
+        self.erase_cancelled = False
+        if o['target'] == 'selection' and not self.selection:
+            return 0
+        if rect is not None:
+            (x0, y0), (x1, y1) = rect
+            if min(abs(x1 - x0), abs(y1 - y0)) < max(prec, smooth):
+                return 0                                 # rectangle plat ou minuscule : rien (comme VectorCraft)
+            region = ER.rect_region(*rect)
+        else:                                            # le même passage allégé pour toucher et pour couper
+            points, radius = ER.simplify_stroke(points, radius, max(prec, smooth))
+            region = ER.eraser_region(points, radius, o['angle'], o['roundness'])
+        import shapely
+        shapely.prepare(region)                          # des milliers de tests « touche-t-elle ? » sur la même zone
+        among = [] if o['target'] == 'tout' else None
+        self.erase_spared = self._erase_texts(region, among)
+        r = region.bounds
+        todo = []
+        for s in self._punch_targets(among):             # comme l'emporte-pièce : ni caché, ni verrouillé
+            b = s.path.bbox()
+            if b and not (b[0] > r[2] or b[2] < r[0] or b[1] > r[3] or b[3] < r[1]):
+                todo.append(s)                           # loin de la gomme : pas de géométrie à bâtir
+        if not todo:
+            return 0
+        cut = ER.Cutters(points, radius, o['angle'], o['roundness'], prec, smooth=smooth, rect=rect)
+        paths = [s.path for s in todo]
+
+        def work():                                      # sans objet Qt : peut tourner hors du fil de l'interface
+            return [ER.erase(p, region, prec, cut) for p in paths]
+        if len(todo) > ERASE_THREAD_SHAPES:
+            from ..i18n import tr
+            from .progress import Cancelled, run
+            try:                                         # gros geste sur un gros dessin : barre d'attente, Annuler
+                got = run(self.window(), tr('Gomme'), work)
+            except Cancelled:
+                self.erase_cancelled = True              # Annuler pendant la barre : rien n'est posé
+                return 0
+        else:
+            got = work()
+        changes = [(s, new) for s, new in zip(todo, got) if new is not None]
         if not changes:
             return 0
         if self.undo_push:
@@ -2321,9 +2720,13 @@ class Canvas(QWidget):
                         continue
                 out.append(it)
             return out
+        follow = self.ops_guard([it for L in self.doc.layers for it in _leaves(L.items) if id(it) in gone],
+                                soft=True) if self.ops_guard else None
         for L in self.doc.layers:
             L.items = keep(L.items)
         self.selection = keep(list(self.selection))
+        if follow:
+            follow()
 
     def _punch_nearest(self, dp, reach: float, among=None, skip=()):
         """(forme, rang du contour) du contour le plus proche de `dp` à moins de `reach` mm ; None : aucun."""
@@ -2625,8 +3028,11 @@ class Canvas(QWidget):
             self.invalidate([it])
         else:
             L = self.doc.layer_of(it)
+            follow = self.ops_guard([it], soft=True) if self.ops_guard else None
             if L is not None:
                 L.items = [x for x in L.items if x is not it]
+            if follow:
+                follow()
             self.selection = [x for x in self.selection if x is not it]
             self.invalidate()
         self.documentChanged.emit()
@@ -2838,6 +3244,8 @@ class Canvas(QWidget):
 
     def leaveEvent(self, ev) -> None:                    # noqa: N802 (API Qt)
         self._hover_pos = None                           # le pointeur n'est plus sur la vue
+        if not self._drag:
+            self._mark_pos = None
         if not self._drag and self.tool_obj is None:
             self._drop_snap_mark()                       # ni repère ni fil laissés derrière lui
         super().leaveEvent(ev)
@@ -2864,7 +3272,7 @@ class Canvas(QWidget):
 
     def mousePressEvent(self, ev: QMouseEvent) -> None:
         pos = ev.position()
-        self._last_mouse = pos
+        self._last_mouse = self._mark_pos = pos
         self._mouse_pressure(ev)
         if ev.button() in (Qt.MouseButton.MiddleButton, Qt.MouseButton.RightButton):
             if self.tool_obj is None:
@@ -2961,7 +3369,9 @@ class Canvas(QWidget):
                           'boxes': bool(ev.modifiers() & Qt.KeyboardModifier.ShiftModifier)}
 
     def mouseMoveEvent(self, ev: QMouseEvent) -> None:
-        pos = ev.position()
+        pos = self._mark_pos = ev.position()
+        if not ev.buttons() & Qt.MouseButton.LeftButton:
+            self.drop_band()                             # bouton relâché hors de l'application : plus de geste
         self._mouse_pressure(ev)
         x, y = self.to_doc(pos)
         self.cursorMoved.emit(x, y)
@@ -3120,6 +3530,7 @@ class Canvas(QWidget):
                 else:
                     self.transform_selection(Affine.translation(dx, dy))
             elif d.get('was_selected'):
+                self.picked.emit()
                 self.toggle_rot_mode()                   # second clic sur la sélection : redimensionner / tourner
         elif d['kind'] in ('scale', 'rotate'):
             if d.get('m') is not None and not d['m'].is_identity:
@@ -3418,13 +3829,17 @@ class Canvas(QWidget):
             QTimer.singleShot(0, self, lambda g=got: self.mailDropped.emit(g))
             return
         x, y = self.to_doc(ev.position())
-        for url in ev.mimeData().urls():
-            if url.isLocalFile():
-                self.fileDropped.emit(url.toLocalFile(), x, y)
+        files = [url.toLocalFile() for url in ev.mimeData().urls() if url.isLocalFile()]
+        if len(files) > 1:                               # les fiches de Mac du lot laissées de côté (16/12)
+            self.filesDropped.emit(files, x, y)
+        elif files:
+            self.fileDropped.emit(files[0], x, y)
         ev.acceptProposedAction()
 
     # --- clavier ------------------------------------------------------------
     def event(self, ev) -> bool:
+        if self._band_key(ev):
+            return True
         if ev.type() == QEvent.Type.ShortcutOverride and self.tool_obj is not None \
                 and self.tool_obj.wants_key(ev):
             ev.accept()
@@ -3513,6 +3928,8 @@ class Canvas(QWidget):
             self.transform_selection(Affine.translation(dx * step, dy * step))
             return
         if k == Qt.Key.Key_Escape:
+            if self.tool == 'select' and not self._drag and not self.snap.auto_marks:
+                self.forget_marks()                      # la flèche n'a pas de fin : Échap oublie ses marqueurs
             self._drag = None
             if self.tool_obj is not None:
                 self.tool_obj.cancel()

@@ -92,8 +92,9 @@ class AtTheTop(unittest.TestCase):
             self.assertIs(group_of(d.widgets['ramp']), g)                   # avant : « Entrées et liaisons »
             self.assertIs(group_of(d.widgets['ramp_angle']), g)
             form = g.layout()
-            # round 1020 : la ligne de l'outil proposé (cachée) sous l'outil
-            self.assertEqual(form_row(form, d.widgets['ramp']), form_row(form, d.widgets['tool_id']) + 3)
+            # round 1020 : la ligne de l'outil proposé (cachée) sous l'outil ; rfraise : celle de l'homonyme du
+            # dessin réglé autrement (cachée)
+            self.assertEqual(form_row(form, d.widgets['ramp']), form_row(form, d.widgets['tool_id']) + 4)
             self.assertEqual(form_row(form, d.widgets['ramp']), form_row(form, d.widgets['ramp_angle']))   # côte à côte
         finally:
             d.deleteLater()

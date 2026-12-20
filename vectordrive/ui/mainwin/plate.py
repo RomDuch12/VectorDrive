@@ -8,7 +8,7 @@ import copy
 
 from PySide6.QtWidgets import QFormLayout, QLabel, QMessageBox, QDialog
 
-from ...core.document import Group, Shape
+from ...core.document import Group, Layer, Shape
 from ...core.geom import Affine
 from ..canvas import _leaves
 from ...i18n import tr
@@ -185,7 +185,7 @@ class PlateMixin:
         if L is None:
             return None
         self.push_undo(tr('Plaque codée'))
-        L.items[next(i for i, it in enumerate(L.items) if it is g)] = new
+        self._replace_in_layers([g], {id(g): [new]})
         self.canvas.invalidate()
         self.canvas.select([new])
         self._on_doc_changed()
@@ -208,7 +208,7 @@ class PlateMixin:
         if L is None:
             self._undo.pop()
             return
-        L.items[next(i for i, it in enumerate(L.items) if it is g)] = new
+        self._replace_in_layers([g], {id(g): [new]})
         self.canvas.invalidate()
         self.canvas.select([new])
         self._on_doc_changed()
@@ -242,8 +242,89 @@ class PlateMixin:
             tol, across = w_tol.value(), w_across.isChecked()
             self.settings.setValue('nettoyage/tolerance', tol)
             self.settings.setValue('nettoyage/entre_calques', across)
-        n = self.remove_duplicates(tol, across=across)
-        self.statusBar().showMessage(tr('{0} contour(s) superposé(s) supprimé(s).').format(n), 6000)
+        self.dedupe_report(tol, across=across)
+
+    def dedupe_report(self, tol: float = 0.01, *, across: bool = False, choice: str | None = None,
+                      keep_doubtful: bool = False) -> int:
+        """Superposés, avec le rapport (demande du 17/12) : cherche sans rien changer (calcul hors du fil de
+        l'interface), puis la fenêtre `superposes_dialog` — OK (supprimer), Déplacer dans un nouveau calque, Annuler ;
+        rien trouvé : un message. `choice` ('delete', 'layer', 'cancel') : sans fenêtre (essais). Un seul pas
+        d'annulation. Rend le nombre de contours retirés."""
+        from ...core import cleanup
+        from ..progress import Cancelled, run
+        from .. import superposes_dialog as SD
+        doc = self.canvas.doc
+        sel = {id(s) for s in self.canvas.selection}
+        layers = [L for L in doc.layers if L.visible and not L.locked]
+        groups = [layers] if across else [[L] for L in layers]
+        plan = [(g, [it for L in g for it in L.items if not sel or id(it) in sel]) for g in groups]
+        plan = [(g, items) for g, items in plan if items]
+        try:
+            found = run(self, tr('Contours superposés'), lambda: [cleanup.find_overlaps(items, tol)
+                                                                  for _g, items in plan])
+        except Cancelled:
+            return 0
+        if not any(found):
+            self.statusBar().showMessage(tr('Aucun contour superposé.'), 6000)
+            return 0
+        if choice is None and getattr(self, '_agent_visit', 0):
+            choice = 'delete'                                # l'assistant : sans fenêtre, comme avant (il dit combien)
+        if choice is None:
+            layer_of = {}
+            for L in layers:
+                for leaf in cleanup._leaf_shapes(L.items):
+                    layer_of[id(leaf)] = L.name
+            every = [o for f in found for o in f]
+            self.canvas.set_overlay(SD.OVERLAY_KEY, SD.Highlight(doc, every))
+            try:
+                dlg = SD.SuperposesDialog(self, SD.summary(every, layer_of), selection=bool(sel), tol=tol,
+                                          across=across)
+                from ..fit import release
+                release(dlg)                                     # fermée : détruite, pas gardée
+                self.last_superposes_dialog = dlg
+                r = dlg.exec()
+                choice = {SD.DELETE: 'delete', SD.MOVE: 'layer'}.get(r, 'cancel')
+                keep_doubtful = dlg.keep_doubtful()
+            finally:
+                self.canvas.set_overlay(SD.OVERLAY_KEY, None)
+        if choice not in ('delete', 'layer'):
+            return 0
+        if keep_doubtful:
+            found = [[o for o in f if not o.doubt] for f in found]
+        if not any(found):
+            self.statusBar().showMessage(tr('Rien retiré : seulement des cas à vérifier, laissés en place.'), 8000)
+            return 0
+        self.push_undo(tr('Contours superposés'))           # un seul pas, supprimer comme déplacer
+        from ...core.combine import traced
+        every = [it for (_g, items), f in zip(plan, found) if f for it in items]
+        before = self._ops_before(every)
+        leaves = traced(every) if before else []
+        moved, total = [], 0
+        for (group, items), f in zip(plan, found):
+            if not f:
+                continue
+            res, gone = cleanup.split_out(items, f)
+            total += len(f)
+            moved += gone
+            repl = {id(a): b for a, b in zip(items, res)}
+            for L in group:
+                L.items = [repl.get(id(it), it) for it in L.items if repl.get(id(it), it) is not None]
+        self._ops_merge(before, leaves, tol)
+        name = ''
+        if choice == 'layer':
+            name = SD.layer_name((L.name for L in doc.layers), tr('Contours superposés'))
+            doc.layers.append(Layer(name=name, items=moved, visible=False, tool=SD.main_tool(moved)))
+        self.canvas.selection = []
+        self.canvas.invalidate()
+        lp = getattr(self, 'layers_panel', None)
+        if lp is not None:
+            lp.refresh()
+        self._on_selection()
+        self._on_doc_changed()
+        self.statusBar().showMessage(tr('{0} contour(s) superposé(s) déplacé(s) dans le calque masqué « {1} ».')
+                                     .format(total, name) if name else
+                                     tr('{0} contour(s) superposé(s) supprimé(s).').format(total), 8000)
+        return total
 
     def chain_dialog(self) -> None:
         """Raccorder, comme l'autoconnexion de TypeEdit : les derniers réglages, sans fenêtre ; Ctrl+clic ou premier
@@ -288,11 +369,24 @@ class PlateMixin:
         `chain.chain_layers` pour `link` et `separately`."""
         from ...core import chain as CH
         sel = {id(s) for s in self.canvas.selection}
-        snapshot = self._snapshot()
+        was = [(L, list(L.items)) for L in self.canvas.doc.layers]
+        before = self._ops_before(it for _L, items in was for it in items if not sel or id(it) in sel)
         total_j, total_c, new_sel = CH.chain_layers(self.canvas.doc.layers, tol, sel or None, link, separately)
         if total_j or total_c:
-            self._undo.append(snapshot)
-            self._redo.clear()
+            from ...core.combine import traced
+            done = [list(L.items) for L, _items in was]
+            for L, items in was:                         # le pas d'annulation : avant, avec les listes des opérations
+                L.items = items
+            self.push_undo()
+            for (L, _items), items in zip(was, done):
+                L.items = items
+            made = {}                                    # par calque : une opération suit si elle les visait tous
+            for L, items in was if before else ():
+                here, old = {id(x) for x in L.items}, {x.id for x in items}
+                parts = traced(x for x in items if id(x) not in here)
+                for k, x in enumerate(x for x in L.items if x.id not in old):
+                    made[x.id] = parts[:1] if k else parts       # tous dans la première : assez pour décider, et court
+            self._ops_follow(before, made, lost=True)
             self.canvas.invalidate()
             self.canvas.select(new_sel if sel else [])
             self._on_doc_changed()
@@ -304,8 +398,11 @@ class PlateMixin:
         sel = {id(s) for s in self.canvas.selection}
         layers = [L for L in doc.layers if L.visible and not L.locked]
         targets = {id(L): [it for it in L.items if (not sel or id(it) in sel)] for L in layers}
-        snapshot = self._snapshot()
-        total = 0
+        from ...core.combine import traced
+        every = [it for L in layers for it in targets[id(L)]]
+        before = self._ops_before(every)
+        leaves = traced(every) if before else []
+        total, todo = 0, []
         groups = [layers] if across else [[L] for L in layers]
         for group in groups:
             items = [it for L in group for it in targets[id(L)]]
@@ -315,12 +412,13 @@ class PlateMixin:
             if not n:
                 continue
             total += n
-            repl = {id(a): b for a, b in zip(items, res)}
-            for L in group:
-                L.items = [repl.get(id(it), it) for it in L.items if repl.get(id(it), it) is not None]
+            todo.append((group, {id(a): b for a, b in zip(items, res)}))
         if total:
-            self._undo.append(snapshot)
-            self._redo.clear()
+            self.push_undo()
+            for group, repl in todo:
+                for L in group:
+                    L.items = [repl.get(id(it), it) for it in L.items if repl.get(id(it), it) is not None]
+            self._ops_merge(before, leaves, tol)
             self.canvas.selection = []
             self.canvas.invalidate()
             self._on_selection()

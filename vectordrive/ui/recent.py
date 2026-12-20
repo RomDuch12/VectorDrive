@@ -7,8 +7,10 @@ from __future__ import annotations
 import datetime
 import os
 import pathlib
+import threading
+import time
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTreeWidget,
                                QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -236,7 +238,6 @@ class RecentPanel(QWidget):
             return
         # aperçu calculé dans un fil : un gros dessin ne fige plus la liste des récents
         from concurrent.futures import ThreadPoolExecutor
-        from PySide6.QtCore import QTimer
         if getattr(self, '_ppool', None) is None:
             self._ppool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='apercu_recent')
             self._ptimer = QTimer(self)
@@ -296,16 +297,108 @@ class RecentPanel(QWidget):
         self.fill()
 
 
+class PointedPreview(QObject):
+    """L'aperçu du fichier pointé dans la boîte « Ouvrir » (`label`), tant que `on()`. Un petit dessin local :
+    aussitôt ; un gros dessin, ou un fichier d'un partage : lu dans un fil — la lecture figeait la fenêtre (15/12).
+    Le dernier pointé part quand la lecture d'avant est finie, ou dure depuis plus de `PATIENCE` secondes (trois
+    lectures à la fois au plus) : un gros dessin ne retient pas l'aperçu du suivant."""
+    PATIENCE, AT_ONCE = 0.5, 3
+
+    def __init__(self, parent, label: QLabel, on):
+        super().__init__(parent)
+        self.label, self.on = label, on
+        self.wanted = ''
+        self.waiting = False                             # « Aperçu… » montré : `wanted` attend sa lecture
+        self._jobs: list[tuple] = []                     # (chemin, boîte où le fil range l'aperçu, début)
+        self._timer = QTimer(self)
+        self._timer.setInterval(40)
+        self._timer.timeout.connect(self._ready)
+
+    def show(self, path: str) -> None:
+        self.wanted, self.waiting = (path if self.on() else ''), False
+        if not self.on():
+            self.label.clear()
+            return
+        known, pm = cached_preview(path) if path else (True, None)
+        if known or self._local_small(path):
+            self._draw(pm if known else self._now(path))
+            return
+        self.waiting = True
+        self.label.setPixmap(QPixmap())
+        self.label.setText(tr('Aperçu…'))
+        self._next()
+
+    @staticmethod
+    def _local_small(path: str) -> bool:
+        from .symbols import is_remote
+        try:                                             # un partage : rien ne lui est demandé ici
+            return not is_remote(path) and pathlib.Path(path).stat().st_size < SYNC_MAX
+        except OSError:
+            return True
+
+    @staticmethod
+    def _now(path: str) -> QPixmap | None:
+        return preview_pixmap(path) if pathlib.Path(path).is_file() else None
+
+    def _draw(self, pm: QPixmap | None) -> None:
+        self.waiting = False
+        if pm is not None:
+            self.label.setPixmap(pm)
+            return
+        self.label.setPixmap(QPixmap())
+        self.label.setText(tr('Pas d\'aperçu') if self.wanted else '')
+
+    def _next(self) -> None:
+        """La lecture de `wanted` lancée, si elle ne l'est pas déjà et que c'est son tour."""
+        now = time.monotonic()
+        if (len(self._jobs) < self.AT_ONCE and self.wanted not in [j[0] for j in self._jobs]
+                and all(now - j[2] > self.PATIENCE for j in self._jobs)):
+            self._start(self.wanted)
+        self._timer.start()
+
+    def _start(self, path: str) -> None:
+        box: dict = {}
+
+        def work():
+            img, read = None, False
+            try:
+                read = os.path.isfile(path)
+                img = preview_pixmap_image(path) if read else None
+            except Exception:                            # noqa: BLE001 — dessin illisible : pas d'aperçu
+                pass
+            box['got'] = (img, read)
+        self._jobs.append((path, box, time.monotonic()))
+        # démon : un partage coupé ne retient pas la fermeture de VectorDrive
+        threading.Thread(target=work, daemon=True, name='apercu-ouvrir').start()
+
+    def _ready(self) -> None:
+        for job in [j for j in self._jobs if 'got' in j[1]]:
+            self._jobs.remove(job)
+            path, (img, read) = job[0], job[1]['got']
+            if read:                                     # (dossier, fichier parti, partage muet : pas retenu)
+                from .symbols import _PREVIEWS
+                _PREVIEWS[(str(path), PREVIEW)] = img
+            if self.waiting and self.wanted == path:
+                self._draw(QPixmap.fromImage(img) if img is not None else None)
+        if self.waiting:
+            self._next()
+        elif not self._jobs:
+            self._timer.stop()
+
+
 def open_file_dialog(parent, title: str, folder: str, filters: str) -> QFileDialog:
     """Boîte « Ouvrir » (plusieurs fichiers). Aperçus coupés : la boîte du
     système ; allumés : celle de Qt, avec l'aperçu du fichier pointé et le
-    bouton pour les couper."""
-    dlg = QFileDialog(parent, title, folder, filters)
+    bouton pour les couper. Dossier sur un partage : sa réponse est attendue avant (`filetypes.answering`)."""
+    from .filetypes import answering, set_light, tell_silent
+    start = answering(folder, parent) if previews_on() else folder
+    dlg = QFileDialog(parent, title, start, filters)
     dlg.setFileMode(QFileDialog.FileMode.ExistingFiles)
     dlg.setAcceptMode(QFileDialog.AcceptMode.AcceptOpen)
     if not previews_on():
         return dlg
     dlg.setOption(QFileDialog.Option.DontUseNativeDialog, True)
+    set_light(dlg)                                       # les fichiers du dossier ne sont plus ouverts (15/12)
     side = QWidget()
     side.setObjectName('openPreview')
     box = QVBoxLayout(side)
@@ -318,23 +411,14 @@ def open_file_dialog(parent, title: str, folder: str, filters: str) -> QFileDial
     box.addWidget(label)
     box.addWidget(toggle)
     box.addStretch(1)
-
-    def show(path: str) -> None:
-        if not toggle.isChecked():
-            label.clear()
-            return
-        pm = preview_pixmap(path) if path and pathlib.Path(path).is_file() else None
-        if pm is not None:
-            label.setPixmap(pm)
-        else:
-            label.setPixmap(QPixmap())
-            label.setText(tr('Pas d\'aperçu') if path else '')
-
+    show = PointedPreview(dlg, label, toggle.isChecked).show
     dlg.currentChanged.connect(show)
+    dlg.finished.connect(lambda _r: show(''))            # fermée : plus rien à lire
     toggle.toggled.connect(lambda on: show(dlg.selectedFiles()[0] if on and dlg.selectedFiles() else ''))
     lay = dlg.layout()
     if lay is not None and hasattr(lay, 'addWidget') and hasattr(lay, 'rowCount'):
         lay.addWidget(side, 0, lay.columnCount(), lay.rowCount(), 1)
+    tell_silent(dlg, folder, start)
     dlg.preview_label = label
     dlg.preview_show = show
     dlg.setWindowState(Qt.WindowState.WindowMaximized)          # comme le navigateur : agrandie

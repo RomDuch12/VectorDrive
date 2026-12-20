@@ -23,6 +23,7 @@ sources (essais).
 """
 from __future__ import annotations
 
+import contextvars
 import os
 import pathlib
 import subprocess
@@ -49,7 +50,18 @@ def is_portable() -> bool:
     return d is not None and (d / INI).is_file()
 
 
+#: la vue des réglages du moment, pour ce fil d'exécution : fonction(réglages) → réglages, ou None
+#: (`io.quote_hold` : le devis gardé d'un BAT ouvert dans un autre onglet, 19/12)
+VIEW: contextvars.ContextVar = contextvars.ContextVar('vd_settings_view', default=None)
+
+
 def settings(migrate: bool = True):
+    """Les réglages de l'application (`base_settings`), vus par `VIEW`."""
+    view, s = VIEW.get(), base_settings(migrate)
+    return view(s) if view is not None else s
+
+
+def base_settings(migrate: bool = True):
     """QSettings de l'application : fichier des tests, fichier portable ou
     registre du poste. `migrate=False` : pour lire seulement (le pont MCP) — les
     réglages d'un ancien éditeur ne sont pas repris à cette occasion."""

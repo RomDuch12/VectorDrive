@@ -202,16 +202,7 @@ class SolidsMixin:
                 sh.name = it.name
                 news.append(sh)
             repl[id(it)] = news
-        new_all = []
-        for L in self.canvas.doc.layers:
-            items = []
-            for it in L.items:
-                if id(it) in repl:
-                    items += repl[id(it)]
-                    new_all += repl[id(it)]
-                else:
-                    items.append(it)
-            L.items = items
+        new_all = self._replace_in_layers([it for it, _sols in mapping], repl)
         for it in extra_items:
             self.canvas.doc.add(it)
         new_all += list(extra_items)

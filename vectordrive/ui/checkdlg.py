@@ -90,7 +90,7 @@ class CheckDialog(QDialog):
         if not i or not i.fixable:
             return
         if i.code == 'doublon':
-            self.win.remove_duplicates()
+            self.win.dedupe_report()                     # le rapport, comme « Superposés » (demande du 17/12)
         else:
             w = self.win
             new = {id(it): [x for x in [CK.fix_item(it, i.code, gap=i.params[0], dust=i.params[1])] if x is not None]

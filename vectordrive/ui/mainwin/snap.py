@@ -7,6 +7,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import QDialog
 
 from ...core.geom import Affine
+from ...core.snap import MARK_MAX, TRACK_MAX
 from ...i18n import tr
 
 
@@ -182,6 +183,7 @@ class SnapMixin:
         if not hasattr(self, 'lbl_snap'):          # pendant la construction des actions
             return
         sn = self.canvas.snap
+        self.lbl_snap.setToolTip(self.snap_marks_help() if sn.enabled and sn.tracking else '')
         if not sn.enabled:
             self.lbl_snap.setText(tr('Accrochage : non'))
             return
@@ -189,8 +191,13 @@ class SnapMixin:
         names = [tr(LABELS[k]) for k in ('node', 'intersection', 'middle', 'center', 'centroid', 'quadrant',
                                          'perpendicular', 'tangent', 'extension', 'parallel', 'guide', 'nearest',
                                          'grid') if k in sn.modes]
-        if sn.tracking:
-            names.append(tr(LABELS['tracking']))
+        if sn.tracking and sn.auto_marks:
+            names.append(tr('Repérage automatique'))
+        elif sn.tracking and sn.tracked:
+            names.append(tr('Repérage ({0} marqueur(s), {1} : effacer)').format(
+                len(sn.tracked), self._keys_of('snap_marks_clear')))
+        elif sn.tracking:
+            names.append(tr('Repérage ({0} : marqueur)').format(self._keys_of('snap_mark')))
         if sn.polar:
             names.append(tr('polaire {0}°').format(f'{sn.polar_step:g}'))
         self.lbl_snap.setText(tr('Accrochage : ') + (', '.join(names) or tr('aucun mode')))
@@ -373,15 +380,104 @@ class SnapMixin:
         self.canvas.snap.polar_step = float(value)
         return float(value)
 
+    # --- marqueurs du repérage (F11) : à la main d'office (demande du 19/12) -----------------------------------------
+    def _keys_of(self, name: str) -> str:
+        """La touche d'une commande telle qu'on la lit (elle se règle dans F10 › Raccourcis) ; sans touche, son nom."""
+        from PySide6.QtGui import QKeySequence
+        s = self.A[name].shortcut().toString(QKeySequence.SequenceFormat.NativeText)
+        return s.replace('Shift+', tr('Maj+')) if s else f'« {self.A[name].text()} »'
+
+    def snap_marks_help(self) -> str:
+        """Le mode d'emploi du repérage, avec les touches du moment."""
+        if self.canvas.snap.auto_marks:
+            return tr('Repérage : les points accrochés survolés sont marqués tout seuls (les {0} derniers), le curseur '
+                      's’aligne dessus ; {1} : tout effacer').format(TRACK_MAX, self._keys_of('snap_marks_clear'))
+        return tr('Repérage : {0} pose un marqueur sur le point accroché sous le curseur, ou le retire ; le curseur '
+                  's’aligne sur les marqueurs posés ; {1} : tout effacer').format(
+                      self._keys_of('snap_mark'), self._keys_of('snap_marks_clear'))
+
+    def _say_snap(self, text: str) -> None:
+        self.statusBar().clearMessage()                  # (deux fois la même réponse : dite deux fois)
+        self.statusBar().showMessage(text, 8000)
+        self._last_cmd = ('', 0.0)                       # posé pendant un geste : le pas d'annulation garde son nom
+
+    def snap_mark(self) -> str:
+        """Marqueur de repérage posé ou retiré sur le point accroché sous le pointeur (`Canvas.toggle_snap_mark`)."""
+        what, p = self.canvas.toggle_snap_mark()
+        key, n = self._keys_of('snap_mark'), len(self.canvas.snap.tracked)
+        if what == 'pose':
+            ox, oy = self.canvas.origin
+            text = tr('Marqueur posé en X {0}, Y {1} ({2} sur {3}) : le curseur s’aligne dessus ; {4} de nouveau : le '
+                      'retirer').format(f'{p[0] - ox:.3f}', f'{p[1] - oy:.3f}', n, MARK_MAX, key)
+        elif what == 'retire':
+            text = tr('Marqueur retiré ; il en reste {0}').format(n)
+        elif what == 'plein':
+            text = tr('{0} marqueurs au plus : {1} sur l’un d’eux le retire, {2} les efface tous').format(
+                MARK_MAX, key, self._keys_of('snap_marks_clear'))
+        elif what == 'eteint':
+            text = tr('Repérage éteint : {0} l’allume, puis {1} pose un marqueur').format(
+                self._keys_of('snap_tracking'), key)
+        elif what == 'accrochage':
+            text = tr('Accrochage éteint : {0} l’allume, puis {1} pose un marqueur').format(self._keys_of('snap'), key)
+        elif what == 'auto':
+            text = tr('Les marqueurs se posent tout seuls au survol ; pour les choisir : « Marqueurs : à la main » '
+                      '(F3, ou clic droit sur Repérage)')
+        else:
+            text = tr('Pas de point accroché sous le curseur : approchez-le d’un nœud, d’une intersection, d’un '
+                      'centre… (points choisis par F3), puis {0}').format(key)
+        self._snap_status()
+        self._say_snap(text)
+        return what
+
+    def snap_marks_clear(self) -> int:
+        """Tous les marqueurs du repérage effacés, aussi pendant un tracé ; leur nombre."""
+        n = self.canvas.forget_marks()
+        self._say_snap(tr('{0} marqueur(s) effacé(s)').format(n) if n else tr('Aucun marqueur à effacer'))
+        return n
+
+    def set_snap_marks(self, how: str) -> None:
+        """Marqueurs du repérage posés à la main ('main') ou tout seuls au survol ('auto') : retenu (F10 › Dessin)."""
+        self.settings.setValue('accrochage/marqueurs', how)
+        self._apply_snap_marks()
+        self._say_snap(self.snap_marks_help())
+
+    def _apply_snap_marks(self) -> None:
+        """Le réglage `accrochage/marqueurs` au plan de travail, à la barre d'état et au panneau F3."""
+        from ..options import value as option
+        sn, auto = self.canvas.snap, option(self.settings, 'accrochage/marqueurs') == 'auto'
+        if sn.auto_marks != auto:
+            sn.auto_marks = auto
+            self.canvas.forget_marks(everywhere=True)    # ceux de l'autre façon ne restent pas
+            self.canvas.overlay_update()
+        self._snap_status()
+        if getattr(self, '_snap_window', None) is not None:
+            self._snap_window.sync()
+
+    def _snap_marks_menu(self, m) -> None:
+        """Clic droit sur Accrochage, Repérage ou Marqueur : à la main ou automatiques, et tout effacer."""
+        from PySide6.QtGui import QActionGroup
+        g = QActionGroup(m)
+        for how, text in (('main', tr('Marqueurs : à la main')), ('auto', tr('Marqueurs : automatiques, au survol'))):
+            a = m.addAction(text)
+            a.setCheckable(True)
+            a.setChecked(self.canvas.snap.auto_marks == (how == 'auto'))
+            g.addAction(a)
+            a.triggered.connect(lambda _=False, h=how: self.set_snap_marks(h))
+        m.addAction(self.A['snap_marks_clear'])
+        m.addSeparator()
+
     def _snap_tracking(self, on: bool) -> None:
         """Repérage d'accrochage (F11) ; l'activer allume aussi l'accrochage."""
         sn = self.canvas.snap
         sn.tracking = bool(on)
         self._snap_keep()
         sn.clear_tracking()
+        self.canvas.forget_marks(everywhere=True)
         if on and not self.A['snap'].isChecked():
             self.A['snap'].setChecked(True)
         self._snap_status()
+        if on and getattr(self, '_snap_kept', False) and not getattr(self, '_agent_visit', 0):
+            self._say_snap(self.snap_marks_help())       # allumé par l'utilisateur (pas au lancement) : le geste
         self.canvas.overlay_update()
 
     def _snap_mode(self, kind: str, on: bool) -> None:

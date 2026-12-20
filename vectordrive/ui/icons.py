@@ -1149,12 +1149,12 @@ def _v3d_paths(p):
 
 
 def _v3d_rapids(p):
-    """Les rapides : le trajet en pointillé orange et sa pointe."""
+    """Les rapides : le trajet en pointillé gris et sa pointe, comme dans les vues (cam.travel)."""
     _plume(p, 'blue', 4.2)
     _l(p, 6, 56, 34, 56)
-    _plume(p, 'accent', 4.2, [2, 1.6])
+    _plume(p, 'grey', 4.2, [2, 1.6])
     _l(p, 8, 50, 8, 14, 46, 14)
-    _pointe(p, 58, 14, 1, 0, 13, 'accent')
+    _pointe(p, 58, 14, 1, 0, 13, 'grey')
 
 
 def _v3d_tool(p):
@@ -2317,6 +2317,14 @@ def _node_icon(kind):
                 _plume(p, 'green', 2.6, [1.5, 1.5])
                 _l(p, 32, 30, 32, 60)
             _noeud(p, 32, 22, 'ink', 5)
+        elif kind == 'node_align_line':                  # la droite des deux premiers, le 3e qui y vient
+            _plume(p, 'accent', 3.4)
+            _l(p, 4, 56, 60, 14)
+            _plume(p, 'green', 3, [1.4, 1.4])
+            _l(p, 22, 14, 34, 30)
+            _noeud(p, 12, 50, 'ink', 5.5)
+            _noeud(p, 52, 20, 'ink', 5.5)
+            _noeud(p, 20, 12, 'green', 5, fill='green_f')
         else:
             horiz = kind == 'node_align_h'
             _plume(p, 'accent', 3.4)
@@ -2540,7 +2548,7 @@ def _color_brush_cursor(p):
 
 ICONS.update({'node': _node, 'node_delete': _node_delete, 'break': _break, 'join': _join, 'to_curves': _to_curves,
               **{k: _node_icon(k) for k in ('node_line', 'node_curve', 'node_smooth', 'node_symmetric',
-                                            'node_align_h', 'node_align_v')},
+                                            'node_align_h', 'node_align_v', 'node_align_line')},
               'node_refine': _node_refine, 'node_segment': _node_portion('segment'),
               'node_angle': _node_portion('angle'), 'node_project_v': _node_project('v'),
               'node_project_h': _node_project('h'), 'node_project_perp': _node_project('perp'), 'chain': _chain,
@@ -2924,6 +2932,43 @@ def _tab_panel(p):
     _fenetre(p, 7, 9, 50, 46, 'accent_f', 12)
 
 
+def _tab_snap(p):
+    """Accrochages : deux repères en pointillé et le point accroché à leur croisement."""
+    _plume(p, 'blue', 4, [2, 1.6])
+    _l(p, 4, 40, 60, 40)
+    _l(p, 24, 4, 24, 60)
+    _st(p, None, 'accent', 5)
+    _o(p, 24, 40, 14)
+    _dot(p, 24, 40, 5.5, 'ink')
+
+
+def _tab_history(p):
+    """Défaire : le temps remonté, une flèche en arrière autour des aiguilles."""
+    _plume(p, 'blue', 5.5)
+    _a(p, 34, 33, 24, -140, 290)
+    _pointe(p, 7, 23, -0.75, -0.65, 18, 'blue')
+    _plume(p, 'ink', 5)
+    _l(p, 34, 18, 34, 34, 45, 41)
+
+
+def _tab_letters(p, letters):
+    """Un panneau sans icône à lui, reconnu à son initiale (ou deux) : `tab_panel`, la lettre dans la fenêtre."""
+    _fenetre(p, 3, 5, 58, 54, 'accent_f', 11)
+    _lettres(p, letters, 50 if len(letters) == 1 else 39, (5, 18, 54, 40), 'ink', 5.5)
+
+
+def panel_icon(letters: str) -> QIcon:
+    """L'icône d'onglet d'un panneau sans icône à lui, marquée `letters` (`columns.tab_marks`) ; gardée comme les
+    autres, sans nom dans `ICONS` : ce n'est l'icône d'aucune commande."""
+    pal = _palette()
+    key = ('tab_panel ' + letters,) + pal
+    if key not in _cache or key not in _PIX:
+        _icone('tab_panel', pal)                         # (la palette inscrite : oubliée avec les plus anciennes)
+        pm = _PIX[key] = _peint(lambda p: _tab_letters(p, letters), pal)
+        _cache[key] = QIcon(pm)
+    return _cache[key]
+
+
 ICONS.update({'cam': _cam, 'cam_compute': _cam_compute, 'cam_post': _cam_post, 'cam_import': _cam_import,
               'quote': _quote, 'tools': _tools, 'engrave_preview': _engrave_preview, 'hatch': _hatch,
               'holes': _holes, 'perforate': _perforate, 'coil': _coil, 'thread': _thread, 'hole3d': _hole3d,
@@ -2934,7 +2979,8 @@ ICONS.update({'cam': _cam, 'cam_compute': _cam_compute, 'cam_post': _cam_post, '
               'compare': _compare, 'compare_next': _compare_next, 'compare_prev': _compare_prev,
               'compare_close': _compare_close, 'tab_paths': _tab_paths, 'tab_ops': _tab_ops,
               'tab_program': _tab_program, 'tab_dims': _tab_dims, 'tab_library': _tab_library,
-              'tab_fonts': _tab_fonts, 'tab_panel': _tab_panel})
+              'tab_fonts': _tab_fonts, 'tab_panel': _tab_panel, 'tab_snap': _tab_snap,
+              'tab_history': _tab_history})
 
 
 # === texte ===========================================================================================================
@@ -3814,6 +3860,7 @@ VARIANTES = {
     'snap_quadrant': ('snap_center', 'Q', 'accent', 'br'), 'step_coaxial': ('snap_center', 'F', 'blue', 'br'),
     # snap_guide (gardée par snap_guide)
     'snap_tracking': ('snap_guide', 'R', 'accent', 'br'), 'snap_polar': ('snap_guide', 'Re', 'blue', 'br'),
+    'snap_mark': ('snap_guide', '+', 'green', 'br'), 'snap_marks_clear': ('snap_guide', 'x', 'red', 'tl'),
     # snap_middle (gardée par snap_middle)
     'point_m2p': ('snap_middle', 'M', 'accent', 'tl'),
     # snap_node (gardée par snap_node)
@@ -3854,6 +3901,9 @@ VARIANTES = {
     'cam_machines': ('tools', 'Ma', 'accent', 'tr'),
     # trace (gardée par trace)
     'image_edit': ('trace', 'E', 'accent', 'br'),
+    'image_panel': ('trace', '≡', 'blue', 'br'), 'image_compare': ('trace', '=', 'green', 'br'),
+    'image_fit': ('trace', '2', 'ink', 'br'), 'image_gap': ('trace', '≠', 'accent', 'tr'),
+    'image_crop': ('trace', 'R', 'blue', 'tr'),
     # uncombine (gardée par uncombine)
     'solid_separate': ('uncombine', 'S', 'accent', 'tr'), 'explode_step': ('uncombine', 'E', 'blue', 'tr'),
     # undo (gardée par undo)

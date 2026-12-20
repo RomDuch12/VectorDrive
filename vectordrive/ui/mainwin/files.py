@@ -39,6 +39,8 @@ def read_ready(path: str, tol: float | None, with_companion: bool = True, prerea
         notes = companion.apply(doc, path)
         if with_companion:
             doc.report[:0] = notes
+    from ...core import safe_image
+    safe_image.prepare(doc)
     registry.warm(doc)
     return doc
 
@@ -74,6 +76,35 @@ def _remote_twin(path):
     return None
 
 
+def _flat_box(boxes):
+    """Réunion de cadres (x0, y0, x1, y1), ou à six valeurs pour un volume ; None s'il n'y en a pas."""
+    flat = [(b[0], b[1], b[3], b[4]) if len(b) == 6 else tuple(b) for b in boxes if b]
+    if not flat:
+        return None
+    return (min(b[0] for b in flat), min(b[1] for b in flat), max(b[2] for b in flat), max(b[3] for b in flat))
+
+
+def _corner(x: float, y: float):
+    from PySide6.QtCore import QPointF
+    return QPointF(x, y)
+
+
+def _empty_why(doc) -> str:
+    """Pourquoi un fichier lu n'apporte rien au dessin (17/12 : un DXF de lignes de construction seules disait
+    « Rien à importer » avec « reprises en guides »)."""
+    if doc.extra.get('guides'):
+        return tr('ce fichier ne contient que des lignes de construction (guides), aucune forme : l’ouvrir (Ctrl+O) '
+                  'pour les voir')
+    return (doc.report[:1] or [tr('ce fichier ne contient aucun dessin')])[0]
+
+
+def _not_read(path) -> str:
+    """Pourquoi un fichier lâché ou collé n'est pas pris, sans le lire."""
+    if os.path.isdir(path):
+        return tr('c’est un dossier')
+    return tr('format non pris en charge ({0})').format(pathlib.Path(path).suffix or tr('sans extension'))
+
+
 class FilesMixin:
     """Méthodes de la fenêtre principale : ouvrir, récents, polices manquantes, enregistrement automatique, import,
     session."""
@@ -92,32 +123,37 @@ class FilesMixin:
         vignettes (option), sinon la boîte du système — aperçus allumés pour
         la séance : boîte avec l'aperçu du fichier pointé, sa taille retenue
         et les derniers dossiers dans « Regarder dans »."""
+        from ..filetypes import answering_folders
         from ..options import value
         from ..recent import DIALOG_KEY, open_file_dialog, previews_on, recent_folders
         if value(self.settings, 'ouvrir/navigateur'):
             self.file_browser()
             return
+        silent = ''                                      # partage du dernier dossier, s'il n'a pas répondu
         if not previews_on():
             paths, _ = QFileDialog.getOpenFileNames(self, tr('Ouvrir'), self._last_dir('ouvrir'),
                                                     registry.filter_string())
         else:
             dlg = open_file_dialog(self, tr('Ouvrir'), self._last_dir('ouvrir'), registry.filter_string())
-            dlg.setHistory(recent_folders(self.settings))
+            silent = dlg.silent_share
+            dlg.setHistory(answering_folders(recent_folders(self.settings)))
             saved = self.settings.value(DIALOG_KEY)
             if saved:
                 dlg.restoreGeometry(saved)
             paths = dlg.selectedFiles() if dlg.exec() else []
             self.settings.setValue(DIALOG_KEY, dlg.saveGeometry())
             self._check_quietly('file_previews', previews_on())     # coupés dans la boîte ?
-        if paths:
+        if paths and not silent:                         # (partage muet : ouvert ailleurs pour cette fois seulement)
             self._remember_dir('ouvrir', paths[0])
-        self.open_paths(paths)
+        self.open_paths(paths, ask=True)
 
-    def open_paths(self, paths) -> int:
+    def open_paths(self, paths, ask: bool = False) -> int:
         """Plusieurs dessins, chacun dans son onglet ; lus d'abord ensemble —
         sur plusieurs processus quand la lecture s'annonce longue (gros DXF) —
-        puis ouverts comme `open_path`. Rend le nombre ouverts."""
-        paths = [str(p) for p in paths]
+        puis ouverts comme `open_path`. `ask` : l'utilisateur est là ; un
+        fichier seul demande ses versions (19/12), un lot suit le réglage.
+        Rend le nombre ouverts."""
+        paths, aside = self._without_mac([str(p) for p in paths])
         pre: dict = {}
         if len(paths) > 1:
             from ...core import workers
@@ -125,9 +161,11 @@ class FilesMixin:
             todo = [p for p in paths if self.tab_of(p) < 0 and pathlib.Path(p).suffix.lower() != '.vdz'
                     and not self._program_only(p)]
             if len(todo) > 1:
+                from ...io import pdf_stroke
                 try:
                     docs = run(self, tr('Ouverture de {0} fichiers').format(len(todo)), workers.adaptive_map,
-                               registry.read_for_open, [(p,) for p in todo], text='Fichier {0} sur {1}')
+                               registry.read_for_open, [(p, pdf_stroke.MODE) for p in todo],
+                               text='Fichier {0} sur {1}')
                 except Cancelled:
                     return 0
                 except Exception:                        # noqa: BLE001 — processus en défaut : un par un
@@ -135,51 +173,147 @@ class FilesMixin:
                 pre = dict(zip(todo, docs))
         self._oda_shown = False                          # DWG sans convertisseur : proposé une fois
         try:
-            return sum(bool(self.open_path(p, preread=pre.get(p))) for p in paths)
+            with self._one_message(len(paths) > 1):     # les refus du lot : un message (17/12)
+                if ask and len(paths) == 1:
+                    return int(self.open_chosen(paths[0]))
+                return sum(bool(self.open_path(p, preread=pre.get(p))) for p in paths)
         finally:
             self._oda_shown = None
+            self._say_aside(aside)
 
-    def open_received(self, paths) -> int:
+    #: temps laissé aux autres lancements d'un même « Ouvrir avec » (ms) quand un fichier peut demander ses versions
+    RECEIVED_WAIT_MS = 400
+
+    def receive_files(self, paths) -> None:
+        """Fichiers passés par d'autres lancements (`ui.instance`) : une pièce jointe est copiée tout de suite, et le
+        lanceur peut partir ; ils sont ouverts au tour de boucle suivant. « Ouvrir avec » sur plusieurs fichiers lance
+        une commande par fichier : ceux qui arrivent ensemble sont ouverts ensemble, sans fenêtre des versions (19/12)."""
+        from ...io.import_choice import may_ask
+        items = self._secured([os.path.abspath(str(p)) for p in paths if p])
+        held = getattr(self, '_held_received', None)
+        if held is not None:                             # onglets en cours de restauration : à la suite
+            held.extend(items)
+            return
+        self._waiting_received = getattr(self, '_waiting_received', []) + items
+        self._open_waiting_later(self.RECEIVED_WAIT_MS if any(may_ask(p) for p, _c in items) else 0)
+
+    def _open_waiting_later(self, ms: int) -> None:
+        timer = getattr(self, '_received_timer', None)
+        if timer is None:
+            timer = self._received_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda: self._open_waiting())
+        timer.start(max(ms, timer.remainingTime()))
+
+    def _open_waiting(self) -> None:
+        """Les fichiers reçus en attente, ouverts ensemble ; jamais sous la fenêtre des versions d'un autre fichier."""
+        from .. import progress
+        if getattr(self, '_closing', False) or not getattr(self, '_waiting_received', None):
+            return
+        if progress.RUNNING:                             # un calcul tient les clics : la fenêtre des versions, ouverte
+            self._open_waiting_later(100)                # par-dessus, ne répondrait pas
+            return
+        if getattr(self, '_versions_shown', False) or getattr(self, '_opening_received', False):
+            return                                       # repris quand elle se ferme
+        self._opening_received = True
+        try:
+            self._open_waiting_now(ask=True)
+        finally:
+            self._opening_received = False
+            if self._waiting_received:
+                self._open_waiting_later(0)
+
+    def _open_waiting_now(self, ask: bool = False) -> int:
+        """Les fichiers en attente ouverts tout de suite ; sans question à la fermeture de la fenêtre : leur lanceur
+        a eu son accusé, ils reviennent avec la session."""
+        items, self._waiting_received = getattr(self, '_waiting_received', None) or [], []
+        if not items:
+            return 0
+        copies = dict(items)
+        paths, aside = self._without_mac([p for p, _c in items])
+        n = self._open_received([(p, copies[p]) if p in copies else self._secured([p])[0] for p in paths], ask=ask)
+        self._say_aside(aside)
+        return n
+
+    def _open_before_closing(self) -> list:
+        """Début de la fermeture : les fichiers en attente ouverts sans rien demander ni montrer (`_silent`). Ceux qui
+        n'ont pas pu l'être — illisible, DWG sans convertisseur, fiche de Mac — vont dans le journal des erreurs : un
+        message retiendrait la fenêtre. Rend ces refus [(fichier, pourquoi)]."""
+        from ... import journal
+        was, self._refused, self._silent = getattr(self, '_refused', None), [], True
+        try:
+            while getattr(self, '_waiting_received', None):      # (d'autres arrivent pendant une lecture)
+                self._open_waiting_now()
+        except Exception as ex:                          # noqa: BLE001 — jamais une fermeture sans session pour cela
+            journal.record(type(ex), ex, ex.__traceback__, where='fichiers reçus à la fermeture')
+        finally:
+            refused, self._refused, self._silent = self._refused, was, False
+        for path, why in refused:
+            ex = why if isinstance(why, BaseException) else OSError(str(why))
+            journal.record(type(ex), ex, ex.__traceback__, where=f'reçu à la fermeture, non ouvert : {path}')
+        return refused
+
+    def _secured(self, paths) -> list:
+        """[(fichier, copie)] : copie False pour un fichier ordinaire, None si elle est impossible."""
+        from ...io import file_check, received
+        if getattr(self, '_copies_made', None) is None:
+            self._copies_made = set()                    # faites par cette fenêtre : effacées si on annule
+        return [(p, received.secure(p, made=self._copies_made)
+                 if received.is_transient(p) and not file_check.mac_files([p]) else False) for p in paths]
+
+    def open_received(self, paths, ask: bool = True) -> int:
         """Fichiers passés par un autre programme (double clic, « Ouvrir avec », lancement suivant ; pièce jointe
         ouverte depuis MailCraft, Outlook…, demande du 13/12). Un fichier d'un dossier temporaire ou de messagerie
         (`io.received`) est d'abord copié dans les données de VectorDrive — la messagerie peut l'effacer, il est
         souvent en lecture seule — et c'est la copie qui s'ouvre : la pièce 3D d'un STEP reste lisible, le .vdz
         enregistré ne vise jamais le dossier temporaire ; son onglet n'a pas de fichier (Ctrl+S demande où
         l'enregistrer ; « Enregistrer sous » propose son nom, son format si .vdz/.vnd). Les autres : `open_paths`. Pendant la
-        restauration des onglets du lancement (`hold_received`) : copiés tout de suite, ouverts après. Rend le nombre
-        ouverts."""
-        from ...io import received
-        paths = [os.path.abspath(str(p)) for p in paths if p]
-        items = [(p, received.secure(p) if received.is_transient(p) else False) for p in paths]
+        restauration des onglets du lancement (`hold_received`) : copiés tout de suite, ouverts après. `ask` : quelqu'un
+        est là, un fichier seul peut demander ses versions (19/12). Rend le nombre ouverts."""
+        paths, aside = self._without_mac([os.path.abspath(str(p)) for p in paths if p])     # (avant la copie : le
+        items = self._secured(paths)                     # vrai fichier est à côté de la fiche, pas de sa copie)
         held = getattr(self, '_held_received', None)
         if held is not None:                             # onglets en cours de restauration : à la suite
             held.extend(items)
             return 0
-        return self._open_received(items)
+        n = self._open_received(items, ask)
+        self._say_aside(aside)
+        return n
 
-    def hold_received(self, on: bool) -> int:
+    def hold_received(self, on: bool, ask: bool = False) -> int:
         """Lancement (13/12) : les fichiers passés par d'autres lancements pendant la restauration des onglets
         (session, mise à jour, onglets gardés) attendent sa fin (`on` vrai) ; `on` faux : ouverts, dans l'ordre
-        reçu. Rend le nombre ouverts."""
+        reçu ; `ask` : un fichier seul peut demander ses versions. Rend le nombre ouverts."""
         if on:
             self._held_received = []
             return 0
         held, self._held_received = getattr(self, '_held_received', None) or [], None
-        return self._open_received(held) if held else 0
+        return self._open_received(held, ask) if held else 0
 
-    def _open_received(self, items) -> int:
+    def _open_received(self, items, ask: bool = False) -> int:
         """`items` : [(fichier, copie)] ; copie False : fichier ordinaire, None : copie impossible."""
         from ..doctabs import same_file
+        ask = ask and len(items) == 1
         if all(c is False for _p, c in items):
-            return self.open_paths([p for p, _c in items])
+            return self.open_paths([p for p, _c in items], ask=ask)
         n = 0
         for p, copy in items:
             if copy is False:
                 n += bool(self.open_path(p))
                 continue
             target = str(copy) if copy is not None else p
-            if not self.open_path(target):
+            self._open_cancelled = False
+            if not (self.open_chosen(target) if ask else self.open_path(target)):
+                again = (getattr(self, '_waiting_received', None) or []) + (getattr(self, '_held_received', None) or [])
+                if self._open_cancelled and target in (getattr(self, '_copies_made', None) or ()) \
+                        and all(str(c) != target for _p, c in again):      # (la même pièce, reçue deux fois, attend)
+                    self._copies_made.discard(target)    # annulé : la copie faite pour rien ne reste pas (19/12) ; un
+                    try:                                 # fichier illisible garde la sienne, le mail peut s'effacer
+                        os.unlink(target)
+                    except OSError:
+                        pass
                 continue
+            (getattr(self, '_copies_made', None) or set()).discard(target)     # ouverte : gardée
             n += 1
             mine = same_file(self.path, target) or same_file(getattr(self.canvas.doc, 'source_path', None), target)
             if mine and 0 <= self.doc_index < len(self.docs):
@@ -239,14 +373,14 @@ class FilesMixin:
             else:
                 drawings.append(path)
         if drawings:
-            self.open_paths(drawings)                    # plusieurs : lus ensemble
+            self.open_paths(drawings, ask=True)          # plusieurs : lus ensemble
         return None
 
     def _offer_oda(self, ex) -> bool:
         """DWG sans ODA File Converter sur le poste : le message, avec sa page de téléchargement et le choix du
         programme (retenu dans F10 > Fichiers). Rend vrai s'il s'agissait de cela."""
         from ...io import dwg
-        if not isinstance(ex, dwg.ConverterMissing):
+        if not isinstance(ex, dwg.ConverterMissing) or getattr(self, '_silent', False):
             return False
         if getattr(self, '_oda_shown', None) is True:    # plusieurs DWG à la fois : proposé une fois
             return True
@@ -291,12 +425,63 @@ class FilesMixin:
         f = registry.by_extension(path)
         return (f is None or f.reader is None) and is_program(path)
 
-    def open_path(self, path: str, preread=None) -> bool:
+    def open_chosen(self, path: str) -> bool:
+        """`open_path` d'un fichier que l'utilisateur vient de choisir (récents, panneaux) : ses versions lui sont
+        demandées s'il en a plusieurs (19/12). Les ouvertures sans lui (session, scripts, assistant) : `open_path`."""
+        from ...io.import_choice import may_ask
+        return bool(self.open_path(path, ask=True) if may_ask(path) else self.open_path(path))
+
+    def _read_versions(self, title: str, path: str, work, ask: bool, opening: bool = False):
+        """`work()` (la lecture de `path`, son dessin et ses tracés d'affichage) dans le fil de calcul. `ask`, réglage
+        F10 « Demander » : lu en filaire, et si le fichier s'importe de plusieurs façons (traits épais, plusieurs
+        pages : `io.import_choice`), la fenêtre les propose ; un autre choix que le filaire entier : relu ainsi. Annuler
+        dans la fenêtre : `Cancelled`, comme pendant la lecture."""
+        from ...io import import_choice as IC
+        from ..options import value
+        from ..progress import Cancelled, run
+
+        def read(choice=None, probe=None):
+            def job():
+                with IC.reading(choice, probe):
+                    return work()
+            return run(self, title, job)
+        if not (ask and IC.may_ask(path) and value(self.settings, 'import/traits') == IC.ASK):
+            return read()
+        probe = IC.Probe()
+        got = read(probe=probe)
+        doc = got[0]
+        if not probe.several() or (isinstance(doc.extra, dict) and doc.extra.get('compagnon')):   # (son .vdz l'a
+            return got                                   # remplacé : le travail déjà fait dessus, rien à choisir)
+        choice = self._ask_versions(path, probe, doc, got[1], opening)
+        if choice is None:
+            raise Cancelled
+        return got if choice == IC.Choice() else read(choice)
+
+    def _ask_versions(self, path: str, probe, doc, shown: dict, opening: bool = False):
+        """La fenêtre des versions ; rend le choix, None si annulée. « Ne plus demander » : gardé dans le réglage."""
+        from ..import_choice_dialog import ImportChoiceDialog
+        dlg = ImportChoiceDialog(self, pathlib.Path(path).name, probe, doc, shown, opening=opening)
+        shown_before, self._versions_shown = getattr(self, '_versions_shown', False), True
+        try:
+            choice = dlg.choice() if dlg.exec() else None
+            if choice is not None and dlg.never():
+                from ...io import pdf_stroke
+                self.settings.setValue('import/traits', choice.traits)
+                pdf_stroke.MODE = choice.traits
+            return choice
+        finally:
+            self._versions_shown = shown_before
+            dlg.deleteLater()
+            if getattr(self, '_waiting_received', None) and not shown_before:
+                self._open_waiting_later(0)
+
+    def open_path(self, path: str, preread=None, ask: bool = False) -> bool:
         """Ouvre un dessin dans un nouvel onglet. Déjà ouvert : relu dans son
         onglet s'il n'y est pas modifié (options d'import du moment) ; modifié,
         une copie fraîche s'ouvre à côté — rien n'est perdu. `preread` : le
         document déjà lu (ou l'erreur de lecture) par `open_paths`. Un
-        programme machine (.iso, .nc…) s'ouvre dans le visualiseur."""
+        programme machine (.iso, .nc…) s'ouvre dans le visualiseur. `ask` :
+        les versions d'un AI ou d'un PDF peuvent être demandées (`_read_versions`)."""
         from ...io import companion
         if self._program_only(path):                     # ouvert d'un double-clic, glissé, récent…
             if self.view_nc_program(str(path)) is None:
@@ -312,11 +497,15 @@ class FilesMixin:
             try:
                 twin = run(self, tr('Ouverture de {0}').format(pathlib.Path(path).name), _remote_twin, path)
             except Cancelled:
+                self._open_cancelled = True
                 return False
             except OSError as ex:
                 if netguard.is_net_error(ex):            # partage muet : les onglets suivants du même partage
                     netguard.mark_down(path)             # (session, paramètres) ne sont pas attendus un à un
-                QMessageBox.critical(self, tr('Ouverture impossible'), netguard.why(path, ex))
+                if getattr(self, '_refused', None) is not None:          # un lot, ou la fermeture
+                    self._refused.append((path, netguard.why(path, ex)))
+                else:
+                    QMessageBox.critical(self, tr('Ouverture impossible'), netguard.why(path, ex))
                 return False
         else:
             twin = companion.twin_of(path) if suffix == '.vdz' and companion.is_companion(path) else None
@@ -349,18 +538,27 @@ class FilesMixin:
                     read_stamp.append((st.st_mtime_ns, st.st_size))
                 d = read_ready(path, tol, True, preread)
                 return d, paint_entries(d)
-            doc, shown = run(self, tr('Ouverture de {0}').format(pathlib.Path(path).name), work)
+            doc, shown = self._read_versions(tr('Ouverture de {0}').format(pathlib.Path(path).name), path, work,
+                                             ask and preread is None, True)
             again = self.tab_of(path)                    # la fenêtre a vécu pendant la lecture : onglets ouverts ou
             if again != already:                         # fermés entre-temps (fichier reçu…), la place est revue
                 reload_at = again if again >= 0 and not self.docs[again].modified else None
         except Cancelled:
+            self._open_cancelled = True
             return False
         except Exception as ex:
             if netguard.is_net_error(ex):                # partage muet : tenu pour tel (session, paramètres : les
                 netguard.mark_down(path)                 # onglets suivants du même partage ne sont pas attendus)
-            if not self._offer_oda(ex):              # DWG sans ODA File Converter
-                QMessageBox.critical(self, tr('Ouverture impossible'), netguard.why(path, ex)    # partage muet :
-                                     if netguard.is_net_error(ex) else f'{pathlib.Path(path).name}\n\n{ex}')  # dit
+            near = self._real_file(tr('Ouverture impossible'), path, ex)     # fiche de Mac : le vrai fichier (16/12)
+            if near:
+                return self.open_path(near, ask=ask)
+            if near is None and not self._offer_oda(ex):              # DWG sans ODA File Converter
+                why = netguard.why(path, ex) if netguard.is_net_error(ex) else ex    # partage muet : dit
+                if getattr(self, '_refused', None) is not None:          # un lot (17/12) : dit une fois, à la fin
+                    self._refused.append((path, why))
+                else:
+                    QMessageBox.critical(self, tr('Ouverture impossible'), why if why is not ex
+                                         else f'{pathlib.Path(path).name}\n\n{ex}')
             return False
         self._missing_fonts(doc)
         # Ctrl+S réenregistre le VDZ, ou le VND et le dessin LaserType (sauf fichier lu en partie, GVT : « Enregistrer
@@ -598,7 +796,7 @@ class FilesMixin:
         if not netguard.is_remote(p) and not pathlib.Path(p).exists():      # s'il est muet (15/12)
             self.statusBar().showMessage(tr('Fichier introuvable : {0}').format(p), 6000)
             return False
-        self.open_path(p)
+        self.open_chosen(p)
         return True
 
     def _recent_tips(self) -> None:
@@ -629,7 +827,7 @@ class FilesMixin:
 
         def go(p: str) -> None:
             m.close()
-            self.open_path(p)
+            self.open_chosen(p)
 
         def keep(lst: list) -> None:
             self.settings.setValue('fichiers/recents', lst)
@@ -788,26 +986,329 @@ class FilesMixin:
         if not path:
             return
         self._remember_dir('importer', path)
-        from ..progress import Cancelled, run
+        self._import_file(path, ask=True)
+
+    def _tab_here(self):
+        """L'onglet affiché : celui qu'un import vise (la fenêtre vit pendant la lecture et la question des versions, un
+        autre dessin peut s'ouvrir entre-temps, 19/12)."""
+        return self.docs[self.doc_index] if 0 <= self.doc_index < len(self.docs) else None
+
+    def _tab_held(self):
+        """`with self._tab_held() as tab:` l'onglet visé par un import, tenu pendant la lecture : vide, il n'est pas pris
+        par un fichier qui s'ouvre entre-temps (`_open_in_tab`)."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def held():
+            before, tab = getattr(self, '_import_home', None), self._tab_here()
+            self._import_home = tab
+            try:
+                yield tab
+            finally:
+                self._import_home = before
+        return held()
+
+    def _back_to(self, tab) -> bool:
+        """Revient à l'onglet `tab` (`_tab_here`) ; faux, et dit, s'il a été fermé."""
+        if tab is None or tab is self._tab_here():
+            return True
+        i = next((k for k, t in enumerate(self.docs) if t is tab), -1)
+        if i < 0:
+            self.statusBar().showMessage(tr('Le dessin visé par cet import a été fermé : rien n’est importé'), 10000)
+            return False
+        self.switch_tab(i)
+        return True
+
+    def _import_file(self, path: str, ask: bool = False) -> list:
+        """Le fichier `path` ajouté au dessin (Ctrl+I, glisser-déposer, coller), en un pas d'annulation, choisi et
+        montré (`_show_import`). Une fiche de Mac : le vrai fichier voisin est proposé ; un fichier sans rien à importer
+        est dit, le dessin reste tel quel (16/12). `ask` : l'utilisateur est là, les versions d'un AI ou d'un PDF
+        peuvent lui être demandées (`_read_versions`). Rend les objets importés."""
+        from ...io import model3d
+        from ..progress import Cancelled
         try:
             tol = self._chain_tol(path)
 
             def work():                                  # tout dans le fil de calcul (15/12)
                 d = read_ready(path, tol, False)
                 return d, paint_entries(d)
-            other, shown = run(self, tr('Import de {0}').format(pathlib.Path(path).name), work)
+            with self._tab_held() as home:
+                other, shown = self._read_versions(tr('Import de {0}').format(pathlib.Path(path).name), path, work, ask)
         except Cancelled:
-            return
+            return []
         except Exception as ex:
-            if not self._offer_oda(ex):              # DWG sans ODA File Converter
-                QMessageBox.critical(self, tr('Import impossible'), str(ex))
-            return
+            near = self._real_file(tr('Import impossible'), path, ex)
+            if near:
+                return self._import_file(near, ask=ask)
+            if near is None and not self._offer_oda(ex):              # DWG sans ODA File Converter
+                QMessageBox.critical(self, tr('Import impossible'), f'{pathlib.Path(path).name}\n\n{ex}')
+            return []
+        if not any(L.items for L in other.layers) and model3d.source_of(other) is None:
+            QMessageBox.warning(self, tr('Rien à importer'), '\n\n'.join([pathlib.Path(path).name, _empty_why(other)]))
+            return []
+        if not self._back_to(home):
+            return []
+        self.statusBar().clearMessage()
         self._import_undo_step()
+        snap = self._undo[-1] if self._undo else None
         added = self._import_articles(self._adopt_layers(other), other, path)   # un article (12/12)
         self._paint_ready(shown)
         self.canvas.invalidate()
         self.canvas.select(added)
         self._on_doc_changed()
+        self._show_import([other], added, snap)
+        return added
+
+    def _import_files(self, paths: list) -> tuple[list, list]:
+        """Plusieurs fichiers ajoutés au dessin ensemble (lâchés sur le plan de travail, collés) : lus dans le fil de
+        calcul, avec Annuler ; UN pas d'annulation pour le lot ; la vue portée une fois (17/12). Rend (objets importés,
+        [(fichier, pourquoi refusé)])."""
+        from ...core import progress as P
+        from ...io import model3d
+        from ..progress import Cancelled, run
+        tols = {p: self._chain_tol(p) for p in paths}
+
+        def work():
+            out = []
+            for i, p in enumerate(paths):
+                P.step(i, len(paths), pathlib.Path(p).name)          # Annuler : entre deux fichiers
+                try:
+                    d = read_ready(p, tols[p], False)
+                    out.append((p, d, paint_entries(d)))
+                except P.Cancelled:
+                    raise
+                except Exception as ex:                  # noqa: BLE001 — dit avec les autres refus
+                    out.append((p, ex, None))
+            return out
+        try:
+            with self._tab_held() as home:
+                got = run(self, tr('Import de {0} fichiers').format(len(paths)), work)
+        except Cancelled:
+            return [], []
+        refused, docs = [], []
+        self._oda_shown = False                          # DWG sans convertisseur : proposé une fois
+        try:
+            for p, d, shown in got:
+                if isinstance(d, BaseException):
+                    if not self._offer_oda(d):
+                        refused.append((p, d))
+                elif not any(L.items for L in d.layers) and model3d.source_of(d) is None:
+                    refused.append((p, _empty_why(d)))
+                else:
+                    docs.append((p, d, shown))
+        finally:
+            self._oda_shown = None
+        if not docs or not self._back_to(home):
+            return [], refused
+        self.statusBar().clearMessage()
+        self._import_undo_step()                         # un pas pour tout le lot
+        snap, added = (self._undo[-1] if self._undo else None), []
+        with self._undo_hold():
+            for p, d, shown in docs:
+                added += self._import_articles(self._adopt_layers(d), d, p)
+                self._paint_ready(shown)
+        self.canvas.invalidate()
+        self.canvas.select(added)
+        self._on_doc_changed()
+        self._show_import([d for _p, d, _s in docs], added, snap)
+        return added, refused
+
+    def _undo_hold(self):
+        """Les pas d'annulation posés dedans n'en sont pas (celui du lot est déjà posé)."""
+        import contextlib
+        held = getattr(self, '_undo_held', False)
+
+        @contextlib.contextmanager
+        def hold():
+            self._undo_held = True
+            try:
+                yield
+            finally:
+                self._undo_held = held
+        return hold()
+
+    #: un dessin importé dont la diagonale fait moins de cette part de celle de la vue passe pour absent
+    IMPORT_MIN_PART = 0.02
+
+    def _show_import(self, others: list, added: list, snap=None) -> None:
+        """Le dessin importé doit se voir (16/12 : « Imports impossibles ») : il garde les coordonnées de son fichier,
+        souvent hors de la vue du dessin en cours — rien ne paraissait alors. La vue ne bouge que si l'import (tout le
+        lot) ne la touche pas du tout ou n'y est qu'un point (diagonale sous 2 % de celle de la vue) : elle est portée
+        sur tout le dessin, ou sur l'import seul s'il y serait encore un point ; Ctrl+Z la rend comme avant (17/12 ;
+        `snap` : le pas d'annulation de l'import), « Vue précédente » aussi. Tout dans des calques masqués : c'est
+        dit. La première remarque de la lecture est dite aussi."""
+        import math
+        c = self.canvas
+        box = _flat_box(it.bbox() for o in others for L in o.layers if L.visible for it in L.items if it.visible)
+        more = []
+        if box is None:
+            if added:
+                hidden = [L.name for o in others for L in o.layers if L.items and not L.visible]
+                more.append(tr('rien à voir : ses calques sont masqués ({0}), à montrer dans le panneau Calques')
+                            .format(', '.join(f'« {n} »' for n in hidden)))
+        else:
+            (x0, y1), (x1, y0) = c.to_doc(_corner(0, 0)), c.to_doc(_corner(c.width(), c.height()))
+            touches = box[0] <= x1 and box[2] >= x0 and box[1] <= y1 and box[3] >= y0
+            diag, view = math.hypot(box[2] - box[0], box[3] - box[1]), math.hypot(c.width(), c.height())
+            if not touches or diag * c.scale < self.IMPORT_MIN_PART * view:
+                whole = _flat_box([c.doc.bbox(include_plate=True, visible_only=True), box])
+                k = 0.9 * min(max(c.width(), 100) / max(whole[2] - whole[0], 1e-3),
+                              max(c.height(), 100) / max(whole[3] - whole[1], 1e-3))
+                was = (c.scale, c.ox, c.oy)
+                c._view_t = 0.0                          # la vue d'avant est retenue, même toute récente
+                c.fit(box if diag * k < self.IMPORT_MIN_PART * view else whole)
+                # (pas, vue d'avant, vue posée) : Ctrl+Z ne rend la vue d'avant que si celle-ci n'a pas bougé depuis
+                self._import_view = (snap, was, (c.scale, c.ox, c.oy)) if snap is not None else None
+                more.append(tr('la vue est portée sur le dessin importé'))
+        said = [r for o in others for r in o.report]
+        if said:
+            more.append(tr('{0} remarque(s) : {1}').format(len(said), said[0]))
+        if more:
+            told = self.statusBar().currentMessage() or tr('{0} objet(s) importé(s)').format(len(added))
+            self.statusBar().showMessage(' ; '.join([told] + more), 15000)
+
+    def _file_by_hand(self, path: str, x: float, y: float) -> None:
+        """Un fichier lâché sur le plan de travail. Un AI ou un PDF, qui peut demander ses versions : après le dépôt —
+        l'explorateur qui glisse n'attend pas la fermeture de la fenêtre (19/12)."""
+        from ...io.import_choice import may_ask
+        if may_ask(path):
+            QTimer.singleShot(0, self, lambda: self._file_dropped(path, x, y, ask=True))
+        else:
+            self._file_dropped(path, x, y)
+
+    def _files_dropped(self, paths, x: float, y: float, ask: bool = False) -> None:
+        """Plusieurs fichiers lâchés ensemble sur le plan de travail, ou collés : les fiches de Mac laissées de côté ;
+        mails, boîtes et symboles comme un par un ; les dessins importés ensemble (`_import_files`) ; un seul message
+        pour tout ce qui n'a pas pu être pris (17/12)."""
+        from ..mail_import import is_mailbox
+        paths, aside = self._without_mac([str(p) for p in paths])
+        mine, drawings, refused = [], [], []
+        for p in paths:
+            ext = pathlib.Path(p).suffix.lower()
+            if ext in ('.eml', '.msg', '.pst', '.ost', '.smb') or self._from_library(p):
+                mine.append(p)
+            elif registry.by_extension(p) is not None:
+                drawings.append(p)
+            elif is_mailbox(p):
+                mine.append(p)
+            else:
+                refused.append((p, _not_read(p)))
+        for p in mine:
+            self._file_dropped(p, x, y)
+        if len(drawings) == 1 and not refused:
+            self._import_file(drawings[0], ask=ask and len(paths) == 1)
+        elif drawings:
+            refused += self._import_files(drawings)[1]
+        self._say_refused(refused, tr('Import impossible'))
+        self._say_aside(aside)
+
+    def _one_message(self, on: bool = True):
+        """Les refus d'un lot de fichiers rassemblés (`self._refused`) et dits en un message à la fin (17/12) ;
+        dans un autre lot : celui du dehors les dit."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def bag():
+            if not on or getattr(self, '_refused', None) is not None:
+                yield
+                return
+            self._refused = []
+            try:
+                yield
+            finally:
+                refused, self._refused = self._refused, None
+                self._say_refused(refused)
+        return bag()
+
+    def _say_refused(self, refused: list, title: str = '') -> None:
+        """Un message pour les fichiers d'un lot qui n'ont pas pu être pris : leur nom et pourquoi (17/12)."""
+        if not refused:
+            return
+        if getattr(self, '_refused', None) is not None:  # dans un lot plus grand : dit avec lui
+            self._refused.extend(refused)
+            return
+        lines = [f'{pathlib.Path(p).name} : {(str(why).strip().splitlines() or [type(why).__name__])[0]}'
+                 for p, why in refused[:12]]
+        if len(refused) > 12:
+            lines.append(tr('… et {0} autre(s)').format(len(refused) - 12))
+        QMessageBox.critical(self, title or tr('Ouverture impossible'), tr('{0} fichier(s) non pris :').format(
+            len(refused)) + '\n\n' + '\n'.join(lines))
+
+    def _without_mac(self, paths: list) -> tuple[list, int]:
+        """(`paths` sans les fiches de Mac, leur nombre). Un fichier seul est gardé (`_real_file` le dit) ; rien que
+        des fiches : les vrais fichiers voisins, si l'utilisateur le veut. Les 4 octets sont lus dans le fil de calcul
+        (17/12), jamais ceux d'un fichier resté en ligne (`file_check.mac_files`)."""
+        from ...io import file_check
+        todo = [p for p in paths if file_check.suspect(p)] if len(paths) > 1 else []
+        if not todo:
+            return paths, 0
+        from ..progress import Cancelled, run
+        try:
+            mac = run(self, tr('Lecture de {0} fichiers').format(len(todo)), file_check.mac_files, todo)
+        except (Cancelled, OSError):
+            return paths, 0
+        rest = [p for p in paths if p not in mac]
+        if rest or not mac:
+            return rest, len(mac)
+        near = list(dict.fromkeys(n for n in map(file_check.neighbour_of, mac) if n))
+        text = tr('Ces {0} fichiers sont des fiches créées par un Mac, ils ne contiennent aucun dessin.').format(
+            len(mac))
+        if getattr(self, '_silent', False):              # la fenêtre se ferme : rien à demander
+            self._refused.extend((p, text) for p in mac)
+            return [], 0
+        if not near:
+            QMessageBox.critical(self, tr('Ouverture impossible'), text + '\n' + tr('Demander les vrais fichiers à '
+                                                                                   'l’expéditeur.'))
+            return [], 0
+        ok = QMessageBox.question(self, tr('Fiches de Mac'), text + '\n\n' + tr('Prendre les vrais fichiers, à côté ?')
+                                  + '\n' + '\n'.join(pathlib.Path(n).name for n in near[:12]))
+        return (near if ok == QMessageBox.StandardButton.Yes else []), 0
+
+    def _say_aside(self, n: int) -> None:
+        """Fiches de Mac laissées de côté : ajouté au message de la barre d'état."""
+        if n:
+            said = self.statusBar().currentMessage()
+            self.statusBar().showMessage(' ; '.join(([said] if said else []) + [
+                tr('{0} fiche(s) de Mac sans dessin laissée(s) de côté').format(n)]), 15000)
+
+    def _real_file(self, title: str, path, ex) -> str | None:
+        """L'erreur `ex` vient d'une fiche de Mac dont le vrai fichier est à côté : proposé ; rend son chemin, ou ''
+        si l'utilisateur n'en veut pas. Toute autre erreur : None."""
+        near = getattr(ex, 'neighbour', '')
+        if not near or getattr(self, '_silent', False):
+            return None
+        ok = QMessageBox.question(self, title, f'{pathlib.Path(path).name}\n\n{ex}\n\n'
+                                  + tr('Prendre « {0} » ?').format(pathlib.Path(near).name))
+        return near if ok == QMessageBox.StandardButton.Yes else ''
+
+    @staticmethod
+    def _local_files(mime) -> list:
+        """Les fichiers d'un glisser ou du presse-papiers."""
+        if mime is None or not mime.hasUrls():
+            return []
+        return [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+
+    @staticmethod
+    def _droppable(paths) -> list:
+        """Ceux des fichiers glissés que VectorDrive prend sur sa fenêtre : dessins, mails, boîtes ; sans les lire."""
+        from ..mail_import import BOXES
+        return [p for p in paths if registry.by_extension(p) is not None
+                or pathlib.Path(p).suffix.lower() in ('.eml', '.msg', '.pst', '.ost', *BOXES)]
+
+    def _open_dropped(self, paths) -> None:
+        """Fichiers lâchés sur la fenêtre hors du plan de travail (ruban, onglets, panneaux — avant : refusés) :
+        ouverts chacun dans son onglet ; un mail ou une boîte : comme sur le plan de travail (16/12). Ce que
+        VectorDrive ne lit pas (dossier, programme, texte…) et les fichiers illisibles : un seul message (17/12)."""
+        from ..mail_import import is_mailbox
+        with self._one_message():
+            ok = self._droppable(paths)
+            mails = [p for p in ok if registry.by_extension(p) is None or is_mailbox(p)]
+            for p in mails:
+                self._file_dropped(p, *self._view_center())
+            self._say_refused([(p, _not_read(p)) for p in paths if p not in ok])
+            drawings = [p for p in ok if p not in mails]
+            if drawings:
+                self.open_received(drawings, ask=len(paths) == 1)      # lâché avec d'autres : pas de question
 
     def _import_articles(self, added: list, other, path: str) -> list:
         """Le fichier importé (Ctrl+I, glisser-déposer) pris en articles, comme l'import d'un mail (12/12, « Ctrl+I =
@@ -852,6 +1353,8 @@ class FilesMixin:
     def _adopt_layers(self, other) -> list:
         """Calques d'un dessin importé ajoutés à celui-ci, couleurs (outils) gardées ; un fichier 3D garde sa 3D. Rend les
         objets."""
+        from ...core.underlay import renew_ids
+        renew_ids(self.canvas.doc, other)
         items = [it for L in other.layers for it in L.items]
         remap = self.canvas.doc.adopt_tool_colors(items, other.tool_colors(items))
         for L in other.layers:

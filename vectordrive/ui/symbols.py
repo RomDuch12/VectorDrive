@@ -419,12 +419,13 @@ def dwg_preview_image(path, size: int = THUMB):
     blanc ; None s'il n'en a pas. Sans ODA File Converter : instantané."""
     from PySide6.QtCore import Qt as _Qt
     from PySide6.QtGui import QColor, QImage, QPainter
+    from ..core import safe_image
     from ..io import dwg
     got = dwg.preview(path)
     if got is None:
         return None
     kind, data = got
-    src = QImage.fromData(data, 'PNG') if kind == 'png' else dib_to_qimage(data)
+    src = safe_image.decode(data) if kind == 'png' else dib_to_qimage(data)
     if src is None or src.isNull():
         return None
     img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
@@ -436,9 +437,10 @@ def dwg_preview_image(path, size: int = THUMB):
     return img
 
 
-def preview_image(path, size: int = THUMB):
+def preview_image(path, size: int = THUMB, got=None, line: float = 0.0):
     """Vignette d'un fichier (symbole, DXF, VDZ…) tracée à la taille voulue :
-    formes fermées teintées, contours à la couleur de leur outil."""
+    formes fermées teintées, contours à la couleur de leur outil. `got` : le fichier déjà lu (`_leaves_of`) ;
+    `line` : épaisseur des traits (px ; 0 : selon la taille)."""
     from PySide6.QtCore import Qt as _Qt
     from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
     from . import nc_preview
@@ -449,7 +451,7 @@ def preview_image(path, size: int = THUMB):
     if external_reader(path) or too_big_mesh(path):
         return None
     try:
-        leaves, doc = _leaves_of(path)
+        leaves, doc = got or _leaves_of(path)
     except Exception:
         return None
     bb = doc.bbox()
@@ -494,7 +496,7 @@ def preview_image(path, size: int = THUMB):
         tint = QColor(col)
         tint.setAlpha(40)
         for qp, closed in paths:
-            painter.setPen(QPen(QColor(col), max(1.0, size / 220)))
+            painter.setPen(QPen(QColor(col), line or max(1.0, size / 220)))
             painter.setBrush(tint if closed else _Qt.BrushStyle.NoBrush)
             painter.drawPath(qp)
     painter.end()
@@ -503,7 +505,8 @@ def preview_image(path, size: int = THUMB):
 
 def _draw_images(painter, leaves, bb, k: float, ox: float, oy: float, size: int) -> None:
     """Images du dessin dans la vignette, à leur place (comme le plan de travail)."""
-    from PySide6.QtGui import QImage, QTransform
+    from PySide6.QtGui import QTransform
+    from ..core import safe_image
     from ..core.document import Image
     to_img = QTransform(k, 0, 0, -k, ox - bb[0] * k, size - oy + bb[1] * k)    # dessin → vignette
     for im in leaves:
@@ -511,7 +514,7 @@ def _draw_images(painter, leaves, bb, k: float, ox: float, oy: float, size: int)
             continue
         q = dib_to_qimage(im.data) if im.fmt == 'dib' else None
         if q is None:
-            q = QImage.fromData(im.data)
+            q = safe_image.decode(im.data)
         if q is None or q.isNull():
             continue
         m = im.matrix
@@ -736,11 +739,15 @@ def list_dir(path: pathlib.Path, exts):
             entries = [e for e in sc if not is_hidden(e)]
     except OSError:
         return None
+    from ..io.file_check import mac_names
+    exts = tuple(e.lower() for e in exts)
+    mac = mac_names([e for e in entries if os.path.splitext(e.name)[1].lower() in exts], is_remote(path))
     stats: dict = {}
     files, dirs = [], []
-    exts = tuple(e.lower() for e in exts)
     for e in entries:
         try:
+            if e.name in mac:                            # fiche de Mac : aucun dessin (16/12)
+                continue
             if e.is_dir():
                 dirs.append(pathlib.Path(e.path))
             elif e.is_file() and os.path.splitext(e.name)[1].lower() in exts:
@@ -787,7 +794,8 @@ def walk_files(base: pathlib.Path, exts, match=None, limit: int = 4000, below_on
     (textes contenus dans le fichier…)."""
     import os
     from ..core import progress as P
-    out = [] if out is None else out
+    from ..io.file_check import mac_names
+    out, remote = [] if out is None else out, is_remote(base)
     exts = tuple(e.lower() for e in exts)
     stack, dirs = [str(base)], 0
     while stack and len(out) < limit:
@@ -804,8 +812,11 @@ def walk_files(base: pathlib.Path, exts, match=None, limit: int = 4000, below_on
             task.fraction = -1.0
             task.text = tr('{0} dossiers lus, {1} fichiers trouvés').format(dirs, len(out))
         subs = []
+        mac = mac_names([e for e in entries if os.path.splitext(e.name)[1].lower() in exts], remote)
         for e in entries:
             try:
+                if e.name in mac:                        # fiche de Mac : aucun dessin (16/12)
+                    continue
                 if e.is_dir(follow_symlinks=False):
                     if not e.name.startswith(('.', '$')) and not is_hidden(e):
                         subs.append(e.path)

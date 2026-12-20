@@ -50,8 +50,8 @@ class ColorButton(QWidget):
         self.reset.setText('×')
         self.reset.setToolTip(tr('Revenir à la couleur du thème'))
         self.reset.clicked.connect(lambda: self.setValue('', emit=True))
+        row.addWidget(self.reset)                        # rangé d'abord : montré sans parent, c'est une fenêtre
         self.reset.setVisible(allow_empty)
-        row.addWidget(self.reset)
         self._value = ''
         self.setValue(value)
 

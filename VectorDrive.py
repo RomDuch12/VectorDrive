@@ -1722,6 +1722,9 @@ def main(argv=None) -> int:
     if code is not None:                                 # passé à la fenêtre d'un autre lancement, ou reprise en cours
         return code
     st = portable.settings()
+    from vectordrive.ui import layout_keep
+    if not args.new_window:                              # (16/12) la mise en page d'avant cette version : gardée avant
+        layout_keep.at_start(st)                         # toute écriture, et celle passée par une mise à jour remise
     apply_theme(app, str(st.value('vue/theme', DEFAULT_KEY) or DEFAULT_KEY), st)
     from PySide6.QtGui import QIcon
     import vectordrive
@@ -1788,9 +1791,11 @@ def main(argv=None) -> int:
         w.reopen_kept()                                  # fenêtre sans session reviennent (sinon : au prochain)
     if portable.LAST is not None:                        # repris d'une ancienne version à ce lancement : le bilan
         w.tell_adoption(portable.LAST)
-    w.hold_received(False)                               # ceux reçus pendant la restauration des onglets
-    if args.fichier:                                   # (13/12) pièce jointe d'un dossier temporaire : copiée
-        w.open_received([args.fichier, *args.autres])    # avant d'être ouverte (`io.received`)
+    layout_keep.tell(w)
+    someone = not args.script                            # un script : personne pour répondre à une question (19/12)
+    others = w.hold_received(False, ask=someone and not args.fichier)     # reçus pendant la restauration des onglets
+    if args.fichier:                                   # (13/12) pièce jointe d'un dossier temporaire : copiée avant
+        w.open_received([args.fichier, *args.autres], ask=someone and not others)       # d'être ouverte (`io.received`)
     if args.lots:
         w.batch_add(args.lots)
     from PySide6.QtCore import QTimer

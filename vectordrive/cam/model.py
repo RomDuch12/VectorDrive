@@ -11,6 +11,7 @@ dans la matière.
 """
 from __future__ import annotations
 
+import copy
 import math
 import uuid
 from dataclasses import asdict, dataclass, field, fields
@@ -41,7 +42,8 @@ KIND_ALIASES = {'cylindrique': 'fraise', 'droite': 'fraise', 'torique': 'fraise'
 FAMILY_KINDS = {'rayon': 'rayon', 'filetage': 'filetage', 'tslot': 'tslot', 'surfacage': 'surfacage'}
 #: champs de la fiche propres à certaines natures (masqués pour les autres) : attributs de l'outil et cotes
 #: (`geometry`) ; une nature absente d'ici (plugin, fichier plus récent) les montre tous
-TOOL_OPTIONAL = ('tip', 'angle', 'flutes', 'power', 'frequency', 'pulse', 'profile', 'R', 'pas', 'filets', 'hauteur')
+TOOL_OPTIONAL = ('tip', 'angle', 'flutes', 'power', 'frequency', 'pulse', 'couple', 'profile',
+                 'R', 'pas', 'filets', 'hauteur')
 TOOL_KIND_FIELDS = {
     'fraise': {'flutes', 'R'},
     'conique': {'tip', 'angle', 'flutes'},
@@ -51,9 +53,16 @@ TOOL_KIND_FIELDS = {
     'tslot': {'flutes', 'hauteur', 'profile'},
     'surfacage': {'flutes', 'R'},
     'foret': {'angle', 'flutes'},
-    'laser': {'power', 'frequency', 'pulse'},
+    'laser': {'power', 'frequency', 'pulse', 'couple'},
     'couteau': {'tip'},
     'profil': {'flutes', 'profile'},
+}
+#: champs communs sans objet pour une nature : masqués, leur valeur gardée. Un laser n'a ni broche, ni plongée, ni
+#: passe d'ébauche ou de finition, ni porte-outil (demande du 15/12). Son numéro n'est plus dans les listes ni les
+#: titres ; il reste dans sa fiche, sous la durée : c'est l'entrée du magasin laser, d'où la machine prend la durée
+TOOL_KIND_HIDDEN = {
+    'laser': frozenset({'spindle', 'finish_feed', 'plunge', 'ramp_feed', 'step_down', 'stepover',
+                        'cut_length', 'stickout', 'holder_diameter', 'cotes'}),
 }
 #: libellé d'un champ de la fiche pour une nature (sinon le libellé ordinaire)
 TOOL_FIELD_LABELS = {
@@ -66,6 +75,9 @@ TOOL_FIELD_LABELS = {
     ('R', 'surfacage'): 'Rayon des plaquettes (mm)',
     ('flutes', 'surfacage'): 'Nombre de plaquettes',
     ('tip', 'couteau'): 'Déport de la lame (mm)',
+    ('diameter', 'laser'): 'Diamètre du faisceau (mm)',
+    ('feed', 'laser'): 'Vitesse de gravure (mm/min)',
+    ('number', 'laser'): 'Entrée du magasin laser (T)',
 }
 #: valeurs proposées en choisissant une nature, quand le champ est à 0
 TOOL_KIND_DEFAULTS = {'foret': {'angle': 118.0}, 'filetage': {'angle': 60.0}, 'conique': {'angle': 30.0}}
@@ -99,6 +111,15 @@ def nature_of(tool) -> str:
 def kind_fields(kind) -> set | None:
     """Les champs propres (`TOOL_OPTIONAL`) montrés pour la nature `kind` ; None : tous (nature inconnue)."""
     return TOOL_KIND_FIELDS.get(str(kind or ''))
+
+
+def shows_field(key: str, kind) -> bool:
+    """La fiche d'un outil de nature `kind` montre-t-elle le champ `key` ? Pas les champs propres aux autres natures
+    (`TOOL_OPTIONAL`), ni ceux qui n'ont pas d'objet pour elle (`TOOL_KIND_HIDDEN`)."""
+    own = kind_fields(kind)
+    if key in TOOL_OPTIONAL and own is not None and key not in own:
+        return False
+    return key not in TOOL_KIND_HIDDEN.get(str(kind or ''), ())
 
 
 def tool_field_label(key: str, kind, default: str) -> str:
@@ -199,6 +220,8 @@ class CamTool:
     profile: list = field(default_factory=list)
     #: machines (clés de post-processeur) où l'outil est monté ; vide : toutes
     machines: list = field(default_factory=list)
+    #: marques de l'outil : `TO_SET` ; écrit seulement s'il y en a une
+    extra: dict = field(default_factory=dict)
     id: str = field(default_factory=new_id)
 
     def profile_radius(self, h: float) -> float:
@@ -241,11 +264,16 @@ class CamTool:
         return self.diameter / 2
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        if not d['extra']:                               # sans marque : écrit comme avant
+            del d['extra']
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> 'CamTool':
         d = dict(d or {})
+        if not isinstance(d.get('extra', {}), dict):
+            del d['extra']
         if 'kind' in d:                                  # autre nom de nature : la nature (`normalize_kind`)
             d['kind'] = normalize_kind(d['kind'])
         if 'pulse' in d:                                 # impulsion écrite à la main (« 60 », énorme) : un entier
@@ -275,10 +303,52 @@ def from_taudrive(tool) -> bool:
     return str(c.get('origine') or '').lower() == TAUDRIVE.lower()
 
 
-def keeps_number(tool) -> bool:
-    """L'outil garde-t-il son numéro T quand on l'emploie, même porté par un autre outil du dessin ? Un laser repris
-    d'un process de TauDrive : son T est l'entrée du magasin de la machine, qui en règle l'impulsion (01/12)."""
-    return tool.kind == 'laser' and tool.number > 0 and from_taudrive(tool)
+def keeps_number(tool, pool=()) -> bool:
+    """L'outil garde-t-il son numéro T quand on l'emploie, même porté par un autre outil du dessin ? Un laser : son
+    numéro est l'entrée du magasin de la machine, qui en règle l'impulsion (01/12 ; tout laser depuis le 15/12) — pas
+    si un autre laser de `pool` (les outils du dessin) a cette entrée avec une autre durée d'impulsion : la machine
+    n'en a qu'une par entrée (17/12). Une fraise : jamais — un numéro pris, elle a le suivant libre (une fraise
+    réglée autrement qu'un homonyme du dessin y est un outil à part, `templates.same_settings` ; 17/12)."""
+    return tool.kind == 'laser' and tool.number > 0 and not any(
+        x is not tool and x.kind == 'laser' and x.number == tool.number and x.pulse != tool.pulse for x in pool)
+
+
+#: fiche (`catalog`) d'un laser dont le numéro a été donné d'office : dit dans le formulaire et à la vérification,
+#: jusqu'à ce que sa fiche soit validée
+AUTO_ENTRY = 'entree_d_office'
+
+
+def auto_entry(tool) -> bool:
+    return tool.kind == 'laser' and isinstance(tool.catalog, dict) and bool(tool.catalog.get(AUTO_ENTRY))
+
+
+def mark_entry(tool) -> None:
+    """Un numéro vient d'être donné d'office à l'outil : pour un laser, c'est noté (`AUTO_ENTRY`)."""
+    if tool.kind == 'laser':
+        tool.catalog = dict(tool.catalog or {}, **{AUTO_ENTRY: True})
+
+
+def confirm_entry(tool) -> None:
+    """La fiche de l'outil, où son numéro est montré, vient d'être validée."""
+    if isinstance(tool.catalog, dict) and AUTO_ENTRY in tool.catalog:
+        tool.catalog = {k: v for k, v in tool.catalog.items() if k != AUTO_ENTRY}
+    confirm_values(tool)
+
+
+#: marque (`extra`) d'un laser créé d'office, sans formulaire : personne n'a donné sa puissance, sa fréquence ni sa
+#: vitesse (15/12) ; gardée dans le .vdz, retirée quand la fiche ou l'opération est validée avec ses valeurs montrées
+TO_SET = 'a_regler'
+TO_SET_NOTE = 'Laser à régler : puissance, fréquence et vitesse d’office'
+
+
+def to_set(tool) -> bool:
+    return tool is not None and tool.kind == 'laser' and isinstance(tool.extra, dict) and bool(tool.extra.get(TO_SET))
+
+
+def confirm_values(tool) -> None:
+    """Les valeurs de l'outil, montrées, viennent d'être validées."""
+    if isinstance(tool.extra, dict) and TO_SET in tool.extra:
+        tool.extra = {k: v for k, v in tool.extra.items() if k != TO_SET}
 
 
 def couple(tool) -> str:
@@ -318,7 +388,8 @@ class Operation:
     climb: bool = True              # avalant (sinon en opposition)
     stock: float = 0.0              # surépaisseur laissée (mm)
     stock_z: float = 0.0            # contour, poche, reste : surépaisseur Z laissée au fond pour une finition (mm)
-    finish: bool = False            # passe de finition à pleine profondeur
+    finish: bool = False            # passe de finition à pleine profondeur ; gravure laser : le contour est
+    #                                 gravé aussi, après le remplissage (« Graver le contour »)
     peck: float = 0.0               # perçage : débourrage (mm, 0 = d'un coup)
     drill_points: str = 'cercles'   # perçage : 'cercles' (et marqueurs), 'marqueurs', 'depart', 'arrivee',
                                     # 'depart_arrivee', 'centres' (centre des contours fermés : braille)
@@ -480,6 +551,12 @@ class Operation:
     hatch_auto: bool = False        # gravure laser : lignes dans le sens de la longueur de chaque morceau
                                     # (hatch_angle s'y ajoute) — TypeEdit : Automatic orientation
     laser_passes: int = 1           # laser : nombre de passages
+    laser_step: float = 0.0         # laser : descente à chaque passage (mm) ; passage k à Z = −k × descente
+    pass_files: bool = False        # laser : passages marqués dans le parcours, un programme chacun (post Cielle)
+    contour_first: bool = False     # gravure laser : le contour, tel que dessiné, avant le remplissage de chaque
+                                    # passage (TauDrive)
+    hatch_edge: bool = False        # gravure laser : première ligne sur le bord de la surface (TauDrive), sinon
+                                    # au milieu de son pas
     line_width: float = 0.0         # marquage laser : épaisseur du trait par passages parallèles (mm, 0 = simple)
     line_step: float = 0.0          # écart entre ces passages (mm, 0 = 80 % du Ø du faisceau)
     lead_in: float = 0.0            # détourage, découpe laser : entrée tangente en quart de cercle (rayon, mm, 0 = sans)
@@ -574,6 +651,15 @@ class Move:
 _ARC_KINDS = ('arc_cw', 'arc_ccw')                       # `Move.is_arc`
 
 
+def keep_pass(old: Move, new: Move) -> Move:
+    """`new`, refait d'après `old` (origine, orientation, décalage…), avec la marque de début de passage laser de
+    `old` (`strategies.mark_pass`), comme `fin`."""
+    k = getattr(old, 'passe', None)
+    if k is not None:
+        new.passe = k
+    return new
+
+
 def arc_sweep(start, m: Move) -> tuple[float, float, float]:
     """(rayon, angle de départ, balayage signé) d'un arc partant de `start`."""
     x0, y0 = start[0], start[1]
@@ -641,10 +727,19 @@ class Toolpath:
     #: zones du dessin que le parcours signale, montrées avec lui : [{'kind': 'ile', 'pts': [[x, y], …]}] — îles
     #: gardées malgré l'arrondi des angles d'un détourage intérieur
     zones: list = field(default_factory=list, compare=False)
+    #: poches que la pointe laisse pleines (`finish._skipped`), pour les montrer ; jamais d'effet sur les mouvements :
+    #: [{'pts': [[x, y], …] (contour fermé, coordonnées du dessin), 'trous': [contour, …] (ses îlots), 'area': mm² (trous
+    #: déduits), 'reason': 'trop petite' ou 'goulet', 'left': part restée pleine, de 0 à 1, ou None (inconnue)}]
+    skipped_pockets: list = field(default_factory=list, compare=False, repr=False)
     #: mouvements d'avant les liaisons basses sur zone surfacée (voir strategies.apply_faced), pour les refaire
     unfaced: list | None = field(default=None, compare=False, repr=False)
     #: reprise d'usinage : (mouvements, cycles, unfaced) du parcours complet (voir restart.py)
     uncut: tuple | None = field(default=None, compare=False, repr=False)
+    #: le parcours entier a une passe de finition (`Move.fin`) : posé au calcul, gardé par ses morceaux, qui vont à la
+    #: même avance que lui (voir has_fin) ; None : inconnu (session d'avant)
+    finishes: bool | None = field(default=None, compare=False, repr=False)
+    #: haut du brut connu au calcul (mm, `cam.travel.stamp`) ; None : inconnu — l'écran ne grise que ce qui est au-dessus
+    stock_top: float | None = field(default=None, compare=False, repr=False)
 
     def lengths(self) -> tuple[float, float]:
         """(longueur en avance, longueur en rapide), mm."""
@@ -866,10 +961,71 @@ def setup_of(doc) -> CamSetup:
 FEED_KEYS = ('spindle', 'feed', 'finish_feed', 'plunge', 'ramp_feed')
 
 
-def op_feed(op, tool) -> float:
-    """Avance de coupe d'une opération, d'après son cadre actif (demande du 14/11, 19 h 45). Ébauche : celle de
-    l'opération, sinon de l'outil. Finition : l'avance de finition de l'opération, sinon de l'outil, sinon celle
-    d'ébauche."""
+#: parcours qui finissent par une passe de finition (`Move.fin`) → la case qui la demande, avec une surépaisseur
+FINISH_PASS = {'contour': 'finish', 'poche': 'finish', 'vcarve': 'vcarve_finish', 'prismatique': 'vcarve_finish'}
+
+
+def has_finish_pass(op, tool=None) -> bool:
+    """L'opération laisse une surépaisseur, puis l'enlève par une passe de finition : elle a deux avances. Pas les
+    parcours qui rendent avant elle : sur le trait, avec de la matière restante, en ligne commune sans entrée
+    tangente ; ni un laser. D'après les réglages seuls : `cut_op` regarde le parcours calculé (une poche en texture
+    n'en a une qu'en « seulement le reste » ou le long d'un relief)."""
+    kind = getattr(op, 'kind', '')
+    box = FINISH_PASS.get(kind)
+    if not (box and getattr(op, box, False)) or float(getattr(op, 'stock', 0.0) or 0.0) <= 1e-9 \
+            or getattr(tool, 'kind', '') == 'laser':
+        return False
+    if kind == 'contour':
+        side = getattr(op, 'side', 'exterieur')
+        leads = float(getattr(op, 'lead_in', 0.0) or 0.0) > 0 or float(getattr(op, 'lead_out', 0.0) or 0.0) > 0
+        return side != 'sur' and not float(getattr(op, 'leave_uncut', 0.0) or 0.0) > 0 and not (
+            side == 'exterieur' and getattr(op, 'common_line', False) and not leads)
+    return True
+
+
+def has_fin(tp) -> bool | None:
+    """Le parcours ENTIER de l'opération a-t-il une passe de finition ? La marque du calcul (`Toolpath.finishes`), gardée
+    par ses morceaux (reprise d'usinage, panneau) et ses copies ; sans elle (une session d'avant), ses mouvements, puis
+    ceux d'avant la reprise d'usinage. None : un morceau peut-être, on ne sait pas."""
+    mark = getattr(tp, 'finishes', None)
+    if mark is not None:
+        return mark
+    if any(getattr(m, 'fin', False) for m in reversed(tp.moves)):
+        return True
+    whole = getattr(tp, 'uncut', None)
+    return None if whole is None else any(getattr(m, 'fin', False) for m in whole[0])
+
+
+def cut_op(op, paths):
+    """`op`, ou sa copie sans la passe de finition quand ses parcours `paths`, entiers, n'en ont pas (aucune place…) :
+    son avance reste alors celle du cadre actif. Un morceau sans finition d'un parcours qui en a une, ou dont on ne sait
+    rien, garde l'avance d'ébauche : jamais celle de finition en pleine matière."""
+    if op is None or not has_finish_pass(op):
+        return op
+    known = [has_fin(tp) for tp in paths if tp.moves]
+    if not known or any(k is not False for k in known):
+        return op
+    op = copy.copy(op)
+    setattr(op, FINISH_PASS[op.kind], False)
+    return op
+
+
+def cut_setup(setup, toolpaths):
+    """`setup` pour écrire le programme de `toolpaths` : ses opérations vues par `cut_op`."""
+    by_op: dict = {}
+    for tp in toolpaths:
+        by_op.setdefault(tp.op_id, []).append(tp)
+    ops = [cut_op(o, by_op.get(o.id, ())) for o in setup.operations]
+    if all(a is b for a, b in zip(ops, setup.operations)):
+        return setup
+    setup = copy.copy(setup)
+    setup.operations = ops
+    return setup
+
+
+def frame_feed(op, tool) -> float:
+    """L'avance du cadre actif : Ébauche, celle de l'opération, sinon de l'outil ; Finition, l'avance de finition de
+    l'opération, sinon de l'outil, sinon celle d'ébauche."""
     rough = float(getattr(op, 'feed', 0.0) or 0.0) or float(getattr(tool, 'feed', 0.0) or 0.0)
     if getattr(op, 'feed_frame', 'ebauche') == 'finition':
         return float(getattr(op, 'finish_feed', 0.0) or 0.0) or float(getattr(tool, 'finish_feed', 0.0) or 0.0) \
@@ -877,13 +1033,23 @@ def op_feed(op, tool) -> float:
     return rough
 
 
+def op_feed(op, tool) -> float:
+    """Avance de coupe d'une opération, d'après son cadre actif (demande du 14/11, 19 h 45). Ébauche : celle de
+    l'opération, sinon de l'outil. Finition : l'avance de finition de l'opération, sinon de l'outil, sinon celle
+    d'ébauche. Avec une passe de finition (`has_finish_pass`) : l'avance d'ébauche dans les deux cadres, la finition ne
+    vaut que pour sa passe (`move_feed` ; demande du 19/12)."""
+    rough = float(getattr(op, 'feed', 0.0) or 0.0) or float(getattr(tool, 'feed', 0.0) or 0.0)
+    return rough if rough > 0 and has_finish_pass(op, tool) else frame_feed(op, tool)
+
+
 def finish_feed_of(op, tool) -> float:
     """Avance des passes de finition (mm/min) : celle de l'opération (cadre Finition), sinon celle de l'outil — sauf si
-    l'opération impose sa propre avance d'ébauche (une avance d'outil plus vive ne la dépasse pas) ; 0 : aucune."""
+    l'opération impose sa propre avance d'ébauche (une avance d'outil plus vive ne la dépasse pas), cadre Ébauche
+    actif ; 0 : aucune."""
     own = float(getattr(op, 'finish_feed', 0.0) or 0.0)
     if own > 0:
         return own
-    if float(getattr(op, 'feed', 0.0) or 0.0) > 0:
+    if float(getattr(op, 'feed', 0.0) or 0.0) > 0 and getattr(op, 'feed_frame', 'ebauche') != 'finition':
         return 0.0
     return float(getattr(tool, 'finish_feed', 0.0) or 0.0)
 
@@ -896,6 +1062,43 @@ def move_feed(m, op, tool) -> float:
         if f > 0:
             return f
     return op_feed(op, tool)
+
+
+def pass_feeds(op, tool, paths=()) -> tuple:
+    """(avance des passes, avance de la passe de finition — None sans elle) : ce que le calcul et le programme
+    prennent. `paths` : les parcours calculés de l'opération, qui disent quelles passes existent vraiment."""
+    op = cut_op(op, paths)
+    if not has_finish_pass(op, tool):
+        return op_feed(op, tool), None
+    fin = finish_feed_of(op, tool) or op_feed(op, tool)
+    cut = [m for tp in paths for m in tp.moves if m.kind not in ('rapid', 'plunge')]
+    kinds = {bool(getattr(m, 'fin', False)) for m in cut}
+    if kinds == {True}:                                          # la finition a tout fait
+        return fin, None
+    return op_feed(op, tool), None if kinds == {False} else fin  # un morceau d'avant elle : l'ébauche seule
+
+
+#: cycles d'une machine pour les formes simples (`strategies.shape_cycles`)
+SHAPE_CYCLES = frozenset({'decoupe_cercle', 'decoupe_rectangle', 'poche_cercle', 'poche_rectangle'})
+
+
+def may_cycle(op, paths=None) -> bool:
+    """Le programme peut remplacer ce parcours par un cycle de la machine, qui n'a qu'une avance, celle des passes :
+    c'est le post-processeur qui choisit. `paths` : les parcours calculés de l'opération, s'il y en a."""
+    if getattr(op, 'kind', '') not in ('contour', 'poche'):
+        return False
+    return not paths or any(isinstance(c, dict) and c.get('kind') in SHAPE_CYCLES
+                            for tp in paths for c in (getattr(tp, 'cycles', None) or []))
+
+
+#: champs communs qu'une stratégie ne lit pas : masqués, leur valeur gardée (19/12 : 0,25 saisi dans « Passe en Z »,
+#: gravure descendue en une fois à 0,5 — ses paliers sont « Passe en Z de la gravure »)
+UNREAD_FIELDS = {'vcarve': frozenset({'step_down', 'pass_depths'})}
+
+
+def step_field(kind: str) -> str:
+    """Le champ de la passe en Z que lit ce parcours."""
+    return 'vcarve_step' if 'step_down' in UNREAD_FIELDS.get(kind, ()) else 'step_down'
 
 
 def note_change(tool, key: str, before, after, source: str = '') -> None:

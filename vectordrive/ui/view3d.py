@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, Qt, Signal
-from PySide6.QtGui import QColor, QMatrix4x4, QPainter, QVector3D
+from PySide6.QtGui import QColor, QMatrix4x4, QPainter, QVector2D, QVector3D
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QToolButton,
                                QVBoxLayout, QWidget)
@@ -54,8 +54,10 @@ uniform highp float twosided;
 varying highp vec3 vcol;
 varying highp float vz;
 varying highp float vi;
+varying highp float vd;
 void main() {
     vi = nrm.y;
+    vd = nrm.x;        // trait de déplacement : 1 + longueur depuis le début de son morceau (mm) ; 0 : usinage
     vcol = col;
     if (lit > 0.0) {   // traits (normale nulle) : couleur telle quelle, normalize(0) donnerait NaN (noir)
         float c = dot(normalize(nrm), normalize(light));
@@ -74,13 +76,22 @@ uniform highp float alpha;
 uniform highp float clipz;
 uniform highp float playhead;
 uniform highp float useidx;
+uniform highp vec3 travel;
+uniform highp vec2 dash;
+uniform highp float hidetravel;
+varying highp float vd;
 void main() {
     if (vz > clipz) discard;
+    highp vec3 c = vcol;
+    if (useidx > 0.5 && vd > 0.5) {      // déplacement hors matière : pointillé gris (cam.travel)
+        if (hidetravel > 0.5 || mod(vd - 1.0, dash.x + dash.y) > dash.x) discard;
+        c = travel;
+    }
     if (useidx > 0.5 && vi > playhead) {
-        gl_FragColor = vec4(mix(vcol, vec3(0.62, 0.64, 0.68), 0.75), alpha);
+        gl_FragColor = vec4(mix(c, vec3(0.62, 0.64, 0.68), 0.75), alpha);
         return;
     }
-    gl_FragColor = vec4(vcol, alpha);
+    gl_FragColor = vec4(c, alpha);
 }
 """
 #: modes d'affichage (modèle 3D et relief)
@@ -347,7 +358,7 @@ def path_lines(toolpaths, *, exag: float = 1.0, rapids: bool = False):
     import numpy as np
     from ..cam.model import arc_points
     out = []
-    feed, rapid = (0.06, 0.38, 0.82), (0.88, 0.38, 0.0)
+    feed, rapid = (0.06, 0.38, 0.82), RAPID_COLOR
     g = 0                                               # numéro global du mouvement (tête de lecture)
     for tp in toolpaths:
         run, kind, prev = [], None, None
@@ -377,40 +388,62 @@ def path_lines(toolpaths, *, exag: float = 1.0, rapids: bool = False):
     return lines
 
 
-#: couleurs des parcours (une par parcours, dans l'ordre) : avances ; les rapides restent orange
+#: couleurs des parcours (une par parcours, dans l'ordre) : avances ; les déplacements sont gris (cam.travel)
 PATH_COLORS = [(0.06, 0.38, 0.82), (0.17, 0.58, 0.28), (0.70, 0.16, 0.55), (0.10, 0.60, 0.65),
                (0.55, 0.36, 0.10), (0.38, 0.30, 0.78), (0.78, 0.22, 0.20), (0.35, 0.45, 0.10)]
-RAPID_COLOR = (0.88, 0.38, 0.0)
+RAPID_COLOR = (0.50, 0.50, 0.50)          # à l'écran : `View3D.travel_rgb`, selon le fond
+#: un rapide non vertical sous le haut du brut (cam.travel.ALERT) : l'orange vif d'avant, en trait plein
+ALERT_COLOR = (0.88, 0.38, 0.0)
 #: couleur par profondeur : surface, fond
 DEPTH_TOP, DEPTH_BOTTOM = (0.55, 0.85, 0.35), (0.55, 0.05, 0.45)
 
 
 def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float = 0.0, colors=True,
-               meta=None):
+               meta=None, tops=None, alerts=None):
     """Toutes les trajectoires en un seul tableau (n×9) et ses morceaux
     [(début, nombre)] à tracer en lignes brisées : un seul tampon OpenGL
     même pour un programme de 150 000 mouvements. Avances : une couleur par
     parcours (`colors` vrai ou 'parcours'), dégradé de la surface au fond
-    ('profondeur'), sinon bleu ; rapides en orange. `meta` (une liste) :
-    reçoit (début, nombre, rang du parcours, rapide ?) de chaque morceau."""
+    ('profondeur'), sinon bleu ; déplacements en gris, leur longueur dans la colonne 3 (1 + mm : le pointillé).
+    `meta` (une liste) : reçoit (début, nombre, rang du parcours, rapide ?) de chaque morceau ; un morceau de rapides
+    qui en a un dans la matière (`cam.travel.rapid_runs`, orange plein) n'est pas « rapide » : toujours montré.
+    `tops` : {id(parcours) : haut du brut} (`cam.travel.tops_of`) — les avances hors matière sont alors des
+    déplacements aussi, dans le même morceau que l'avance (pas un tracé de plus). `alerts` (une liste) : reçoit le
+    rang des parcours qui ont un rapide dans la matière."""
     import numpy as np
+    from ..cam import travel
     from ..cam.model import arc_points
     mode = 'parcours' if colors is True else ('unie' if not colors else str(colors))
     deep = min((m.z for tp in toolpaths for m in tp.moves if m.kind != 'rapid'), default=0.0)
     deep = deep if deep < -1e-9 else -1.0
     chunks, ranges = [], []
+    away = []                                            # (début, fin) des déplacements
     first = 0
     g = 0
     for ti, tp in enumerate(toolpaths):
         feed = PATH_COLORS[ti % len(PATH_COLORS)] if mode == 'parcours' else PATH_COLORS[0]
         run, kind, prev = [], None, None
+        top = (tops or {}).get(id(tp))
+        floor, lows = travel.alert_floor(top)            # un rapide non vertical sous lui : l'alerte
+        if top is not None and not travel.descends(tp, top):
+            top = None                                   # tracé 2D au-dessus du brut : rien à en dire
 
         def flush():
             nonlocal first
             if len(run) > 1 and (kind != 'rapid' or rapids):
                 col = RAPID_COLOR if kind == 'rapid' else feed
-                a = np.empty((len(run), 9), dtype=np.float32)
-                p = np.asarray(run, dtype=np.float64)
+                if kind == 'rapid':                      # 'away' : gris, pointillé ; 'alert' : vif ; 'cut' : usinage
+                    cut = [('away' if k == 'rapid' else 'alert', qs)
+                           for k, qs in travel.rapid_runs(run, floor, lows)]
+                elif top is None:
+                    cut = [('cut', run)]
+                else:
+                    cut = [('away' if air else 'cut', qs) for air, qs in travel.cut_runs(run, top)]
+                pts = run
+                if len(cut) > 1:                         # le point de passage, deux fois : deux couleurs
+                    pts = [q for _s, qs in cut for q in qs]
+                a = np.empty((len(pts), 9), dtype=np.float32)
+                p = np.asarray(pts, dtype=np.float64)
                 a[:, 0], a[:, 1] = p[:, 0], p[:, 1]
                 a[:, 2] = np.where(p[:, 2] < 0, p[:, 2] * exag, p[:, 2]) + dz
                 a[:, 3], a[:, 4], a[:, 5] = 0.0, p[:, 3], 1.0
@@ -418,11 +451,21 @@ def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float 
                 if mode == 'profondeur' and kind != 'rapid':        # clair en surface, foncé au fond
                     t = np.clip(p[:, 2] / deep, 0.0, 1.0)[:, None]
                     a[:, 6:9] = (1 - t) * np.array(DEPTH_TOP) + t * np.array(DEPTH_BOTTOM)
+                at, warn = 0, False
+                for state, qs in cut:                    # déplacement : sa couleur, sa longueur pour le pointillé
+                    if state == 'away':                  # … d'un coup pour tous, à la fin
+                        away.append((first + at, first + at + len(qs)))
+                    elif state == 'alert':               # rapide dans la matière : vif, plein, toujours montré
+                        a[at:at + len(qs), 6:9] = ALERT_COLOR
+                        warn = True
+                    at += len(qs)
+                if warn and alerts is not None:
+                    alerts.append(ti)
                 chunks.append(a)
-                ranges.append((first, len(run)))
+                ranges.append((first, len(pts)))
                 if meta is not None:
-                    meta.append((first, len(run), ti, kind == 'rapid'))
-                first += len(run)
+                    meta.append((first, len(pts), ti, kind == 'rapid' and not warn))
+                first += len(pts)
         for m in tp.moves:
             here = (m.x, m.y, m.z)
             k = 'rapid' if m.kind == 'rapid' else 'feed'
@@ -430,14 +473,26 @@ def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float 
                 if k != kind and run:
                     flush()
                     run = [prev + (g - 1,)]
-                pts = arc_points(prev, m, 0.05) if getattr(m, 'is_arc', False) else [here]
-                run.extend(p + (g,) for p in pts)
+                if getattr(m, 'is_arc', False):
+                    run.extend(p + (g,) for p in arc_points(prev, m, 0.05))
+                else:
+                    run.append((m.x, m.y, m.z, g))
             else:
                 run = [here + (g,)]
             kind, prev = k, here
             g += 1
         flush()
     arr = np.concatenate(chunks) if chunks else np.zeros((0, 9), np.float32)
+    if away:                                             # gris, et la longueur pour le pointillé : en une fois
+        r = np.asarray(away, dtype=np.int64)
+        n = r[:, 1] - r[:, 0]
+        start = np.repeat(r[:, 0], n)
+        rows = start + np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n)
+        seg = np.zeros(len(arr))
+        seg[1:] = np.sqrt(((arr[1:, :3].astype(np.float64) - arr[:-1, :3]) ** 2).sum(axis=1))
+        cum = np.cumsum(seg)
+        arr[rows, 3] = 1.0 + cum[rows] - cum[start]
+        arr[rows, 6:9] = RAPID_COLOR
     return np.ascontiguousarray(arr), ranges
 
 
@@ -561,6 +616,8 @@ class View3D(QOpenGLWidget):
         self.max_side = MAX_SIDE            # finesse de la surface affichée (FINESSE)
         self.show_plate = True              # plaque de travail (bloc, arêtes en filaire)
         self.show_rapids = False
+        self.path_tops = None               # trajectoires → {id : haut du brut} (cam.travel) ; None : rapides seuls
+        self.path_alerts: list = []         # rangs des trajectoires qui ont un rapide dans la matière (légende)
         self.alpha = 1.0                    # opacité de la matière et des modèles (set_alpha)
         #: trajectoires tracées sur un modèle 3D, et leur décalage en Z (le haut de
         #: la pièce est Z = 0 pour la FAO, en haut du modèle dans le fichier)
@@ -948,6 +1005,9 @@ class View3D(QOpenGLWidget):
         self.prog.setUniformValue1f('clipz', float(self.clip) if self.clip is not None else 1e9)
         self.prog.setUniformValue1f('playhead', float(self.playhead))
         self.prog.setUniformValue('light', QVector3D(*light_vector(self.yaw)))
+        self.prog.setUniformValue('travel', QVector3D(*self.travel_rgb()))
+        self.prog.setUniformValue('dash', QVector2D(*self.dash_mm()))
+        self.prog.setUniformValue1f('hidetravel', 0.0 if self.show_rapids else 1.0)  # « Rapides » : tous les gris
         stride = 9 * 4
         locs = [(self.prog.attributeLocation(n), off) for n, off in (('pos', 0), ('nrm', 12), ('col', 24))]
         see_through = self.alpha < 0.999
@@ -1128,6 +1188,10 @@ class View3D(QOpenGLWidget):
             out.append((tr('Surface : 0 mm'), DEPTH_TOP))
             out.append((tr('Fond : {0} mm').format(f(deep)), DEPTH_BOTTOM))
         if tps:
+            if self.show_rapids:                              # légende du pointillé gris
+                out.append((tr('Pointillé gris : déplacements hors matière'), self.travel_rgb()))
+            if self.path_alerts:                              # … et de l'alerte, montrée même sans les rapides
+                out.append((tr('Orange plein : rapide dans la matière'), ALERT_COLOR))
             tot = sum(self._stat(tp)[0] for tp in tps)
             feed = sum(self._stat(tp)[1] for tp in tps)
             from ..cam.timing import format_duration
@@ -1255,11 +1319,33 @@ class View3D(QOpenGLWidget):
             return list(self.model_paths)
         return list(self.relief.toolpaths) if self.relief is not None else []
 
+    def travel_rgb(self) -> tuple:
+        """Le gris des déplacements (cam.travel) sur ce fond, et sur la matière montrée : la couleur choisie pour la
+        pièce, sinon celle de la surface usinée et de ses flancs."""
+        from ..cam import travel
+        if self.display == 'filaire':
+            c = QColor(travel.color(self._background().name()))
+        else:
+            part = QColor.fromRgbF(*self.part_color).name() if self.part_color else '#cca378'   # SURFACE
+            c = QColor(travel.color(self._background().name(), part, '#a88561', least=1.7))      # … SIDE
+        return c.redF(), c.greenF(), c.blueF()
+
+    def dash_mm(self) -> tuple:
+        """(trait, vide) du pointillé des déplacements, en mm : les mêmes pixels à tout zoom (`camera`)."""
+        from ..cam import travel
+        x0, y0, z0, x1, y1, z1 = self.bounds()
+        size = max(x1 - x0, y1 - y0, z1 - z0, 1e-3 if self.model is not None else 1.0)
+        mm = 2 * size * 1.5 / self.zoom * math.tan(math.radians(17.5)) / max(1, self.height())
+        return tuple(v * mm for v in travel.DASH)
+
     def _path_batch(self, toolpaths, exag: float = 1.0, dz: float = 0.0):
         """`path_batch` de toutes les trajectoires, rapides comprises (montrés ou non, sans recharger), ses morceaux
         notés (`_path_meta`)."""
         meta = []
-        arr, ranges = path_batch(toolpaths, exag=exag, rapids=True, dz=dz, colors=self.path_colors, meta=meta)
+        tops = self.path_tops(toolpaths) if self.path_tops is not None else None
+        self.path_alerts = []
+        arr, ranges = path_batch(toolpaths, exag=exag, rapids=True, dz=dz, colors=self.path_colors, meta=meta,
+                                 tops=tops, alerts=self.path_alerts)
         self._path_arr, self._path_meta = arr, meta
         return arr, ranges
 
@@ -2754,7 +2840,9 @@ class Panel3D(QWidget):
                 ('parcours', 'v3d_paths', tr('Trajectoires'),
                  tr('Les trajectoires : le calque Trajectoires du dessin, en 2D et en 3D ; chaque parcours a sa '
                     'case dans la liste Éléments (son œil)')),
-                ('rapides', 'v3d_rapids', tr('Rapides'), tr('Déplacements rapides des parcours (en orange)')),
+                ('rapides', 'v3d_rapids', tr('Rapides'),
+                 tr('Déplacements rapides des parcours (en pointillé gris, comme les approches et les liaisons '
+                    'au-dessus du brut)')),
                 ('outil', 'v3d_tool', tr('Outil'), tr('L’outil à sa place pendant la lecture des parcours')),
                 ('grille', 'grid', tr('Grille'), tr('Grille au sol sous la pièce (pas affiché en haut à gauche)')),
                 ('triedre', 'v3d_triad', tr('Trièdre'), tr('Trièdre des axes X, Y, Z en bas à gauche')),
@@ -2851,6 +2939,7 @@ class Panel3D(QWidget):
         if st is not None:                                 # couleurs choisies une fois pour toutes
             self.view.part_color = rgb_of(st.value(PART_COLOR_KEY, ''))
             self.view.edge_color = rgb_of(st.value(EDGE_COLOR_KEY, ''))
+        self.view.path_tops = self._path_tops
         self.view.selectionChanged.connect(self._selection_changed)
         from ..core.pick3d import parse as _parse_filters
         self.view.pick_filters = _parse_filters(st.value(FILTER_KEY) if st is not None else None)   # retenues
@@ -3965,6 +4054,18 @@ class Panel3D(QWidget):
             finally:
                 self._taking = False
         return tps
+
+    def _path_tops(self, paths) -> dict:
+        """Le haut du brut des trajectoires montrées (`cam.travel.tops_of`) ; sur une pièce 3D, celles du panneau FAO
+        seulement : les autres (prises recomposées) sont tournées, leur Z ne dit plus rien."""
+        from ..cam import travel
+        cp = getattr(self.win, 'cam_panel', None)
+        if cp is None:
+            return {}
+        if self.view.model is not None:
+            own = {id(tp) for tp in cp.toolpaths}
+            paths = [tp for tp in paths if id(tp) in own]
+        return travel.tops_of(paths, cp.setup())
 
     def _shown_paths(self, cp, partial: bool = False) -> list:
         """Les trajectoires montrées : celles dont l'œil est ouvert — l'œil, pas marche/arrêt (demande du 25/11) —,

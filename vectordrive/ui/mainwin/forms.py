@@ -360,6 +360,7 @@ class FormsMixin:
         return {'tool_dim': self.dim_options, 'tool_dim_arc': self.dim_options, 'tool_dim_jogged': self.dim_options,
                 'smart_dims': self.dim_options, 'quick_dims': self.dims_settings,
                 'snap_polar': self.polar_step_dialog, 'tool_boundary': self.boundary_gap_dialog,
+                'distribute_h': self.distribute_settings, 'distribute_v': self.distribute_settings,
                 'punch': self.punch_settings, 'tool_punchout': self.punch_settings,
                 'tool_rect3': lambda: self.tool_form_dialog('rect'),
                 'tool_polygon_edge': lambda: self.tool_form_dialog('polygon'),
@@ -367,7 +368,7 @@ class FormsMixin:
                 'text_italic': self.text_style_defaults, 'text_underline': self.text_style_defaults,
                 'tool_text': lambda: self.options_dialog(page='Dessin'),
                 'tool_center_line': lambda: self.options_dialog(page='Dessin'),
-                'tool_eraser': self.brush_settings, 'tool_blob': self.brush_settings,
+                'tool_eraser': self.eraser_settings, 'tool_blob': self.brush_settings,
                 'tool_fillet2': lambda: self.corner_settings('fillet'),
                 'tool_chamfer2': lambda: self.corner_settings('chamfer'),
                 'tool_breakline': self.breakline_settings, 'tool_tan_circle': self.tan_circle_settings,
@@ -394,6 +395,56 @@ class FormsMixin:
         self.settings.setValue('cad/gomme', out)
         self.canvas.eraser_radius = out['radius']
         return out
+
+    def eraser_opts_load(self) -> dict:
+        """Les réglages de la gomme retenus (`cad/gomme_outil`) posés sur le plan de travail ; une valeur illisible
+        reprend celle d'office."""
+        from ..canvas import ERASER_OPTS
+        v = self.settings.value('cad/gomme_outil', None)
+        v = v if isinstance(v, dict) else {}
+        out = dict(ERASER_OPTS)
+        for k in ('angle', 'roundness', 'precision'):
+            try:
+                out[k] = float(v.get(k, out[k]))
+            except (TypeError, ValueError):
+                pass
+        out['angle'] = max(-180.0, min(180.0, out['angle']))
+        out['roundness'] = max(1.0, min(100.0, out['roundness']))
+        out['precision'] = max(0.001, min(1.0, abs(out['precision'])))
+        if v.get('target') in ('auto', 'selection', 'tout'):
+            out['target'] = v['target']
+        self.canvas.eraser_opts = out
+        return out
+
+    def eraser_settings(self, params: dict | None = None):
+        """Clic droit sur la Gomme (Maj+G) : diamètre (mm, le même que [ et ] et le pinceau à aplat), forme du bout
+        (rondeur, angle), précision des courbes réajustées, cible ; retenus d'une session à l'autre ; rend les
+        réglages ou None. Les calques masqués ou verrouillés et les objets cachés ou verrouillés ne sont jamais
+        gommés, les textes non vectorisés sont épargnés."""
+        o = self.eraser_opts_load()
+        d = 2 * max(0.05, float(getattr(self.canvas, 'eraser_radius', 1.0) or 1.0))
+        self.settings.setValue('cad/gomme_outil', dict(o, diameter=d))      # celui de [ et ] proposé
+        targets = [('auto', tr('La sélection s’il y en a une, sinon tout')),
+                   ('selection', tr('La sélection seulement')),
+                   ('tout', tr('Tout ce qu’elle touche'))]
+        p = self._ask('gomme_outil', tr('Gomme'),
+                      [('diameter', float, d, tr('Diamètre (mm)')),
+                       ('roundness', float, o['roundness'], tr('Rondeur (%, 100 : ronde)')),
+                       ('angle', float, o['angle'], tr('Angle (°)')),
+                       ('precision', float, o['precision'], tr('Précision des courbes (mm)')),
+                       ('target', str, o['target'], tr('Gommer'))],
+                      choices={'target': targets}, params=params)
+        if p is None:
+            return None
+        r = max(0.05, abs(float(p['diameter'])) / 2)                     # jamais nul, comme le pinceau à aplat
+        keep = {k: p[k] for k in ('diameter', 'roundness', 'angle', 'precision')}
+        keep['target'] = p['target'] if p['target'] in dict(targets) else o['target']   # illisible : la précédente
+        self.settings.setValue('cad/gomme_outil', keep)
+        self.settings.setValue('cad/gomme', {'radius': r})
+        self.canvas.eraser_radius = r
+        out = self.eraser_opts_load()
+        self.canvas.overlay_update()
+        return dict(out, diameter=2 * r)
 
     def corner_settings(self, kind: str, value: float | None = None):
         """Clic droit sur Raccord ou Chanfrein entre deux traits : le rayon des congés ou la taille des chanfreins,

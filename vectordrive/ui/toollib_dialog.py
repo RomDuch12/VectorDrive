@@ -1,7 +1,8 @@
 """Gestionnaire d'outils : bibliothèque (tools.json), fiche de l'outil
 (réglages, cotes du fabricant, catalogue), silhouette, dessins DXF / STEP,
 catalogues en ligne, import et export (VectorDrive, NeoDrive, TypeEdit .Dbt
-en mode de compatibilité, CSV, données fabricant ISO 13399)."""
+en mode de compatibilité, CSV, données fabricant ISO 13399, process laser de
+TauDrive), fichiers déposés à la souris compris."""
 from __future__ import annotations
 
 import pathlib
@@ -30,6 +31,8 @@ SOURCE_ROLE = Qt.ItemDataRole.UserRole + 3
 PATH_ROLE = Qt.ItemDataRole.UserRole + 4
 FAV_GROUP = Qt.ItemDataRole.UserRole + 5
 PREVIEW = (220, 300)
+#: champs de la source d'un laser dans la fiche
+LASER_KEYS = ('power', 'frequency', 'pulse')
 
 
 def silhouette(tool, w: int = PREVIEW[0], h: int = PREVIEW[1]) -> QPixmap:
@@ -125,13 +128,32 @@ class CatalogsDialog(QDialog):
         return self._open(catalogs.search_url(v, self.ref.text())) if v else None
 
 
+def dropped_paths(mime) -> list[str]:
+    """Les fichiers d'outils (`toollib.IMPORT_EXTS`) et les dossiers d'un glisser-déposer ; []: rien à importer. D'après
+    le nom seulement (« Laiton 1.5 » est un dossier) : aucun disque n'est interrogé pendant le survol."""
+    if mime is None or not mime.hasUrls():
+        return []
+    paths = [u.toLocalFile() for u in mime.urls() if u.isLocalFile()]
+    ext = [pathlib.PurePath(p).suffix.lower() for p in paths]
+    return [p for p, e in zip(paths, ext)
+            if e in toollib.IMPORT_EXTS or not e[1:].isalnum() or e[1:].isdigit()]
+
+
 class _LibTree(QTreeWidget):
     """Arbre de Mes outils : glisser des outils sur un dossier les y range,
     sur un outil les place juste avant lui (réordonner)."""
 
-    def __init__(self, on_drop):
+    def __init__(self, on_drop, on_files=None):
         super().__init__()
-        self.on_drop = on_drop
+        self.on_drop, self.on_files = on_drop, on_files
+
+    def dragEnterEvent(self, ev) -> None:                      # noqa: N802 (API Qt)
+        """Des fichiers d'outils, déposés de l'Explorateur : importés (15/12)."""
+        if self.on_files is not None and dropped_paths(ev.mimeData()):
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()
+            return
+        super().dragEnterEvent(ev)
 
     @staticmethod
     def in_favorites(it) -> bool:
@@ -154,12 +176,22 @@ class _LibTree(QTreeWidget):
 
     def dragMoveEvent(self, ev) -> None:                       # noqa: N802 (API Qt)
         """Refusé dès le survol (`refuses`), plutôt qu'un dépôt qui ne ferait rien."""
+        if self.on_files is not None and dropped_paths(ev.mimeData()):
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()
+            return
         super().dragMoveEvent(ev)
         target = self.itemAt(ev.position().toPoint())
         if target is not None and ev.isAccepted() and self.refuses(target):
             ev.ignore()
 
     def dropEvent(self, ev) -> None:                           # noqa: N802 (API Qt)
+        paths = dropped_paths(ev.mimeData()) if self.on_files is not None else []
+        if paths:
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()
+            self.on_files(paths)
+            return
         target = self.itemAt(ev.position().toPoint())
         if target is not None and self.refuses(target):
             ev.ignore()
@@ -241,6 +273,18 @@ class ToolLibraryDialog(QDialog):
                                                          'sous-dossiers, rangés dans Mes outils comme sur le disque'),
                  self.import_folder_dialog),
                 ('exp', tr('Exporter…'), tr('Les outils de la bibliothèque montrée, dans un fichier'), self.export_dialog),
+                ('tdimp', tr('Importer des process…'), tr('Un ou plusieurs fichiers *.process.json de TauDrive : un '
+                                                        'outil laser par process, dans les dossiers du fichier '
+                                                        '(aussi : les déposer ici à la souris)'),
+                 self.import_process_dialog),
+                ('tdsel', tr('Exporter la sélection…'), tr('Les outils laser choisis, en process que TauDrive relit'),
+                 lambda: self.export_process('selection')),
+                ('tddir', tr('Exporter le dossier choisi…'), tr('Les outils laser du dossier choisi et de ses '
+                                                               'sous-dossiers, gardés dans le fichier'),
+                 lambda: self.export_process('dossier')),
+                ('tdall', tr('Exporter toute la bibliothèque…'), tr('Tous les outils laser de la bibliothèque montrée, '
+                                                                   'avec leurs dossiers'),
+                 lambda: self.export_process('tout')),
                 ('up', '↑', tr('Monter les outils choisis dans leur dossier'), lambda: self.shift(-1)),
                 ('down', '↓', tr('Descendre les outils choisis dans leur dossier'), lambda: self.shift(1)),
                 ('move', tr('Déplacer vers…'), tr('Mettre les outils choisis dans un dossier (existant ou nouveau) — '
@@ -296,6 +340,16 @@ class ToolLibraryDialog(QDialog):
         button('newdir')
         button('imp', ('imp', 'impdir'))
         button('exp')
+        self.buttons['taudrive'] = td = QToolButton()            # échanges avec TauDrive, à portée de main (15/12)
+        td.setText(tr('Process TauDrive'))
+        td.setToolTip(tr('Les outils laser échangés avec TauDrive (*.process.json) : réglages et dossiers gardés dans '
+                         'les deux sens'))
+        td.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(td)
+        for k in ('tdimp', '-', 'tdsel', 'tddir', 'tdall'):
+            m.addSeparator() if k == '-' else m.addAction(self.acts[k])
+        td.setMenu(m)
+        top.addWidget(td)
         button('up')
         button('down')
         button('move')
@@ -334,7 +388,8 @@ class ToolLibraryDialog(QDialog):
         lay.addWidget(self.filters)
         open_large(self, self.settings, 'outils/fenetre_agrandie', full=True)
         split = QSplitter()
-        self.tree = _LibTree(self.dropped)
+        self.tree = _LibTree(self.dropped, self.files_dropped)
+        self.setAcceptDrops(True)                        # fichiers déposés n'importe où dans la fenêtre
         self.tree.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)     # Ctrl / Maj : plusieurs
         from . import tool_favorites as FAV              # une étoile devant chaque outil, les favoris en tête
         self.stars = FAV.StarDelegate(self.tree)
@@ -377,7 +432,23 @@ class ToolLibraryDialog(QDialog):
         form.addRow(tr('Nature'), self.w['kind'])
         self.w['number'] = QSpinBox()
         self.w['number'].setRange(0, 999)
-        form.addRow(tr('N° dans le magasin (T)'), self.w['number'])
+        from .laser_couple import CoupleBox              # laser : puissance, couple F-T proposé (15/12)
+        for key, lab, top_, dec in (('power', 'Puissance laser (%)', 100.0, 3),
+                                    ('pulse', 'Durée d’impulsion laser (ns)', model.PULSE_MAX_NS, 0),
+                                    ('frequency', 'Fréquence laser (kHz)', 1e6, 3)):
+            sb = QDoubleSpinBox() if dec else QSpinBox()
+            if dec:
+                sb.setDecimals(dec)
+            sb.setRange(0, top_)
+            self.w[key] = sb
+            form.addRow(tr(lab), sb)
+            if key == 'pulse':                           # l'entrée du magasin laser, sous la durée qu'elle donne
+                form.addRow(tr('N° dans le magasin (T)'), self.w['number'])
+        self.w['couple'] = CoupleBox(self.w['frequency'], self.w['pulse'], self.w['power'], self.settings,
+                                     lambda: (self.w['number'].value(), self.current is not None and model.auto_entry(
+                                         self.current) and self.w['number'].value() == self.current.number))
+        self.w['number'].valueChanged.connect(lambda _v: self.w['couple'].sync())
+        form.addRow(tr('Couple F-T'), self.w['couple'])
         self.w['flutes'] = QSpinBox()
         self.w['flutes'].setRange(0, 99)
         form.addRow(tr('Nombre de dents'), self.w['flutes'])
@@ -417,6 +488,7 @@ class ToolLibraryDialog(QDialog):
         self.w['profile'] = prow
         gf.addRow(tr('Profil'), prow)
         self.cotes_form = gf
+        self.cotes_box = g
         form.addRow(g)
         g = QGroupBox(tr('Catalogue'))
         gf = QFormLayout(g)
@@ -1227,7 +1299,7 @@ class ToolLibraryDialog(QDialog):
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
         for k in ('new', 'newdir', '-', 'ren', 'dup', 'move', 'up', 'down', 'merge', 'del', '-', 'machines', 'aliases',
-                  '-', 'add', 'keep', '-', 'draw', 'cat'):
+                  '-', 'add', 'keep', '-', 'tdsel', 'tddir', '-', 'draw', 'cat'):
             if k == '-':
                 m.addSeparator()
             elif self.acts[k].isEnabled():
@@ -1325,6 +1397,9 @@ class ToolLibraryDialog(QDialog):
         self._profile = [list(p) for p in (t.profile or [])]
         self._show_profile()
         self.w['number'].setValue(int(t.number))
+        for key in LASER_KEYS:
+            w = self.w[key]
+            w.setValue(type(w.value())(model.as_number(getattr(t, key, 0))))
         self.w['flutes'].setValue(int(t.flutes))
         for key, _l in self.NUM:
             self.w[key].setValue(float(getattr(t, key)))
@@ -1344,7 +1419,13 @@ class ToolLibraryDialog(QDialog):
     def _form_rows(self):
         """(clé, libellé ordinaire, champ, formulaire) des lignes de la fiche qu'une nature masque ou renomme."""
         form = self.form_w.layout()
-        rows = [('flutes', 'Nombre de dents', self.w['flutes'], form)]
+        rows = [('flutes', 'Nombre de dents', self.w['flutes'], form),
+                ('number', 'N° dans le magasin (T)', self.w['number'], form),
+                ('power', 'Puissance laser (%)', self.w['power'], form),
+                ('frequency', 'Fréquence laser (kHz)', self.w['frequency'], form),
+                ('pulse', 'Durée d’impulsion laser (ns)', self.w['pulse'], form),
+                ('couple', 'Couple F-T', self.w['couple'], form),
+                ('cotes', '', self.cotes_box, form)]
         rows += [(k, lab, self.w[k], form) for k, lab in self.NUM]
         rows += [(k, lab, self.w['g_' + k], self.cotes_form) for k, lab in self.COTES]
         rows.append(('profile', 'Profil', self.w['profile'], self.cotes_form))
@@ -1354,12 +1435,10 @@ class ToolLibraryDialog(QDialog):
         """Les champs de la nature choisie (`model.TOOL_KIND_FIELDS`), à leur libellé ; les autres masqués (leur
         valeur gardée)."""
         kind = self.w['kind'].currentData()
-        own = model.kind_fields(kind)
         for key, lab, wdg, form in self._form_rows():
-            if key in model.TOOL_OPTIONAL:
-                form.setRowVisible(wdg, own is None or key in own)
+            form.setRowVisible(wdg, model.shows_field(key, kind))
             label = form.labelForField(wdg)
-            if label is not None:
+            if label is not None and lab:
                 label.setText(tr(model.tool_field_label(key, kind, lab)))
 
     def _kind_changed(self) -> None:
@@ -1486,7 +1565,13 @@ class ToolLibraryDialog(QDialog):
         if kind != model.nature_of(t):                   # la nature montrée d'après la famille, pas changée : gardée
             t.kind = kind                                # (rapprochement par nom et nature des outils DATRON)
         t.number = self.w['number'].value()
+        for key in LASER_KEYS:                           # (une valeur plus fine que le champ : gardée)
+            v = self.w[key].value()
+            if abs(model.as_number(getattr(t, key, 0)) - v) > 5e-4:
+                setattr(t, key, v)
         t.flutes = self.w['flutes'].value()
+        if note:                                         # enregistrée : son entrée du magasin est vue
+            model.confirm_entry(t)
         for key, _l in self.NUM:
             v = self.w[key].value()
             if note and key in model.FEED_KEYS and abs(float(getattr(t, key, 0.0) or 0.0) - v) > 5e-4:  # 3 décimales
@@ -1611,7 +1696,10 @@ class ToolLibraryDialog(QDialog):
         return len(tools)
 
     # --- échanges ----------------------------------------------------------------------------------------
-    def import_file(self, path) -> int:
+    def import_file(self, path, ask: bool | None = None) -> int:
+        """Import direct du fichier `path`, sans aperçu. Des process de TauDrive revenus réglés autrement :
+        la question de l'aperçu, Remplacer ou Garder les deux (`ask` ; None : si la bibliothèque est montrée ;
+        sans fenêtre, la règle d'avant, `_take_returned`). Rend le nombre d'outils ajoutés."""
         if self.source_key() != MINE:                      # un import va toujours dans Mes outils
             self._use_source(MINE)
         try:
@@ -1623,27 +1711,127 @@ class ToolLibraryDialog(QDialog):
         if self.source_key() == MINE:                      # un import = un dossier distinct
             base = toollib.folder_name(path)
             folder = self._reimport_folder(base, tools) or toollib.unique_folder(base, self.mine)
-            dbt = pathlib.Path(path).suffix.lower() in ('.dbt', '.dbtsav')
-            for t in tools:                                # les dossiers d'une base TypeEdit gardés dessous
-                sub = str(t.catalog.get('dossier_typeedit') or '') if dbt else ''
+            for t in tools:                                # les dossiers d'une base TypeEdit, d'un process gardés
+                sub = toollib.sub_folder(t, path)          # dessous
                 toollib.set_folder([t], toollib.join_folder(folder, sub) if sub else folder)
         for t in tools:
             t.id = model.new_id()
+        tools, said = self._returning(tools)
+        got = self._ask_returns(tools) if self._asks(ask) else (*self._take_returned(tools), set())   # 17/12
+        if got is None:                                  # Échap : rien n'est importé
+            self.info.setText(tr('Import annulé : rien n’a été importé'))
+            return 0
+        tools, taken, apart = got
+        said += taken
         where = [toollib.folder_of(t) for t in tools]
-        made = self._replace_imported(tools, keep_folder=True)   # process de TauDrive réimportés : mis à jour
+        made = self._replace_imported([t for t in tools if id(t) not in apart], keep_folder=True)   # réimportés
         self._seal_processes(tools)                      # process de TauDrive : l'empreinte de leurs outils
         self.tools.extend(tools)
         self.persist()
-        hint = self.offer_machine(tools) + made
+        hint = self.offer_machine(tools) + said + made
         self.fill()
         moved = [toollib.folder_of(t) for t, w in zip(tools, where) if toollib.folder_of(t) != w]
         if moved and len(moved) == len(tools):           # tous rangés là où étaient ceux qu'ils remplacent (01/12)
             folder = moved[0]
-        if folder:
+        if folder and tools:
             self.select_folder(folder)
         self.info.setText(tr('{0} outil(s) importé(s) de {1}').format(len(tools), pathlib.Path(path).name) + hint
                           + ('\n' + '\n'.join(notes[:8]) if notes else ''))
         return len(tools)
+
+    def _asks(self, ask: bool | None) -> bool:
+        """Poser la question d'un import direct ? `ask` ; None : si la bibliothèque est montrée (scripts, essais :
+        non)."""
+        return self.isVisible() if ask is None else bool(ask)
+
+    def _ask_returns(self, tools, library=None):
+        """Import sans aperçu (décision du 17/12) : les process de TauDrive revenus réglés autrement — ceux que
+        l'aperçu propose (`ToolImportDialog.changed`), l'outil d'un import d'avant retrouvé compris —, une fenêtre
+        pour tout le lot (`ReturnDialog`) : Remplacer (l'outil de Mes outils prend les réglages du fichier,
+        `tauretour.take`) ou Garder les deux (l'outil du fichier à côté de l'ancien, `_put_beside`), par process ou
+        pour tous. Rend (les outils à ajouter, le compte rendu, l'identité de ceux gardés à côté, que
+        `_replace_imported` laisse), ou None : Échap, rien n'est importé."""
+        from ..cam import tauprocess, tauretour
+        from .tool_import import ReturnDialog, ToolImportDialog
+        library = self.mine if library is None else library
+        if not tauprocess.import_keys(tools):
+            return tools, '', set()
+        said = ''
+        seen = ToolImportDialog(self, {'': list(tools)}, library)    # jamais montrée : sa lecture des retours
+        changed, updates = dict(seen.changed), dict(seen.updates)
+        seen.deleteLater()
+        rows = [(t.id, f'{t.name} — {updates[t.id]}') for t in tools if t.id in changed]
+        if not rows:
+            return tools, said, set()
+        dlg = ReturnDialog(self, rows)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        pick = dlg.choices()
+        taken = [t for t in tools if pick.get(t.id)]
+        for t in taken:
+            tauretour.take(changed[t.id], t)
+        tauprocess.seal([changed[t.id] for t in taken])
+        said += ''.join('\n' + tr('« {0} » ({1}) : réglages repris du fichier').format(
+            changed[t.id].name, toollib.folder_of(changed[t.id])) for t in taken[:8])
+        apart = [t for t in tools if t.id in changed and not pick.get(t.id)]
+        for t in apart:
+            self._put_beside(t, changed[t.id], [*library, *tools])
+        said += self._said_beside([(changed[t.id], t) for t in apart])
+        return [t for t in tools if not pick.get(t.id)], said, {id(t) for t in apart}
+
+    @staticmethod
+    def _twin(t, library) -> bool:
+        """`t` est-il déjà dans `library`, gardé à côté d'un import d'avant sous un nom suffixé (Garder les deux,
+        17/12) — même process, mêmes réglages ?"""
+        from ..cam import tauprocess, tauretour
+        key = tauprocess.key_of(t)
+        return key is not None and any(x is not t and x.name != t.name and tauprocess.stored_key(x) == key
+                                       and tauretour.same_name(x, t) and not tauretour.differences(x, t)
+                                       for x in library)
+
+    @staticmethod
+    def _put_beside(t, mine, pool) -> None:
+        """Garder les deux (17/12) : l'outil du fichier à côté de celui de Mes outils — même dossier, nom suffixé."""
+        toollib.set_folder([t], toollib.folder_of(mine))
+        names, i = {x.name for x in pool if x is not t}, 2
+        while f'{mine.name} ({i})' in names:
+            i += 1
+        t.name = f'{mine.name} ({i})'
+
+    @staticmethod
+    def _said_beside(pairs) -> str:
+        """Le compte rendu de Garder les deux : [(l'outil de Mes outils, celui du fichier)]."""
+        return ''.join('\n' + tr('« {0} » ({1}) : réglé autrement dans le fichier ; gardé, l’outil du fichier est '
+                                  'ajouté à côté : « {2} »').format(x.name, toollib.folder_of(x), t.name)
+                       for x, t in pairs[:8])
+
+    def _take_returned(self, tools) -> tuple:
+        """Import direct (17/12) : un process revenu de TauDrive sans sa clé — d'un dossier exporté, TauDrive ne
+        rend que le chemin sous ce dossier —, réglé autrement, dont l'outil de Mes outils est resté tel que l'import
+        l'a enregistré : ses réglages vont dans cet outil, qui garde son dossier, son nom et sa fiche, comme un
+        process réimporté avec sa clé (`tauretour.take`). Retouché depuis : gardé, l'outil du fichier ajouté à côté
+        (`_replace_imported`). L'aperçu, lui, propose Remplacer ou Garder les deux. Rend (les autres outils, le
+        compte rendu à ajouter)."""
+        from ..cam import tauprocess, tauretour
+        if not tauprocess.import_keys(tools):
+            return tools, ''
+        tpls = tauprocess.legacy_templates(self.mine)
+        left, taken = [], []
+        for t in tools:
+            old, others = tauprocess.reimport(t, self.mine, tpls, tools)
+            x = others[0] if old is None and len(others) == 1 else None
+            if x is not None and tauprocess.stored_key(x) != tauprocess.key_of(t) and tauprocess.unchanged(x, tpls) \
+                    and not any(x is y for y in taken) and tauretour.differences(x, t):
+                tauretour.take(x, t)
+                taken.append(x)
+            else:
+                left.append(t)
+        if not taken:
+            return tools, ''
+        tauprocess.seal(taken)
+        return left, '\n' + '\n'.join(tr('« {0} » ({1}) : le même process, revenu de TauDrive réglé autrement : '
+                                         'réglages repris du fichier').format(x.name, toollib.folder_of(x))
+                                      for x in taken[:8])
 
     def _reimport_folder(self, base: str, tools) -> str:
         """Process de TauDrive réimportés directement (01/12) : le dossier `base` de Mes outils a déjà des outils
@@ -1651,7 +1839,7 @@ class ToolLibraryDialog(QDialog):
         `base`, ou '' : pas un réimport."""
         from ..cam import tauprocess
         names = tauprocess.import_keys(tools)
-        return base if names and any(toollib.folder_of(t) == base and tauprocess.stored_key(t) in names
+        return base if names and any(toollib.in_folder(t, base) and tauprocess.stored_key(t) in names
                                      for t in self.mine) else ''
 
     def _replace_imported(self, tools, keep_folder: bool = False) -> str:
@@ -1664,10 +1852,12 @@ class ToolLibraryDialog(QDialog):
         tpls = tauprocess.legacy_templates(self.mine)    # (outils importés par la 1.86.0 : comparés à leur modèle)
         gone, kept, seen = set(), [], set()
         for t in tools:
-            old, others = tauprocess.reimport(t, self.mine, tpls)
+            old, others = tauprocess.reimport(t, self.mine, tpls, tools)
             if old is not None:
                 gone.add(id(old))
-                if keep_folder:
+                # rangé là où était l'ancien — sauf un import d'avant l'arborescence (15/12), tout à plat
+                flat = tauprocess.raw_of(old) is None and toollib.in_folder(t, toollib.folder_of(old))
+                if keep_folder and not flat:
                     toollib.set_folder([t], toollib.folder_of(old))
             for x in others:                             # (par identité : deux fiches peuvent être égales)
                 if id(x) not in seen:
@@ -1682,7 +1872,9 @@ class ToolLibraryDialog(QDialog):
         lines += [(tr('« {0} » ({1}) : outil d’un import d’avant dont le modèle n’existe plus : gardé à côté, à '
                       'supprimer à la main s’il ne sert plus') if tauprocess.orphan(x, tpls)
                    else tr('« {0} » ({1}) : retouché ou copié depuis l’import, gardé ; l’outil importé est ajouté à '
-                           'côté')).format(x.name, toollib.folder_of(x)) for x in kept][:8]
+                           'côté') if not tauprocess.unchanged(x, tpls)
+                   else tr('« {0} » ({1}) : le même process, réglé autrement dans le fichier ; gardé, l’outil du '
+                           'fichier est ajouté à côté')).format(x.name, toollib.folder_of(x)) for x in kept][:8]
         return '\n' + '\n'.join(lines)
 
     @staticmethod
@@ -1700,9 +1892,42 @@ class ToolLibraryDialog(QDialog):
                                                 tr(toollib.IMPORT_FILTER))
         if not paths:
             return 0
+        return self.import_paths(paths)
+
+    def import_process_dialog(self) -> int:
+        """Process TauDrive › Importer : un ou plusieurs `*.process.json`, vus d'abord."""
+        paths, _ = QFileDialog.getOpenFileNames(self, tr('Importer des process TauDrive'), self._import_start(),
+                                                tr('Process laser TauDrive (*.process.json);;JSON (*.json)'))
+        return self.import_paths(paths) if paths else 0
+
+    def files_dropped(self, paths) -> None:
+        """Fichiers ou dossiers déposés : l'aperçu s'ouvre une fois le dépôt fini (l'Explorateur n'attend pas)."""
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self, lambda: self.import_paths(list(paths)))
+
+    def dragEnterEvent(self, ev) -> None:                         # noqa: N802 — API Qt
+        if dropped_paths(ev.mimeData()):
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()
+
+    def dropEvent(self, ev) -> None:                              # noqa: N802 — API Qt
+        paths = dropped_paths(ev.mimeData())
+        if paths:
+            ev.setDropAction(Qt.DropAction.CopyAction)
+            ev.accept()
+            self.files_dropped(paths)
+
+    def import_paths(self, paths, *, exec_dialog: bool = True):
+        """Les fichiers et dossiers `paths` lus hors du fil de l'interface (un partage réseau peut tarder), puis
+        l'aperçu. Rend le nombre d'outils ajoutés (ou l'aperçu, sans l'ouvrir, si `exec_dialog` est faux)."""
+        from .progress import Cancelled, run
         self._remember_import(paths[0])
         # (les imports vont toujours dans Mes outils, avec l'aperçu : la bibliothèque de l'outil choisi n'y fait rien)
-        return self.import_preview(*toollib.import_files(paths))
+        try:
+            got = run(self, tr('Lecture des outils'), toollib.import_paths, paths)
+        except Cancelled:
+            return 0
+        return self.import_preview(*got, exec_dialog=exec_dialog)
 
     def import_preview(self, imported: dict, notes=(), errors=(), *, exec_dialog: bool = True):
         """Aperçu de l'import (doublons décochés, rangement choisi), puis la
@@ -1719,19 +1944,48 @@ class ToolLibraryDialog(QDialog):
             return dlg
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return 0
-        return self.add_chosen(dlg.chosen())
+        return self.add_chosen(dlg.chosen(), dlg.replacing(), dlg.beside())
 
-    def add_chosen(self, chosen: dict) -> int:
-        """Verse {dossier: [outils]} dans Mes outils (dossiers existants
-        complétés : le rangement a été choisi dans l'aperçu)."""
-        n = 0
+    def _returning(self, tools, library=None) -> tuple:
+        """Process de TauDrive revenus sous un autre dossier ou nom, réglages inchangés (`tauprocess.already`) :
+        l'outil de Mes outils est gardé, rien n'est ajouté. Rend (les autres outils, le compte rendu à ajouter)."""
+        from ..cam import tauprocess
+        library = self.mine if library is None else library
+        if not tauprocess.import_keys(tools):
+            return tools, ''
+        left = [t for t in tools if tauprocess.already(t, library, tools) is None and not self._twin(t, library)]
+        n = len(tools) - len(left)
+        if not n:
+            return left, ''
+        return left, '\n' + tr('{0} outil(s) laser déjà dans Mes outils, aux mêmes réglages : rien d’ajouté').format(n)
+
+    def add_chosen(self, chosen: dict, replacing: dict | None = None, beside: dict | None = None) -> int:
+        """Verse {dossier: [outils]} dans Mes outils (dossiers existants complétés : le rangement a été choisi dans
+        l'aperçu). `replacing` : {identifiant d'un outil importé: l'outil de Mes outils qui prend ses réglages} ;
+        `beside` : {identifiant d'un outil importé: l'outil de Mes outils, gardé aussi (Garder les deux, 17/12)}."""
+        from ..cam import tauprocess, tauretour
+        taken = []
+        for folder in list(chosen) if replacing else ():
+            for t in [t for t in chosen[folder] if t.id in replacing]:
+                mine = next((x for x in self.mine if x is replacing[t.id]), None)
+                if mine is not None:
+                    tauretour.take(mine, t)
+                    taken.append(mine)
+                    chosen[folder].remove(t)
+            if not chosen[folder]:
+                del chosen[folder]
+        tauprocess.seal(taken)
+        n = len(taken)
+        apart = {id(t): beside[t.id] for ts in chosen.values() for t in ts if t.id in (beside or {})}
         for folder, tools in chosen.items():
             for t in tools:
                 t.id = model.new_id()
                 toollib.set_folder([t], folder)
             self.mine.extend(tools)
             n += len(tools)
-        made = self._replace_imported([t for ts in chosen.values() for t in ts])
+        kept = [(apart[id(t)], t) for ts in chosen.values() for t in ts if id(t) in apart]   # Garder les deux
+        made = self._replace_imported([t for ts in chosen.values() for t in ts if id(t) not in apart])
+        made += self._said_beside(kept)
         self._seal_processes([t for ts in chosen.values() for t in ts])
         self.tools = self.mine
         self.persist()
@@ -1753,7 +2007,7 @@ class ToolLibraryDialog(QDialog):
         s = getattr(self.parent(), 'settings', None)
         if s is not None:
             p = pathlib.Path(path)
-            s.setValue('dossier/import_outils', str(p if p.is_dir() else p.parent))
+            s.setValue('dossier/import_outils', str(p.parent if p.suffix.lower() in toollib.IMPORT_EXTS else p))
 
     def _clash_box(self, clash: list, imported: dict):
         """La question d'Importer un dossier quand des dossiers existent déjà (sans l'ouvrir) : (fenêtre, bouton
@@ -1776,7 +2030,7 @@ class ToolLibraryDialog(QDialog):
         box.addButton(QMessageBox.StandardButton.Cancel)
         return box, rep
 
-    def import_folder(self, root, *, replace: bool | None = None) -> int:
+    def import_folder(self, root, *, replace: bool | None = None, ask: bool | None = None) -> int:
         """Import en lot (toollib.import_tree) dans Mes outils : un dossier par
         fichier, les sous-dossiers du disque gardés. Dossier déjà présent :
         remplacé ou doublé (`replace` ; None : demandé). Rend le nombre
@@ -1802,9 +2056,23 @@ class ToolLibraryDialog(QDialog):
             if box.clickedButton() is None or box.buttonRole(box.clickedButton()) == QMessageBox.ButtonRole.RejectRole:
                 return 0
             replace = box.clickedButton() is rep
-        before = {id(t) for t in self.mine}
+        before, kept = {id(t) for t in self.mine}, list(self.mine)
         n, names = toollib.add_folders(self.mine, imported, replace=bool(replace))
-        made = self._replace_imported([t for t in self.mine if id(t) not in before])   # réimport : la même règle
+        fresh, said = self._returning([t for t in self.mine if id(t) not in before],
+                                      [t for t in self.mine if id(t) in before])
+        self.mine[:] = [t for t in self.mine if id(t) in before or any(t is x for x in fresh)]
+        apart: set = set()
+        if self._asks(ask):                              # process revenus réglés autrement : la question
+            got = self._ask_returns(fresh, [t for t in self.mine if id(t) in before])   # (17/12)
+            if got is None:                              # Échap : rien n'est importé
+                self.mine[:] = kept
+                self.info.setText(tr('Import annulé : rien n’a été importé'))
+                return 0
+            fresh, taken, apart = got
+            self.mine[:] = [t for t in self.mine if id(t) in before or any(t is x for x in fresh)]
+            said += taken
+            n = sum(1 for t in self.mine if id(t) not in before)   # ajoutés vraiment
+        made = said + self._replace_imported([t for t in self.mine if id(t) not in before and id(t) not in apart])
         self._seal_processes([t for t in self.mine if id(t) not in before])
         self.tools = self.mine
         self.persist()
@@ -1844,9 +2112,61 @@ class ToolLibraryDialog(QDialog):
     def export_dialog(self) -> None:
         path, flt = QFileDialog.getSaveFileName(self, tr('Exporter les outils'), 'tools.json', tr(toollib.EXPORT_FILTER))
         if path:
+            if 'TauDrive' in flt or path.lower().endswith('.process.json'):
+                self.export_process('tout', path)
+                return
             if 'NeoDrive' in flt and not path.lower().endswith('.neodrive.json'):
                 path = str(pathlib.Path(path).with_suffix('')) + '.neodrive.json'
             self.export_file(path)
+
+    def export_process(self, scope: str = 'tout', path=None) -> int:
+        """Process TauDrive › Exporter : les outils laser choisis (`scope` 'selection'), ceux du dossier choisi
+        ('dossier', ses sous-dossiers gardés) ou de toute la bibliothèque montrée ('tout'), en `*.process.json` que
+        TauDrive relit (`tauprocess.write`). Rend le nombre de process écrits."""
+        from ..cam import tauprocess
+        base, name = None, tr('Process laser')
+        if scope == 'selection':
+            tools = self.selected_tools()
+            if len(tools) == 1:
+                name = tools[0].name.removeprefix(tauprocess.PREFIX)
+        elif scope == 'dossier':
+            base = self.selected_folder() or (toollib.folder_of(self.current) if self.current is not None else '')
+            if not base:
+                self.info.setText(tr('Choisissez d’abord un dossier, ou un de ses outils'))
+                return 0
+            tools = [t for t in self.tools if toollib.in_folder(t, base)]
+            name = toollib.folder_parts(base)[-1]
+        else:
+            tools = list(self.tools)
+        if not any(t.kind == 'laser' for t in tools):
+            self.info.setText(tr('Aucun outil laser à exporter : un process TauDrive est un outil laser'))
+            return 0
+        if path is None:
+            for c in '<>:"/\\|?*':
+                name = name.replace(c, '_')
+            from .workdirs import start_folder
+            s = self.settings
+            start = pathlib.Path(start_folder(s, 'import_outils') if s is not None else '') / (name + tauprocess.SUFFIX)
+            path, _f = QFileDialog.getSaveFileName(self, tr('Exporter vers TauDrive'), str(start),
+                                                   tr('Process laser TauDrive (*.process.json)'))
+            if not path:
+                return 0
+        p = pathlib.Path(path)
+        full = p.with_name(tauprocess.file_name(p.name))
+        from .progress import Cancelled, run
+        try:
+            if full != p and run(self, tr('Export vers TauDrive'), full.exists) and QMessageBox.question(
+                    self, tr('Exporter vers TauDrive'), tr('« {0} » existe déjà. Le remplacer ?').format(full.name)) \
+                    != QMessageBox.StandardButton.Yes:   # nom complété après la fenêtre : elle n'a pas pu le demander
+                return 0
+            full, n, notes = run(self, tr('Export vers TauDrive'), tauprocess.write, full, tools, base)
+        except Cancelled:
+            return 0
+        except (OSError, ValueError) as ex:
+            self.info.setText(tr('Export impossible : {0}').format(ex))
+            return 0
+        self.info.setText('\n'.join([tr('{0} process écrit(s) pour TauDrive : {1}').format(n, full.name)] + notes[:8]))
+        return n
 
     def draw(self) -> dict | None:
         t = self.selected()
@@ -1890,11 +2210,13 @@ class ToolLibraryDialog(QDialog):
         c.id = model.new_id()
         if any(x.number == c.number for x in s.tools) and not model.keeps_number(c):   # laser de TauDrive : son T
             c.number = max(x.number for x in s.tools) + 1
+            model.mark_entry(c)
         s.tools.append(c)
         self.panel.save(s)
         self.fill()                                      # la copie paraît tout de suite sous « Outils du document »
         self.select(t)
-        self.info.setText(tr('« {0} » ajouté aux outils du document (T{1})').format(c.name, c.number))
+        self.info.setText(tr('« {0} » ajouté aux outils du document').format(c.name) if c.kind == 'laser' else
+                          tr('« {0} » ajouté aux outils du document (T{1})').format(c.name, c.number))
         return 1
 
     def copy_to_mine(self) -> int:

@@ -119,12 +119,13 @@ class Reimport(Env):
         self.addCleanup(imp.deleteLater)
         new = next(iter(imp.tools.values()))
         self.assertNotIn(new.id, imp.dups, 'avant : vu comme un doublon, décoché')
-        self.assertIn('remplace celui d’un import d’avant', imp.updates[new.id])
+        self.assertIn('Puissance 80 → 55 %', imp.updates[new.id])      # 17/12 : réglé autrement, proposé
         self.assertIn(new.id, imp.checked_ids())
-        dlg.add_chosen(imp.chosen())
+        imp.replace_box.setChecked(True)
+        dlg.add_chosen(imp.chosen(), imp.replacing(), imp.beside())
         lasers = [t for t in dlg.mine if t.kind == 'laser']
         self.assertEqual([t.power for t in lasers], [55.0], 'avant : les deux gardés')
-        self.assertNotIn(old, dlg.mine)
+        self.assertEqual([t for t in dlg.mine if t.kind == 'laser'], [old])   # 17/12 : il a pris les réglages
         self.assertEqual(TPL.user_templates(), {})                              # rtaup : plus de modèle
 
     def test_preview_keeps_a_retouched_tool(self):
@@ -134,7 +135,8 @@ class Reimport(Env):
         dlg.persist()
         imp = dlg.import_preview(*toollib.import_files([str(self.path)]), exec_dialog=False)
         self.addCleanup(imp.deleteLater)
-        self.assertFalse(getattr(imp, 'updates', {}))
+        self.assertIn('Puissance 70 → ', ''.join(imp.updates.values()))     # 15/12 : la différence est dite
+        self.assertFalse(imp.replace_box.isChecked(), 'garder les deux, sauf choix')
         imp.set_checked(list(imp.tools), True)
         dlg.add_chosen(imp.chosen())
         self.assertIn(mine, dlg.mine)
@@ -226,9 +228,9 @@ class Numbers(Env):
         s = model.CamSetup(tools=[a, b], operations=[model.Operation(kind='laser', tool_id=a.id),
                                                      model.Operation(kind='laser', tool_id=b.id)])
         r = preflight.inspect(doc, s, [strategies.compute(doc, s, o) for o in s.operations])
-        text = next(t for _lv, t in r.notes if 'T2 est appelé pour 2' in t)
+        text = next(t for _lv, t in r.notes if 'L’entrée n° 2 du magasin laser est appelée pour 2' in t)
         self.assertNotIn('appliquera ce que porte son magasin', text, 'avant : vrai d’une seule sorte de machine')
-        self.assertIn('son magasin ou le programme', text)
+        self.assertIn('viennent de cette entrée ou du programme', text)        # 15/12 : le texte d'un laser
 
 
 class Texts(unittest.TestCase):

@@ -39,6 +39,9 @@ from typing import Callable
 
 #: version de l'API ; un plugin qui en demande une autre n'est pas chargé
 API_VERSION = 1
+#: version des réglages de plugin (`Api.add_options_page`) ; une carte qui en demande une plus récente n'est pas montrée
+#: (c'est dit à sa place), le plugin reste chargé
+OPTIONS_VERSION = 1
 ENV_PATHS = 'VECTORDRIVE_PLUGINS'
 ENV_OFF = 'VECTORDRIVE_NO_PLUGINS'
 #: réglage des plugins décochés dans F10 › Plugins : noms de module séparés par `;` (ni importés ni chargés)
@@ -147,6 +150,19 @@ class CamSettingSpec:
 
 
 @dataclass
+class OptionsPageSpec:
+    """Une carte de réglages dans l'onglet du plugin (F10, demande du 15/12) : voir `Api.add_options_page`."""
+    title: str
+    options: tuple = ()             # dict aux noms des champs de `ui.options.Opt`, ou `Opt`
+    build: Callable | None = None   # build(window, settings) → QWidget
+    icon: str = ''
+    tip: str = ''
+    changed: Callable | None = None     # changed(window, {clé: valeur}) après OK
+    version: int = 1
+    module: str = ''
+
+
+@dataclass
 class Registry:
     """Contributions des plugins chargés."""
     plugins: list = field(default_factory=list)
@@ -181,10 +197,18 @@ class Registry:
     quotes: list = field(default_factory=list)
     #: sondes de ces devis : {fonction : ready() → vrai si un devis est réglé}, sans le calculer
     quote_ready: dict = field(default_factory=dict)
+    #: page 2 du BAT donnée par un plugin (16/12) : fonction(dessin, gravures, réglage du BAT, devis) → page ou None
+    quote_pages: list = field(default_factory=list)
+    #: {fonction de `quote_pages` : 'name', 'chosen', 'choose', 'layout', 'prepare', 'note'}
+    quote_page_choices: dict = field(default_factory=dict)
     #: sections de la boîte noire du devis (08/12) : {nom : (libellé, valeur(réglages) → réglages actuels)}
     blackbox_sections: dict = field(default_factory=dict)
     #: champs de ces sections (09/12) : {nom : [(clé, libellé, état d'office)]} — masqué, affiché figé, technicien
     blackbox_fields: dict = field(default_factory=dict)
+    #: noms des réglages du devis : fonction(clé, chemin) → nom, ou None (19/12)
+    quote_labels: list = field(default_factory=list)
+    #: réglages d'affichage du devis, retenus d'un BAT à l'autre : clé → champs, ou None (19/12)
+    quote_options: dict = field(default_factory=dict)
     nc_readers: list = field(default_factory=list)           # (libellé, extensions, lecture, reconnaissance)
     #: catalogues d'opérations machine : (libellé, fonction() → [cam.catalog.Entry ou dict])
     instruction_catalogs: list = field(default_factory=list)
@@ -200,6 +224,8 @@ class Registry:
     config_data: list = field(default_factory=list)
     #: accueils du premier lancement (`ui.welcome`) : WelcomeSpec, dans l'ordre de chargement
     welcomes: list = field(default_factory=list)
+    #: réglages des plugins dans F10, une carte chacun (OptionsPageSpec), dans l'ordre de déclaration
+    options_pages: list = field(default_factory=list)
     #: points d'extension entre plugins (`Api.provide`) : nom → (objet, module du plugin qui l'offre)
     provided: dict = field(default_factory=dict)
 
@@ -213,6 +239,7 @@ class Api:
     les fichiers : elles déclarent des contributions."""
 
     version = API_VERSION
+    options_version = OPTIONS_VERSION                   # réglages de plugin ; absent : pas d'`add_options_page`
 
     def __init__(self, registry: Registry, info: PluginInfo):
         self._r = registry
@@ -330,6 +357,24 @@ class Api:
         self._r.welcomes[:] = [w for w in self._r.welcomes if w.key != k]
         self._r.welcomes.append(WelcomeSpec(k, str(label), show, max(1, int(version)), self.info.module))
 
+    def add_options_page(self, title: str, options=(), *, build: Callable | None = None, icon: str = '',
+                         tip: str = '', changed: Callable | None = None, version: int = OPTIONS_VERSION) -> None:
+        """Les réglages du plugin dans F10 (demande du 15/12), dans son onglet : une carte `title` par appel. Deux
+        façons, qui se cumulent. `options` : des réglages simples décrits comme ceux du cœur, dans des dict (« key »
+        conseillée « <module>/<réglage> », « label », « kind » : bool, int, float, choice, text, folder, folders,
+        file, color ou font ; facultatifs « default », « lo », « hi », « suffix », « decimals », « choices »
+        ((valeur, libellé)…), « tip », « restart », « extra ») ; F10 en fait les champs, la recherche, Réinitialiser
+        et l'écriture à OK, et `vectordrive.ui.options.value(settings, clé)` les lit. `build(window, settings)` : un
+        QWidget du plugin, fait quand on ouvre son onglet ; ses méthodes facultatives `apply()` (OK) et
+        `restore_defaults()` (Réinitialiser) sont appelées. `changed(window, {clé: valeur})` : après OK, les réglages
+        d'`options` qui ont changé. `icon` : nom d'une icône du cœur ; `version` : celle des réglages de plugin dont
+        la carte a besoin (`options_version`). Une erreur est dite dans la carte. Même titre : remplacée."""
+        title = str(title)
+        self._r.options_pages[:] = [s for s in self._r.options_pages
+                                    if (s.module, s.title) != (self.info.module, title)]
+        self._r.options_pages.append(OptionsPageSpec(title, tuple(options or ()), build, str(icon or ''),
+                                                     str(tip or ''), changed, int(version), self.info.module))
+
     def add_about(self, line: str) -> None:
         self._r.about.append(line)
 
@@ -382,6 +427,27 @@ class Api:
         if ready is not None:
             self._r.quote_ready[fn] = ready
 
+    def add_quote_page(self, fn: Callable, name: str = '', chosen: Callable | None = None,
+                       choose: Callable | None = None, layout: Callable | None = None,
+                       prepare: Callable | None = None, note: Callable | None = None) -> None:
+        """Page 2 du BAT propre au plugin (demande du 16/12 : « Devis_offre (cochable pour être la page 2 du BAT) ») :
+        `fn(dessin, gravures, réglage du BAT, devis)` → une page, ou None (la page du devis de VectorDrive, comme sans
+        elle). Demandée seulement quand « Joindre le devis en page 2 » est coché et qu'un devis est réglé ; `devis` :
+        celui d'`add_quote`, complété (numéro, date, référence, client et ses coordonnées). Appelée dans le fil de
+        calcul : pas d'accès aux fenêtres. La page a les attributs de `io.quote_page.QuotePage` dont l'écriture se
+        sert : `prims`, `width`, `height` (mm), `fields` et `pdf_fields()` ; facultatif : `rappels`, des lignes dites
+        dans la barre d'état une fois le BAT écrit. Une exception : le BAT est écrit sans page 2, la raison dite dans la
+        barre d'état (telle quelle pour `io.quote_page.PageRefused`).
+
+        Avec `name`, `chosen()` et `choose(vrai ou faux)`, la fenêtre du BAT propose « Page 2 : aucune / devis détaillé /
+        `name` ». `layout(fenêtre principale, fenêtre du BAT, gravures, exec_dialog)` ouvre la fenêtre de mise en page de
+        cette page ; `note(fenêtre principale, dessin, gravures)` → {'refus': '', 'rappels': []}, dit sous le choix : sans
+        long calcul ; `prepare(fenêtre principale)`, appelée dans le fil de l'interface juste avant l'écriture, relève ce
+        que `fn` ne peut pas lire (parcours FAO…) et rend, s'il faut, une fonction appelée après."""
+        self._r.quote_pages.append(fn)
+        self._r.quote_page_choices[fn] = {'name': name, 'chosen': chosen, 'choose': choose, 'layout': layout,
+                                          'prepare': prepare, 'note': note}
+
     def add_blackbox_section(self, name: str, label: str, current: Callable) -> None:
         """Une section de la boîte noire du devis (demande du 08/12 : « boite noire à parametres figés pour le
         devisage, devis totalement programmable pour la direction, non pour users » ; `io.blackbox`) : les réglages
@@ -390,6 +456,18 @@ class Api:
         `BlackBoxError` : devis refusé, message clair), ne montre pas ses paramètres hors `blackbox.is_direction()`, et
         les y scelle en mode direction par `blackbox.program({name: …})`. Même nom : remplacée."""
         self._r.blackbox_sections[str(name)] = (str(label), current)
+
+    def add_quote_labels(self, fn: Callable) -> None:
+        """Les noms montrés des réglages du devis du plugin, quand un BAT propose de les garder (19/12) :
+        `fn(clé, chemin)` → nom, ou None ; `chemin` : les champs dans le JSON du réglage, () pour un réglage simple.
+        Des réglages de même nom sont montrés et gardés ensemble."""
+        self._r.quote_labels.append(fn)
+
+    def add_quote_options(self, key: str, fields=None) -> None:
+        """Réglage d'affichage du devis (19/12) : changé depuis un BAT, il est retenu pour le suivant sans rien demander.
+        `fields` : les champs de son JSON qui en sont (un nom, ou un chemin) ; sans eux, toute la clé (le choix de la
+        page 2). Un réglage qu'on ne déclare pas est traité comme un prix : gardé sur demande seulement."""
+        self._r.quote_options[str(key)] = None if fields is None else tuple(fields)
 
     def add_blackbox_fields(self, name: str, fields) -> None:
         """Les champs de la section `name` de la boîte noire du devis (réponse du 09/12 : « la direction doit pouvoir
@@ -888,6 +966,7 @@ def _finish(info: PluginInfo, reg, why: str = '') -> PluginInfo:
         info.description = info.description or traceback.format_exc(limit=3)
         for k in [k for k, v in REGISTRY.provided.items() if v[1] == info.module]:
             del REGISTRY.provided[k]                # ses points d'extension ne servent pas aux autres
+        REGISTRY.options_pages[:] = [s for s in REGISTRY.options_pages if s.module != info.module]
     return info
 
 

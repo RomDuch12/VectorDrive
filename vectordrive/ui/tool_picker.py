@@ -733,6 +733,7 @@ class ToolCombo(QComboBox):
         """Textes des outils de la liste, d'après leurs fiches (une fiche modifiée dans « Choisir un outil »)."""
         docs = {t.id: t for t in self.doc_tools}
         num = toollib.shows_number(self.machine[0], self.settings)     # Datron, Tau… : sans « T127 » (14/12)
+        num = num and not str(self.op_kind or '').startswith('laser')
         labels = dict(zip(docs, toollib.list_labels(docs.values(), num)))   # homonymes départagés
         for i in range(self.count()):
             d = self.itemData(i)

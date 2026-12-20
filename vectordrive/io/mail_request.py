@@ -15,7 +15,8 @@ Sûreté :
 
 * taille du message bornée (`MAX_FILE`), celle de chaque pièce (`MAX_PART`), leur nombre (`MAX_PARTS`), leur total
   (`MAX_TOTAL`) et le texte lu (`MAX_TEXT`) ; une pièce trop grosse est refusée sans être décodée ;
-* pièces jointes jamais ouvertes ni exécutées : seules les extensions de `KINDS` sont écrites (dessins, PDF, images,
+* pièces jointes jamais exécutées (vues dans la fenêtre seulement, `ui.mail_preview`) :
+  seules les extensions de `KINDS` sont écrites (dessins, PDF, images,
   documents sans macros), sous un nom nettoyé (`clean_name` : ni chemin, ni caractère interdit ou invisible, ni nom
   réservé de Windows, ni nom caché), sans jamais écraser un fichier (« nom (2).ext ») ; une signature qui contredit
   l'extension (PDF, PNG, JPEG, GIF) est refusée ;
@@ -26,6 +27,7 @@ Sûreté :
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import os
 import pathlib
@@ -65,7 +67,8 @@ IMPORTABLE = ('.svg', '.dxf', '.pdf', '.ai', '.eps', '.ps', '.plt', '.hpgl', '.p
 IMPORT_FIRST = ('.svg', '.dxf', '.ai', '.eps', '.ps', '.plt', '.hpgl')
 #: début attendu du contenu, par extension (un .pdf qui n'en est pas un est refusé)
 MAGIC = {'.pdf': (b'%PDF',), '.png': (b'\x89PNG',), '.jpg': (b'\xff\xd8',), '.jpeg': (b'\xff\xd8',),
-         '.gif': (b'GIF87a', b'GIF89a')}
+         '.gif': (b'GIF87a', b'GIF89a'), '.bmp': (b'BM',), '.webp': (b'RIFF',),
+         **{e: (b'II*\0', b'MM\0*', b'II+\0', b'MM\0+') for e in ('.tif', '.tiff')}}
 RESERVED = {'CON', 'PRN', 'AUX', 'NUL', 'CLOCK$', 'CONIN$', 'CONOUT$', *(f'COM{i}' for i in range(1, 10)),
             *(f'LPT{i}' for i in range(1, 10))}
 #: messageries publiques : leur domaine ne désigne pas un client
@@ -310,7 +313,8 @@ def vet(att: Attachment, data: bytes, total: int) -> Attachment:
     elif total + att.size > MAX_TOTAL:
         att.reason = tr('au-delà de {0} Mo de pièces jointes').format(MAX_TOTAL // (1024 * 1024))
     elif ext in MAGIC and not (any(data.startswith(m) for m in MAGIC[ext])
-                               or (ext == '.pdf' and b'%PDF' in data[:1024])):
+                               or (ext == '.pdf' and b'%PDF' in data[:1024])) \
+            or (ext == '.webp' and data[8:12] != b'WEBP'):
         att.reason = tr('contenu qui ne correspond pas à l’extension')
     else:
         att.kind, att.data = KINDS[ext], data
@@ -440,26 +444,108 @@ def extract(req: MailRequest, folder, names=None) -> tuple:
 
 
 # --- indices relevés dans le texte ------------------------------------------------------------------------------
-NUM = r'(\d{1,5}(?:[.,]\d{1,3})?)'
+SPACES = '     '                    # séparateurs de milliers : espace, insécables, fine
+#: « 1 200 », « 12 500,5 » : milliers séparés par une espace
+GROUPED = rf'[1-9]\d{{0,2}}(?:[{SPACES}]\d{{3}})+(?!\d)(?:[.,]\d{{1,3}})?'
+_PLAIN = r'\d{1,5}(?:[.,]\d{1,3})?'
+NUM = rf'({GROUPED}|{_PLAIN})'
 UNIT = r'(?:(mm|cm|m)(?![a-zà-ÿ]))'                     # suivi de « ? » : unité facultative
-_DIMS = re.compile(rf'(?<![\w.,]){NUM}\s*{UNIT}?\s*(?:[x×X*]|sur)\s*{NUM}\s*{UNIT}?'
-                   rf'(?:\s*(?:[x×X*])\s*{NUM}\s*{UNIT}?)?', re.I)
-_DIAM = re.compile(rf'(?:Ø|ø|⌀|(?<![a-zà-ÿ])diam(?:[èe]tre|\.)?)\s*:?\s*(?:de\s+)?{NUM}\s*{UNIT}?', re.I)
-_THICK = re.compile(rf'(?<![a-zà-ÿ])(?:[ée]paisseur|[ée]p\.?)\s*(?:de\s+)?:?\s*{NUM}\s*(mm)?', re.I)
 WORDS = {'un': 1, 'une': 1, 'deux': 2, 'trois': 3, 'quatre': 4, 'cinq': 5, 'six': 6, 'sept': 7, 'huit': 8,
          'neuf': 9, 'dix': 10, 'douze': 12, 'quinze': 15, 'vingt': 20, 'trente': 30, 'cinquante': 50, 'cent': 100}
 _COUNTED = (r'pi[èe]ces?|pcs?|pces?|ex(?:emplaires?|\.)?|unit[ée]s?|plaques?|plaquettes?|[ée]tiquettes?|badges?'
             r'|panneaux?|copies?|gravures?|pi[èe]ce')
-_QTY = re.compile(rf'(?<![a-zà-ÿ])(?:quantit[ée]s?|qt[ée]|qty|nombre|nb)\s*(?:souhait[ée]e?|demand[ée]e?)?'
-                  rf'\s*[:=]?\s*(\d{{1,6}})|(?<![\w.,])(\d{{1,6}}|{"|".join(WORDS)})\s+(?:{_COUNTED})\b'
-                  rf'(?!\s+joint)', re.I)                # « pièce(s) jointe(s) » : pas une quantité
-_DELAYS = (re.compile(r'(?:pour le|avant le|d[\'’]ici le|au plus tard le|livr[ée]e?s? le|livraison le)\s+'
+#: un nombre qui suit « x » : « 100 x 2 500 ex. » n'est pas 100 × 2500
+_NUM2 = rf'({GROUPED}(?!\s{{1,3}}(?:{_COUNTED})\b)|{_PLAIN})'
+#: (les espaces d'un motif sont bornés : une longue suite d'espaces ne coûte rien)
+_DIMS = re.compile(rf'(?<![\w.,]){NUM}\s{{0,12}}{UNIT}?\s{{0,12}}(?:[x×X*]|sur)\s{{0,12}}{_NUM2}\s{{0,12}}{UNIT}?'
+                   rf'(?:\s{{0,12}}(?:[x×X*])\s{{0,12}}{_NUM2}\s{{0,12}}{UNIT}?)?', re.I)
+_DIAM = re.compile(rf'(?:Ø|ø|⌀|(?<![a-zà-ÿ])diam(?:[èe]tre|\.)?)\s{{0,12}}:?\s{{0,12}}(?:de\s{{1,12}})?'
+                   rf'{NUM}\s{{0,12}}{UNIT}?', re.I)
+_THICK = re.compile(rf'(?<![a-zà-ÿ])(?:[ée]paisseur|[ée]p\.?)\s{{0,12}}(?:de\s{{1,12}})?:?\s{{0,12}}'
+                    rf'{NUM}\s{{0,12}}{UNIT}?', re.I)
+#: un nombre de pièces : milliers par espaces (pas devant « x 50 » : « 2 100 x 50 » n'est pas 2100), par points, ou nu
+_COUNT = (rf'{GROUPED}(?!\s{{0,3}}(?:mm|cm|m)?\s{{0,3}}[x×X*]\s{{0,3}}\d)|[1-9]\d{{0,2}}(?:\.\d{{3}})+(?!\d)|'
+          r'\d{1,6}')
+_QTY = re.compile(rf'(?<![a-zà-ÿ])(?:quantit[ée]s?|qt[ée]|qty|nombre|nb)\s{{0,12}}(?:souhait[ée]e?|demand[ée]e?)?'
+                  rf'\s{{0,12}}[:=]?\s{{0,12}}({_COUNT})|(?<![\w.,])({_COUNT}|{"|".join(WORDS)})\s{{1,12}}'
+                  rf'(?:{_COUNTED})\b(?!\s{{1,12}}joint)', re.I)      # « pièce(s) jointe(s) » : pas une quantité
+# --- ce qui rend une valeur douteuse : ce qui la précède ou la suit
+_NEGATED = re.compile(r'(?:(?<![a-zà-ÿ])(?:pas|ni|sans|non|sauf|jamais|rien|plut[ôo]t que|au lieu)\s{1,3}'
+                      r'(?:(?:forc[ée]ment|obligatoirement|n[ée]cessairement|vraiment)\s{1,3})?'
+                      r'(?:(?:en|de|du|des|la|le|les|une?)\s{1,3}|[dl][\'’]\s?){0,3}|(?<![a-zà-ÿ])non-)$', re.I)
+_REFUSED = re.compile(r'\s{1,3}ne\s|\s{1,3}n[\'’]', re.I)                            # « l'inox ne convient pas »
+_VAGUE = re.compile(r'(?:\d\s{0,3}(?:à|a|ou|et)|\d[-–/]|(?<![a-zà-ÿ])(?:environ|entre|moins(?: de)?|plus de|'
+                    r'mini(?:mum)?|maxi(?:mum)?|jusqu[\'’]à)|~|±)\s{0,3}$', re.I)
+_OR_MORE = re.compile(rf'\s{{0,3}}(?:(?:à\s{{1,3}}\d[\d{SPACES}]{{0,8}}(?:{_COUNTED})|ou\s{{1,3}}\d)|'
+                      r'environ|mini(?:mum)?(?![a-z])|maxi(?:mum)?(?![a-z])|ou plus|et plus)', re.I)
+_TO = re.compile(r'\s{0,3}(?:à|ou)\s{0,3}\d|[-–/]\d|[.,]\d')             # « Quantité : 10 à 20 », « 10/20 », « 2,5 »
+_OR_SIZE = re.compile(r'\s{0,3}(?:à|ou)\s{0,3}\d')
+_ODD_UNIT = re.compile(r'\s{0,3}(?:(?:dm|pouces?|po|in|inch(?:es)?|pieds?|ft)(?![a-zà-ÿ])|["”″])', re.I)
+_QTY_LABEL = re.compile(r'(?:quantit[ée]s?|qt[ée]|qty|nombre|nb)\s{0,3}[:=]?\s{0,3}$', re.I)
+_CODE_LABEL = re.compile(r'(?:(?<![a-zà-ÿ])(?:r[ée]f\S{0,8}|lot|article|commande|cde)|n[°º])\s{0,3}[:#]?\s{0,3}$', re.I)
+_LISTED = re.compile(r'(?:^|[\n;,•*–-])[ \t]{0,3}$')                # « 2 300 x 200 » en tête de ligne : 2 de 300 ?
+_DIGIT_BEFORE = re.compile(r'\d[    ]$')
+_SPLIT = re.compile(r'\s?\d{3}(?!\d)')                       # « 100 x 2 500 ex. » : 2 et 500, ou 2500 ?
+_TIMES = re.compile(r'[x×*]\s{0,3}$', re.I)
+_AMBIGUOUS = re.compile(r'[1-9]\d{0,2}[.,]\d{3}$')                        # « 1.200 » : 1,2 ou 1200 ?
+# --- ce que dit la phrase autour d'une valeur (16/12) : une règle générale, pas une liste de cas
+#: demande annulée, refusée, remplacée, ancienne : ni le nombre, ni les cotes, ni la matière ne sont sûrs
+_OTHER_TIME = re.compile(
+    r'(?<![a-zà-ÿ])(?:annul\w*|supprim\w*|enlev\w*|remplac\w*|corrig\w*|correction|erreur|erron[ée]\w*|au lieu|'
+    r'(?:pas|plus|aucun) (?:besoin|de)|finalement|en fait|plut[ôo]t|en trop|'
+    r'avi(?:ons|ez)|avai(?:t|s|ent)|[ée]tai(?:t|ent)|'
+    r'av(?:ons|ez) (?:d[ée]j[àa] )?(?:command|re[çc]u|livr|fait|factur)\w*|d[ée]j[àa]|derni[èe]re?s? (?:fois|commande|'
+    r'livraison|s[ée]rie|devis|facture)|pr[ée]c[ée]dent\w*|ancien\w*|'
+    r'(?:l[\'’]an|l[\'’]ann[ée]e|mois) (?:dernier|derni[èe]re|'
+    r'pass[ée]e?)|habituel\w*|d[\'’]habitude|auparavant|identiques? [àa]|'
+    r'(?:m[êe]me|comme) que|comme (?:la|les|sur|pour)|'
+    r'par exemple|exemple|peut-[êe]tre|[ée]ventuel\w*|voire|si possible|stock|reste(?:nt)?)(?![a-zà-ÿ])|'
+    r'(?<![a-zà-ÿ])(?:ne |n[\'’](?!h[ée]sit))[^.!?\n]{1,40}?'
+    r'(?<![a-zà-ÿ])(?:pas|plus|jamais|aucun\w*)(?![a-zà-ÿ])', re.I)
+#: lot, répétition, fréquence, total à calculer : le nombre écrit n'est peut-être pas celui à faire
+_BATCH = re.compile(
+    r'(?<![a-zà-ÿ])(?:(?:par|chaque|tous les|toutes les) (?:an|ann[ée]e|mois|semaine|jour|trimestre|semestre|'
+    r'lot|jeu|bo[îi]te|'
+    r'carton|paquet|sachet|personne|poste|machine|s[ée]rie|mod[èe]le|type|taille|r[ée]f[ée]rence|couleur)s?|annuel\w*|'
+    r'mensuel\w*|hebdo\w*|r[ée]guli[èe]re\w*|(?:sous-)?lots?|jeux?|paquets?|bo[îi]tes?|cartons?|sachets?|planches?|'
+    r's[ée]ries?|fois|chacune?s?|de chaque|dont|en plus|suppl[ée]mentaires?|[àa] partir de|d[èe]s|au choix|'
+    r'tranches?|paliers?|'
+    r'd[ée]gressif\w*)(?![a-zà-ÿ])|/\s?(?:an|mois|semaine|jour|lot|bo[îi]te)(?![a-zà-ÿ])|\d\s?\+\s?\d|\+\s?\d', re.I)
+#: adresse, page, plan : un nombre qui n'est pas une quantité
+_PLACE = re.compile(r'(?<![a-zà-ÿ])(?:rue|avenue|av\.|boulevard|bd|all[ée]e|impasse|chemin|quai|route|lieu-dit|'
+                    r'page|plan|article|chapitre|figure|photo|rep[èe]re|r[ée]f(?:[ée]rence)?\.?|mod[èe]le|'
+                    r'n[°º])[^,;:\n]{0,24}$', re.I)
+#: un nombre annoncé sans nom : « il en faut 20 », « commande de 10 », « mais 20 »
+_BARE = re.compile(r'(?<![a-zà-ÿ])(?:en (?:faut|faudrait|voudr\w+|veux|voulons|prend\w*|command\w*|souhait\w*|fait)|'
+                   r'mais(?: de)?|'
+                   r'plut[ôo]t|finalement|seulement|passe[rz]? [àa]|commande (?:de|pour)|dont|et non|ou)\s{1,3}'
+                   r'([1-9]\d{0,4})(?![\w.,/]|\s{0,3}(?:[x×*%€°]|'
+                   r'(?:mm|cm|m|euros?|jours?|j|semaines?|mois|ans?|h|heures?|kg|g|'
+                   r'trous?|vis|lignes?|couleurs?|faces?|rue|janvier|f[ée]vrier|mars|avril|mai|juin|juillet|ao[ûu]t|'
+                   r'septembre|octobre|novembre|d[ée]cembre)(?![a-zà-ÿ])))', re.I)
+#: matière imitée, ou celle d'une autre pièce : « imitation laiton », « vis inox »
+_LOOKS = re.compile(r'(?<![a-zà-ÿ])(?:imitation|imitant|simili|faux|fa[çc]on|aspect|effet|couleur|teinte|ton|finition|'
+                    r'(?:de )?type|style|genre|similaire|[ée]quivalent\w*|comme|vis|visserie|boulons?|rivets?|'
+                    r'entretoises?|'
+                    r'goujons?|aimants?|chevilles?|sur|support|cadre|fond|dor[ée]\w*)\s{1,3}'
+                    r'(?:(?:en|de|du|[àa]|au|l[ea]|un|une)'
+                    r'\s{1,3}|[dl][\'’]\s?){0,2}$', re.I)
+_LOOKS_AFTER = re.compile(r'\s{1,3}(?:imitation|ou (?:[ée]quivalent|similaire|autre|non)|[ée]ventuel)', re.I)
+#: ce qui annonce des cotes : « de 1 200 x 800 » est 1200, « plaque 3 200 x 100 » peut-être 3 de 200 × 100
+_SIZE_LABEL = re.compile(r'(?:(?<![a-zà-ÿ])(?:de|format|dim(?:ensions?|\.)?|tailles?|cotes?|mesur\w*|'
+                         r'fai(?:t|sant)|formats)\s{0,3}[:=]?|'
+                         r'(?:pi[èe]ces?|plaques|plaquettes|[ée]tiquettes|badges|panneaux))\s{0,3}$', re.I)
+_LOT_OF = re.compile(r'(?<![a-zà-ÿ])(?:lots?|jeux?|s[ée]ries?|paquets?) de\s{0,3}$', re.I)
+_STOP = re.compile(r'[!?;\n]|\.(?=\s|$)')
+_COUNTED_NEXT = re.compile(rf'\s{{1,3}}(?:{_COUNTED})(?![a-zà-ÿ])', re.I)
+MAX_SCAN = 100_000                                       # caractères du message où les indices sont cherchés
+_DELAYS = (re.compile(r'(?:pour le|avant le|d[\'’]ici le|au plus tard le|livr[ée]e?s? le|livraison le)\s{1,12}'
                       r'(\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?)', re.I),
-           re.compile(r'sous\s+(\d{1,3})\s*(h\b|heures?|jours?(?:\s+ouvr[ée]s)?|j\b|semaines?)', re.I),
-           re.compile(r'semaine\s+(\d{1,2})\b', re.I),
+           re.compile(r'sous\s{1,12}(\d{1,3})\s{0,12}(h\b|heures?|jours?(?:\s{1,12}ouvr[ée]s)?|j\b|semaines?)', re.I),
+           re.compile(r'semaine\s{1,12}(\d{1,2})\b', re.I),
            re.compile(r'\b(urgent|urgence|express|au plus vite|asap|d[èe]s que possible)\b', re.I))
-_REF = re.compile(r'(?<![a-zà-ÿ])(?:r[ée]f(?:[ée]rence)?\.?|n°\s*de\s*commande|bon de commande|commande|cde)\s*'
-                  r'(?:n[°ºo]\.?\s*)?[:#]?\s*([A-Za-z0-9][A-Za-z0-9_/.-]{1,30})', re.I)
+_REF = re.compile(r'(?<![a-zà-ÿ])(?:r[ée]f(?:[ée]rence)?\.?|n°\s{0,12}de\s{0,12}commande|bon de commande|commande|cde)'
+                  r'\s{0,12}(?:n[°ºo]\.?\s{0,12})?[:#]?\s{0,12}([A-Za-z0-9][A-Za-z0-9_/.-]{1,30})', re.I)
 #: matières reconnues : (nom écrit, motif) ; la première citée dans le texte l'emporte
 MATERIALS = (('Inox', r'inox(?:ydable)?|acier inoxydable'), ('Laiton', r'laiton'),
              ('Aluminium', r'alu(?:minium)?(?![a-zà-ÿ])'), ('Composite aluminium', r'dibond|composite alu'),
@@ -475,8 +561,138 @@ _QUOTE = re.compile(r'^(?:>|-{2,}\s*(?:original message|message d.origine|courri
 
 
 def _mm(v: str, unit: str | None) -> float:
-    x = float(v.replace(',', '.'))
+    x = float(re.sub(rf'[{SPACES}]', '', v).replace(',', '.'))
     return x * {'cm': 10.0, 'm': 1000.0}.get((unit or 'mm').lower(), 1.0)
+
+
+def _around(text: str, a: int, b: int) -> tuple:
+    """Ce qui précède et ce qui suit le passage [a, b[ (quelques mots), pour juger s'il est sûr."""
+    return text[max(0, a - 40):a], text[b:b + 24]
+
+
+def _sentence(text: str, a: int, b: int) -> str:
+    """La phrase (ou la ligne) du passage [a, b[ sans lui, 160 caractères au plus de chaque côté ; avec la ligne d'avant
+    si elle l'annonce (« Dernière commande : »)."""
+    before, after = text[max(0, a - 160):a], text[b:b + 160]
+    end = _STOP.search(after)
+    after = after[:end.start()] if end else after
+    stops = [0] + [m.end() for m in _STOP.finditer(before)]
+    while len(stops) > 1 and before[:stops[-1]].rstrip()[-1:] in ('', ':'):
+        stops.pop()
+    return before[stops[-1]:] + ' … ' + after
+
+
+@functools.lru_cache(maxsize=512)
+def _unsure(sentence: str, count: bool) -> bool:
+    """La phrase parle-t-elle d'une demande ancienne, annulée, refusée… ou (`count`) de lots, d'une fréquence ?"""
+    return bool(_OTHER_TIME.search(sentence) or (count and _BATCH.search(sentence)))
+
+
+def _negated(text: str, a: int, b: int) -> bool:
+    """Le passage est-il nié ? (« pas en inox », « sans plexi », « l'inox ne convient pas »)"""
+    before, after = _around(text, a, b)
+    return bool(_NEGATED.search(before) or _REFUSED.match(after))
+
+
+def _length(v: str, unit: str | None) -> tuple:
+    """(mm, sûr) d'une longueur écrite : « 1.200 » en mm, sans doute 1200, « 1,200 », sans doute 1,2 : à relire."""
+    if (unit or 'mm').lower() == 'mm' and _AMBIGUOUS.match(v):
+        return _mm(v.replace('.', ''), 'mm'), False
+    return _mm(v, unit), True
+
+
+def _sizes(text: str, end: int | None = None):
+    """Les dimensions écrites : (début, fin, largeur, hauteur, épaisseur ou 0, (début, fin, pièces) ou None, sûres)."""
+    for m in _DIMS.finditer(text, 0, len(text) if end is None else end):
+        if 'sur' in m.group(0).lower() and not (m.group(2) or m.group(4)):
+            continue                                     # « 5 sur 7 » : une note, pas des dimensions
+        a, b, c = m.group(1), m.group(3), m.group(5)
+        u1, u2, u3 = ((u or '').lower() for u in (m.group(2), m.group(4), m.group(6)))
+        start, stop, sure = m.start(1), m.end(), True
+        before, after = _around(text, start, stop)
+        if any(s in a for s in SPACES):                  # « 1 200 x 800 » : des milliers…
+            if _mm(a, u1 or u2 or u3) > 5000 or _QTY_LABEL.search(before) or _CODE_LABEL.search(before):
+                last = re.split(f'[{SPACES}]', a)[-1]                 # … ou « 25 100 x 50 » : 100 × 50
+                start += len(a) - len(last)
+                a, sure = last, False
+            elif ' ' in a and (not _SIZE_LABEL.search(before) or _LOT_OF.search(before)):
+                sure = False                             # « plaque 3 200 x 100 » : 3200, ou la plaque 3 ?
+        elif _DIGIT_BEFORE.search(before):
+            sure = False
+        if any(s in b for s in SPACES) and _mm(b, u2 or u3 or u1) > 5000:     # « 100 x 50 200 » : 100 × 50
+            first = re.split(f'[{SPACES}]', b)[0]
+            stop = m.start(3) + len(first)
+            b, c, sure = first, None, False
+        try:
+            (w, s1), (h, s2) = _length(a, u1 or u2 or u3), _length(b, u2 or u3 or u1)
+            third, s3 = _length(c, u3 or u2 or u1) if c else (0.0, True)
+        except ValueError:
+            continue
+        sure = sure and s1 and s2 and s3 and not (c and not u3 and (u2 or u1 or 'mm') != 'mm')
+        if _NEGATED.search(before) or _OR_SIZE.match(after) or _SPLIT.match(after) or (
+                _ODD_UNIT.match(after) and not (after[:1] in '"”' and before[-1:] in '"“')):
+            sure = False
+        if _COUNTED_NEXT.match(after) and not u2 and not u3:
+            if a.isdigit() and int(a) < 10:              # « 2 x 25 plaques » : pas des dimensions
+                continue
+            sure = False
+        if re.match(r'[-_/]\w|[^\W\d_]', after) or _PLACE.search(before) \
+                or _unsure(_sentence(text, start, stop), False):
+            sure = False                                 # « Réf. 100x50-A », « page 2 », « nous avions … »
+        pieces = None
+        if c and a.isdigit() and int(a) < 10 and not u1 and min(h, third) >= 10:
+            pieces = (m.start(1), m.end(1), int(a))      # un petit entier devant deux cotes : une quantité, à relire
+            w, h, third, sure = h, third, 0.0, False
+        yield start, stop, w, h, third, pieces, sure
+
+
+def _counts(text: str, end: int | None = None):
+    """Les quantités écrites : (début, fin, nombre, en chiffres, sûre)."""
+    for m in _QTY.finditer(text, 0, len(text) if end is None else end):
+        i = 1 if m.group(1) else 2
+        v = m.group(i)
+        if not v[0].isdigit():
+            yield m.start(), m.end(), WORDS.get(v.lower(), 0), False, False
+            continue
+        n = int(re.sub(r'\D', '', v))
+        before, after = _around(text, m.start(), m.end())
+        grouped = any(s in v for s in SPACES)
+        sure = '.' not in v and not _NEGATED.search(before) and not (
+            _TO.match(after) if i == 1 else _VAGUE.search(before) or _OR_MORE.match(after)
+            or _DIGIT_BEFORE.search(before)
+            or _TIMES.search(before) or (grouped and _CODE_LABEL.search(before)) or _PLACE.search(before)) \
+            and not _unsure(_sentence(text, m.start(), m.end()), True)
+        yield m.start(), m.end(), n, True, sure
+    for m in _BARE.finditer(text, 0, len(text) if end is None else end):      # après les autres : jamais à leur place
+        yield m.start(1), m.end(1), int(m.group(1)), True, False
+
+
+def _thicknesses(text: str, end: int | None = None):
+    """Les épaisseurs écrites après leur nom : (début, fin, mm, sûre)."""
+    for m in _THICK.finditer(text, 0, len(text) if end is None else end):
+        v, sure = _length(m.group(1), m.group(2))
+        if not sure and v > 50:                          # « 1.500 » : une épaisseur de 1,5 plutôt que 1500
+            v = _mm(m.group(1), m.group(2))
+        before, after = _around(text, m.start(), m.end())
+        if 0 < v <= 50:
+            yield m.start(), m.end(), v, sure and not (_OR_SIZE.match(after) or _ODD_UNIT.match(after)
+                                                       or _TO.match(after)
+                                                       or _unsure(_sentence(text, m.start(), m.end()), False))
+
+
+def _materials(text: str, end: int | None = None, most: int = 200):
+    """Les matières écrites : (début, fin, nom, niée), au plus `most` par matière (`_looks` : seulement imitée ?)."""
+    for name, rx in _MATS:
+        for i, m in enumerate(rx.finditer(text, 0, len(text) if end is None else end)):
+            if i >= most:
+                break
+            yield m.start(), m.end(), name, _negated(text, m.start(), m.end())
+
+
+def _looks(text: str, a: int, b: int) -> bool:
+    """La matière du passage est-elle incertaine : imitée, celle de la visserie, d'une ancienne commande ?"""
+    before, after = _around(text, a, b)
+    return bool(_LOOKS.search(before) or _LOOKS_AFTER.match(after) or _unsure(_sentence(text, a, b), False))
 
 
 def strip_quoted(text: str) -> str:
@@ -488,21 +704,10 @@ def strip_quoted(text: str) -> str:
 def _scan(text: str, ignore=()) -> Hints:
     h = Hints()
     dims_qty = 0                                         # « 2 x 100 x 50 mm » : 2 pièces de 100 × 50 ?
-    for m in _DIMS.finditer(text):
-        if 'sur' in m.group(0).lower() and not (m.group(2) or m.group(4)):
-            continue                                     # « 5 sur 7 » : une note, pas des dimensions
-        unit = m.group(6) or m.group(4) or m.group(2)                   # la dernière unité écrite vaut pour toutes
-        try:
-            w, ht = _mm(m.group(1), m.group(2) or unit), _mm(m.group(3), m.group(4) or unit)
-            third = _mm(m.group(5), m.group(6) or unit) if m.group(5) else 0.0
-        except ValueError:
-            continue
-        counted = bool(m.group(5)) and m.group(1).isdigit() and int(m.group(1)) < 10 and not m.group(2) \
-            and min(ht, third) >= 10
-        if counted:                                      # un petit entier devant deux cotes : une quantité, à relire
-            dims_qty = dims_qty or int(m.group(1))
-            w, ht, third = ht, third, 0.0
-            h.doubtful = True
+    for _a, _b, w, ht, third, pieces, sure in _sizes(text):
+        if pieces:
+            dims_qty = dims_qty or pieces[2]
+        h.doubtful = h.doubtful or not sure
         if 0.5 <= w <= 5000 and 0.5 <= ht <= 5000 and (w, ht) not in h.dims:
             h.dims.append((w, ht))
             if third and not h.thickness:
@@ -511,22 +716,19 @@ def _scan(text: str, ignore=()) -> Hints:
         h.doubtful = True
     m = _DIAM.search(text)
     if m:
-        d = _mm(m.group(1), m.group(2))
+        d, sure = _length(m.group(1), m.group(2))
         h.diameter = d if 0.5 <= d <= 5000 else 0.0
-    m = _THICK.search(text)
-    if m:
-        t = _mm(m.group(1), 'mm')
-        h.thickness = t if 0 < t <= 50 else h.thickness
+        h.doubtful = h.doubtful or not sure
+    h.thickness = next((v for _a, _b, v, _s in _thicknesses(text)), h.thickness)
     sure, words = 0, 0                                   # « quantité : n » ou « n plaques » d'abord ; « une plaque »
-    for m in _QTY.finditer(text):                        # (en lettres) seulement à défaut
-        v = m.group(1) or m.group(2)
-        if v.isdigit():
-            sure = int(v)
+    for _a, _b, n, digits, _s in _counts(text):          # (en lettres) seulement à défaut
+        if digits:
+            sure = n
             break
-        words = words or WORDS.get(v.lower(), 0)
+        words = words or n
     h.quantity = sure or dims_qty or words
     for rx in _DELAYS:
-        m = rx.search(text)
+        m = next((m for m in rx.finditer(text) if not _negated(text, m.start(), m.end())), None)
         if m:
             h.delay = re.sub(r'\s+', ' ', m.group(0)).strip().lower()
             break
@@ -535,7 +737,7 @@ def _scan(text: str, ignore=()) -> Hints:
         if _ref_ok(v):                                   # ni « commande 50 », ni « réf. 2026 », ni une date (12/12)
             h.reference = v
             break
-    found = [(m.start(), -len(m.group(0)), n) for n, rx in _MATS for m in [rx.search(text)] if m]
+    found = [(a, -(b - a), n) for a, b, n, no in _materials(text) if not no]
     h.material = min(found)[2] if found else ''
     h.products = products(plain(text, ignore, signature=False))      # ni signature ni pied de page légal
     h.others = other_infos(plain(text, ignore), h.reference)
@@ -548,6 +750,7 @@ def hints(text: str, ignore=()) -> Hints:
     demande dans sa citation). Une réponse : jamais dans sa citation (lignes « > », « Le … a écrit : », « De : …
     Envoyé : »), qui porte le mail d'avant, souvent celui de l'atelier (12/12). `ignore` : les coordonnées de
     l'atelier (`atelier`), jamais relevées."""
+    text = (text or '')[:MAX_SCAN]                       # un message très long : son début (dit dans la fenêtre)
     own = _scan(strip_quoted(text), ignore)
     if not forwarded(text):
         return own
@@ -563,48 +766,49 @@ def hints(text: str, ignore=()) -> Hints:
 # --- réf(s) produit, autres infos, identité, formulaire prérempli (12/12) ----------------------------------------
 #: un message transféré : objet « TR: » / « Fwd: » (le texte passé à `hints` commence par l'objet), ou la marque du
 #: transfert dans le texte
-_FWD = re.compile(r'^\s*(?:(?:re|aw)\s*:\s*)*(?:tr|fw|fwd|wg)\s*:|message transf[ée]r[ée]|forwarded message|'
-                  r'courriel transf[ée]r[ée]', re.I)
+_FWD = re.compile(r'^\s{0,12}(?:(?:re|aw)\s{0,12}:\s{0,12})*(?:tr|fw|fwd|wg)\s{0,12}:|message transf[ée]r[ée]|'
+                  r'forwarded message|courriel transf[ée]r[ée]', re.I)
 #: une ligne de mentions légales (pied de page) : jamais une réf. produit ni une autre info
-_LEGAL = re.compile(r'(?<![a-zà-ÿ])(?:siret|siren|rcs|ape|naf|iban|bic|swift|tva intra\w*|n°[ \t]*(?:de[ \t]*)?tva|'
+_LEGAL = re.compile(r'(?<![a-zà-ÿ])(?:siret|siren|rcs|ape|naf|iban|bic|swift|tva intra\w*|'
+                    r'n°[ \t]{0,12}(?:de[ \t]{0,12})?tva|'
                     r'capital (?:social )?de|code (?:de commerce|de la consommation|civil|g[ée]n[ée]ral)|'
                     r'p[ée]nalit[ée]s? de retard|indemnit[ée] forfaitaire|conditions g[ée]n[ée]rales|'
-                    r'mentions l[ée]gales|loi n°|art(?:icle|\.)[ \t]*[LRD]\.?[ \t]?\d)(?![a-zà-ÿ])', re.I)
-_SIG = re.compile(r'^--[ \t]*$', re.M)                   # début d'une signature
+                    r'mentions l[ée]gales|loi n°|art(?:icle|\.)[ \t]{0,12}[LRD]\.?[ \t]?\d)(?![a-zà-ÿ])', re.I)
+_SIG = re.compile(r'^--[ \t]{0,12}$', re.M)                   # début d'une signature
 #: le mot qui annonce une réf. produit (pas « commande » : le n° de la demande, relevé à part dans `reference` ;
 #: « article » seulement suivi de « n° », « : » ou « # » ; jamais « art. » : un article de loi)
-_PROD = re.compile(r'(?<![a-zà-ÿ])(?:r[ée]f(?:[ée]rence)?s?\.?|articles?(?=[ \t]*(?:n[°ºo]|[:#]))|'
-                   r'code[ \t]+(?:article|produit)|mod[èe]les?|produits?)[ \t]*(?:(?:produits?|clients?)[ \t]*)?'
-                   r'(?:n[°ºo]\.?[ \t]*)?[:#]?[ \t]*', re.I)
+_PROD = re.compile(r'(?<![a-zà-ÿ])(?:r[ée]f(?:[ée]rence)?s?\.?|articles?(?=[ \t]{0,12}(?:n[°ºo]|[:#]))|'
+                   r'code[ \t]{1,12}(?:article|produit)|mod[èe]les?|produits?)[ \t]{0,12}'
+                   r'(?:(?:produits?|clients?)[ \t]{0,12})?(?:n[°ºo]\.?[ \t]{0,12})?[:#]?[ \t]{0,12}', re.I)
 _PTOK = re.compile(r'[A-Za-z0-9][A-Za-z0-9_/.-]{1,30}')
-_PSEP = re.compile(r'[ \t]*(?:[,;+&]|(?<![a-zà-ÿ])et(?![a-zà-ÿ]))[ \t]*', re.I)
+_PSEP = re.compile(r'[ \t]{0,12}(?:[,;+&]|(?<![a-zà-ÿ])et(?![a-zà-ÿ]))[ \t]{0,12}', re.I)
 #: pas une réf. : des dimensions (« 100x50 », « 30mm »), une date, une année seule, un article de code (« L.441-10 »)
 _NOT_REF = re.compile(r'^\d+(?:[.,]\d+)?(?:[x×*]\d|mm|cm)|^\d{1,2}[/.-]\d{1,2}(?:[/.-]\d{2,4})?$|^(?:19|20)\d\d$|'
                       r'^[LRD]\.\d|^L\d{3}-\d', re.I)
-_LAW = re.compile(r'[ \t]+(?:du|de la|des)[ \t]+(?:code|loi|cgi|d[ée]cret)', re.I)   # « 1234-5 du code civil »
+_LAW = re.compile(r'[ \t]{1,12}(?:du|de la|des)[ \t]{1,12}(?:code|loi|cgi|d[ée]cret)', re.I)  # « 1234-5 du code »
 MAX_PRODUCTS = 12
 _PHONE = re.compile(r'(?<![\d+])(?:\+33[ .]?(?:\(0\)[ .]?)?|0)[1-9](?:[ .-]?\d{2}){4}(?!\d)')
 _COLORS = (r'(?:noire?s?|blanc(?:he)?s?|rouges?|bleue?s?|verte?s?|jaunes?|gris(?:es?)?|dor[ée]e?s?|argent[ée]?e?s?|'
-           r'or|marron|orange|violet(?:te)?s?|roses?|beiges?|bordeaux|anthracite|cuivr[ée]e?s?|RAL[ \t]*\d{4}|'
-           r'pantone[ \t]*[\w-]+)')
+           r'or|marron|orange|violet(?:te)?s?|roses?|beiges?|bordeaux|anthracite|cuivr[ée]e?s?|RAL[ \t]{0,12}\d{4}|'
+           r'pantone[ \t]{0,12}[\w-]+)')
 #: une couleur : après « Couleur : » (libellé), ou un nom de couleur reconnu juste après le mot
-_COLOR = re.compile(rf'(?<![a-zà-ÿ])(?:couleurs?|teintes?|coloris)(?:[ \t]*:[ \t]*([^\n.;,]{{2,40}})|'
-                    rf'[ \t]+(?:en[ \t]+)?({_COLORS})(?![a-zà-ÿ]))', re.I)
-_FINISH_LABEL = re.compile(r'(?<![a-zà-ÿ])(?:finitions?|aspect)[ \t]*:[ \t]*([^\n.;,]{2,40})', re.I)
+_COLOR = re.compile(rf'(?<![a-zà-ÿ])(?:couleurs?|teintes?|coloris)(?:[ \t]{{0,12}}:[ \t]{{0,12}}([^\n.;,]{{2,40}})|'
+                    rf'[ \t]{{1,12}}(?:en[ \t]{{1,12}})?({_COLORS})(?![a-zà-ÿ]))', re.I)
+_FINISH_LABEL = re.compile(r'(?<![a-zà-ÿ])(?:finitions?|aspect)[ \t]{0,12}:[ \t]{0,12}([^\n.;,]{2,40})', re.I)
 #: une finition sans libellé : des mots sans autre sens (« mat » seulement après « finition » ou « aspect »)
 _FINISH = re.compile(r'(?<![a-zà-ÿ])(bross[ée]e?s?|polie?s?|satin[ée]e?s?|anodis[ée]e?s?|vernie?s?|laqu[ée]e?s?|'
                      r'miroir|(?<=finition )mate?s?|(?<=aspect )mate?s?)(?![a-zà-ÿ-])', re.I)
-_FIX_LABEL = re.compile(r'(?<![a-zà-ÿ])fixations?[ \t]*:[ \t]*([^\n.;,]{2,40})', re.I)
+_FIX_LABEL = re.compile(r'(?<![a-zà-ÿ])fixations?[ \t]{0,12}:[ \t]{0,12}([^\n.;,]{2,40})', re.I)
 #: une fixation sans libellé (« vis » : pas dans « vis-à-vis »)
 _FIX = re.compile(r'(?<![a-zà-ÿ])(adh[ée]sif|double[- ]face|entretoises?|(?<![àa] )(?<![àa]-)vis'
                   r'(?![ \t-]*[àa][ \t-]*vis)|per[çc]ages?|trous? de fixation|aimant[ée]?e?s?|rivets?|'
                   r'pattes? de fixation)(?![a-zà-ÿ-])', re.I)
 #: une police : après « Police : », ou un nom qui commence par une majuscule (« police Arial », pas « police
 #: d'assurance »)
-_FONT = re.compile(r'(?<![A-Za-zÀ-ÿ])(?:[Pp]olice|[Tt]ypo(?:graphie)?)(?:[ \t]*:[ \t]*([^\n.;,]{2,40})|'
-                   r'[ \t]+(?:de caract[èe]res[ \t]+)?([A-Z][^\n.;,]{1,39}))')
-_ORDER = re.compile(r'(?<![a-zà-ÿ])(?:n°[ \t]*de[ \t]*commande|bon de commande|commande|cde)[ \t]*'
-                    r'(?:n[°ºo]\.?[ \t]*)?[:#]?[ \t]*([A-Za-z0-9][A-Za-z0-9_/.-]{2,30})', re.I)
+_FONT = re.compile(r'(?<![A-Za-zÀ-ÿ])(?:[Pp]olice|[Tt]ypo(?:graphie)?)(?:[ \t]{0,12}:[ \t]{0,12}([^\n.;,]{2,40})|'
+                   r'[ \t]{1,12}(?:de caract[èe]res[ \t]{1,12})?([A-Z][^\n.;,]{1,39}))')
+_ORDER = re.compile(r'(?<![a-zà-ÿ])(?:n°[ \t]{0,12}de[ \t]{0,12}commande|bon de commande|commande|cde)[ \t]{0,12}'
+                    r'(?:n[°ºo]\.?[ \t]{0,12})?[:#]?[ \t]{0,12}([A-Za-z0-9][A-Za-z0-9_/.-]{2,30})', re.I)
 
 
 def forwarded(text: str) -> bool:
@@ -822,7 +1026,8 @@ def match_client(sender: str, sender_name: str, clients: list) -> str:
 # --- brouillon --------------------------------------------------------------------------------------------------
 def clean_subject(subject: str) -> str:
     """L'objet sans « RE: », « TR: », « Fwd: »… répétés."""
-    s = re.sub(r'^\s*(?:(?:re|tr|fw|fwd|aw|wg|réf)\s*(?:\[\d+\])?\s*:\s*)+', '', str(subject or ''), flags=re.I)
+    s = re.sub(r'^\s*(?:(?:re|tr|fw|fwd|aw|wg|réf)\s{0,12}(?:\[\d+\])?\s{0,12}:\s*)+', '', str(subject or ''),
+               flags=re.I)
     return s.strip()[:120]
 
 
@@ -832,25 +1037,36 @@ def dims_text(dims) -> str:
     return ' ; '.join(f'{n(w)} × {n(h)} mm' for w, h in dims)
 
 
+def summary_line(key: str, value) -> str:
+    """La ligne du résumé pour le champ `key` ; '' : sans valeur. `value` : le nombre, le texte, la liste des réf(s), ou
+    pour les dimensions une liste de couples (un seul nombre : un diamètre)."""
+    if not value:
+        return ''
+    if key == 'quantity':
+        return tr('Quantité : {0}').format(value)
+    if key == 'dims':
+        return tr('Dimensions : {0}').format(dims_text(value))
+    if key == 'diameter':
+        return tr('Diamètre : {0} mm').format(f'{value:g}'.replace('.', ','))
+    if key == 'thickness':
+        return tr('Épaisseur : {0} mm').format(f'{value:g}'.replace('.', ','))
+    if key == 'material':
+        return tr('Matière : {0}').format(value)
+    if key == 'delay':
+        return tr('Délai demandé : {0}').format(value)
+    return tr('Réf(s) produit : {0}').format(', '.join(value))
+
+
+#: les lignes du résumé tirées d'un indice, dans l'ordre
+SUMMARY_KEYS = ('quantity', 'dims', 'diameter', 'thickness', 'material', 'delay', 'products')
+
+
 def summary(req: MailRequest, h: Hints) -> str:
     """Le résumé de la demande (commentaires du document) : d'où elle vient (le nom affiché, sinon le domaine :
     jamais l'adresse) et ce qui a été relevé."""
     who = req.sender_name or req.sender.rpartition('@')[2]
     lines = [tr('Demande reçue le {0} de {1} : « {2} »').format(req.date or '?', who or '?', req.subject)]
-    if h.quantity:
-        lines.append(tr('Quantité : {0}').format(h.quantity))
-    if h.dims:
-        lines.append(tr('Dimensions : {0}').format(dims_text(h.dims)))
-    if h.diameter:
-        lines.append(tr('Diamètre : {0} mm').format(f'{h.diameter:g}'.replace('.', ',')))
-    if h.thickness:
-        lines.append(tr('Épaisseur : {0} mm').format(f'{h.thickness:g}'.replace('.', ',')))
-    if h.material:
-        lines.append(tr('Matière : {0}').format(h.material))
-    if h.delay:
-        lines.append(tr('Délai demandé : {0}').format(h.delay))
-    if h.products:
-        lines.append(tr('Réf(s) produit : {0}').format(', '.join(h.products)))
+    lines += [x for x in (summary_line(k, getattr(h, k)) for k in SUMMARY_KEYS) if x]
     names = [a.name for a in req.attachments]
     if names:
         lines.append(tr('Pièces jointes : {0}').format(', '.join(names)))

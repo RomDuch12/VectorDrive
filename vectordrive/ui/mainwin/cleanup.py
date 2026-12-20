@@ -112,7 +112,11 @@ class CleanupMixin:
         return n
 
     def _knife_apply(self, new: dict, select: bool = True) -> None:
-        """Les formes coupées remplacées par leurs morceaux, à leur place (dans leur groupe aussi)."""
+        """Les formes coupées remplacées par leurs morceaux, à leur place (dans leur groupe aussi) ; leurs opérations
+        suivent."""
+        from ...core.combine import traced
+        cut = [leaf for L in self.canvas.doc.layers for leaf in traced(L.items) if id(leaf.source) in new]
+        before = self._ops_before([leaf.source for leaf in cut])
         def swap(items: list) -> tuple:                 # aussi dans les groupes : un morceau y reste
             kept, touched = [], False
             for it in items:
@@ -131,6 +135,7 @@ class CleanupMixin:
             L.items = swap(L.items)[0]
             shown += [it for it in L.items
                       if id(it) in made or (isinstance(it, Group) and any(id(x) in made for x in _leaves([it])))]
+        self._ops_follow(before, {x.id: [leaf] for leaf in cut for x in new[id(leaf.source)]}, lost=True)
         if select:
             self.canvas.select(shown)
 
@@ -449,7 +454,7 @@ class CleanupMixin:
         for s in new:
             for k, v in biarc.stats(s.path).items():
                 st[k] += v
-        self._replace_selection(new)
+        self._replace_selection(new, one=self._selected_leaves())
         self.statusBar().showMessage(tr('{0} courbe(s) remplacée(s) : {1} arc(s), {2} droite(s)').format(
             before, st['arcs'], st['droites']), 8000)
 
@@ -493,6 +498,8 @@ class CleanupMixin:
         return spec
 
     def _fit_selection(self, title: str, fn) -> None:
+        """Chaque forme choisie remplacée par `fn(tracé)` ; ses opérations suivent, à vérifier si des contours
+        s'ajoutent, disparaissent, s'ouvrent ou se ferment (trait double, trous retirés)."""
         shapes = self._selected_shapes()
         if not shapes:
             QMessageBox.information(self, title, tr('Sélectionnez au moins un objet.'))
@@ -513,7 +520,9 @@ class CleanupMixin:
             new = run(self, title, work)
         except Cancelled:
             return
-        self._replace_selection(new)
+        check = any([c.closed for c in a.path.contours] != [c.closed for c in b.path.contours]
+                    for a, b in zip(shapes, new))
+        self._replace_selection(new, one=self._selected_leaves(), check=check)
         self.statusBar().showMessage(tr('{0} : {1} segment(s) → {2}').format(
             title, before, sum(s.path.segment_count() for s in new)), 8000)
 
@@ -722,14 +731,27 @@ class CleanupMixin:
 
     def _say_tool(self, title: str, text: str) -> None:
         """Poinçonner, Couteau : ce qui manque, dans la barre d'état (demande du 19/11 : plus de fenêtre
-        d'information), gardé 10 s : l'info-bulle d'état du bouton du ruban, quittée par la souris, l'effacerait."""
+        d'information), gardé 10 s."""
+        self._say_kept(f'{title} : {text}', 10.0)
+
+    def _say_kept(self, text: str, seconds: float = 7.0) -> None:
+        """Un message de la barre d'état gardé `seconds` s : l'info-bulle d'état du bouton du ruban, quittée par la
+        souris, l'effacerait."""
         import time
         bar = self.statusBar()
-        self._tool_said = (f'{title} : {text}', time.monotonic() + 10.0)
+        self._tool_said = (text, time.monotonic() + seconds)
         if not getattr(self, '_tool_said_hooked', False):
             self._tool_said_hooked = True
             bar.messageChanged.connect(self._keep_tool_said)
-        bar.showMessage(self._tool_said[0], 10000)
+        bar.showMessage(text, int(seconds * 1000))
+
+    def _unsay(self, text: str) -> None:
+        """Ce message gardé (`_say_kept`) n'est plus vrai : effacé s'il est montré, et pas remis."""
+        said = getattr(self, '_tool_said', None)
+        if text and said is not None and said[0] == text:
+            self._tool_said = None
+            if self.statusBar().currentMessage() == text:
+                self.statusBar().clearMessage()
 
     def _keep_tool_said(self, message: str) -> None:
         import time

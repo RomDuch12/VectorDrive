@@ -358,7 +358,7 @@ def _polyline(c: Contour, tol: float = 1e-4):
     run = [c.start]                                  # suite de sommets de droites
     hyp, sqrt, ceil = math.hypot, math.sqrt, math.ceil
     for sg in c.segments:
-        ty = type(sg)
+        ty = Cubic if isinstance(sg, Cubic) else type(sg)      # (une `RunCubic` est une cubique)
         if ty is Line:
             run.append(sg.p1)
             continue

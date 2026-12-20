@@ -34,6 +34,8 @@ class DocTab:
     uid: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
     #: tenu par l'assistant pendant sa demande (🔒 devant le titre)
     agent_lock: bool = field(default=False, compare=False, repr=False)
+    #: la fenêtre du BAT ouverte sur ce dessin (`mainwin.bat`, 19/12 ; « BAT · » devant le titre), ou None
+    bat: object = field(default=None, compare=False, repr=False)
     #: nom donné à l'onglet (« Renommer… »), montré à la place du nom du fichier ou de « Sans titre » jusqu'au prochain
     #: « Enregistrer sous » ; '' : le nom d'origine. Aucun fichier n'est écrit ni renommé
     title: str = ''
@@ -49,7 +51,8 @@ class DocTab:
         return self.title or self.file_name()
 
     def label(self) -> str:
-        return ('🔒 ' if self.agent_lock else '') + ('📌 ' if self.pinned else '') + self.name() \
+        return ('🔒 ' if self.agent_lock else '') + ('📌 ' if self.pinned else '') \
+            + (tr('BAT · ') if self.bat is not None else '') + self.name() \
             + (' *' if self.modified else '')
 
     def pristine(self) -> bool:
@@ -167,7 +170,10 @@ class DocTabBar(QWidget):
                 self.tabs.addTab('')
             for i, t in enumerate(tabs):
                 self.tabs.setTabText(i, t.label())
-                self.tabs.setTabToolTip(i, t.path or getattr(t.doc, 'source_path', None) or t.name())
+                tip = str(t.path or getattr(t.doc, 'source_path', None) or t.name())
+                if t.bat is not None:
+                    tip += '\n' + tr('Un BAT est ouvert sur ce dessin : il revient avec son onglet, saisie intacte')
+                self.tabs.setTabToolTip(i, tip)
             if 0 <= current < self.tabs.count():
                 self.tabs.setCurrentIndex(current)
         finally:

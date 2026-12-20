@@ -314,7 +314,9 @@ class DimsMixin:
             self.statusBar().showMessage(tr('Rien à purger.'), 5000)
             return counts
         self.push_undo()
+        before = self._ops_before(it for L in self.canvas.doc.layers for it in L.items)
         PG.purge(self.canvas.doc)
+        self._ops_follow(before, {}, lost=True)          # les objets vides : oubliés des opérations
         self.canvas.selection = []
         self.canvas.invalidate()
         self._on_doc_changed()

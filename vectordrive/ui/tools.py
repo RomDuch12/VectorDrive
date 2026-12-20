@@ -1934,12 +1934,34 @@ class NodeTool(Tool):
     def __init__(self, canvas):
         super().__init__(canvas)
         self.sel: set[tuple[int, int]] = set()        # (contour, nœud)
-        self.first_node: tuple[int, int] | None = None  # le premier point cliqué : il donne la valeur d'un alignement
-        self.hsel: set[tuple[int, int, int]] = set()  # points hors courbe : (contour, segment, 1 ou 2)
+        self.first_node: tuple | None = None           # le premier point cliqué, en ou hors courbe (une clé de `sel` ou
+                                                       # de `hsel`) : il donne la valeur d'un alignement
+        self.hsel: set[tuple[int, int, int]] = set()  # points hors courbe : (contour, segment, numéro dès 1)
         self.drag = None
         self.band = None                               # rectangle de sélection : (départ, coin, Maj, base)
         self.pending = None                            # projection en attente du clic sur le repère
         self.mark = None                               # point rouge sur le contour, où « + » ajoute un point : (contour, segment, t)
+        self.batches: list[set] = []                   # les points choisis, par gestes successifs (`note_picks`)
+
+    def note_picks(self) -> None:
+        """Suit l'ordre dans lequel les points ont été choisis : un ensemble par geste (un clic : un point ; un
+        rectangle : tous les siens). Un point désélectionné quitte le sien."""
+        cur = self.sel | self.hsel
+        self.batches = [b & cur for b in self.batches if b & cur]
+        new = cur.difference(*self.batches)
+        if new:
+            self.batches.append(new)
+
+    def leading_pair(self) -> tuple | None:
+        """Les deux premiers points choisis (la direction de « Aligner sur 2 points ») ; None si l'ordre ne les dit
+        pas : plus de deux points pris d'un coup par le premier rectangle."""
+        self.note_picks()
+        b = self.batches
+        if b and len(b[0]) == 2:
+            return tuple(sorted(b[0]))
+        if len(b) >= 2 and len(b[0]) == len(b[1]) == 1:
+            return (*b[0], *b[1])
+        return None
 
     def select_all_nodes(self) -> int:
         """Tous les points de la forme active ; rend leur nombre."""
@@ -2049,7 +2071,7 @@ class NodeTool(Tool):
             s = cs[ci].segments[si]
             if type(s) is not type(old[ci].segments[si]) or isinstance(s, Line):
                 return False
-            return w in (1, 2) if isinstance(s, Cubic) else w == 1
+            return 1 <= w <= len(nodes.off_points(s))
         self.hsel.difference_update([h for h in self.hsel if not kept(*h)])
 
     def _switch_to(self, sp: QPointF) -> bool:
@@ -2072,16 +2094,19 @@ class NodeTool(Tool):
         sh = self.shape()
         if sh is None:
             return None
-        for ci, c in enumerate(sh.path.contours):
+        best = None                                      # le plus proche (avant : le premier à moins de SNAP_PX) ;
+        for ci, c in enumerate(sh.path.contours):        # à égalité, le point hors courbe, de tout contour
             for si, which, h in nodes.handles(c):
                 q = self.c.to_screen(*h)
-                if math.hypot(q.x() - sp.x(), q.y() - sp.y()) < SNAP_PX:
-                    return ('handle', ci, si, which)
+                d = (math.hypot(q.x() - sp.x(), q.y() - sp.y()), 0)
+                if d[0] < SNAP_PX and (best is None or d < best[0]):
+                    best = (d, ('handle', ci, si, which))
             for k in range(nodes.node_count(c)):
                 q = self.c.to_screen(*nodes.node_point(c, k))
-                if math.hypot(q.x() - sp.x(), q.y() - sp.y()) < SNAP_PX:
-                    return ('node', ci, k)
-        return None
+                d = (math.hypot(q.x() - sp.x(), q.y() - sp.y()), 1)
+                if d[0] < SNAP_PX and (best is None or d < best[0]):
+                    best = (d, ('node', ci, k))
+        return best[1] if best else None
 
     def _hit_segment(self, dp):
         sh = self.shape()
@@ -2163,6 +2188,7 @@ class NodeTool(Tool):
                                  else tr('Pas de repère ici : projection annulée'))
             self.c.overlay_update()
             return
+        self.note_picks()                                # (ce que le clavier ou une commande a choisi depuis)
         h = self._hit(sp)
         if h is None and self._switch_to(sp):
             h = self._hit(sp)
@@ -2179,9 +2205,11 @@ class NodeTool(Tool):
                 self.sel.clear()
             else:                                      # vide ou la forme : rectangle de sélection des points
                 base = (set(self.sel), set(self.hsel)) if shift else (set(), set())
-                if not shift:
+                if not shift:                          # un rectangle neuf : pas de premier point, la moyenne
                     self.sel.clear()
                     self.hsel.clear()
+                    self.first_node = None
+                    self.batches = []                  # l'ordre de la sélection d'avant ne compte plus
                 self.band = (QPointF(sp), QPointF(sp), shift, base)
             self.c.overlay_update()
             return
@@ -2189,7 +2217,7 @@ class NodeTool(Tool):
             key = (h[1], h[2])
             if shift:
                 self.sel ^= {key}
-                if key in self.sel and self.first_node not in self.sel:
+                if key in self.sel and self.first_node not in self.sel | self.hsel:
                     self.first_node = key
             elif key not in self.sel:
                 self.sel, self.hsel = {key}, set()
@@ -2198,8 +2226,11 @@ class NodeTool(Tool):
             key = (h[1], h[2], h[3])
             if shift:
                 self.hsel ^= {key}
+                if key in self.hsel and self.first_node not in self.sel | self.hsel:
+                    self.first_node = key
             elif key not in self.hsel:
                 self.sel, self.hsel = set(), {key}
+                self.first_node = key
         self.drag = (h, dp)
         self.drag_step = False                           # le pas d'annulation : au premier déplacement, pas au clic
         self.c.overlay_update()
@@ -2297,6 +2328,7 @@ class NodeTool(Tool):
             self.sel = base[0] | self.nodes_in_rect(a, QPointF(sp))
             self.hsel = base[1] | self.handles_in_rect(a, QPointF(sp))
             self.c.overlay_update()
+        self.note_picks()
         self.drag = None
         self.c.selectionChanged.emit()
 
@@ -2339,15 +2371,18 @@ class NodeTool(Tool):
         return True
 
     def delete_selected(self):
-        """Suppr (ou Supprimer point) : les points choisis, en un pas d'annulation. Un point en courbe emporte ses
-        points hors courbe voisins (`nodes.delete_nodes` (par séries), demande du 09/12) ; un point hors courbe
-        seul : son segment perd cette poignée (`nodes.remove_handles`). Un contour qui garderait moins de deux points
+        """Suppr (ou Supprimer point) : les points choisis, en un pas d'annulation. Un point en courbe s'en va seul :
+        ses points hors courbe voisins restent à leur place, liés aux points qui restent, les plus proches
+        (`nodes.delete_nodes`, par séries, demande du 16/12) — ceux choisis avec lui partent. F10 › Dessin, « garde ses
+        points hors courbe voisins » décochée : il les emporte (règle du 09/12). Un point hors courbe part toujours seul
+        (`nodes.remove_handles`). Un contour qui garderait moins de deux points
         en courbe s'en va ; si la forme n'en aurait plus aucun, rien n'est supprimé (ni point ni poignée) et un
         message le dit."""
         sh = self.shape()
         if sh is None or not (self.sel or self.hsel):
             return
         from ..i18n import tr
+        keep_off = bool(getattr(self.c, 'keep_off_points', True))
         cs = list(sh.path.contours)
         by: dict[int, set[int]] = {}                     # nœuds choisis, par contour
         for ci, k in self.sel:
@@ -2363,7 +2398,7 @@ class NodeTool(Tool):
             """Une poignée qui part de toute façon avec un nœud supprimé : la retirer d'abord changerait une
             cubique en conique, dont `_bridge` enlèverait aussi le contrôle (la poignée du nœud voisin)."""
             ks = by.get(ci)
-            if not ks or ci in gone:
+            if not ks or ci in gone or keep_off:
                 return ci in gone
             k = nodes.handle_node(cs[ci], si, w)
             return k in ks if k is not None else bool(set(nodes.segment_nodes(cs[ci], si)) & ks)
@@ -2371,15 +2406,29 @@ class NodeTool(Tool):
         hs = {h for h in hs if not goes(*h)}
         if not (by or hs):
             return
-        if self.c.undo_push:
-            self.c.undo_push()
         for ci in {ci for ci, _s, _w in hs}:             # points hors courbe d'abord (les nœuds décalent tout)
             cs[ci] = nodes.remove_handles(cs[ci], [(s, w) for c2, s, w in hs if c2 == ci])
+        ends = 0                                         # bouts d'un contour ouvert : leurs points hors courbe partent
         for ci, ks in by.items():
+            c = cs[ci]
+            if keep_off and ci not in gone and not c.closed:
+                rest = [k for k in range(nodes.node_count(c)) if k not in ks]
+                for si in (*range(rest[0]), *range(rest[-1], len(c.segments))):
+                    s = c.segments[si]
+                    ends += sum(1 for h in nodes.off_points(s)
+                                if min(math.dist(h, s.start), math.dist(h, s.end)) > 1e-9)
             # réduit à un seul point : le contour s'en va ; sinon par séries de nœuds consécutifs (pas un par un :
-            # une poignée d'un nœud qui reste se perdrait selon l'ordre)
-            cs[ci] = Contour([], cs[ci].closed) if ci in gone else nodes.delete_nodes(cs[ci], ks)
-        sh.path = Path([c for c in cs if c.segments])
+            # une poignée d'un nœud qui reste se perdrait selon l'ordre) ; tous les points choisis partent
+            cs[ci] = Contour([], c.closed) if ci in gone else nodes.delete_nodes(c, ks, keep_off)
+        new = Path([c for c in cs if c.segments])
+        if new == sh.path:                               # rien de changé : pas de pas d'annulation
+            return
+        if self.c.undo_push:
+            self.c.undo_push()
+        sh.path = new
+        if ends:
+            self.c.measured.emit(tr('{0} point(s) hors courbe parti(s) avec le bout du contour ouvert : plus de point '
+                                    'en courbe pour les tenir').format(ends))
         self.sel.clear()
         self.hsel.clear()
         self.c.invalidate([sh])
@@ -2480,7 +2529,7 @@ class NodeTool(Tool):
                 q = self.c.to_screen(*h)
                 p.setPen(_pen(_cc('node_line')))
                 if isinstance(s, Cubic):
-                    base = s.p0 if which == 1 else s.p3
+                    base = nodes.node_point(c, nodes.handle_node(c, si, which))     # le point auquel il est lié
                     p.drawLine(self.c.to_screen(*base), q)
                 else:                                    # conique : contrôle relié aux deux bouts
                     p.drawLine(self.c.to_screen(*s.p0), q)
@@ -4325,14 +4374,25 @@ class ShaperTool(Tool):
 class EraserTool(Tool):
     """Gomme : glisser efface ce que couvre la gomme ronde (formes de la
     sélection, sinon toutes) ; rayon : canvas.eraser_radius (crochets [ ]
-    pour le changer). Un passage = une annulation."""
+    pour le changer). Un passage = une annulation. Alt+glisser : gomme
+    rectangulaire (comme VectorCraft) ; bout elliptique et cible selon
+    canvas.eraser_opts (clic droit sur le bouton)."""
     cursor = Qt.CursorShape.CrossCursor
+    shaped = True                                        # Alt+glisser et bout elliptique (pas le pinceau à aplat)
+    #: Alt+glisser : un rectangle plus étroit (pixels à l'écran, en largeur ou en hauteur) ne gomme rien
+    MIN_RECT_PX = 2.0
 
     def __init__(self, canvas):
         super().__init__(canvas)
         self.pts = []
         self.radii = []                                  # le rayon à chaque point (pression du stylet, round rtab)
         self.hover = None
+        self.box = None                                  # Alt+glisser : [coin de départ, coin courant]
+
+    def opts(self) -> dict:
+        """Les réglages de la gomme (bout, précision, cible), ceux d'office complétés."""
+        from .canvas import ERASER_OPTS
+        return dict(ERASER_OPTS, **(getattr(self.c, 'eraser_opts', None) or {}))
 
     def radius(self) -> float:
         """Le rayon du moment : celui réglé (crochets [ ]), fois la pression du stylet (`Canvas.pressure_scale`)."""
@@ -4348,12 +4408,20 @@ class EraserTool(Tool):
         return pts, radii
 
     def press(self, sp, dp, ev):
+        if self.shaped and ev is not None and ev.modifiers() & Qt.KeyboardModifier.AltModifier:
+            self.box = [dp, dp]                          # Alt : rectangle de gomme
+            self.pts, self.radii = [], []
+            return
+        self.box = None
         self.pts = [dp]
         self.radii = [self.radius()]
 
     def move(self, sp, dp, ev):
         self.hover = dp
-        if self.pts and ev is not None and ev.buttons() & Qt.MouseButton.LeftButton:
+        held = ev is not None and ev.buttons() & Qt.MouseButton.LeftButton
+        if self.box is not None and held:
+            self.box[1] = dp
+        elif self.pts and held:
             if geom.dist(self.pts[-1], dp) * self.c.scale > 1.5:
                 self.pts.append(dp)
                 self.radii.append(self.radius())
@@ -4361,41 +4429,75 @@ class EraserTool(Tool):
 
     def release(self, sp, dp, ev):
         from ..i18n import tr
-        pts, r = self.stroke(dp)
-        n = self.c.erase(pts, r)
-        self.c.measured.emit(tr('{0} objet(s) gommé(s)').format(n) if n else tr('Rien sous la gomme'))
+        if self.box is not None:
+            a, self.box = self.box[0], None
+            self.pts, self.radii = [], []
+            if min(abs(dp[0] - a[0]), abs(dp[1] - a[1])) * self.c.scale < self.MIN_RECT_PX:
+                self.c.erase_spared = 0                  # plat ou minuscule : refusé, comme VectorCraft
+                self.c.measured.emit(tr('Rectangle trop étroit : rien gommé'))
+                self.c.overlay_update()
+                return
+            n = self.c.erase([], 0.0, rect=(a, dp))
+        else:
+            pts, r = self.stroke(dp)
+            n = self.c.erase(pts, r)
+        msg = tr('{0} objet(s) gommé(s)').format(n) if n else tr('Rien sous la gomme')
+        if not n and getattr(self.c, 'erase_cancelled', False):
+            msg = tr('Gomme annulée')                    # Annuler pendant la barre d'attente
+        spared = getattr(self.c, 'erase_spared', 0)
+        if spared and not getattr(self.c, 'erase_cancelled', False):
+            msg += tr(' — {0} texte(s) épargné(s) : les vectoriser pour les gommer').format(spared)
+        self.c.measured.emit(msg)
         self.c.overlay_update()
 
     def key(self, ev):
         if ev.key() in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
             r = getattr(self.c, 'eraser_radius', 1.0)
             self.c.eraser_radius = max(0.05, r / 1.25 if ev.key() == Qt.Key.Key_BracketLeft else r * 1.25)
+            st = getattr(self.c.window(), 'settings', None)
+            if st is not None and hasattr(st, 'setValue'):   # retenu d'une session à l'autre, comme au clic droit
+                st.setValue('cad/gomme', {'radius': self.c.eraser_radius})
             self.c.overlay_update()
             return True
         return False
 
     def paint(self, p):
         r = self.radius() * self.c.scale
+        o = self.opts() if self.shaped else dict(self.opts(), angle=0.0, roundness=100.0)
+        k = max(1.0, min(100.0, float(o['roundness']))) / 100.0  # bout elliptique : petit axe / grand axe
+        col = QColor(_cc('measure'))
+        col.setAlpha(70)
         p.setPen(_pen(_cc('measure'), 1.0))
         p.setBrush(Qt.BrushStyle.NoBrush)
+        if self.box is not None:                         # Alt+glisser : le rectangle qui sera gommé
+            p.setBrush(col)
+            p.drawRect(QRectF(self.c.to_screen(*self.box[0]), self.c.to_screen(*self.box[1])).normalized())
+            return
         for q in self.pts[-1:] or ([self.hover] if self.hover is not None else []):
-            p.drawEllipse(self.c.to_screen(*q), r, r)
+            s = self.c.to_screen(*q)                     # le bout au diamètre réel, à l'échelle de la vue
+            p.save()
+            p.translate(s)
+            p.rotate(-float(o['angle']))                 # l'écran a Y vers le bas : angle trigonométrique
+            p.drawEllipse(QPointF(0, 0), r, r * k)
+            p.restore()
         if len(self.pts) >= 2:
-            col = QColor(_cc('measure'))
-            col.setAlpha(70)
-            pen = QPen(col, 2 * r)
+            pen = QPen(col, r * (1.0 + k))               # bout elliptique : la largeur moyenne
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
             radii = self.radii if len(self.radii) == len(self.pts) else []
-            for k, (a, b) in enumerate(zip(self.pts, self.pts[1:])):
-                if radii:                                # au stylet : la largeur suit la pression
-                    pen.setWidthF(2 * max(radii[k], radii[k + 1]) * self.c.scale)
+            if not radii or len(set(radii)) == 1:        # souris : un seul trait (rapide sur un long geste)
+                p.setPen(pen)
+                p.drawPolyline(QPolygonF([self.c.to_screen(*q) for q in self.pts]))
+                return
+            for i, (a, b) in enumerate(zip(self.pts, self.pts[1:])):
+                pen.setWidthF((1.0 + k) * max(radii[i], radii[i + 1]) * self.c.scale)   # au stylet : la pression
                 p.setPen(pen)
                 p.drawLine(self.c.to_screen(*a), self.c.to_screen(*b))
 
     def cancel(self):
         self.pts = []
         self.radii = []
+        self.box = None
 
 
 class PunchTool(Tool):
@@ -4847,6 +4949,7 @@ class BlobBrushTool(EraserTool):
     """Pinceau à aplat : glisser peint une surface (rond de rayon
     canvas.eraser_radius) qui se fond avec les formes fermées de l'outil
     courant qu'elle touche ; [ et ] : taille."""
+    shaped = False                                       # toujours ronde, sans rectangle
 
     def release(self, sp, dp, ev):
         from ..i18n import tr

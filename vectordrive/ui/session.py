@@ -20,6 +20,8 @@ import os
 import pathlib
 import struct
 
+from .. import __version__
+
 VERSION = 1
 INDEX = 'session.json'
 
@@ -62,6 +64,12 @@ def fin_spans(moves) -> list:
     return out
 
 
+def pass_marks(moves) -> list:
+    """[[rang, k]] des débuts de passages laser (`cam.strategies.pass_marks`)."""
+    from ..cam.strategies import pass_marks as marks
+    return marks(moves)
+
+
 def paths_bytes(tps) -> bytes:
     """Parcours → octets (voir PATHS_MAGIC). Peut tourner dans un fil de
     fond : un parcours affiché n'est plus modifié (un recalcul en fait un
@@ -77,8 +85,14 @@ def paths_bytes(tps) -> bytes:
                       'shown': bool(getattr(tp, 'shown', True)), 'reversed': bool(getattr(tp, 'reversed', False)),
                       'on': bool(getattr(tp, 'on', True)),
                       'zones': list(getattr(tp, 'zones', None) or []),
+                      'skipped_pockets': list(getattr(tp, 'skipped_pockets', None) or []),
                       'n': len(moves), 'kinds': table[len(KINDS):],
                       'fin': fin_spans(moves)})
+        if getattr(tp, 'finishes', None) is not None:    # un morceau garde l'avance de son parcours entier
+            heads[-1]['finishes'] = bool(tp.finishes)
+        marks = pass_marks(moves)                        # débuts des passages laser (`strategies.mark_pass`)
+        if marks:
+            heads[-1]['passes'] = marks
         blobs.append(bytes(code[k] for k in kinds))
         for col in ([m.x for m in moves], [m.y for m in moves], [m.z for m in moves],
                     [m.cx for m in moves], [m.cy for m in moves]):
@@ -111,10 +125,15 @@ def paths_from_bytes(data: bytes) -> list:
         tp = Toolpath(op_id=h.get('op_id', ''), tool_id=h.get('tool_id', ''), name=h.get('name', ''),
                       source=h.get('source', 'vectordrive'), warnings=list(h.get('warnings', [])),
                       cycles=list(h.get('cycles', [])), zones=list(h.get('zones', [])),
+                      skipped_pockets=list(h.get('skipped_pockets', [])),
+                      finishes=bool(h['finishes']) if 'finishes' in h else None,
                       moves=[Move(table[k], x, y, z, cx, cy) for k, x, y, z, cx, cy in zip(kinds, *cols)])
         for a, b in h.get('fin', []):                    # les passes de finition (leur avance)
             for i in range(max(0, int(a)), min(int(b), len(tp.moves))):
                 tp.moves[i].fin = True
+        for i, k in h.get('passes', []):                 # les débuts des passages laser
+            if 0 <= int(i) < len(tp.moves):
+                tp.moves[int(i)].passe = int(k)
         tp.shown = bool(h.get('shown', True))
         # marche/arrêt (25/11) ; d'avant, l'œil retirait du programme : un parcours caché le reste hors du programme
         tp.on = bool(h['on']) if 'on' in h else tp.shown
@@ -300,7 +319,7 @@ def write(snap: dict, folder: pathlib.Path) -> pathlib.Path:
     win = snap.get('win')
     if win is not None:
         win._session_written = done
-    index = {'version': VERSION, 'saved': dt.datetime.now().isoformat(timespec='seconds'), 'docs': entries,
+    index = {'version': VERSION, 'app': __version__, 'saved': dt.datetime.now().isoformat(timespec='seconds'), 'docs': entries,
              'ribbon': snap.get('ribbon', ''), 'geometry': snap.get('geometry', ''), 'state': snap.get('state', '')}
     tmp = folder / (INDEX + '.tmp')
     tmp.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -758,7 +777,8 @@ def restore_window(win, folder, geometry: bool = True) -> bool:
     """Place et taille de la fenêtre, panneaux (à faire avant d'afficher) ; `geometry` faux : les panneaux seuls (la
     fenêtre s'ouvre en plein écran). Rend vrai si la place (les panneaux, sans `geometry`) est remise."""
     from PySide6.QtCore import QByteArray
-    index = load_index(folder)
+    from . import layout_keep
+    index = layout_keep.index_for(win, folder)           # celle de la session, ou celle qu'une mise à jour a passée
     if not index:
         return False
     ok = False
@@ -767,4 +787,5 @@ def restore_window(win, folder, geometry: bool = True) -> bool:
     if index.get('state'):
         state = win.restoreState(QByteArray.fromBase64(index['state'].encode('ascii')))
         ok = ok if geometry else bool(state)
+        layout_keep.restored(win, index, bool(state))
     return ok

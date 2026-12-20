@@ -63,8 +63,9 @@ def operations_text(win) -> str:
                 parts = [tr('outil {0}').format(f'T{t.number} {t.name}'.strip() if t is not None else '—')]
                 if o.kind not in ('instruction', 'texte_machine'):
                     parts.append(tr('profondeur {0} mm').format(_num(o.depth)))
-                if o.step_down:
-                    parts.append(tr('passes de {0} mm').format(_num(o.step_down)))
+                step = getattr(o, model.step_field(o.kind))
+                if step:
+                    parts.append(tr('passes de {0} mm').format(_num(step)))
                 if o.kind == 'contour':
                     from .cam_panel import SIDES
                     parts.append(tr('côté {0}').format(tr(SIDES.get(o.side, o.side)).lower()))

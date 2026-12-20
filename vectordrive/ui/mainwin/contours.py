@@ -23,32 +23,69 @@ class ContoursMixin:
     # --- opérations (round 3) ----------------------------------------------
     def _selected_shapes(self, *, convert_text: bool = True) -> list:
         """Formes de la sélection (groupes dépliés, textes en contours)."""
-        out = []
-        for leaf in _leaves(self.canvas.selection):
-            if isinstance(leaf, Shape):
-                out.append(leaf)
-            elif isinstance(leaf, Text) and convert_text and leaf.outline:
-                out.append(Shape(path=leaf.outline, tool=leaf.tool))
-        return out
+        return [leaf if isinstance(leaf, Shape) else Shape(path=leaf.outline, tool=leaf.tool)
+                for leaf in self._selected_leaves(convert_text=convert_text)]
 
-    def _replace_selection(self, new_items: list, *, keep: bool = False) -> None:
+    def _selected_leaves(self, *, convert_text: bool = True) -> list:
+        """Les objets du dessin d'où viennent les formes de `_selected_shapes`, dans le même ordre."""
+        return [leaf for leaf in _leaves(self.canvas.selection)
+                if isinstance(leaf, Shape) or isinstance(leaf, Text) and convert_text and leaf.outline]
+
+    def _replace_selection(self, new_items: list, *, keep: bool = False, used=None, into=None, one=None, kinds=None,
+                           check: bool = False) -> None:
         """Remplace les objets sélectionnés par `new_items` (au calque et à la
-        place du premier), annulable."""
+        place du premier), annulable. Seuls partent les objets que la commande a
+        pris : `used`, leurs id(), d'office ceux qui ont un tracé ; une image, un
+        texte sans tracé restent (19/12). Les opérations FAO faites sur eux
+        suivent si rien n'est fondu (`one` : pour chaque objet rendu, dans le
+        même ordre, celui d'où il vient) ou si `into` est l'objet où tous sont
+        fondus (`_ops_follow` ; `kinds` : ces natures seulement ; `check` : à
+        vérifier) ; sinon elles sont nommées, à rechoisir."""
         sel = list(self.canvas.selection)
         if not sel:
             return
         self.push_undo()
+        from ...core.combine import traced
+        before = [] if keep else self._ops_before(sel)
+        fresh, made = self._ids_of(new_items), {}
+        born: dict = {}                                  # objet pris → les objets qui viennent de lui seul
+        for new, it in zip(new_items, one or ()):
+            born.setdefault(id(it), []).append(new)
+        if one is not None and used is None:
+            used = set(born)
+
+        def taken(leaf) -> bool:
+            it = leaf.source
+            return bool(it.path if isinstance(it, Shape) else it.outline if isinstance(it, Text) else None) \
+                if used is None else id(it) in used
+        if into is not None:                             # (un objet choisi dans un groupe y reste, mais il est fondu)
+            made[into.id] = [leaf for leaf in traced(sel) if taken(leaf)]
         ids = {id(s) for s in sel}
         target, index = self.canvas.doc.active_layer, None
         for L in self.canvas.doc.layers:
-            for i, it in enumerate(L.items):
-                if id(it) in ids and index is None:
-                    target, index = L, i
-            if not keep:
-                L.items = [it for it in L.items if id(it) not in ids]
+            items = []
+            for it in L.items:
+                leaves = traced([it]) if id(it) in ids else []
+                left = [leaf for leaf in leaves if not taken(leaf)]
+                if len(left) == len(leaves) and it.id not in fresh:      # pas choisi, ou rien n'y a été pris
+                    items.append(it)
+                    continue
+                if index is None:
+                    target, index = L, len(items)
+                if keep:
+                    items.append(it)
+                    continue
+                for leaf in leaves:
+                    made.update((new.id, [leaf]) for new in born.get(id(leaf.source), ()))
+                for leaf in left:                        # le reste d'un groupe, à sa place
+                    if leaf.item.id not in fresh:
+                        items.append(leaf.item)
+                        made.setdefault(leaf.item.id, []).append(leaf)
+            L.items = items
         if index is None or index > len(target.items):
             index = len(target.items)
         target.items[index:index] = new_items
+        self._ops_follow(before, made, lost=True, kinds=kinds, check=check)
         self.canvas.invalidate()
         self.canvas.select(new_items)
         self._on_doc_changed()
@@ -139,7 +176,9 @@ class ContoursMixin:
         except Exception as ex:
             QMessageBox.critical(self, tr('Booléens'), str(ex))
             return
-        self._replace_selection([Shape(path=res, tool=shapes[0].tool)] if res else [], keep=keep)
+        from .shapes import LINES
+        new = [Shape(path=res, tool=shapes[0].tool)] if res else []
+        self._replace_selection(new, keep=keep, into=new[0] if new else None, kinds=LINES)
 
     def _spell_words(self) -> set:
         """Le dictionnaire personnel : les mots ajoutés depuis la fenêtre d'orthographe."""
@@ -190,10 +229,98 @@ class ContoursMixin:
         dlg = OffsetDialog(self, float(s.value('decalage/distance', 1.0)), str(s.value('decalage/jonction', 'round')),
                            s.value('decalage/garder', 'true') in (True, 'true') or self._held_on('offset'),
                            s.value('decalage/dernier', 'false') in (True, 'true'),
-                           union=s.value('decalage/reunir', 'true') in (True, 'true'))
+                           union=s.value('decalage/reunir', 'true') in (True, 'true'), settings=s)
         if not dlg.exec():
             return
-        self.offset_selection(dlg.values())
+        v = dlg.values()
+        if v.get('steps'):
+            self.offset_chain(v)
+        else:
+            self.offset_selection(v)
+
+    def offset_chain(self, v: dict) -> bool:
+        """Décalages enchaînés (demande du 16/12) : `steps` [(fois, distance)…], chacun à partir du résultat du
+        précédent ; `between` : garder aussi les contours intermédiaires. Chaque contour va au calque de la forme d'où il
+        vient, avec son outil, sa couleur et son remplissage ; seules des formes de même calque, outil et couleur sont
+        réunies. Une étape qui ne laisse rien d'une forme : rien n'est modifié, l'étape est dite. Un pas d'annulation."""
+        from ...core import offsetchain as OC
+        from ...core.document import OWN_COLOR, own_color
+        from ..progress import Cancelled, run
+        steps = OC.clean(v.get('steps'))
+        layer = {id(it): k for k, L in enumerate(self.canvas.doc.layers) for it in L.items}
+        src, entries = [], []                            # (modèle, objet choisi), (clé de réunion, tracé, rang du modèle)
+        for top in list(self.canvas.selection):
+            for leaf in _leaves([top]):
+                path = leaf.path if isinstance(leaf, Shape) else leaf.outline if isinstance(leaf, Text) else None
+                if path:
+                    src.append((leaf, top))
+                    entries.append(((int(leaf.tool), own_color(leaf), bool(getattr(leaf, 'filled', False)),
+                                     layer.get(id(top))), path, len(src) - 1))
+        if not steps or not entries:
+            return False
+        s = self.settings
+        s.setValue('decalage/garder', bool(v['keep']))
+        if not v.get('saved'):                           # un bouton a sa jonction : celle de la fenêtre ne change pas
+            s.setValue('decalage/jonction', v['join'])
+            s.setValue('decalage/reunir', bool(v.get('union', True)))
+        fit = self.points_tolerance()                    # points minimaux (F10 › Dessin) ; 0 : coupé
+
+        def work():                                      # allégé à chaque passage, comme Décaler
+            res = OC.chain(entries, steps, v['join'], bool(v.get('union', True)), bool(v.get('between')), fit)
+            return res, [e[1] for e in res['out']]
+        try:
+            res, paths = run(self, tr('Décaler'), work)
+        except Cancelled:
+            return False
+        except OC.Vanished as ex:
+            n, d = steps[ex.step - 1]
+            QMessageBox.warning(self, tr('Décaler'), tr('Étape {0} ({1}), passage {2} sur {3} : il ne reste rien de {4} '
+                                                        'forme(s). Rien n’a été modifié.')
+                                .format(ex.step, OC.step_label(n, d), ex.turn, ex.times, ex.count))
+            return False
+        by: dict = {}                                    # objet choisi → ses nouveaux contours
+        new = []
+        for e, path in zip(res['out'], paths):
+            leaf, top = src[e[2]]
+            it = Shape(path=path, tool=leaf.tool, filled=bool(getattr(leaf, 'filled', False)))
+            if own_color(leaf):
+                it.extra = {OWN_COLOR: own_color(leaf)}
+            by.setdefault(id(top), []).append(it)
+            new.append(it)
+        self.push_undo()
+        from ...core.combine import traced
+        chosen, taken = {id(top) for _leaf, top in src}, {id(leaf) for leaf, _top in src}
+        before = [] if v['keep'] else self._ops_before(top for _leaf, top in src)
+        alone = sum(n for n, _d in steps) == 1 and not res['joined']    # rien de fondu : chacun suit (19/12)
+        origin = {id(src[e[2]][0]): it.id for e, it in zip(res['out'], new)} if alone else {}
+        made: dict = {}
+        for L in self.canvas.doc.layers:
+            if any(id(it) in chosen for it in L.items):
+                items = []
+                for it in L.items:
+                    items += by.pop(id(it), [])
+                    if id(it) not in chosen or v['keep']:
+                        items.append(it)
+                        continue
+                    for leaf in traced([it]):
+                        if id(leaf.source) not in taken:     # une image du groupe, un texte sans tracé : ils restent
+                            items.append(leaf.item)
+                            made[leaf.item.id] = [leaf]
+                        elif id(leaf.source) in origin:
+                            made[origin[id(leaf.source)]] = [leaf]
+                L.items = items
+        for left in by.values():                         # un objet choisi dans un groupe : au calque actif
+            self.canvas.doc.active_layer.items.extend(left)
+        self._ops_follow(before, made, lost=True)
+        self.canvas.invalidate()
+        self.canvas.select(new)
+        self._on_doc_changed()
+        msg = [tr('Décalages enchaînés : {0}').format(OC.label(steps, tr('puis')))]
+        msg += [tr('étape {0} : {1} morceau(x) disparu(s)').format(k, n) for k, n in res['lost'].items()]
+        if res['joined']:
+            msg.append(tr('{0} contours qui se croisaient, réunis en {1}').format(res['joined'], res['into']))
+        self.statusBar().showMessage(' ; '.join(msg), 10000)
+        return True
 
     def offset_selection(self, v: dict) -> None:
         """Décaler la sélection. Une forme sans résultat (décalage trop grand) reste telle quelle : elle ne disparaît pas.
@@ -219,59 +346,34 @@ class ContoursMixin:
                 dists = dists[-1:]
             res = workers.adaptive_map(parallel.offset_job, [(s.path, dists, v['join']) for s in shapes])
             # rang du décalage (les distances croissent : un retrait vide laisse vides les suivants), outil, tracé
-            out = [(k, s.tool, p) for s, (paths, _e, _a) in zip(shapes, res) for k, p in enumerate(paths)]
+            out = [(k, s.tool, p, i) for i, (s, (paths, _e, _a)) in enumerate(zip(shapes, res))
+                   for k, p in enumerate(paths)]
             joined = into = 0
             if union:
-                # morceau par morceau (une lettre d'un texte, une forme) : seuls ceux qui se croisent sont réunis, à
-                # la place du premier tracé d'où ils viennent ; le reste de chaque tracé reste tel quel
-                from ...core import pathops
-                by: dict = {}
-                for i, (k, tool, _p) in enumerate(out):
-                    by.setdefault((k, tool), []).append(i)
-                rest: dict = {}
-                adds: dict = {}
-                for idx in by.values():
-                    pieces, owner = [], []
-                    for i in idx:
-                        for r in pathops.regions(out[i][2]):
-                            if any(c.closed for c in r.contours):   # un contour ouvert décalé : jamais réuni
-                                pieces.append(r)
-                                owner.append(i)
-                    groups = pathops.crossing_groups(pieces, owner)
-                    used = {m for g in groups for m in g}
-                    for g in groups:
-                        adds.setdefault(min(owner[m] for m in g), []).append(
-                            pathops.union_all([pieces[m] for m in g]))
-                        joined, into = joined + len(g), into + 1
-                    for i in {owner[m] for m in used}:
-                        rest[i] = [c for m, r in enumerate(pieces) if owner[m] == i and m not in used
-                                   for c in r.contours] + [c for c in out[i][2].contours if not c.closed]
-                kept = []
-                for i, (k, tool, p) in enumerate(out):
-                    if i not in rest:
-                        kept.append((k, tool, p))
-                    elif rest[i]:
-                        kept.append((k, tool, geom.Path(rest[i])))
-                    kept += [(k, tool, q) for q in adds.get(i, [])]
-                out = kept
+                # par distance et par outil, morceau par morceau (même règle que les décalages enchaînés)
+                from ...core import offsetchain
+                kept, joined, into = offsetchain.unite([((k, tool), p, i) for k, tool, p, i in out])
+                out = [(k, tool, p, i) for (k, tool), p, i in kept]
             from ...core import curvefit                  # le moins de nœuds possible : droites, arcs exacts, Bézier
-            fitted = curvefit.minimal_paths([p for _k, _t, p in out], fit)
-            out = [(k, tool, q) for (k, tool, _p), q in zip(out, fitted)]
-            return ([Shape(path=p, tool=tool) for _k, tool, p in out], sum(r[1] for r in res), sum(r[2] for r in res),
+            fitted = curvefit.minimal_paths([p for _k, _t, p, _i in out], fit)
+            alone = [i for *_x, i in out] if len(dists) == 1 and not joined else None      # rien de fondu
+            return ([Shape(path=q, tool=tool) for (_k, tool, _p, _i), q in zip(out, fitted)], alone,
+                    sum(r[1] for r in res), sum(r[2] for r in res),
                     [s for s, r in zip(shapes, res) if not r[0]], (joined, into))
         try:
-            new, exact, approx, failed, (joined, into) = run(self, tr('Décaler'), work)
+            new, alone, exact, approx, failed, (joined, into) = run(self, tr('Décaler'), work)
         except Cancelled:
             return
         if not new:
             QMessageBox.warning(self, tr('Décaler'), tr('Aucun contour n\'a pu être créé : le décalage est trop grand pour '
                                                         'cette forme, ou elle est trop fine.'))
             return
-        if failed and all(any(x is y for y in shapes) for x in self.canvas.selection):
-            self.canvas.select([x for x in self.canvas.selection if not any(x is y for y in failed)])
+        none = {id(x) for x in failed}
+        leaves = self._selected_leaves()
+        used = {id(leaf) for leaf, x in zip(leaves, shapes) if id(x) not in none}
         from ...core import cleanup
         doubled = sum(cleanup.dedupe([x], 0.01)[1] for x in shapes)     # avant : `shapes` peut quitter le dessin
-        self._replace_selection(new, keep=v['keep'])
+        self._replace_selection(new, keep=v['keep'], used=used, one=alone and [leaves[i] for i in alone])
         if failed:
             self.statusBar().showMessage(tr('{0} forme(s) sans décalage possible, laissées telles quelles')
                                          .format(len(failed)), 8000)
@@ -360,7 +462,7 @@ class ContoursMixin:
                     x.path = q
             except Cancelled:                            # annulé : les tracés tels que calculés
                 pass
-        self._replace_selection(new)
+        self._replace_selection(new, one=None if method in ('union', 'outer', 'dedupe') else self._selected_leaves())
         left = sum(1 for c in I.find(new).crossings if c.kind in kinds)
         self.canvas.cross_marks = []
         self.canvas.update()
@@ -369,10 +471,17 @@ class ContoursMixin:
         return left
 
     def remove_intersections(self) -> None:
-        from ...core import pathops
+        """Croisements des contours fermés retirés ; un contour ouvert reste ouvert, tel quel."""
+        from ...core import intersect as I
         shapes = self._selected_shapes()
         if shapes:
-            self._replace_selection([Shape(path=pathops.normalize(s.path), tool=s.tool) for s in shapes])
+            self._replace_selection([Shape(path=I.normalized(s.path), tool=s.tool) for s in shapes],
+                                    one=self._selected_leaves())
+
+    def _with_result(self, new: list) -> set:
+        """`new` : une forme par objet pris (`_selected_leaves`) ; les id() de ceux dont il reste un tracé : les autres
+        restent dans le dessin."""
+        return {id(leaf) for leaf, s in zip(self._selected_leaves(), new) if s.path.contours}
 
     def var_stroke(self, params: dict | None = None) -> list:
         """Traits choisis remplacés par des bandes de largeur variable."""
@@ -395,9 +504,10 @@ class ContoursMixin:
         spec = VS.VarStrokeSpec(profile=p['profile'], w_start=float(p['w_start']), w_end=float(p['w_end']),
                                 waves=int(p['waves']))
         new = [Shape(path=VS.var_stroke(s.path, spec), tool=s.tool) for s in shapes]
+        used = self._with_result(new)
         new = [s for s in new if s.path.contours]
         if new:
-            self._replace_selection(new)
+            self._replace_selection(new, used=used)
         return new
 
     def nib_stroke(self, params: dict | None = None) -> list:
@@ -414,9 +524,10 @@ class ContoursMixin:
         if p is None:
             return []
         new = [Shape(path=VS.nib_stroke(s.path, float(p['width']), float(p['angle']), float(p['ratio'])), tool=s.tool) for s in shapes]
+        used = self._with_result(new)
         new = [s for s in new if s.path.contours]
         if new:
-            self._replace_selection(new)
+            self._replace_selection(new, used=used)
         return new
 
     def stroke_dialog(self, params: dict | None = None) -> list:
@@ -446,6 +557,7 @@ class ContoursMixin:
             self.statusBar().showMessage(tr('Rayon nul : rien à faire.'), 5000)
             return []
         new = [Shape(path=EN.stroke(s.path, float(p['radius']), p['corner'], p['end']), tool=s.tool) for s in shapes]
+        used = self._with_result(new)
         new = [s for s in new if s.path.contours]
         if not new:
             self.statusBar().showMessage(tr('Le contour du trait est vide.'), 5000)
@@ -463,7 +575,7 @@ class ContoursMixin:
             self.canvas.select(new + hull)
             self._on_doc_changed()
         else:
-            self._replace_selection(new + hull)
+            self._replace_selection(new + hull, used=used)
         return new + hull
 
     def corner_dialog(self, kind: str) -> None:
@@ -501,7 +613,7 @@ class ContoursMixin:
         shapes = self._selected_shapes(convert_text=False)
         if shapes:
             self._replace_selection([Shape(path=G.Path([G.corner_contour(c, size, kind) for c in s.path.contours]),
-                                           tool=s.tool) for s in shapes])
+                                           tool=s.tool) for s in shapes], one=shapes)
 
     def select_all(self) -> None:
         """Tout sélectionner ; en Mode Point, tous les points de la forme active."""
@@ -723,7 +835,11 @@ class ContoursMixin:
                 self.canvas.update()
                 self._on_doc_changed()
             return
-        if type(tool).__name__ != 'NodeTool' or tool.shape() is None or not tool.sel:
+        align = kind in ('node_align_h', 'node_align_v')          # en ou hors courbe (demande du 16/12)
+        if align and type(tool).__name__ != 'NodeTool' and self.canvas.selection:
+            # Alt+H, Alt+V hors du Mode Point : des objets répartis (demande du 19/12 ; avant, un refus)
+            return self.distribute_items('h' if kind == 'node_align_h' else 'v')
+        if type(tool).__name__ != 'NodeTool' or tool.shape() is None or not (tool.sel or align and hsel):
             QMessageBox.information(self, tr('Mode Point'), tr('En Mode Point, sélectionnez des points.'))
             return
         sh = tool.shape()
@@ -731,7 +847,13 @@ class ContoursMixin:
         by_contour: dict[int, set[int]] = {}
         for ci, k in tool.sel:
             by_contour.setdefault(ci, set()).add(k)
-        if kind in ('node_align_h', 'node_align_v', 'node_average'):
+        if align and hsel:
+            cs, stuck = N.align_points(cs, set(tool.sel), set(hsel), 'h' if kind == 'node_align_h' else 'v',
+                                       tool.first_node)
+            if stuck:
+                self.statusBar().showMessage(tr('{0} point(s) hors courbe laissé(s) en place : aligné(s), ils se '
+                                                'confondraient avec un point en courbe').format(stuck), 8000)
+        elif kind in ('node_align_h', 'node_align_v', 'node_average'):
             if len(tool.sel) < 2:
                 QMessageBox.information(self, tr('Mode Point'), tr('Sélectionnez au moins deux points.'))
                 return
@@ -754,6 +876,71 @@ class ContoursMixin:
         self.canvas.invalidate([sh])
         self.canvas.update()
         self._on_doc_changed()
+
+    def _node_points(self) -> tuple | None:
+        """Mode Point : (outil, forme active, nombre de points choisis) ; None hors du Mode Point ou sans forme."""
+        tool = self.canvas.tool_obj
+        if type(tool).__name__ != 'NodeTool' or tool.shape() is None:
+            return None
+        return tool, tool.shape(), len(tool.selected_points())
+
+    def _put_contours(self, sh, cs: list, stuck: int = 0) -> bool:
+        """Les contours d'une forme remplacés en un pas d'annulation (rien de changé : pas de pas) ; `stuck` :
+        poignées laissées en place, dites dans la barre d'état. Rend vrai si la forme a changé."""
+        if stuck:
+            self.statusBar().showMessage(tr('{0} point(s) hors courbe laissé(s) en place : aligné(s), ils se '
+                                            'confondraient avec un point en courbe').format(stuck), 8000)
+        if geom.Path(cs) == sh.path:
+            return False
+        self.push_undo()
+        sh.path = geom.Path(cs)
+        self.canvas.invalidate([sh])
+        self.canvas.update()
+        self._on_doc_changed()
+        return True
+
+    def node_align_line(self) -> bool:
+        """Alt+J, « Aligner sur 2 points » (demande du 19/12) : les deux premiers points choisis donnent la direction et
+        ne bougent pas ; les suivants, en ou hors courbe, viennent sur leur droite à angle droit. Rend vrai si la forme
+        a changé."""
+        from ...core import nodes as N
+        say = lambda text: self._say_kept(text, 9.0)
+        got = self._node_points()
+        if got is None or got[2] < 3:
+            say(tr('Aligner sur 2 points : en Mode Point, choisissez au moins trois points. Les deux premiers donnent '
+                   'la direction, les suivants (Maj+clic) viennent sur leur droite.'))
+            return False
+        tool, sh, n = got
+        pair = tool.leading_pair()
+        if pair is None:
+            say(tr('Aligner sur 2 points : cliquez d’abord les deux points qui donnent la direction, puis ajoutez les '
+                   'autres (Maj+clic, Maj+rectangle).'))
+            return False
+        done = N.project_on_line(list(sh.path.contours), set(tool.sel), set(tool.hsel), *pair)
+        if done is None:
+            say(tr('Aligner sur 2 points : les deux premiers points sont confondus, ils ne donnent pas de direction.'))
+            return False
+        cs, stuck = done
+        say(tr('{0} point(s) sur la droite des deux premiers').format(n - 2 - stuck))
+        return self._put_contours(sh, cs, stuck)
+
+    def _distribute_points(self, kind: str, gap: float | None) -> bool:
+        """Répartir H ou V en Mode Point : les points choisis, à pas égaux entre le premier et le dernier, ou à `gap` mm
+        l'un de l'autre. Rend faux s'il n'y a pas de points choisis : la commande s'applique alors aux objets."""
+        from ...core import nodes as N
+        got = self._node_points()
+        if got is None or not got[2]:
+            return False
+        tool, sh, n = got
+        if n < (3 if gap is None else 2):
+            self.statusBar().showMessage(tr('Répartir : sélectionnez au moins trois points.') if gap is None
+                                         else tr('Répartir : sélectionnez au moins deux points.'), 8000)
+            return True
+        cs, stuck = N.distribute_points(list(sh.path.contours), set(tool.sel), set(tool.hsel),
+                                        'h' if kind in ('h', 'hc') else 'v', gap)
+        self._say_distributed(gap)
+        self._put_contours(sh, cs, stuck)
+        return True
 
     def node_attr(self, kind: str) -> int:
         """Mode Point : points sélectionnés en courbe ('on' : les points hors
@@ -898,7 +1085,8 @@ class ContoursMixin:
         if j is None:
             return
         rest = [c for s in shapes for c in s.path.contours if c is not opens[0][1] and c is not opens[1][1]]
-        self._replace_selection([Shape(path=P(rest + [j]), tool=shapes[0].tool)])
+        new = Shape(path=P(rest + [j]), tool=shapes[0].tool)
+        self._replace_selection([new], into=new, used={id(s) for s in shapes})
 
     # --- rogner ---------------------------------------------------------------------------
     @staticmethod
@@ -1063,18 +1251,19 @@ class ContoursMixin:
         """Formes sélectionnées en tirets (`core.linetypes`), à leur place ;
         `keep` : les traits d'origine restent. Annulable."""
         from ...core import linetypes as LT
-        out = []
-        for s in self._selected_shapes():
+        out, used = [], set()
+        for leaf, s in zip(self._selected_leaves(), self._selected_shapes()):
             path = LT.dash_path(s.path, pattern, scale, fit, dot)
             if not path.contours:
                 continue
+            used.add(id(leaf))
             c = s.clone()
             c.path = path
             c.filled = False                                 # des traits ouverts : plus de remplissage
             out.append(c)
         if not out:
             return []
-        self._replace_selection(out, keep=keep)
+        self._replace_selection(out, keep=keep, used=used)
         self.statusBar().showMessage(tr('Pointillés : {0} tiret(s) ou point(s)').format(
             sum(len(c.path.contours) for c in out)), 8000)
         return out
@@ -1154,11 +1343,20 @@ class ContoursMixin:
             return
         new = copy.copy(sel[0])
         new.path = res
-        self.push_undo()
-        out = self._replace_in_layers(sel, {id(sel[0]): [new], id(sel[1]): []})
+        out = self._joined(sel, new)
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()
+
+    def _joined(self, sel: list, new) -> list:
+        """`new`, copie du premier trait de `sel` où les autres sont fondus, à sa place. Une opération qui ne les visait
+        pas tous ne doit pas usiner le reste : `new` reçoit alors un autre identifiant (19/12)."""
+        from ...core.combine import traced
+        from ...core.document import new_id
+        if not self._ops_whole(sel):
+            new.id = new_id()
+        self.push_undo()
+        return self._replace_in_layers(sel, {id(sel[0]): [new]}, {new.id: traced(sel)})
 
     def blend_curve_dialog(self, params: dict | None = None) -> list:
         """Raccord en courbe (core.blend.bridge) : un ou deux traits ouverts
@@ -1189,8 +1387,7 @@ class ContoursMixin:
             return [new]
         new = copy.copy(sel[0])
         new.path = geom.Path([joined])
-        self.push_undo()
-        out = self._replace_in_layers(sel, {id(sel[0]): [new], **({id(sel[1]): []} if len(sel) == 2 else {})})
+        out = self._joined(sel, new)
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()

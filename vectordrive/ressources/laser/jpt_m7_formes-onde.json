@@ -1,0 +1,180 @@
+{
+  "format": "taudrive-formes-onde",
+  "version": 1,
+  "source": {
+    "fabricant": "JPT",
+    "modele": "YDFLP-E-30-M7-S-R",
+    "type": "MOPA à fibre, 1064 nm",
+    "puissance_w": 30.0,
+    "energie_max_mj": 0.8,
+    "impulsion_ns": [
+      2,
+      500
+    ],
+    "frequence_khz": [
+      1,
+      4000
+    ]
+  },
+  "reference": "JPT, YDFLP-E-20/30-M7 User Manual V1.4, table 4 « Cut-off Frequency Value »",
+  "champs": {
+    "impulsion_ns": "durée d'impulsion T ; la source n'en connaît pas d'autre",
+    "coupure_khz": "fréquence F de coupure, modèle 30 W : toute la puissance au-dessus ; au-dessous, la puissance baisse comme F / coupure",
+    "coupure_20w_khz": "la même, modèle 20 W (YDFLP-E-20-M7-S-R)",
+    "max_khz": "fréquence maximale utile, bridage compris",
+    "max_manuel_khz": "fréquence maximale de la table du manuel",
+    "energie_uj": "énergie d'un tir à la coupure, pleine puissance (calculée : puissance / coupure)",
+    "couple": "écriture d'atelier « F-T », à la coupure"
+  },
+  "regles": [
+    "Choisir d'abord T, puis F au-dessus de coupure_khz et au-dessous de max_khz.",
+    "À partir de 80 ns, la source bride F à 400 kHz.",
+    "Énergie d'un tir (µJ) = puissance_w × P% / 100 / max(F, coupure_khz) × 1000."
+  ],
+  "formes_onde": [
+    {
+      "impulsion_ns": 2,
+      "coupure_khz": 1300,
+      "coupure_20w_khz": 850,
+      "max_khz": 4000,
+      "max_manuel_khz": 4000,
+      "energie_uj": 23.1,
+      "couple": "1300-2"
+    },
+    {
+      "impulsion_ns": 4,
+      "coupure_khz": 750,
+      "coupure_20w_khz": 500,
+      "max_khz": 4000,
+      "max_manuel_khz": 4000,
+      "energie_uj": 40.0,
+      "couple": "750-4"
+    },
+    {
+      "impulsion_ns": 6,
+      "coupure_khz": 480,
+      "coupure_20w_khz": 320,
+      "max_khz": 4000,
+      "max_manuel_khz": 4000,
+      "energie_uj": 62.5,
+      "couple": "480-6"
+    },
+    {
+      "impulsion_ns": 9,
+      "coupure_khz": 375,
+      "coupure_20w_khz": 250,
+      "max_khz": 4000,
+      "max_manuel_khz": 4000,
+      "energie_uj": 80.0,
+      "couple": "375-9"
+    },
+    {
+      "impulsion_ns": 13,
+      "coupure_khz": 250,
+      "coupure_20w_khz": 170,
+      "max_khz": 3000,
+      "max_manuel_khz": 3000,
+      "energie_uj": 120.0,
+      "couple": "250-13"
+    },
+    {
+      "impulsion_ns": 20,
+      "coupure_khz": 170,
+      "coupure_20w_khz": 115,
+      "max_khz": 3000,
+      "max_manuel_khz": 3000,
+      "energie_uj": 176.0,
+      "couple": "170-20"
+    },
+    {
+      "impulsion_ns": 30,
+      "coupure_khz": 135,
+      "coupure_20w_khz": 90,
+      "max_khz": 3000,
+      "max_manuel_khz": 3000,
+      "energie_uj": 222.0,
+      "couple": "135-30"
+    },
+    {
+      "impulsion_ns": 45,
+      "coupure_khz": 110,
+      "coupure_20w_khz": 75,
+      "max_khz": 2000,
+      "max_manuel_khz": 2000,
+      "energie_uj": 273.0,
+      "couple": "110-45"
+    },
+    {
+      "impulsion_ns": 60,
+      "coupure_khz": 100,
+      "coupure_20w_khz": 65,
+      "max_khz": 2000,
+      "max_manuel_khz": 2000,
+      "energie_uj": 300.0,
+      "couple": "100-60"
+    },
+    {
+      "impulsion_ns": 80,
+      "coupure_khz": 90,
+      "coupure_20w_khz": 60,
+      "max_khz": 400.0,
+      "max_manuel_khz": 2000,
+      "energie_uj": 333.0,
+      "couple": "90-80"
+    },
+    {
+      "impulsion_ns": 100,
+      "coupure_khz": 80,
+      "coupure_20w_khz": 55,
+      "max_khz": 400.0,
+      "max_manuel_khz": 1000,
+      "energie_uj": 375.0,
+      "couple": "80-100"
+    },
+    {
+      "impulsion_ns": 150,
+      "coupure_khz": 45,
+      "coupure_20w_khz": 30,
+      "max_khz": 400.0,
+      "max_manuel_khz": 1000,
+      "energie_uj": 667.0,
+      "couple": "45-150"
+    },
+    {
+      "impulsion_ns": 200,
+      "coupure_khz": 37,
+      "coupure_20w_khz": 25,
+      "max_khz": 400.0,
+      "max_manuel_khz": 1000,
+      "energie_uj": 811.0,
+      "couple": "37-200"
+    },
+    {
+      "impulsion_ns": 250,
+      "coupure_khz": 37,
+      "coupure_20w_khz": 25,
+      "max_khz": 400.0,
+      "max_manuel_khz": 900,
+      "energie_uj": 811.0,
+      "couple": "37-250"
+    },
+    {
+      "impulsion_ns": 350,
+      "coupure_khz": 37,
+      "coupure_20w_khz": 25,
+      "max_khz": 400.0,
+      "max_manuel_khz": 600,
+      "energie_uj": 811.0,
+      "couple": "37-350"
+    },
+    {
+      "impulsion_ns": 500,
+      "coupure_khz": 37,
+      "coupure_20w_khz": 25,
+      "max_khz": 400.0,
+      "max_manuel_khz": 500,
+      "energie_uj": 811.0,
+      "couple": "37-500"
+    }
+  ]
+}

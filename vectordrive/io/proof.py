@@ -104,7 +104,9 @@ class ProofInfo:
     watermark_layout: str = 'trame'  # 'trame' : répété en quinconce ; 'centre' : un seul, au milieu
     as_image: bool = False           # PDF : le dessin écrit en image — son tracé ne peut pas en être repris
     image_dpi: int = 300             # résolution de cette image (points par pouce)
-    open_folder: bool = False        # après l'écriture du PDF : son dossier ouvert, le fichier montré
+    open_folder: bool = False        # (avant le 15/12) son dossier ouvert : `after_pdf` = 'dossier'
+    #: après l'écriture du PDF (F10 › BAT) : 'ouvrir', 'dossier' ou 'rien' ; '' : selon F10 (`ui.reveal.after_pdf`)
+    after_pdf: str = ''
     #: dos de la gravure (demande du 27/11) : {'on', 'w', 'h', 'ep', 'trous', 'filetage', 'pos', 'x', 'y', 'dx', 'dy'}
     #: (voir `back_spec`) ; jamais dans les réglages : propre au client (carnet) et au dessin (`doc.extra`)
     back: dict = field(default_factory=dict)
@@ -158,7 +160,7 @@ LAYOUT_FIELDS = ('content', 'fit_selection', 'page', 'orientation', 'scale_mode'
                  'title_block', 'dims', 'legend', 'mono', 'enlarge_below', 'enlarge', 'fill', 'dims_each', 'prices',
                  'company', 'logo', 'fill_mode', 'title_color', 'theme_all', 'decimals', 'keep_zeros', 'logo2',
                  'show_bruts', 'watermark', 'watermark_text', 'watermark_color', 'as_image', 'image_dpi',
-                 'open_folder', 'watermark_kind', 'watermark_logo', 'watermark_size', 'watermark_angle', 'watermark_gap',
+                 'watermark_kind', 'watermark_logo', 'watermark_size', 'watermark_angle', 'watermark_gap',
                  'watermark_strength', 'watermark_layout', 'price_page', 'quote_page')
 #: hauteur du logo dans l'en-tête de la page (mm) ; largeur au plus
 LOGO_H, LOGO_W = 10.0, 45.0
@@ -819,7 +821,9 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
     # cadre de page
     prims.append(Prim(Path([geom.rect(margin, margin, PW - 2 * margin, PH - 2 * margin)]), wide or (0, 0, 0), 0.5))
     tools_used = {}
-    leaves = list(g['leaves'] if g['leaves'] is not None else _leaves(doc.iter_items(visible_only=True)))
+    from ..core import underlay
+    leaves = (list(_leaves(doc.iter_items(visible_only=True))) if g['leaves'] is None
+              else underlay.in_order(g['leaves'], doc))
     blue = wide or (0.1, 0.25, 0.55)
     drawn = len(prims)                                   # à partir d'ici : ce qui montre le dessin
     if getattr(info, 'watermark', False):                # en fond : sous la plaque, le dessin et les cotes
@@ -838,6 +842,7 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
             prims.append(Prim(Path([geom.rect(plate.x, plate.y, plate.width, plate.height,
                                               plate.corner_radius)]).transformed(m), (0.45, 0.45, 0.45), 0.35))
         # bruts des ensembles : sous le dessin
+        start = len(prims)
         for _it, b in g['bruts']:
             prims.append(Prim(BR.path(b).transformed(m), wide or BRUT_COLOR, 0.3))
         # dessin
@@ -874,6 +879,8 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
                 prims.append(Prim(p.transformed(m), _rgb(col), 0.2, True, tint(_rgb(col))))   # coloriage
             else:
                 prims.append(Prim(p.transformed(m), _rgb(col), 0.2, filled))
+        prims[start:] = underlay.sink(prims[start:], lambda pr: (pr.image, pr.matrix) if pr.image is not None
+                                      else (None, pr.path if pr.fill else None))     # 19/12 : images sous les contours
         if outlined:
             prims.extend(_regions_prims(outlined, 0.1))
         if closed_all:                                   # un seul chemin, rempli en pair-impair : pleins et vides
@@ -1450,8 +1457,10 @@ def _f(v: float) -> str:
 
 def image_streams(item) -> tuple[int, int, bytes, bytes | None] | None:
     """Pixels d'une image du dessin pour le PDF, pleine résolution et sans
-    perte : (largeur, hauteur, RVB compressé, alpha compressé ou None)."""
+    perte : (largeur, hauteur, RVB compressé, alpha compressé ou None) ; son opacité (« Images du dessin ») est dans
+    l'alpha."""
     from PySide6.QtGui import QImage
+    from ..core.underlay import view_of
     from .raster import _app, qimage_of
     _app()
     q = qimage_of(item)
@@ -1463,6 +1472,9 @@ def image_streams(item) -> tuple[int, int, bytes, bytes | None] | None:
     px = np.frombuffer(bytes(q.constBits())[:q.sizeInBytes()], np.uint8)
     px = px.reshape(h, q.bytesPerLine())[:, :4 * w].reshape(h, w, 4)
     alpha = px[..., 3]
+    opacity = view_of(item)['opacite']
+    if opacity < 1.0:                                # par une table : un octet par pixel, jamais huit
+        alpha = np.round(np.arange(256) * opacity).astype(np.uint8)[alpha]
     return (w, h, zlib.compress(px[..., :3].tobytes(), 9),
             zlib.compress(alpha.tobytes(), 9) if (alpha != 255).any() else None)
 
@@ -1529,6 +1541,23 @@ def _pdf_text(s: str) -> str:
     return '<FEFF' + str(s).encode('utf-16-be').hex().upper() + '>'
 
 
+#: 17/12 : une case de `forms` peut être cochée d'office (`'coche'` : vrai), décochable dans le lecteur PDF
+FORM_CHECKED = True
+
+
+def checked_prims(fields) -> list:
+    """La coche des cases cochées d'office de `fields` (rect en mm), pour une page imprimée : sur papier, pas de
+    formulaire (17/12)."""
+    out = []
+    for f in fields or ():
+        if f.get('coche'):
+            x0, y0, x1, y1 = (float(v) for v in f['rect'])
+            w, h = x1 - x0, y1 - y0
+            pts = [(x0 + w * 0.2, y0 + h * 0.52), (x0 + w * 0.42, y0 + h * 0.25), (x0 + w * 0.82, y0 + h * 0.8)]
+            out.append(Prim(Path([geom.polyline(pts)]), (0, 0, 0), max(0.2, w * 0.12)))
+    return out
+
+
 def _form_objects(objs: list, at: list, forms) -> dict:
     """Les cases à cocher de `forms` (une liste par page) ajoutées à `objs` : apparences cochée (une coche) et vide,
     le champ-widget ; le catalogue reçoit le formulaire (/AcroForm). Rend {objet de la page : [numéros des
@@ -1551,9 +1580,10 @@ def _form_objects(objs: list, at: list, forms) -> dict:
             name = ''.join(ch for ch in str(f.get('nom') or '')
                            if ch.isascii() and (ch.isalnum() or ch in '_-'))   # « . » : séparateur de /T, exclu
             name = name or f'case{len(fields) + 1}'                            # jamais un champ sans nom
+            state = 'Oui' if f.get('coche') else 'Off'    # 17/12 : cochée d'office, toujours décochable
             objs.append(f'<< /Type /Annot /Subtype /Widget /FT /Btn /F 4 /T ({name}) '
                         f'/TU {_pdf_text(f.get("libelle") or name)} /Rect [{_f(x0)} {_f(y0)} {_f(x1)} {_f(y1)}] '
-                        f'/P {at[n] + 1} 0 R /V /Off /AS /Off /MK << >> '
+                        f'/P {at[n] + 1} 0 R /V /{state} /AS /{state} /MK << >> '
                         f'/AP << /N << /Oui {refs[0]} 0 R /Off {refs[1]} 0 R >> >> >>'.encode())
             fields.append(len(objs))
             annots.setdefault(at[n], []).append(len(objs))
@@ -1666,9 +1696,12 @@ def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dic
     info = info or ProofInfo()
     ensure_outlines(doc)                             # textes jamais affichés : présents sur le BAT
     prims, PW, PH = build(doc, info, items)          # sans les prix s'ils ont leur page
+    from ..core.underlay import plain_note
+    note = plain_note(pr.image for pr in prims if pr.image is not None)       # (19/12 : image retouchée à l'écran)
     errors: list = []
     quote = quote_page_of(doc, info, items, errors)  # 28/11 : la page du devis en page 2…
-    pages = [] if quote is not None else price_pages(doc, info, items)   # … sinon les prix sur une page à part
+    # … sinon les prix sur une page à part ; 16/12 : pas à la place d'une page refusée (jamais un autre prix en silence)
+    pages = [] if quote is not None or errors else price_pages(doc, info, items)
     m = Affine.scaling(1 / PT_MM)
     ops = ['1 J 1 j']
     images = []
@@ -1694,6 +1727,8 @@ def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dic
     forms = [[], quote.pdf_fields()] if quote is not None and getattr(quote, 'fields', None) else ()
     pathlib.Path(path).write_bytes(pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more, sizes, forms))
     got = {'pages': 1 + len(more), 'devis': quote is not None}
+    if getattr(quote, 'rappels', None) or note:      # 16/12 : ce que la page d'un plugin signale
+        got['rappels'] = [str(x) for x in getattr(quote, 'rappels', None) or []] + ([note] if note else [])
     if errors:                                       # 08/12 : boîte noire du devis inutilisable
         got['erreur'] = '\n'.join(errors)
     return got

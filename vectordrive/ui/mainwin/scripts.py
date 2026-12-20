@@ -97,11 +97,14 @@ class ScriptsMixin:
         if replaced:
             L = self.canvas.doc.layer_of(replaced[0])
             self.push_undo(tr('Esquisse contrainte'))
+            from ...core.combine import traced
+            follow, fused = self._ops_guard(replaced), traced(replaced)
             for old in replaced:
                 layer = self.canvas.doc.layer_of(old)
                 if layer is not None:
                     layer.items[:] = [it for it in layer.items if it is not old]
             L.items.append(shape)
+            follow({shape.id: fused})
             self.canvas.invalidate()
             self.canvas.select([shape])
             self._on_doc_changed()
@@ -321,7 +324,7 @@ class ScriptsMixin:
         import os
         import tempfile
         from PySide6.QtCore import QBuffer, QFileSystemWatcher, QIODevice, QUrl
-        from PySide6.QtGui import QDesktopServices, QImage
+        from PySide6.QtGui import QDesktopServices
         from ...core.document import Image
         img = next((it for it in _leaves(self.canvas.selection) if isinstance(it, Image)), None)
         if img is None:
@@ -331,7 +334,8 @@ class ScriptsMixin:
             from ..canvas import dib_to_qimage
             q = dib_to_qimage(img.data)
         else:
-            q = QImage.fromData(img.data)
+            from ...core import safe_image
+            q = safe_image.decode(img.data, safe_image.MAX_SOURCE)       # jamais réduite : elle revient
         if q is None or q.isNull():
             self.statusBar().showMessage(tr('Image illisible.'), 5000)
             return None

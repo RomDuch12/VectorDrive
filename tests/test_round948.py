@@ -130,7 +130,7 @@ class Window(unittest.TestCase):
             self.assertTrue(dlg.as_image.isChecked())                       # le filigrane coché : l'image aussi
             dlg.watermark_text.setText('BFM')
             dlg.image_dpi.setValue(450)
-            dlg.open_folder.setChecked(True)
+            dlg.after_pdf.setCurrentIndex(dlg.after_pdf.findData('dossier'))
             i = dlg.result_info()
             self.assertEqual((i.watermark, i.watermark_text, i.as_image, i.image_dpi, i.open_folder),
                              (True, 'BFM', True, 450, True))

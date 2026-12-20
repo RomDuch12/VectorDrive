@@ -38,6 +38,7 @@ DENIED = ('save', 'export', 'print', 'quit', 'exit', 'publish', 'upload', 'send'
 #: et celles-ci : elles écrivent un fichier ou un réglage, changent d'onglet de dessin (la discussion est celle d'un
 #: onglet), effacent l'historique, ouvrent le panneau de l'assistant
 DENIED_KEYS = frozenset((
+    'quote_page_layout',
     'cam_post', 'proof', 'nest_report', 'setup_sheet', 'batch', 'clear_history', 'new', 'open', 'new_from_template',
     'reopen_tab', 'doc_next', 'doc_prev', 'themes', 'theme_editor', 'theme_dark', 'undo_list', 'redo_list',
     'add_svg_font', 'plate_remnant', 'stepgen_drawing', 'cam_machines', 'step_depot_folder', 'assistant_ia',
@@ -315,7 +316,8 @@ class ToolSet:
 
     def call(self, name: str, arguments: dict) -> list:
         """Exécute l'outil `name` ; rend ses contenus. KeyError : outil inconnu ; ToolError : refus dit au modèle."""
-        _d, schema, fn, _changes = self._tools[name]
+        from . import windows
+        _d, schema, fn, changes = self._tools[name]
         unknown = set(arguments) - set(schema['properties'])
         if unknown:
             raise ToolError('unknown argument(s): ' + ', '.join(sorted(unknown)))
@@ -325,20 +327,30 @@ class ToolSet:
 
         def work():
             self._name, self._stepped, self._held = name, False, None
-            try:
-                out = fn(arguments)
-            except KeyError as ex:                       # pas « outil inconnu » : une erreur de l'outil lui-même
-                raise RuntimeError(f'KeyError: {ex}') from ex
-            finally:
-                held, self._held = self._held, None
-                if held is not None:                     # le pas unique d'un outil FAO (`_cam_step`) : refermé
-                    held[0].__exit__(None, None, None)
-            if self._stepped:
-                self.win.canvas.invalidate()
-                self.win._on_doc_changed()
+            # aucune fenêtre ouverte par l'outil n'attend l'assistant : refermée sans réponse, dite (19/12)
+            with windows.no_window(self.win) as seen:
+                self._seen = seen
+                try:
+                    out = fn(arguments)
+                except KeyError as ex:                   # pas « outil inconnu » : une erreur de l'outil lui-même
+                    raise RuntimeError(f'KeyError: {ex}') from ex
+                finally:
+                    held, self._held = self._held, None
+                    if held is not None:                 # le pas unique d'un outil FAO (`_cam_step`) : refermé
+                        held[0].__exit__(None, None, None)
+                if self._stepped:
+                    self.win.canvas.invalidate()
+                    self.win._on_doc_changed()
+            out = list(out) if isinstance(out, list) else [text_content(out)]
+            if seen.notes:
+                out.append(text_content('Message shown by VectorDrive: ' + ' ; '.join(map(windows.said, seen.notes))))
+            if seen.asked:
+                out.append(text_content('VectorDrive asked the user something; the window was closed without an '
+                                        'answer (as Cancel): ' + ' ; '.join(map(windows.said, seen.asked))))
             return out
-        out = self.run(work)
-        return out if isinstance(out, list) else [text_content(out)]
+        work.changes = changes and name not in windows.NOT_THE_DRAWING
+        work.computes, work.win = name in windows.COMPUTES, self.win
+        return self.run(work)
 
     def _step(self) -> None:
         """Le pas d'annulation de l'outil en cours, pris juste avant de changer le dessin : tout est vérifié et
@@ -657,7 +669,11 @@ class ToolSet:
         pairs = self._items(args.get('ids'))
         self._free(pairs)
         self._step()
+        guard = getattr(self.win, '_ops_guard', None)    # les opérations faites sur eux : nommées, comme par Supprimer
+        follow = guard([it for _l, it in pairs], soft=True) if guard else None
         self._replace([(layer, it, None) for layer, it in pairs])
+        if follow:
+            follow()
         self.win.canvas.select([])
         return {'deleted': len(pairs)}
 
@@ -692,9 +708,15 @@ class ToolSet:
                 break
             k += id(it) not in gone
         self._step()
+        from ..core.combine import traced
+        from ..ui.mainwin.shapes import LINES
+        guard = getattr(self.win, '_ops_guard', None)    # comme la commande : jamais plus que ce qui était visé
+        follow, fused = guard(shapes, kinds=LINES) if guard else None, traced(shapes)
         self._replace([(lay, it, None) for lay, it in pairs])
         if new is not None:
             layer.items.insert(min(k, len(layer.items)), new)
+        if follow:
+            follow({new.id: fused} if new is not None else None)
         self.win.canvas.select([new] if new is not None else [])
         return {'ids': [new.id] if new is not None else [], 'bbox': _box(new.bbox()) if new is not None else None,
                 'empty': new is None}
@@ -838,7 +860,8 @@ class ToolSet:
         a('run_command', 'Run a command of the application by its key (from list_commands), as if the user clicked '
           'it: it acts on the selection like the button does. Commands that save, export, print, write files, open or '
           'close drawings, switch tabs, change the settings or clear the history are refused. '
-          'A command that opens a window waits until the user closes it.',
+          'A command that opens a window (form, question) does not wait: the window is closed unanswered and you are '
+          'told what it asked; prefer the tools that take parameters.',
           _schema({'key': {'type': 'string'}}, ['key']), self.run_command, True)
         a('cam_machines', 'CAM: the machines (post-processors) available, and the one this drawing uses.', _schema({}),
           self.cam_machines)
@@ -973,6 +996,14 @@ class ToolSet:
                    'mirror': {'type': 'boolean'}, 'threshold': NUM,
                    'limit': {'type': 'integer', 'minimum': 1, 'maximum': FT.MAX_RESULTS}}),
           lambda args: FT.shape_search(self.win, args))
+        # les marqueurs posés par l'utilisateur (demande du 17/12)
+        a('markers_list', 'The markers the user placed on the drawing to point at things (point, circle, rectangle, '
+          'contour, selection, surface): name, bounding box, area, hidden, orphan (its object was deleted). With '
+          '"name": the exact geometry of that marker (coordinates in mm, objects concerned, contour points, area). '
+          'Markers are not part of the drawing; the user cites them as @name.',
+          _schema({'name': {'type': 'string'}}), self.markers_list)
+        a('marker_focus', 'Show a marker to the user: the view zooms on it and its objects get selected.',
+          _schema({'name': {'type': 'string'}}, ['name']), self.marker_focus, True)
         for name, group in TOOL_GROUPS.items():         # retirés par les options (F10 › Assistant)
             if group in self.without:
                 self._tools.pop(name, None)
@@ -980,6 +1011,28 @@ class ToolSet:
             self._tools.pop('cam_write_program', None)                 # les copies (F10, bouton IA)
 
     # --- la mémoire, les scripts, la documentation, les commandes (demande du 18/11 soir) ---------------------
+    def _marker(self, args: dict):
+        from . import markers as MK
+        name = str(args.get('name') or '').strip()
+        ms = MK.load(self.doc)
+        m = MK.find(ms, name)
+        if m is None:
+            raise ToolError(f'no marker named {name}' + (': markers are ' + ', '.join(x['nom'] for x in ms)
+                                                          if ms else ': this drawing has no marker'))
+        return MK, m
+
+    def markers_list(self, args: dict) -> dict:
+        from . import markers as MK
+        if str(args.get('name') or '').strip():
+            mk, m = self._marker(args)
+            return mk.describe(self.doc, m)
+        idx = MK.index(self.doc)
+        return {'markers': [MK.summary(self.doc, m, idx) for m in MK.load(self.doc)]}
+
+    def marker_focus(self, args: dict) -> dict:
+        mk, m = self._marker(args)
+        return mk.focus(self.win.canvas, m)
+
     def memory_read(self, _args: dict) -> dict:
         return {'memory': memory_text()}
 
@@ -1158,7 +1211,19 @@ class ToolSet:
         act = acts[key]
         if not act.isEnabled():
             raise ToolError(f'"{key}" is not available now (nothing selected, or another mode)')
+        before = getattr(self.win, '_undo_pushes', 0)
         act.trigger()                                    # la commande pose son pas d'annulation, comme au clic
+        seen = getattr(self, '_seen', None)
+        if seen is not None and seen.asked:              # une question, un formulaire : jamais répondu à sa place
+            from .windows import said
+            asked, seen.asked = list(seen.asked), []
+            steps = getattr(self.win, '_undo_pushes', 0) - before
+            raise ToolError(
+                'this command needs the user, in a window: ' + ' ; '.join(map(said, asked)) + '. It was closed without '
+                'an answer (as Cancel): you never answer for the user. '
+                + (f'{steps} undo step(s) had already been made: read the drawing again. ' if steps else '')
+                + f'Do not run "{key}" again: use a tool that takes these values as parameters, or another way; '
+                'failing that, go on with the rest of the request and tell the user to run this command')
         return {'ran': key, 'objects': sum(len(L.items) for L in self.doc.layers),
                 'selected': [it.id for it in self.win.canvas.selection][:MAX_LISTED]}
 
@@ -1270,13 +1335,15 @@ class ToolSet:
         return tool_id
 
     def _cam_summary(self, cam, o) -> dict:
+        from ..cam.model import step_field
+        step = step_field(o.kind)                        # la passe en Z que lit ce parcours, sous son nom de réglage
         tools = {t.id: t for t in cam.setup().tools}
         t = tools.get(o.tool_id)
         tps = [x for x in cam.toolpaths if x.op_id == o.id]
         warn = list(dict.fromkeys(w for x in tps for w in (getattr(x, 'warnings', None) or [])))
         return {'id': o.id, 'name': o.name, 'kind': o.kind, 'label': cam.op_label(o), 'enabled': bool(o.enabled),
                 'tool': {'id': t.id, 'number': t.number, 'name': t.name} if t is not None else None,
-                'depth': o.depth, 'step_down': o.step_down, 'objects': len(o.items or []),
+                'depth': o.depth, step: getattr(o, step), 'objects': len(o.items or []),
                 'colours': list(o.sources or [])[:50], 'computed': bool(tps),
                 'moves': sum(len(x.moves) for x in tps), 'warnings': warn[:20]}
 
@@ -1786,6 +1853,10 @@ class ToolSet:
                 notes.append('the drawing was read in part from a VND: the objects not read are not in this copy')
         if fmt.key != 'vdz':
             notes.append('only the vdz format keeps everything (CAM settings, editable texts, plates)')
+        from ..core.underlay import file_note
+        if file_note(snap, path):
+            notes.append('an image is written as it is: its brightness, contrast, threshold and negative are screen '
+                         'aids only, they are not in this copy (its opacity is)')
         # un dossier provisoire du même disque : le fichier y porte déjà son vrai nom (titre d'un PDF, nom d'un STEP…)
         work = folder / f'.~{secrets.token_hex(4)}'
         tmp = work / path.name

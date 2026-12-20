@@ -42,7 +42,7 @@ class TestAlignToFirst(unittest.TestCase):
         self.assertEqual(box(a), (0, 0, 10, 10))            # la référence ne bouge pas
         self.assertEqual(box(b), (3, 3, 7, 7))
         self.assertEqual(box(c), (-5, 4, 15, 6))
-        self.assertEqual(len(w.canvas.selection), 3)        # référence et objets déplacés resélectionnés
+        self.assertEqual([x.id for x in w.canvas.selection], [b.id, c.id])     # sans la référence (19/12)
         b2 = rect(50, 30, 4, 4)
         d.add(b2)
         sel = lambda *its: w.canvas.select([next(x for x in d.iter_leaves() if x.id == it.id) for it in its])
@@ -53,7 +53,7 @@ class TestAlignToFirst(unittest.TestCase):
         w.align('hcenter')                                  # V : même centre X que le 1er
         self.assertEqual(box(b2), (3, 3, 7, 7))
         self.assertEqual(box(a), (0, 0, 10, 10))
-        self.assertEqual(len(w.canvas.selection), 2)
+        self.assertEqual([x.id for x in w.canvas.selection], [b2.id])
         w.modified = False
         w.close()
 

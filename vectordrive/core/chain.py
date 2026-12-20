@@ -10,12 +10,15 @@ import dataclasses
 import math
 from collections import defaultdict
 
-from .geom import Conic, Contour, Cubic, Line, Segment
+from .geom import Conic, Contour, Cubic, Line, RunCubic, Segment
 
 
 def _with_start(s: Segment, p) -> Segment:
     if s.start == p:
         return s
+    if isinstance(s, RunCubic):                         # ses points liés au départ suivent (relecture du 17/12)
+        from .nodes import _with_start as moved
+        return moved(s, p, True)
     if isinstance(s, Cubic):
         d = (p[0] - s.p0[0], p[1] - s.p0[1])
         return dataclasses.replace(s, p0=p, p1=(s.p1[0] + d[0], s.p1[1] + d[1]))
@@ -25,6 +28,9 @@ def _with_start(s: Segment, p) -> Segment:
 def _with_end(s: Segment, p) -> Segment:
     if s.end == p:
         return s
+    if isinstance(s, RunCubic):
+        from .nodes import _with_end as moved
+        return moved(s, p, True)
     if isinstance(s, Cubic):
         d = (p[0] - s.p3[0], p[1] - s.p3[1])
         return dataclasses.replace(s, p3=p, p2=(s.p2[0] + d[0], s.p2[1] + d[1]))

@@ -73,12 +73,14 @@ class Numbers(Env):
         s, _r = TPL.apply(s, tpl)
         return s, {t.id: t for t in s.tools}
 
-    def test_user_laser_template_takes_the_drawing_laser_of_its_number(self):
+    def test_user_laser_template_takes_the_drawing_laser_of_its_settings(self):
         mine = laser(60.0)
         tpl = TPL.single(model.Operation(kind='laser', tool_id=mine.id), mine, 'Mon laser', preset='laser')
         s, tools = self.apply(tpl, laser(50.0))
-        self.assertEqual(len(s.tools), 1, 'avant : un T2 ajouté pour un modèle de l’utilisateur')
-        self.assertEqual(tools[s.operations[0].tool_id].power, 50.0)
+        self.assertEqual(len(s.tools), 2, '15/12 : jamais l’homonyme réglé autrement')
+        self.assertEqual(tools[s.operations[0].tool_id].power, 60.0)        # la puissance du modèle
+        s, tools = self.apply(tpl, laser(60.0))
+        self.assertEqual(len(s.tools), 1, 'mêmes réglages : le laser du dessin')
 
     def test_taudrive_template_keeps_its_number_and_preflight_accepts_it(self):
         from vectordrive.cam import preflight, strategies
@@ -93,7 +95,7 @@ class Numbers(Env):
         s.operations.insert(0, model.Operation(kind='laser', tool_id=s.tools[0].id))
         tps = [strategies.compute(doc, s, o) for o in s.operations]
         r = preflight.inspect(doc, s, tps)
-        levels = {lv for lv, text in r.notes if 'T2 est appelé' in text}
+        levels = {lv for lv, text in r.notes if 'n° 2 du magasin laser est appelée' in text}
         self.assertEqual(levels, {preflight.ATTENTION})                          # dit, sans bloquer
         self.assertFalse(r.blocking())
 
@@ -166,7 +168,7 @@ class Library(Env):
         write(self.dir, 'atelier.process.json', {'recipes': [dict(LAITON, power_percent=55.0)]})
         dlg.import_file(str(p))
         lasers = [t for t in dlg.mine if t.kind == 'laser']
-        self.assertEqual([(t.folder, t.power) for t in lasers], [('atelier', 55.0)], 'avant : « atelier (2) »')
+        self.assertEqual([(t.folder, t.power) for t in lasers], [('atelier/Laiton', 55.0)], 'avant : « atelier (2) »')
         self.assertIn('Fraise à moi', [t.name for t in dlg.mine])                   # les autres outils restent
         self.assertEqual(TPL.user_templates(), {})                      # rtaup : plus de modèle d'opération
 

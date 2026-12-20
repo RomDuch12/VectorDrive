@@ -287,9 +287,8 @@ class Journal(unittest.TestCase):
         self.assertFalse(mlg.append(self.path, {'id': 'x'}, wait=0.2))     # pris par un autre : non inscrite
         self.assertLess(time.monotonic() - t, 5.0)                          # jamais de blocage
         self.assertEqual(mlg.read(self.path), [])
-        old = time.time() - mlg.STALE - 5
-        os.utime(lock, (old, old))                                          # poste arrêté en pleine écriture
-        self.assertTrue(mlg.append(self.path, {'id': 'y'}, wait=0.2))
+        with mock.patch.object(mlg, 'STALE', 0.6):                          # poste arrêté en pleine écriture : repris
+            self.assertTrue(mlg.append(self.path, {'id': 'y'}, wait=5))     # une fois resté le même assez longtemps
         self.assertEqual([e['id'] for e in mlg.read(self.path)], ['y'])
 
     def test_many_writers(self):

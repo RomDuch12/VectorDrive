@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.235.0
+# Guide des commandes — VectorDrive 1.281.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 
@@ -93,7 +93,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 
 | Commande | Raccourci | Rôle |
 |---|---|---|
-| Sélection | Esc |  |
+| Sélection | Esc | Sélection : un clic sur un objet, ou un rectangle tiré depuis le vide, dans n’importe quel sens. Bouton tenu, E : objets touchés ou entièrement inclus ; Maj au départ : cadres englobants touchés ; Ctrl : ajouter |
 | Tout | Ctrl+L | Sélectionner tout |
 | Inverser |  | Inverser la sélection |
 | Filtre | F9 | Filtre de sélection : seules les natures d'objets choisies se sélectionnent |
@@ -157,7 +157,9 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Accrochage intuitif |  | Cotation : le curseur s'accroche aux points, milieux, centres et intersections même sans l'accrochage (F3) |
 | Sur le contour |  | Accrocher : sur le contour |
 | Grille |  | Accrocher : grille |
-| Repérage | F11 | Repérage d'accrochage (F11) : survoler des points accrochés les retient ; le curseur s'accroche ensuite sur leurs verticales et horizontales, et à leurs croisements |
+| Repérage | F11 | Repérage d’accrochage (F11) : le curseur s’aligne sur les verticales et les horizontales des marqueurs que vous posez (commande « Marqueur de repérage »), et à leurs croisements ; clic droit : marqueurs à la main ou automatiques |
+| Marqueur de repérage | W | Repérage (F11) : pose un marqueur sur le point accroché sous le curseur, ou le retire, aussi pendant un tracé ou un déplacement, bouton de la souris enfoncé ; posés avec la flèche, les marqueurs passent à l’outil choisi ensuite ; ils s’effacent à la fin de l’outil, ou par Échap avec la flèche |
+| Effacer les marqueurs de repérage | Shift+W | Repérage (F11) : retire tous les marqueurs posés, aussi pendant un tracé ou un déplacement ; Échap, avec la flèche, les retire aussi |
 | Repérage polaire | Shift+F12 | Repérage polaire (Maj+F12) : depuis le dernier point cliqué, le curseur s'accroche aux angles multiples du pas (15° par défaut ; clic droit sur le bouton : changer le pas) |
 
 ## Vue
@@ -180,7 +182,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Commande | Raccourci | Rôle |
 |---|---|---|
 | Sens | Ctrl+7, Ctrl+È | Sens des contours : fermés en vert (horaire) ou en bleu (anti-horaire), ouverts en noir (blanc en thème sombre) ; rang de chaque objet (« Numéros des contours » le cache). Les flèches de sens : F10 › Affichage |
-| Remplissage | Ctrl+9, Ctrl+Ç | Contours fermés remplis de la couleur de leur outil |
+| Remplissage | Ctrl+9, Ctrl+Ç | Contours fermés remplis de la couleur de leur outil. Clic droit : densité (les teintes s’ajoutent) ou pair-impair (un contour groupé dans un autre y fait un trou, teinte unie) |
 | Aperçu gravure |  | Traits à la largeur réelle de leur outil (table des outils) : repère les détails trop fins pour la fraise ou le laser |
 | Grille | Ctrl+G |  |
 | Numéros des contours |  | Avec Sens (Ctrl+7) : le rang de chaque objet écrit à son départ ; décoché : les couleurs de sens seules |
@@ -220,7 +222,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 
 | Commande | Raccourci | Rôle |
 |---|---|---|
-| Sélection | Esc |  |
+| Sélection | Esc | Sélection : un clic sur un objet, ou un rectangle tiré depuis le vide, dans n’importe quel sens. Bouton tenu, E : objets touchés ou entièrement inclus ; Maj au départ : cadres englobants touchés ; Ctrl : ajouter |
 | Rectangle |  | Rectangle : glisser d'un coin à l'autre ; Ctrl : carré ; Maj : à partir du centre |
 | Cercle |  | Cercle : un clic au centre, glisser jusqu'au rayon ; F2 : en chiffres ; clic droit : le diamètre proposé par F2 |
 | Ellipse |  | Ellipse : glisser d'un coin à l'autre de sa boîte ; Ctrl : cercle ; Maj : centrée sur le premier point |
@@ -321,7 +323,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Commande | Raccourci | Rôle |
 |---|---|---|
 | Mode Point |  |  |
-| Supprimer point |  |  |
+| Supprimer point |  | Retire les points choisis, eux seuls : les points hors courbe voisins restent à leur place, liés aux points en courbe les plus proches (F10 › Dessin) |
 | Couper |  | Couper le contour au point sélectionné |
 | Joindre |  | Joindre deux contours ouverts |
 | En droite |  | Segments entre les points sélectionnés → droites |
@@ -330,8 +332,9 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Hors courbe |  | Points en courbe sélectionnés → hors courbe : ils tirent la courbe sans qu'elle y passe |
 | Lisser |  | Points sélectionnés lisses (poignées alignées) |
 | Symétrique |  | Points sélectionnés symétriques (poignées alignées, même longueur) |
-| Aligner H |  | Points sélectionnés à la même hauteur |
-| Aligner V |  | Points sélectionnés à la même abscisse |
+| Aligner H |  | Points sélectionnés, en ou hors courbe, à la même hauteur ; une poignée seule : à celle de son point ; hors du Mode Point : répartit les objets choisis (Répartir H) |
+| Aligner V |  | Points sélectionnés, en ou hors courbe, à la même abscisse ; une poignée seule : à celle de son point ; hors du Mode Point : répartit les objets choisis (Répartir V) |
+| Aligner sur 2 points | Alt+J | Les deux premiers points choisis donnent la direction et ne bougent pas ; les suivants (Maj+clic, Maj+rectangle), en ou hors courbe, viennent sur leur droite, à angle droit |
 | Moyenne |  | Points sélectionnés réunis en un seul endroit : leur point moyen (puis Joindre pour souder deux bouts ouverts) |
 | Point de départ | O | Le départ d'un contour, et celui de son usinage (O, comme TypeEdit) : en Mode Point, le point sélectionné (contour ouvert : une de ses extrémités) ; sinon, un clic près d'un contour |
 | Point de départ à la souris |  | Point de départ à la souris (O) : un clic près d'un contour — ouvert : son bout le plus proche devient son départ (le sens est retourné s'il le faut) ; fermé : son point le plus proche. L'usinage commence là ; clic droit : quitter |
@@ -366,7 +369,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Étendre en arc |  | Étendre en arc : un clic près du bout d'un arc de cercle, puis un clic vers le point à atteindre, le premier que le cercle rencontre ou un suivant |
 | Contour de zone |  | Contour de zone : cliquer dans une zone fermée par des traits (ouverts ou fermés, qui se croisent) crée sa forme, îlots en trous (Maj : sans les îlots) ; clic droit sur le bouton : écart toléré entre les traits |
 | Raccord entre deux traits |  | Raccord entre deux traits : cliquer le 1er trait puis le 2e, du côté à garder — prolongés ou coupés et raccordés par un arc (rayon des congés ; Maj : coin vif) |
-| Gomme |  | Gomme : glisser efface ce qu'elle couvre (formes de la sélection, sinon toutes) ; [ et ] : plus petite, plus grande |
+| Gomme | Shift+G | Gomme : glisser efface ce qu'elle couvre (formes de la sélection, sinon toutes) ; Alt+glisser : un rectangle ; [ et ] : plus petite, plus grande ; clic droit sur le bouton : diamètre, forme, précision, cible |
 | Emporte-pièce |  | Emporte-pièce : un clic retire d'un contour une longueur donnée (centrée sur le clic), ou ce que couvre un rectangle ou un cercle ; Tab : la forme ; [ et ] : la taille (formes seulement : un texte est à convertir en courbes d'abord) |
 | Réglages de l'emporte-pièce… |  | Emporte-pièce : sa forme (segment, rectangle, cercle) et ses tailles |
 | Chanfrein entre deux traits |  | Chanfrein entre deux traits : cliquer le 1er trait puis le 2e, du côté à garder — prolongés ou coupés et reliés par un chanfrein (taille des chanfreins ; Maj : coin vif) |
@@ -410,6 +413,11 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Création de texture |  | Un motif (chevrons, vagues, écailles… ou vos traits) répété par symétrie dans les contours fermés |
 | Vectoriser |  | Contours d'une image noir et blanc (logo, tampon) : image sélectionnée ou fichier |
 | Éditer l'image |  | Ouvrir l'image choisie dans l'éditeur d'images du poste ; à chaque enregistrement, elle est reprise dans le dessin, à sa place |
+| Images du dessin |  | Une image (photo, scan) derrière le dessin : opacité, sous les contours, verrou, calage par deux points, contours en filaire au-dessus pour comparer |
+| Comparer à l’image |  | Les contours en filaire, d’une couleur qui tranche, au-dessus des images : pour contrôler un tracé sur la photo ou le scan. La couleur : « Images du dessin » |
+| Caler l’image |  | Deux repères cliqués sur l’image, et leur place sur le dessin : l’image est déplacée, tournée et mise à l’échelle (Entrée après la première paire : déplacée ; Maj au dernier clic : même échelle) |
+| Écarts image / contours |  | En rouge, le sombre de l’image qu’aucun contour fermé ne couvre ; en bleu, les contours fermés sans rien de sombre dessous. Suit le dessin ; le seuil : « Images du dessin » (automatique sinon) |
+| Rogner l’image |  | Glissez un rectangle sur l’image : elle ne garde que ce qu’il couvre, à la même place (annulable) |
 | Hachures |  | Remplir les contours fermés sélectionnés de traits parallèles (aplats au laser ou à la fraise) |
 | Gribouillis |  | Remplir les formes fermées choisies d'un zigzag continu (gravure en un trait, sans remonter) |
 | Braille |  | Texte en braille français (points à graver ou à percer) |
@@ -605,13 +613,13 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 
 | Commande | Raccourci | Rôle |
 |---|---|---|
-| Gauche |  | Aligner : gauche |
-| Centre H |  | Aligner : centre h |
-| Droite |  | Aligner : droite |
-| Haut |  | Aligner : haut |
-| Centre V |  | Aligner : centre v |
-| Bas |  | Aligner : bas |
-| Centres |  | Aligner : centres |
+| Gauche |  | Aligner : gauche. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
+| Centre H |  | Aligner : centre h. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
+| Droite |  | Aligner : droite. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
+| Haut |  | Aligner : haut. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
+| Centre V |  | Aligner : centre v. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
+| Bas |  | Aligner : bas. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
+| Centres |  | Aligner : centres. Plusieurs objets : sur le premier sélectionné, qui ne bouge pas puis n’est plus sélectionné ; l’alignement suivant le reprend tant que la sélection ne change pas |
 | Gauche extérieur |  | Placer à gauche du premier objet sélectionné |
 | Droite extérieur |  | Placer à droite du premier objet sélectionné |
 | Haut extérieur |  | Placer au-dessus du premier objet sélectionné |
@@ -624,12 +632,12 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Plaque droite |  | Chaque objet contre la marge droite de la plaque |
 | Plaque haut |  | Chaque objet contre la marge haute de la plaque |
 | Plaque bas |  | Chaque objet contre la marge basse de la plaque |
-| Répartir H |  | Espacements égaux (le premier et le dernier objet restent en place) |
-| Répartir V |  | Espacements égaux (le premier et le dernier objet restent en place) |
+| Répartir H |  | Objets, ou points en Mode Point, à espaces égaux : le premier et le dernier restent en place ; clic droit : un espace de x mm depuis le premier |
+| Répartir V |  | Objets, ou points en Mode Point, à espaces égaux : le premier et le dernier restent en place ; clic droit : un espace de x mm depuis le premier |
 | Centres H |  | Espacements égaux (le premier et le dernier objet restent en place) |
 | Centres V |  | Espacements égaux (le premier et le dernier objet restent en place) |
-| Espacer H |  | Objets placés de gauche à droite avec un écart imposé |
-| Espacer V |  | Objets placés de bas en haut avec un écart imposé |
+| Espacer H |  | Objets, ou points en Mode Point, placés de gauche à droite avec un écart imposé |
+| Espacer V |  | Objets, ou points en Mode Point, placés de bas en haut avec un écart imposé |
 | Même largeur |  | Mettre les objets aux dimensions de l'objet sélectionné en premier |
 | Même hauteur |  | Mettre les objets aux dimensions de l'objet sélectionné en premier |
 | Même taille |  | Mettre les objets aux dimensions de l'objet sélectionné en premier |

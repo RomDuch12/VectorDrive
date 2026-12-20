@@ -165,8 +165,8 @@ class Point4(Env):
 
 
 class Point5(Env):
-    """Formulaire d'opération : un laser de l'utilisateur choisi à nouveau reprend sa copie du dessin ; un laser de
-    TauDrive, seulement aux mêmes réglages (son T gardé sinon)."""
+    """Formulaire d'opération : un laser choisi à nouveau reprend sa copie du dessin, seulement aux mêmes réglages (son
+    T gardé sinon) : le formulaire montre ce que le programme écrira (15/12)."""
 
     def test_from_library(self):
         from vectordrive.ui.cam_panel import FieldsDialog
@@ -181,8 +181,12 @@ class Point5(Env):
             dlg = FieldsDialog(w.cam_panel, None, model.Operation(kind='laser'), w.canvas.doc, [copy, in_doc],
                                library=[mine, tau], preset='laser')
             self.addCleanup(dlg.deleteLater)
-            self.assertEqual(dlg._from_library('lib:' + mine.id), copy.id,
-                             'avant : une seconde copie de « Mon laser » ajoutée')
+            fresh = dlg._from_library('lib:' + mine.id)                     # 70 % au dessin, 50 % choisis : 50 %
+            self.assertEqual([t.power for t in dlg.new_tools if t.id == fresh], [50.0])
+            self.assertEqual(dlg._from_library('lib:' + mine.id), fresh, 'une seule copie à ces réglages')
+            copy.power = 50.0
+            dlg.new_tools.clear()
+            self.assertEqual(dlg._from_library('lib:' + mine.id), copy.id)
             got = dlg._from_library('lib:' + tau.id)
             self.assertNotEqual(got, in_doc.id)
             added = next(t for t in dlg.new_tools if t.id == got)

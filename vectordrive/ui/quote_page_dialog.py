@@ -679,14 +679,16 @@ class QuotePageDialog(QDialog):
         """Le client et ses coordonnées gardés dans le carnet (son logo et son dos de gravure restent). Rend son
         nom, '' sans nom."""
         from ..io import clients as CL
+        from .client_book import follow
         name = self.client.currentText().strip()
         if not name:
             return ''
         try:
-            CL.add(CL.folder(self.settings), name, adresse=self.client_info.toPlainText().strip())
-        except (OSError, ValueError) as ex:
-            self.note.setText(tr('Carnet de clients : {0}').format(ex))
-            self.note.setVisible(True)
+            job = CL.enqueue(CL.add, CL.folder(self.settings), name,
+                             adresse=self.client_info.toPlainText().strip())
+        except RuntimeError:                             # (l'application se ferme)
+            return ''
+        if follow(job, self, lambda t: (self.note.setText(t), self.note.setVisible(bool(t)))) is False:
             return ''
         self._fill_clients(name)
         return name
@@ -759,7 +761,31 @@ class QuotePageDialog(QDialog):
         return done
 
     # --- le PDF ----------------------------------------------------------------------------------------------------
-    def write_pdf(self, path: str | None = None) -> str:
+    def _write_free(self, path, ask=None) -> str:
+        """Le PDF écrit en `path` ; pris par le lecteur de PDF (il s'ouvre d'office, 15/12) : proposé sous un autre nom
+        (« (2) »), comme le BAT. `ask(question, nouveau_nom)` → vrai : accepté (essais). Rend le chemin, '' : refusé."""
+        import pathlib
+        from PySide6.QtWidgets import QMessageBox
+        from ..io.proof import free_name
+        data, layout = self.data(), self.layout_values()
+        for n in range(3):
+            try:
+                QP.write(path, data, layout)
+                return str(path)
+            except PermissionError:
+                p = pathlib.Path(path)
+                if n == 2 or not p.exists():             # (le dossier est protégé, pas ce fichier)
+                    raise
+                alt = free_name(p)
+                q = tr('« {0} » ne peut pas être remplacé (ouvert dans un autre programme ?).\n\n'
+                       'Enregistrer le devis sous « {1} » ?').format(p.name, alt.name)
+                if not (ask(q, alt) if ask is not None else QMessageBox.question(
+                        self, tr('Devis'), q) == QMessageBox.StandardButton.Yes):
+                    return ''
+                path = alt
+        return ''
+
+    def write_pdf(self, path: str | None = None, *, ask=None) -> str:
         """Le PDF d'une page écrit (chemin demandé s'il n'est pas donné). Rend le chemin, '' si abandonné ou refusé
         (boîte noire du devis inutilisable)."""
         if self.box_error:
@@ -773,7 +799,9 @@ class QuotePageDialog(QDialog):
             if not path:
                 return ''
         try:
-            QP.write(path, self.data(), self.layout_values())
+            path = self._write_free(path, ask)
+            if not path:
+                return ''
         except OSError as ex:
             self.note.setText(tr('PDF non écrit : {0}').format(ex))
             self.note.setVisible(True)
@@ -781,6 +809,9 @@ class QuotePageDialog(QDialog):
         self.last_path = str(path)
         self.note.setText(tr('PDF écrit : {0}').format(path))
         self.note.setVisible(True)
+        from .reveal import after_pdf
+        if after_pdf(path, self.settings) == 'echec':    # ouvert, ou son dossier, ou rien : F10 › BAT (15/12)
+            self.note.setText(tr('PDF écrit, mais pas ouvert : {0}').format(path))
         return str(path)
 
 

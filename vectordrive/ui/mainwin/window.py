@@ -66,9 +66,11 @@ class WindowMixin:
         from .. import themes as T
         from ..options import value
         from ..theme import current
+        from .. import column_tabs as CT
         st = self.settings
         self.setStyleSheet(T.stylesheet(current(), density=value(st, 'vue/densite'), radius=value(st, 'vue/arrondi'),
-                                        captions=value(st, 'vue/legendes')))
+                                        captions=value(st, 'vue/legendes'))
+                           + CT.sheet(current(), CT.percent(st), value(st, 'vue/densite'), CT.base_points()))
 
     def _apply_ribbon_options(self) -> None:
         from ..options import value

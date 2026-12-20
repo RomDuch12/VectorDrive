@@ -20,10 +20,13 @@ def _fmt(v, unit: str = '') -> str:
         return html.escape(str(v))
 
 
-def _svg(toolpaths, width: float = 640.0) -> str:
-    """Vue de dessus des trajectoires (avances en trait plein, rapides en
-    pointillés), mise à l'échelle dans `width` pixels."""
-    lines = [(kind, pts) for tp in toolpaths for kind, pts in tp.polylines(0.05)]
+def _svg(toolpaths, width: float = 640.0, setup=None) -> str:
+    """Vue de dessus des trajectoires (usinage en trait plein, déplacements hors matière en pointillé gris :
+    `travel`), mise à l'échelle dans `width` pixels."""
+    from . import travel
+    tops = travel.tops_of(toolpaths, setup) if setup is not None else {}
+    lines = [(kind, pts) for tp in toolpaths for kind, pts in travel.split(tp.polylines(0.05), tops.get(id(tp)))]
+    away = f'stroke:{travel.color("#ffffff")};stroke-dasharray:{travel.DASH[0]:g},{travel.DASH[1]:g}'
     xs = [p[0] for _k, pts in lines for p in pts]
     ys = [p[1] for _k, pts in lines for p in pts]
     if not xs:
@@ -36,7 +39,7 @@ def _svg(toolpaths, width: float = 640.0) -> str:
            f'viewBox="-1 -1 {width + 2:.1f} {hh + 2:.1f}">']
     for kind, pts in lines:
         d = ' '.join(f'{(x - x0) * k:.2f},{(y1 - y) * k:.2f}' for x, y, *_z in pts)
-        style = 'stroke:#999;stroke-dasharray:3,3' if kind == 'rapid' else 'stroke:#c33'
+        style = away if kind in ('rapid', 'air') else ('stroke:' + travel.ALERT if kind == 'danger' else 'stroke:#c33')
         out.append(f'<polyline points="{d}" style="fill:none;{style};stroke-width:0.8"/>')
     out.append('</svg>')
     return ''.join(out)
@@ -68,12 +71,22 @@ def build(doc, setup, toolpaths, timing: dict | None = None, title: str = '') ->
             continue
         n += 1
         t = tools.get(op.tool_id)
-        from .model import op_feed                   # l'avance du cadre actif (ébauche ou finition)
+        from .model import may_cycle, pass_feeds, step_field
+        rough, fin = pass_feeds(op, t, by_op.get(op.id, ()))     # avance des passes, de la passe de finition
+        feeds = _fmt(rough, "mm/min")
+        if fin and fin != rough:
+            feeds += f' ; finition {_fmt(fin, "mm/min")}'
+            if may_cycle(op, by_op.get(op.id)):
+                feeds += f' (si la machine le fait par son cycle : une seule avance, {_fmt(rough, "mm/min")})'
+        if step_field(op.kind) == 'step_down':
+            step = _fmt(op.step_down or (t.step_down if t else 0), "mm")
+        else:                                        # gravure : sa propre passe en Z ; 0 : sans palier
+            step = _fmt(op.vcarve_step, "mm") if op.vcarve_step > 0 else 'en une fois'
         s = sum(secs.get(id(tp), 0.0) for tp in by_op.get(op.id, []))
         rows_o.append(f'<tr><td>{n}</td><td>{esc(op.name or "")}</td><td>{esc(OP_KINDS.get(op.kind, op.kind))}</td>'
                       f'<td>{"T" + str(t.number) if t else "?"}</td><td>{_fmt(op.depth, "mm")}</td>'
-                      f'<td>{_fmt(op.step_down or (t.step_down if t else 0), "mm")}</td><td>{_fmt(op.stock, "mm")}</td>'
-                      f'<td>{_fmt(op_feed(op, t), "mm/min")}</td>'
+                      f'<td>{step}</td><td>{_fmt(op.stock, "mm")}</td>'
+                      f'<td>{feeds}</td>'
                       f'<td>{format_duration(s) if s else ""}</td></tr>')
     warns = sorted({w for tp in toolpaths for w in tp.warnings})
     pl = doc.plate
@@ -99,4 +112,4 @@ def build(doc, setup, toolpaths, timing: dict | None = None, title: str = '') ->
         '<h2>Opérations</h2><table><tr><th>#</th><th>Nom</th><th>Stratégie</th><th>Outil</th><th>Profondeur</th>'
         '<th>Passe</th><th>Surépaisseur</th><th>Avance</th><th>Temps</th></tr>', ''.join(rows_o), '</table>',
         ('<h2>À vérifier</h2><ul>' + ''.join(f'<li>{esc(w)}</li>' for w in warns) + '</ul>') if warns else '',
-        '<h2>Trajectoires (vue de dessus)</h2>', _svg(toolpaths), '</body></html>'])
+        '<h2>Trajectoires (vue de dessus)</h2>', _svg(toolpaths, setup=setup), '</body></html>'])
