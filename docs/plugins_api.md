@@ -672,7 +672,8 @@ Un thème de l’interface (`{'key', 'name', 'dark', 'colors', 'canvas'}` ; les 
   bout les réglages du devis de son ouverture (`vectordrive.io.quote_hold`). Gardez les vôtres sous `devis/…`, lisez-les
   et écrivez-les à chaque appel par `vectordrive.portable.settings()` (ou les réglages reçus) : depuis un BAT, ce sont
   les siens. Un tarif ou un montant n’est alors pas écrit sur le poste : « Garder pour les prochains devis » y écrit ce
-  que l’utilisateur confirme.
+  que l’utilisateur confirme, ou la validation du BAT si F10 › BAT le veut (20/12). Un plugin qui ouvre lui-même un BAT
+  (`open_bat(suite)`) appelle `bat_validated()` dans sa suite, une fois le BAT écrit.
 - `api.add_quote_options(cle, champs=None)` : réglages d’affichage (page 2 choisie, mise en page), retenus d’un BAT à
   l’autre sans rien demander ; `champs` : ceux du JSON qui en sont (nom ou chemin), sinon toute la clé. Un réglage non
   déclaré est traité comme un prix.

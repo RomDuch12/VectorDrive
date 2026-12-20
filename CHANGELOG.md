@@ -9189,3 +9189,29 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 ### v1.281.0 — Contrôle final
 
 - Tableau des opérations : le réglage FAO n'est plus relu une fois de plus à chaque mise à jour pour la mention des poches non gravées.
+### v1.282.0 — Tarifs changés dans un BAT : gardés par le bouton ou tout seuls
+
+- **F10 › BAT**, carte « Devis », « Tarifs changés dans un BAT : gardés pour les prochains devis » : « Seulement avec le bouton « Garder pour les prochains devis » » (d’office, comme avant) ou « Tout seuls, à la validation du BAT ».
+- « Tout seuls » : une fois le BAT **écrit ou imprimé**, les tarifs changés depuis sa fenêtre deviennent ceux du poste ; la barre d’état dit lesquels, sans fenêtre. Rien n’est gardé si le BAT est annulé, si son onglet est fermé, si l’enregistrement du PDF est abandonné, ou si la page du devis est refusée à l’écriture.
+- Deux BAT ouverts dans deux onglets : chacun ne garde que ce qui a été changé chez lui, ligne par ligne dans la liste des outils et des suppléments. Un tarif changé entre-temps sur le poste y reste tel quel : la barre d’état dit que celui du BAT n’est pas gardé.
+- Le rappel « pas gardés pour les prochains devis » est dit avant « BAT écrit : chemin », qui le faisait couper ; une alerte (BAT écrit sans la page du devis, à vérifier…) reste la première lue.
+- Le bouton sert toujours, dans les deux cas. Sa liste dit « remplace 70 » quand le poste a changé entre-temps. Gardés tout seuls, tout décocher puis « Ne rien garder » : une remise faite pour un seul client ne vaut que pour ce BAT.
+- Réglages du poste en lecture seule : dit, au lieu d’annoncer des tarifs gardés.
+### v1.283.0 — Choisir les versions d'un AI ou d'un PDF sur demande
+
+- Fenêtre Ouvrir de VectorDrive : nouveau bouton « Choisir les versions… » pour un fichier AI ou PDF, à ouvrir dans un onglet ou à insérer dans le dessin. La fenêtre du choix (traits, pages) vient même si F10 › Fichiers › Importer ne demande plus ; le réglage ne change pas.
+- Un fichier qui n'a qu'une version y est dit, avec son aperçu ; Annuler ne l'ouvre pas.
+- Un fichier déjà travaillé (son .vdz à côté) : « Rouvrir le travail » ou « Relire l'original », dans un nouvel onglet. Enregistrer l'original relu à la place du fichier demande avant de remplacer ce travail.
+- Corrigé : un AI, un PDF, un SVG ou un DXF renvoyé sous le même nom, à côté de l'ancien travail : Ctrl+S remplaçait sans question ce fichier et l'ancien .vdz. Il propose maintenant « Enregistrer sous », et viser cette place demande « Remplacer » ou « Annuler ». De même pour un onglet fermé ou une session rouverts après un tel renvoi.
+- Corrigé : un AI ou un PDF dont le .vdz est abîmé s'ouvre, sans ce travail, et le dit. Un onglet fermé qui ne se rouvre pas à cause d'une autre erreur reste gardé.
+- Corrigé : un AI ou un PDF renvoyé sous le même nom, après un premier travail, s'ouvrait en filaire sans proposer ses versions.
+### v1.284.0 — « Lier au parcours précédent » : un trait droit, un seul mouvement
+
+- **Programmes plus courts** : dans une opération liée, un trait droit gardé était écrit en pas de 0,5 mm ; il n'a plus que ses deux extrémités. Sur un panneau de 600 × 300 mm à longs filets : 5 000 mouvements au lieu de 285 000, et un programme ISO de 73 ko au lieu de 3,5 Mo. Sur un texte en lettres droites : trois fois moins. Les courbes, déjà faites de petits segments, ne changent presque pas.
+- **Le trajet est le même** : mêmes points de départ et d'arrivée, mêmes déplacements rapides, mêmes avances, même temps estimé. Une partie sautée au milieu d'un trait reste sautée.
+- **Reprise d'usinage** : une reprise déjà notée reste valable, et l'on peut toujours reprendre au milieu d'un long trait. Quand elle ne peut plus être suivie (le parcours a changé), « (reprise) » disparaît du nom de l'opération et un message le dit avant l'écriture du programme, même si la vérification est coupée.
+### v1.285.0 — Porte-outil et mors contrôlés sur tout le trait
+
+- **Simulation, porte-outil** : le contact avec la matière n'était cherché qu'au bout de chaque mouvement. Un long trait, un arc ou un déplacement rapide, libre à ses deux bouts mais dans la matière au milieu, n'était pas signalé. Tout le trait est maintenant contrôlé, et l'avis donne l'endroit du contact.
+- **Prise proposée (étau, mandrin)** : la coupe la plus basse près des mors est cherchée tout le long des traits et des arcs. Avant, une longue passe qui longeait un mors sans s'y arrêter ne comptait pas, et la prise proposée pouvait être trop haute. Le contrôle des collisions avec l'étau, le mandrin et les brides, lui, suivait déjà tout le trajet.
+- **« Sort de la plaque »** : un arc dont seul le ventre dépasse est vu.

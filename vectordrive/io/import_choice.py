@@ -19,6 +19,9 @@ from dataclasses import dataclass, field
 
 #: réglage `import/traits` : demander quand il y a le choix (d'office) ; ses autres valeurs : `pdf_stroke.MODES`
 ASK = 'demander'
+#: `ask` d'une lecture où l'utilisateur vient de demander à choisir (bouton « Choisir les versions… », 20/12) : la
+#: fenêtre vient quel que soit le réglage, même s'il n'y a qu'une version (elle le dit)
+ALWAYS = 'toujours'
 #: les formats dont le lecteur donne plusieurs versions (un .ai d'avant la version 9 est du PostScript : filaire seul,
 #: sa lecture ne note rien, rien n'est demandé)
 SUFFIXES = ('.ai', '.pdf')
@@ -53,6 +56,7 @@ class Probe:
     thin: float = 0.0                                    # la plus petite et la plus grande épaisseur (mm)
     thick: float = 0.0
     waiting: list = field(default_factory=list)          # les traits de la page en cours
+    read: int = 0                                        # pages lues, blanches comprises ; 0 : un format sans relevé
 
     def stroke(self, item, path, pen: tuple, ctm) -> None:
         """Un trait peint de la page en cours (`pen` : la plume, `ctm` : sa matrice vers le mm)."""
@@ -68,6 +72,7 @@ class Probe:
     def page(self, number: int, items: list) -> None:
         """La page `number` est lue : ses objets, avant leur rangement en calques ; ses traits viennent d'être notés."""
         strokes, self.waiting = self.waiting, []
+        self.read += 1
         if items:
             self.pages.append(Page(number, list(items), strokes))
 
@@ -78,19 +83,27 @@ class Probe:
 
 _choice: contextvars.ContextVar = contextvars.ContextVar('vd_import_choix', default=None)
 _probe: contextvars.ContextVar = contextvars.ContextVar('vd_import_releve', default=None)
+_original: contextvars.ContextVar = contextvars.ContextVar('vd_import_original', default=False)
 
 
 @contextlib.contextmanager
-def reading(choice: Choice | None = None, probe: Probe | None = None):
+def reading(choice: Choice | None = None, probe: Probe | None = None, original: bool = False):
     """Les lectures faites dedans, dans ce fil : avec ce choix ; ou en filaire, ce que le fichier offre noté dans
-    `probe`."""
+    `probe` ; `original` : sans le travail gardé dans son compagnon .vdz."""
     a = _choice.set(Choice() if choice is None and probe is not None else choice)
     b = _probe.set(probe)
+    c = _original.set(original)
     try:
         yield
     finally:
+        _original.reset(c)
         _probe.reset(b)
         _choice.reset(a)
+
+
+def original() -> bool:
+    """Cette lecture veut le fichier lui-même, sans son compagnon."""
+    return _original.get()
 
 
 def current_probe() -> Probe | None:

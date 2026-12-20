@@ -7,6 +7,7 @@ Depuis un BAT, aucun tarif ni montant ne s'écrit dans les réglages du poste, e
 servir aux prochains devis est montré (`changes`) et gardé sur demande (`keep` : « Garder pour les prochains devis »),
 ces valeurs-là seulement. Les réglages d'affichage (page 2 choisie, mise en page : `OPTIONS`, et ceux que les plugins
 disent) sont retenus pour le BAT suivant dès qu'ils changent, comme avant ; un réglage inconnu est traité comme un prix.
+F10 › BAT peut aussi vouloir les tarifs gardés tout seuls, à la validation du BAT (`keep_all`, 20/12).
 Une fenêtre du devis réécrit ses réglages, arrondis ou complétés, dès qu'elle s'ouvre : ce n'est pas un changement
 (`opening`).
 
@@ -154,6 +155,7 @@ class QuoteHold:
         self.tag = next(_TAGS)
         self._opening = self._late = False               # `_late` : page 2 changée, à trancher (`_settle`)
         self.box = None
+        self.declined = []                               # décochés dans « Garder » : pas pour les prochains devis
         with contextlib.suppress(blackbox.BlackBoxError):     # inutilisable : refusée à chaque lecture, comme avant
             blackbox.sections(self.view(s))
 
@@ -270,10 +272,63 @@ class QuoteHold:
         now = self.changes(real)
         if any(c not in now for c in chosen):
             return tr('Les réglages du poste viennent de changer : relisez la liste.')
+        had = {c.key: (real.contains(c.key), real.value(c.key)) for c in chosen}
+        marks = copy.deepcopy((self.base, self.opened))
         bad = self._write(chosen, real)
         real.sync()
+        if not bad and not _stored(chosen, real):        # fichier en lecture seule… : comme si de rien n'était
+            for key, (was, v) in had.items():
+                real.setValue(key, v) if was else real.remove(key)
+            self.base, self.opened = marks
+            return tr('Les réglages de ce poste ne s’écrivent pas (lecture seule ?) : rien n’y a été gardé.')
         return tr('Réglages du devis illisibles sur ce poste ({0}) : rien n’y a été écrit.').format(', '.join(bad)) \
             if bad else ''
+
+    def decline(self, changes: list) -> None:
+        """Décochés par l'utilisateur : `keep_all` ne les gardera pas, tels qu'ils sont."""
+        self.declined = [(c.key, c.path, c.after) for c in changes]
+
+    def keep_all(self, settings=None) -> tuple:
+        """Le BAT est validé et F10 veut ses tarifs gardés tout seuls : écrits par le chemin du bouton, sauf les lignes
+        écartées. Rend (les changements gardés, pourquoi rien n'a pu l'être ou '').
+
+        Personne ne relit la liste : un tarif que le poste a changé aussi depuis l'ouverture du BAT y reste tel quel, et
+        `changes` le dit encore ; d'une liste de fiches (outils, suppléments), seul ce qui a été changé ici est repris.
+        Les réglages de même nom vont ensemble."""
+        real = settings if settings is not None else portable.base_settings()
+        self._settle()
+        why = ''
+        for _ in range(3):                               # un autre VectorDrive écrit peut-être au même moment
+            real.sync()
+            for c in self._wanted(real):
+                if _whole(c):
+                    self._merge(c)
+            rows = self._wanted(real)
+            stuck = {label_of(c) for c in rows if c.moved}
+            rows = [c for c in rows if label_of(c) not in stuck]
+            why = self.keep(rows, real) if rows else ''
+            if not why:
+                return rows, ''
+        return [], why
+
+    def _wanted(self, real) -> list:
+        return [c for c in self.changes(real) if (c.key, c.path, c.after) not in self.declined]
+
+    def _merge(self, c: Change) -> None:
+        """`c`, une liste de fiches : celle du poste, avec les seuls changements d'ici (`_both`) ; elle n'est plus en
+        conflit. Pas démêlable : laissée telle quelle."""
+        new = _both(c.before, c.after, self.opened.get(c.key, {}).get(c.path, ABSENT), c.now)
+        if new is None:
+            return
+        raw = self.kept.get(c.key)
+        if c.path:
+            d = copy.deepcopy(_plain(raw))
+            _set(d, c.path, new)
+            self.kept[c.key] = json.dumps(d, ensure_ascii=False)
+        else:
+            self.kept[c.key] = json.dumps(new, ensure_ascii=False) if isinstance(raw, str) else new
+        for d in (self.base, self.opened):               # ce qui la sépare encore de celle du poste est d'ici
+            d.setdefault(c.key, {})[c.path] = copy.deepcopy(c.now)
 
     def _write(self, chosen: list, real) -> list:
         """`chosen` écrits sur le poste, chacun dans sa valeur relue, et plus des changements. Rend les réglages
@@ -307,6 +362,63 @@ class QuoteHold:
                 else:
                     d[c.path] = copy.deepcopy(c.after)
         return []
+
+
+def _whole(c: Change) -> bool:
+    """Une seule valeur qui en porte plusieurs : l'écrire remet aussi celles qui n'ont pas été changées."""
+    return any(isinstance(v, (list, dict)) for v in (c.before, c.after, c.now))
+
+
+def _stored(chosen: list, real) -> bool:
+    """`chosen` est-il vraiment sur le poste ? Demandé au fichier (ou au registre) : `real` rend ce qu'on vient de lui
+    donner, même s'il n'a pas pu l'écrire."""
+    from PySide6.QtCore import QSettings
+    if not isinstance(real, QSettings):
+        return True
+    disk = QSettings(real.fileName(), real.format())
+    disk.sync()
+    return disk.status() == QSettings.Status.NoError and \
+        all(leaves(c.key, disk.value(c.key)).get(c.path, ABSENT) == c.after for c in chosen)
+
+
+def _both(base, mine, was, now):
+    """Une liste de fiches nommées (outils, suppléments, délais) changée ici (`base` → `mine`) et peut-être sur le
+    poste (`was` → `now`) : celle du poste, avec ce qui a été changé, ajouté ou retiré ici ; le reste y garde sa valeur
+    exacte, pas celle qu'une fenêtre a arrondie (`base`). None : pas démêlable (pas une liste de fiches, ordre
+    changé), ou la même valeur changée des deux côtés, une fiche retirée ou renommée d'un côté et changée de l'autre."""
+    named = []
+    for rows in (base, mine, was, now):
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and (r.get('name') or r.get('cle')) for r in rows):
+            return None
+        named.append({str(r.get('name') or r.get('cle')): r for r in rows})
+        if len(named[-1]) != len(rows):                  # deux fiches de même nom
+            return None
+    base, mine, was, now = named
+    if [k for k in mine if k in base] != [k for k in base if k in mine]:
+        return None
+    if any(k not in mine and k not in now for k in base) and set(mine) - set(base) and set(now) - set(was):
+        return None                                      # renommée des deux côtés : ce serait deux fiches
+    out = {}
+    for name in (*now, *(k for k in mine if k not in now)):
+        a, b, w, n = (d.get(name) for d in (base, mine, was, now))
+        if a == b or b == n:                             # pas touchée ici, ou pareil : comme sur le poste
+            row = n
+        elif b is None or n is None or a is None or w is None:
+            if n != w:
+                return None
+            row = b
+        else:
+            row = dict(n)
+            for f in {**a, **b}:
+                x, y = b.get(f, ABSENT), n.get(f, ABSENT)
+                if x != a.get(f, ABSENT):
+                    if y not in (x, w.get(f, ABSENT)):
+                        return None
+                    _set(row, (f,), x)
+        if row is not None:
+            out[name] = copy.deepcopy(row)
+    order = mine if list(now) == list(was) else out      # (une fiche renommée ici reste à sa place)
+    return [out[k] for k in order if k in out]
 
 
 def _set(d: dict, path: tuple, v) -> None:

@@ -154,7 +154,7 @@ def print_of(tps) -> str:
     """Empreinte des mouvements à pleine précision (repr des flottants), avertissements compris."""
     h = hashlib.sha256()
     for x in tps:
-        for m in x.moves:
+        for m in M.split_moves(x.moves):                 # (un mouvement par morceau, comme l'ancien code)
             h.update(f'{m.kind} {m.x!r} {m.y!r} {m.z!r} {m.cx!r} {m.cy!r} {m.fin}\n'.encode())
         h.update('\n'.join(x.warnings).encode())
     return h.hexdigest()
@@ -496,7 +496,7 @@ class SameMoves(unittest.TestCase):
                 peaks[name] = tracemalloc.get_traced_memory()[1]
             finally:
                 tracemalloc.stop()
-            peaks[name + '_n'] = len(out.moves)
+            peaks[name + '_n'] = len(list(M.split_moves(out.moves)))
             del out
         self.assertEqual(peaks['new_n'], peaks['old_n'])
         self.assertGreater(len(L._pieces(tp, 0.005)), 70000)

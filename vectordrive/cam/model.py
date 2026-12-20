@@ -660,6 +660,40 @@ def keep_pass(old: Move, new: Move) -> Move:
     return new
 
 
+def split_moves(moves, steep: bool = False, prev=None):
+    """Les mouvements, ceux que l'étape liée a réunis (`linkprev.remaining_only`) rendus en leurs morceaux d'origine, au
+    bit près. Pour ce qui regarde chaque morceau ou le bout de chaque mouvement : le reste à usiner de l'opération
+    d'après, le porte-outil, les mors. `steep` : seulement ceux en pente (une empreinte de la simulation prend, d'un
+    segment, la cote du point le plus proche : plus juste sur des morceaux courts). `Move.cut` : (segment d'origine ax
+    ay az bx by bz, en combien de morceaux, rang du premier et rang après le dernier, décalage en Z) ; un mouvement
+    refait ailleurs ne l'a plus, et reste entier ; de même s'il ne part plus, ou ne finit plus, où la découpe le dit.
+    `prev` : (x, y, z) d'avant le premier mouvement, quand `moves` n'est pas tout le parcours (sinon départ inconnu :
+    entier)."""
+    for m in moves:
+        start, prev = prev, (m.x, m.y, m.z)
+        cut = getattr(m, 'cut', None)
+        if cut is None:
+            yield m
+            continue
+        (ax, ay, az, bx, by, bz), n, k0, k1, up = cut
+        dx, dy, dz = bx - ax, by - ay, bz - az
+        if steep and dz == 0.0:
+            yield m
+            continue
+        t = k1 / n
+        if ax + dx * t != m.x or ay + dy * t != m.y or abs(az + dz * t + up - m.z) > 1e-9:
+            yield m                                      # déplacé depuis : la découpe ne vaut plus
+            continue
+        t = k0 / n
+        if start is None or max(abs(ax + dx * t - start[0]), abs(ay + dy * t - start[1]),
+                                abs(az + dz * t + up - start[2])) > 1e-6:
+            yield m                                      # ne part plus de là : idem
+            continue
+        for k in range(k0 + 1, k1 + 1):
+            t = k / n
+            yield Move(m.kind, ax + dx * t, ay + dy * t, az + dz * t + up, fin=m.fin)
+
+
 def arc_sweep(start, m: Move) -> tuple[float, float, float]:
     """(rayon, angle de départ, balayage signé) d'un arc partant de `start`."""
     x0, y0 = start[0], start[1]
@@ -693,6 +727,14 @@ def _drop_aligned(pts: list, tol: float) -> list:
             out.append(b)
     out.append(pts[-1])
     return out
+
+
+def arc_bulge(start, m: Move) -> list[tuple[float, float]]:
+    """Les points les plus à gauche, à droite, en haut, en bas d'un arc, s'il y passe (ses bouts exceptés)."""
+    r, a0, sweep = arc_sweep(start, m)
+    return [] if r <= 1e-9 else [
+        (m.cx + r * dx, m.cy + r * dy) for k, (dx, dy) in enumerate(((1, 0), (0, 1), (-1, 0), (0, -1)))
+        if math.copysign(1.0, sweep) * (k * math.pi / 2 - a0) % (2 * math.pi) < abs(sweep)]
 
 
 def arc_points(start, m: Move, tol: float = 0.01) -> list[tuple[float, float, float]]:
@@ -812,12 +854,18 @@ class Toolpath:
             out = [_drop_aligned(c, simplify) for c in out]
         return out
 
-    def bbox(self):
+    def bbox(self, arcs: bool = False):
+        """(x0, y0, z0, x1, y1, z1) des bouts des mouvements ; `arcs` : avec le ventre des arcs."""
         if not self.moves:
             return None
         xs = [m.x for m in self.moves]
         ys = [m.y for m in self.moves]
         zs = [m.z for m in self.moves]
+        for a, m in zip(self.moves, self.moves[1:] if arcs else ()):
+            if m.is_arc:
+                for x, y in arc_bulge((a.x, a.y, a.z), m):
+                    xs.append(x)
+                    ys.append(y)
         return (min(xs), min(ys), min(zs), max(xs), max(ys), max(zs))
 
 

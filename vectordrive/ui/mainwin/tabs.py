@@ -325,30 +325,33 @@ class TabsMixin:
             return bool(self.open_path(entry))
         from .. import closed_store
         if isinstance(entry, closed_store.Kept):         # gardé sur le disque : rouvert tel quel, non enregistré
-            from ...io import registry
+            from ...io import companion, registry
             from ..progress import Cancelled, run
             from .files import paint_entries
 
             def work():                                  # relu, cadres et tracés d'affichage : fil de calcul (15/12)
                 got = closed_store.load(entry)
-                registry.warm(got[0])
-                return got, paint_entries(got[0])
+                registry.warm(got[0])                    # (fichier renvoyé depuis : Ctrl+S ne le vise plus, 20/12)
+                return got, paint_entries(got[0]), None if companion.replaced(entry.path) else entry.path
             try:
-                (doc, tps), shown = run(self, tr('Ouverture de {0}').format(entry.name()), work)
+                (doc, tps), shown, path = run(self, tr('Ouverture de {0}').format(entry.name()), work)
             except Cancelled:
                 return False
-            except Exception as ex:                      # noqa: BLE001 — dessin abîmé : retiré de la liste, et dit
+            except Exception as ex:                      # noqa: BLE001 — dessin abîmé : retiré de la liste, et dit ;
+                if not closed_store.broken(entry):       # une autre erreur : la seule copie n'est pas effacée (20/12)
+                    self.statusBar().showMessage(tr('Onglet non rouvert, toujours gardé : {0}').format(ex), 8000)
+                    return False
                 if not keep:
                     closed_store.drop(entry)
                 self.statusBar().showMessage(tr('Onglet gardé illisible : {0}').format(ex), 8000)
                 return False
-            self._open_in_tab(doc, entry.path, modified=True, at=at, uid=entry.uid if keep else None)
+            self._open_in_tab(doc, path, modified=True, at=at, uid=entry.uid if keep else None)
             self._paint_ready(shown)
             self._dress_tab(entry.custom, entry.pinned)  # son nom donné, son épingle
             if not keep:
                 closed_store.drop(entry)                 # ouvert : plus à rendre
-            if entry.path:                               # le fichier tel qu'il était lu avant : un autre enregistrement
-                key = os.path.normcase(os.path.abspath(entry.path))      # depuis sera signalé à « Enregistrer »
+            if path:                                     # le fichier tel qu'il était lu avant : un autre enregistrement
+                key = os.path.normcase(os.path.abspath(path))    # depuis sera signalé à « Enregistrer »
                 stamps = self.__dict__.setdefault('_file_stamps', {})
                 if entry.stamp:
                     stamps[key] = tuple(entry.stamp)

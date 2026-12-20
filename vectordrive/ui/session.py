@@ -93,6 +93,9 @@ def paths_bytes(tps) -> bytes:
         marks = pass_marks(moves)                        # débuts des passages laser (`strategies.mark_pass`)
         if marks:
             heads[-1]['passes'] = marks
+        cuts = [[i, *m.cut] for i, m in enumerate(moves) if getattr(m, 'cut', None) is not None]
+        if cuts:                                         # mouvements réunis : leur découpe (`model.split_moves`)
+            heads[-1]['cuts'] = cuts
         blobs.append(bytes(code[k] for k in kinds))
         for col in ([m.x for m in moves], [m.y for m in moves], [m.z for m in moves],
                     [m.cx for m in moves], [m.cy for m in moves]):
@@ -134,6 +137,9 @@ def paths_from_bytes(data: bytes) -> list:
         for i, k in h.get('passes', []):                 # les débuts des passages laser
             if 0 <= int(i) < len(tp.moves):
                 tp.moves[int(i)].passe = int(k)
+        for i, seg, parts, k0, k1, up in h.get('cuts', []):   # la découpe des mouvements réunis par l'étape liée
+            if 0 <= int(i) < len(tp.moves) and len(seg) == 6 and 0 <= k0 < k1 <= parts:
+                tp.moves[int(i)].cut = (tuple(seg), int(parts), int(k0), int(k1), float(up))
         tp.shown = bool(h.get('shown', True))
         # marche/arrêt (25/11) ; d'avant, l'œil retirait du programme : un parcours caché le reste hors du programme
         tp.on = bool(h['on']) if 'on' in h else tp.shown
@@ -400,13 +406,15 @@ class Reopen:
         """L'entrée `e` lue, sans Qt (fil de travail permis) : ('doc', dessin, parcours) — dessin gardé dans la
         session ; ('path', fichier, parcours) — rouvert de son fichier par `open_path` (fil de l'interface) ;
         ('missing', nom, None). Parcours : None s'il n'y en a pas ou s'ils sont illisibles."""
-        from ..io import registry
+        from ..io import companion, registry
         path = e.get('path')
         try:
             if e.get('file') and (self.folder / e['file']).exists():
                 doc = registry.open_document(str(self.folder / e['file']))
                 _attach_source(doc, self.folder, e)
                 doc.source_path = e.get('source') or path or ''
+                if companion.replaced(path):               # AI, PDF, DXF renvoyé depuis sous le même nom (20/12) : il
+                    e['path'] = None                       # n'est plus celui de ce dessin, Ctrl+S ne le vise plus
                 got = ('doc', doc)
             elif _there(path):
                 got = ('path', path)

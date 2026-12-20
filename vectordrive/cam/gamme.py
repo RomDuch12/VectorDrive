@@ -261,11 +261,11 @@ def _level_cuts(tp, r: float, tol: float, qs: int) -> dict:
     `linkprev.cleared` (un trait compte à la cote de son point le plus haut)."""
     import shapely
     from shapely.geometry import LineString, MultiPoint
-    from .model import arc_points
+    from .model import arc_points, split_moves
     runs: dict = {}
     dots: dict = {}
     prev = None
-    for m in tp.moves:
+    for m in split_moves(tp.moves):
         here = (m.x, m.y, m.z)
         if prev is not None and m.kind != 'rapid':
             pts = [prev] + (list(arc_points(prev, m, tol)) if m.is_arc else [here])

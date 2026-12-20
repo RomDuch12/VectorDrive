@@ -946,11 +946,12 @@ def _moves_near(tps, box, tops=None) -> list:
     de la matière en Z 0 (`tops` : sa cote pour chacun, Z de départ de son opération) : les morceaux séparés par un
     rapide (rien de tracé entre eux)."""
     import copy
+    from .model import split_moves
     x0, y0, x1, y1 = box
     out = []
     for t, top in zip(tps, tops or [0.0] * len(tps)):
         mv, cut = [], False
-        for m in t.moves:
+        for m in split_moves(t.moves):                   # (un long trait réuni traverse la boîte sans y finir)
             if x0 <= m.x <= x1 and y0 <= m.y <= y1:
                 if cut:                                  # (le rapide jusqu'ici : pas de trait depuis le dehors)
                     mv.append(Move('rapid', m.x, m.y, max(m.z - top, 0.0) + 1.0))
@@ -1466,8 +1467,9 @@ def faced_zone(tp, setup, tol: float = 0.01, moves=None):
     `moves` : ses mouvements, s'ils ne sont pas ceux du parcours (`faced_warm`)."""
     from shapely import union_all
     from shapely.geometry import LineString, Point
+    from .model import split_moves
     tool = setup.tool(tp.tool_id)
-    moves = tp.moves if moves is None else moves
+    moves = list(split_moves(tp.moves if moves is None else moves))
     cuts = [m for m in moves if m.kind != 'rapid']
     if tool is None or tool.diameter <= 0 or not cuts:
         return None

@@ -85,8 +85,8 @@ def read(tp) -> list:
 def cuts(tp) -> np.ndarray:
     """Les mouvements de coupe (n, 6) du parcours : x, y, z du départ, puis de l'arrivée (rapides exceptés, arcs en
     petits segments)."""
-    from ..cam.model import arc_points
-    moves = tp.moves
+    from ..cam.model import arc_points, split_moves
+    moves = list(split_moves(tp.moves, steep=True))
     if not moves:
         return np.empty((0, 6))
     at = np.array(list(map(attrgetter('x', 'y', 'z'), moves)), dtype=float)

@@ -1,8 +1,8 @@
 """Quelles versions importer ? (demande du 19/12 : « popup import si plusieurs choix possible, option import plusieurs
-versions »). Montrée seulement quand un AI ou un PDF s'importe vraiment de plusieurs façons (`io/import_choice`) et que
-le réglage F10 › Fichiers › Importer est « Demander » : une case par version (le filaire, les contours de l'épaisseur
-du trait ; les deux : chacun dans son calque, à la même place), une case par page, un aperçu de ce qui vient, et « Ne
-plus demander », qui garde le choix dans le réglage."""
+versions »). Montrée quand un AI ou un PDF s'importe vraiment de plusieurs façons (`io/import_choice`) et que le réglage
+F10 › Fichiers › Importer est « Demander » : une case par version (le filaire, les contours de l'épaisseur du trait ;
+les deux : chacun dans son calque, à la même place), une case par page, un aperçu de ce qui vient, et « Ne plus
+demander », qui garde le choix dans le réglage. Demandée exprès (`open_versions`, 20/12) : montrée dans tous les cas."""
 from __future__ import annotations
 
 import time
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGroupBox, 
 from ..core.document import Image, Shape
 from ..core.geom import Contour, Path
 from ..i18n import tr
-from ..io.import_choice import Choice, Probe
+from ..io.import_choice import Choice, Page, Probe
 
 #: les contours de l'épaisseur, dans l'aperçu et devant leur case
 STROKE_COLOR = '#e8710a'
@@ -203,10 +203,15 @@ def _mm(v: float) -> str:
 
 
 class ImportChoiceDialog(QDialog):
-    """`choice()` : ce qui est coché ; `never()` : le garder sans plus demander."""
+    """`choice()` : ce qui est coché ; `never()` : le garder sans plus demander (pas proposé si `once` : la fenêtre
+    vient d'être demandée, et elle dit aussi quand il n'y a qu'une version)."""
 
-    def __init__(self, parent, name: str, probe: Probe, doc, shown: dict | None = None, *, opening: bool = False):
+    def __init__(self, parent, name: str, probe: Probe, doc, shown: dict | None = None, *, opening: bool = False,
+                 once: bool = False):
         super().__init__(parent)
+        wire_only = not probe.read and not probe.pages   # un .ai d'avant la version 9 : lu sans relevé, montré ici
+        if wire_only:
+            probe = Probe([Page(1, list(doc.iter_leaves()))])
         self.probe = probe
         self.setWindowTitle(tr('Ouvrir : quelles versions ?') if opening else tr('Importer : quelles versions ?'))
         lay = QVBoxLayout(self)
@@ -221,7 +226,15 @@ class ImportChoiceDialog(QDialog):
         lay.addLayout(row, 1)
         left = QVBoxLayout()
         row.addLayout(left)
-        self.w_wire = self.w_strokes = self.w_pages = None
+        self.w_wire = self.w_strokes = self.w_pages = self.w_alone = None
+        if not probe.several():
+            self.w_alone = QLabel(
+                tr('Ce format ne vient qu’en filaire (un AI d’avant la version 9, en PostScript) : rien à choisir.')
+                if wire_only else
+                tr('Une seule version dans ce fichier : il n’a ni trait épais, ni plusieurs pages dessinées. Il vient '
+                   'tel quel.'))
+            self.w_alone.setWordWrap(True)
+            left.addWidget(self.w_alone)
         if probe.count:
             note = QLabel(tr('Ce fichier a des traits épais. Cochez une version ou plusieurs : chacune vient dans son '
                              'calque, à la même place.'))
@@ -267,6 +280,7 @@ class ImportChoiceDialog(QDialog):
         self.w_never = QCheckBox(tr('Ne plus demander, garder ce choix'))
         self.w_never.setToolTip(tr('Se change dans F10 › Fichiers › Importer › « Traits des PDF et AI ». Toutes les '
                                    'pages d’un fichier viennent alors'))
+        self.w_never.setVisible(not once)
         lay.addWidget(self.w_never)
         self.box = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         self.b_ok = self.box.button(QDialogButtonBox.StandardButton.Ok)

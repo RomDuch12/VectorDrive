@@ -44,6 +44,12 @@ class Report:
 def _extent(tp):
     xs = [m.x for m in tp.moves if m.kind != 'rapid']
     ys = [m.y for m in tp.moves if m.kind != 'rapid']
+    from .model import arc_bulge
+    for a, m in zip(tp.moves, tp.moves[1:]):             # un arc déborde de ses deux bouts
+        if m.is_arc:
+            for x, y in arc_bulge((a.x, a.y, a.z), m):
+                xs.append(x)
+                ys.append(y)
     return (min(xs), min(ys), max(xs), max(ys)) if xs else None
 
 
@@ -482,8 +488,10 @@ def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=No
     est déjà lu, `half_notes`), arrêt qui manque entre deux prises,
     arrêt qui annonce une autre prise que celle qui le suit, surface qui a
     perdu sa pose, opération dont les formes ne sont plus dans le dessin
-    (`empty_ops`), avertissement « BLOQUANT » du post (arrêt qu'il ne sait
-    pas écrire…). Rend les textes."""
+    (`empty_ops`), reprise d'usinage ignorée (tout serait usiné),
+    avertissement « BLOQUANT » du post (arrêt qu'il ne sait pas écrire…).
+    Rend les textes."""
+    from . import restart
     out = half_notes(doc, setup, all_paths if all_paths is not None else toolpaths, linked) if half else []
     out += [t for lv, t in setup_changes(doc, setup, toolpaths) if lv == BLOQUANT]   # jamais à moitié actif (08/12)
     out += [t for lv, t in stop_notes(doc, setup, toolpaths) if lv == BLOQUANT]
@@ -491,6 +499,8 @@ def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=No
     out += [t for lv, t in empty_ops(doc, setup, toolpaths, all_paths) if lv == BLOQUANT]
     out += unset_lasers(setup, toolpaths)
     out += laser_entries(setup, toolpaths)
+    out += [f'{tp.name or "parcours"} : {w}' for tp in toolpaths if restart.ignored(tp)
+            for w in tp.warnings if w.startswith(restart.NOTE)]
     out += [w for w in post_warnings if w.startswith('BLOQUANT')]
     out += [text for lv, start, text in to_pick_again(doc, setup, toolpaths, all_paths)      # n'usine plus rien
             if lv == BLOQUANT and not any(t.startswith(start) for t in out)]

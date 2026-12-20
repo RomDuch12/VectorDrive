@@ -4,13 +4,16 @@ L'opération garde le premier et le dernier mouvement choisis, avec l'empreinte 
 mouvement ne valent que pour ce parcours-là. S'il a changé depuis, la reprise est ignorée et un message le dit : mieux vaut
 repasser à vide que de reprendre à une mauvaise place.
 
+Les mouvements réunis d'une opération liée (19/12) comptent pour leurs morceaux : mêmes numéros qu'avant, et l'on
+reprend au milieu d'un long trait.
+
 Le parcours complet reste sur `tp.uncut` : le reste du calcul (liaisons basses, gamme) travaille sur lui.
 """
 from __future__ import annotations
 
 import zlib
 
-from .model import Move
+from .model import Move, split_moves
 
 NOTE = "reprise d'usinage"
 EPS = 1e-9
@@ -62,11 +65,24 @@ def forget(op) -> None:
     op.restart_from, op.restart_to, op.restart_sig = 0, 0, ''
 
 
-def current(op, moves: list) -> tuple | None:
-    """(début, fin) notés sur l'opération s'ils valent pour ces mouvements."""
+def listed(op, moves: list) -> list:
+    """Les mouvements dont la reprise compte les numéros : ceux du parcours, les réunis en leurs morceaux
+    (`model.split_moves`) — sauf si elle a été notée sur la liste telle quelle."""
     if getattr(op, 'restart_sig', '') and op.restart_sig == signature(moves):
+        return moves
+    return list(split_moves(moves))
+
+
+def current(op, moves: list) -> tuple | None:
+    """(début, fin) notés sur l'opération s'ils valent pour ces mouvements : numéros de `listed`."""
+    if getattr(op, 'restart_sig', '') and op.restart_sig == signature(listed(op, moves)):
         return op.restart_from, op.restart_to
     return None
+
+
+def ignored(tp) -> bool:
+    """Une reprise est notée, mais le parcours a changé depuis : il est usiné en entier (voir `apply`)."""
+    return any(w.startswith(f'{NOTE} ignorée') for w in tp.warnings)
 
 
 def full_moves(tp) -> list:
@@ -91,12 +107,13 @@ def apply(op, tp) -> bool:
         tp.warnings.append(f"{NOTE} ignorée : le parcours a changé depuis son choix, il est usiné en entier")
         return False
     start, end = span
-    all_in = entries(tp.moves)
+    moves = listed(op, tp.moves)
+    all_in = entries(moves)
     tp.uncut = (tp.moves, tp.cycles, tp.unfaced)
-    tp.moves = cut(tp.moves, start, end, op.safe_z, op.clear_z)
+    tp.moves = cut(moves, start, end, op.safe_z, op.clear_z)
     tp.cycles, tp.unfaced = [], None
     kept = sum(1 for i in all_in if start <= i <= end)
-    tp.warnings.append(f"{NOTE} : du mouvement {start + 1} au mouvement {end + 1} sur {len(tp.uncut[0])}, "
+    tp.warnings.append(f"{NOTE} : du mouvement {start + 1} au mouvement {end + 1} sur {len(moves)}, "
                        f"{kept} entrée(s) dans la matière sur {len(all_in)}")
     return True
 

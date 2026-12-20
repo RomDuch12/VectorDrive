@@ -5,7 +5,8 @@ qu'il peut là où la fraise d'avant n'est pas passée.
 La matière est simulée (carte des hauteurs, comme `cam.simulate`) avec les
 parcours d'avant, puis les mouvements de coupe de l'opération sont rejoués
 un à un, par morceaux d'au plus `PIECE` mm : un morceau qui n'enlève rien
-(moins de `TOL_Z`) est retiré. Les morceaux gardés sont reliés au fond quand
+(moins de `TOL_Z`) est retiré. Ceux qui se suivent sur un même segment rendent un seul
+mouvement (19/12). Les morceaux gardés sont reliés au fond quand
 la liaison ne touche aucune matière (contrôlée sur la carte) et n'enlève rien
 que le parcours entier laisserait (carte « but », `LINK_TOL` : jamais la
 matière que la gravure garde), sinon par une remontée au dégagement."""
@@ -15,7 +16,7 @@ import copy
 import math
 
 from . import stamp_native as _NS
-from .model import _ARC_KINDS, Move, arc_points, keep_pass
+from .model import _ARC_KINDS, Move, arc_points, keep_pass, split_moves
 
 #: matière enlevée en dessous de laquelle un morceau ne sert à rien (mm)
 TOL_Z = 0.01
@@ -59,8 +60,13 @@ SLOW_TEXT = 'Lier au parcours précédent (calcul lent, sans moteur natif) : mor
 
 def _shifted(tp, dz: float):
     """Copie du parcours `tp` décalée de `dz` en Z."""
+    def up(m):
+        new = keep_pass(m, Move(m.kind, m.x, m.y, m.z + dz, m.cx, m.cy, fin=m.fin))
+        if (cut := getattr(m, 'cut', None)) is not None:     # (`split_moves` : même découpe, plus haut)
+            new.cut = (*cut[:4], cut[4] + dz)
+        return new
     out = copy.copy(tp)
-    out.moves = [keep_pass(m, Move(m.kind, m.x, m.y, m.z + dz, m.cx, m.cy, fin=m.fin)) for m in tp.moves]
+    out.moves = [up(m) for m in tp.moves]
     return out
 
 
@@ -103,13 +109,14 @@ class AberrantCoordinate(ValueError):
 
 class _Pieces:
     """Les morceaux de `_pieces` en tableaux numpy, mêmes valeurs au bit près : `P` (N, 6) le départ a puis
-    l'arrivée b, `K` (N,) la sorte (bit 1 : plongée, bit 2 : passe de finition). La liste de tuples de `_pieces`
+    l'arrivée b, `K` (N,) la sorte (bit 1 : plongée, bit 2 : passe de finition) ; `more` (N,) : la suite du même
+    segment que le morceau d'avant (None : aucun). La liste de tuples de `_pieces`
     pesait près de 350 octets par morceau (40 gravures liées : 1,56 million de morceaux, 520 Mo gardés tout le tri,
     la pointe du calcul entier) ; ici 49 octets."""
     PLUNGE, FIN = 1, 2
 
-    def __init__(self, P, K):
-        self.P, self.K = P, K
+    def __init__(self, P, K, more=None):
+        self.P, self.K, self.more = P, K, more
         self._radii = None
 
     def __len__(self) -> int:
@@ -185,7 +192,14 @@ class _Cuts:
         A, D = A[idx], D[idx]
         P[:, :3] = A + D * (k / n)[:, None]              # a[i] + (b[i] - a[i]) * (k / n), comme `_pieces`
         P[:, 3:] = A + D * ((k + 1) / n)[:, None]
-        return _Pieces(P, K[idx])
+        return _Pieces(P, K[idx], k > 0)
+
+    def source(self, k: int) -> tuple:
+        """Le segment du morceau `k` : ((ax, ay, az, bx, by, bz), en combien de morceaux, rang du premier)."""
+        import numpy as np
+        s = int(np.searchsorted(self.end, k, side='right'))
+        first = int(self.end[s - 1]) if s else 0
+        return tuple(self.S[s].tolist()), int(self.end[s]) - first, first
 
     def packets(self, size: int | None = None):
         """(rang du premier, morceaux) par paquets d'au plus `size` (`ROWS`) ; annulable d'un paquet à l'autre."""
@@ -497,9 +511,9 @@ def remaining_only(tp, previous, setup, op):
             _stamp_native(nat, tp_prev, tool, reach, res)
             continue
         p0 = None
-        for i, m in enumerate(tp_prev.moves):
+        for i, m in enumerate(split_moves(tp_prev.moves)):
             if i % 500 == 0:                                 # (sans moteur natif : long, annulable)
-                progress.step(i, len(tp_prev.moves), SLOW_TEXT)
+                progress.step(min(i, len(tp_prev.moves) - 1), len(tp_prev.moves), SLOW_TEXT)
             here = (m.x, m.y, m.z)
             if p0 is not None and m.kind != 'rapid' and min(p0[2], m.z) < 0:
                 pts = [p0] + (list(arc_points(p0, m, res / 2)) if m.is_arc else [here])
@@ -517,6 +531,7 @@ def remaining_only(tp, previous, setup, op):
     # paquets de `ROWS` (rayons de fenêtre et morceaux raides comptés d'un coup, mêmes valeurs)
     moves: list = []
     pos = None
+    last, joined = -2, None                                  # le dernier morceau gardé ; le mouvement qui en réunit
     n = 0
     total = len(pieces)
     if nat is not None:                                      # moteur natif : le même tri, au bit près
@@ -530,6 +545,7 @@ def remaining_only(tp, previous, setup, op):
     for c0, part in pieces.packets():
         rows, rcs = part.P.tolist(), part.radii(reach).tolist()
         kinds, steeps = part.K.tolist(), part.steep().tolist()
+        more = [False] * len(rows) if part.more is None else part.more.tolist()
         for j, row in enumerate(rows):
             k = c0 + j
             if k % 500 == 0:
@@ -559,11 +575,18 @@ def remaining_only(tp, previous, setup, op):
             else:
                 for surf in surfs:                           # la carte suit l'outil
                     np.minimum(surf[0], surf[1], out=surf[0])
-            if not down:                                     # (rejointe par le fond : l'outil y est déjà)
+            if more[j] and last == k - 1:                    # la suite du mouvement d'avant, sur le même segment
+                if joined is not moves[-1]:
+                    joined = moves[-1]
+                    seg, parts, first = pieces.source(k)
+                    begin = last - first
+                joined.x, joined.y, joined.z = b
+                joined.cut = (seg, parts, begin, k - first + 1, 0.0)       # (relu en morceaux : `split_moves`)
+            elif not down:                                   # (rejointe par le fond : l'outil y est déjà)
                 moves.append(Move('plunge' if plunge else 'feed', *b, fin=bool(kinds[j] & _Pieces.FIN)))
-            pos = b
+            pos, last = b, k
             n += 1
-        del rows, rcs, kinds, steeps
+        del rows, rcs, kinds, steeps, more
     if pos is not None and pos[2] < op.safe_z:
         moves.append(Move('rapid', pos[0], pos[1], op.safe_z))
     out = copy.copy(tp)
@@ -654,7 +677,7 @@ def _stamp_native(nat, tp, tool, reach, res: float) -> None:
         segs.clear()
         depths.clear()
     p0 = None
-    for m in tp.moves:
+    for m in split_moves(tp.moves):
         here = (m.x, m.y, m.z)
         if p0 is not None and m.kind != 'rapid' and min(p0[2], m.z) < 0:
             pts = [p0] + (list(arc_points(p0, m, res / 2)) if m.is_arc else [here])
@@ -713,7 +736,7 @@ def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8):
         lines: dict = {}
         dots: dict = {}
         prev = None
-        for m in tp.moves:
+        for m in split_moves(tp.moves):
             here = (m.x, m.y, m.z)
             if prev is not None and m.kind != 'rapid':
                 pts = [prev] + (list(arc_points(prev, m, tol)) if m.is_arc else [here])

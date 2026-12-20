@@ -407,6 +407,12 @@ SPEC: list[tuple[str, list[Opt]]] = [
         C('bat/after_pdf', 'Une fois un PDF écrit (BAT, devis)', 'ouvrir',
           [('ouvrir', 'Ouvrir le PDF'), ('dossier', 'Ouvrir le dossier contenant'), ('rien', 'Ne rien ouvrir')],
           tip='Le PDF s’ouvre dans le lecteur de PDF de Windows ; le dossier s’ouvre avec le PDF sélectionné'),
+        C('bat/garde_tarifs', 'Tarifs changés dans un BAT : gardés pour les prochains devis', 'bouton',
+          [('bouton', 'Seulement avec le bouton « Garder pour les prochains devis »'),
+           ('validation', 'Tout seuls, à la validation du BAT')],
+          tip='« Tout seuls » : une fois le BAT écrit ou imprimé, les tarifs et montants changés depuis sa fenêtre '
+              'deviennent ceux de ce poste, et la barre d’état dit lesquels ; rien si le BAT est annulé. Le bouton '
+              'sert encore à les garder avant, ou à en écarter'),
         C('bat/page', 'Format', 'A4', [('A4', 'A4'), ('A3', 'A3'), ('A5', 'A5'), ('Letter', 'Letter')]),
         C('bat/orientation', 'Orientation', 'portrait', [('portrait', 'Portrait'), ('paysage', 'Paysage'),
                                                          ('auto', 'Selon le dessin')]),

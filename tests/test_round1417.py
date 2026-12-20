@@ -776,7 +776,8 @@ class OwnQuote(Base):
             t.item(1, 0).setCheckState(Qt.CheckState.Unchecked)
             return dlg.chosen()
         self.assertTrue(bat.keep_quote(some))
-        self.assertEqual(seen, [[[self.KEY + ' › quantite', '1', '12', '3'], [self.KEY + ' › taux › a', '1', '7', '']]])
+        self.assertEqual(seen, [[[self.KEY + ' › quantite', '1', '12', 'remplace 3'],
+                                 [self.KEY + ' › taux › a', '1', '7', '']]])
         self.assertEqual(json.loads(self.poste()), {'prep': 75.0, 'quantite': 12, 'taux': {'a': 1, 'b': 9},
                                                     'outils': [5]})
         self.assertIn('(1)', bat.keep_btn.text())

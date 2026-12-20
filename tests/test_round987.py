@@ -59,7 +59,8 @@ def air(tps, setup, i) -> tuple:
 
     def key(p):
         return tuple(round(c, 6) for c in p)
-    kept = {(key((p.x, p.y, p.z)), key((m.x, m.y, m.z))) for p, m in zip(out.moves, out.moves[1:])}
+    left = list(M.split_moves(out.moves))                 # (les longs traits réunis, rendus en morceaux)
+    kept = {(key((p.x, p.y, p.z)), key((m.x, m.y, m.z))) for p, m in zip(left, left[1:])}
     idle = sum(math.dist(a, b) for a, b, _k in pieces if (key(a), key(b)) not in kept)
     ups = sum(1 for p, m in zip(tp.moves, tp.moves[1:]) if m.kind == 'rapid' and m.z > p.z + 1e-6)
     return idle, ups

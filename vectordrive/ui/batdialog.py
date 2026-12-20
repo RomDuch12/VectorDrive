@@ -288,8 +288,6 @@ class BatDialog(QDialog):
         f_quote.addRow(self.quote_note)
         #: montré quand un réglage du devis a été changé depuis ce BAT ouvert dans son onglet (19/12)
         self.keep_btn = QPushButton()
-        self.keep_btn.setToolTip(tr('Les tarifs changés depuis ce BAT ne valent que pour lui : les montre, et les garde '
-                                    'sur ce poste si vous le voulez'))
         self.keep_btn.clicked.connect(lambda _=False: self.keep_quote())
         self.keep_btn.setVisible(False)
         f_quote.addRow(self.keep_btn)
@@ -658,6 +656,8 @@ class BatDialog(QDialog):
     _aside, _place_kept = False, None                    # masquée avec son onglet ; sa place à l'écran
     #: le devis de ce BAT, relevé à son ouverture (`io.quote_hold`) ; None : fenêtre attendue, celui du poste
     quote = None
+    quote_said = ''                                      # ce que sa validation a gardé tout seul (`bat_validated`)
+    quote_refused = False                                # écrit, mais sans la page du devis, refusée (`bat_refused`)
 
     def quote_held(self, windows: bool = False):
         """Le temps d'un bloc, les réglages du devis sont ceux de ce BAT."""
@@ -668,23 +668,34 @@ class BatDialog(QDialog):
 
     def _say_keep(self) -> None:
         """« Garder pour les prochains devis (n)… », tant que des réglages changés ici ne sont pas sur le poste."""
-        from .quote_keep import lines
+        from .. import portable
+        from .quote_keep import kept_alone, lines
         n = len(lines(self.quote.changes())) if self.quote is not None else 0
+        self.keep_btn.setToolTip(
+            tr('Les tarifs changés depuis ce BAT seront gardés sur ce poste à sa validation (F10 › BAT) : les montre, '
+               'pour les garder tout de suite ou en écarter') if n and kept_alone(portable.base_settings()) else
+            tr('Les tarifs changés depuis ce BAT ne valent que pour lui : les montre, et les garde '
+               'sur ce poste si vous le voulez'))
         self.keep_btn.setText(tr('Garder pour les prochains devis ({0})…').format(n))
         self.keep_btn.setVisible(n > 0)
 
     def keep_quote(self, ask=None) -> bool:
         """Montre les réglages du devis changés depuis ce BAT et écrit sur le poste ceux que l'utilisateur confirme, eux
-        seuls. `ask(changements, pourquoi)` → ceux à garder (essais). Rend vrai si c'est fait."""
-        from .quote_keep import ask as window
+        seuls. `ask(changements, pourquoi)` → ceux à garder (essais) ; None : refermée. Aucun de coché ne veut dire
+        quelque chose que s'ils sont gardés à la validation : ils ne le seront pas. Rend vrai si c'est fait."""
+        from .. import portable
+        from .quote_keep import ask as window, kept_alone
+        alone = kept_alone(portable.base_settings())
         why, done = '', False
         while not done:                                  # refusé (le poste vient de changer…) : la liste revient
             rows = self.quote.changes() if self.quote is not None else []
-            got = (ask(rows, why) if ask is not None else window(self, rows, why)) if rows else []
-            if not got:
+            got = (ask(rows, why) if ask is not None else window(self, rows, why)) if rows else None
+            if got is None or not (got or alone):
                 break
-            why = self.quote.keep(got)
+            why = self.quote.keep(got) if got else ''
             done = not why
+            if done:                                     # décochés : pas gardés non plus à la validation
+                self.quote.decline([c for c in rows if c not in got])
         self.check_quote()
         return done
 

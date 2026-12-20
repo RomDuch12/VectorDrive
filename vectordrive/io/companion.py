@@ -45,6 +45,7 @@ import hashlib
 import json
 import pathlib
 import zipfile
+import zlib
 
 from ..core.document import Document, Group, Image, Text
 from . import native
@@ -55,6 +56,8 @@ MULTI = 'calques_multicolores'
 LINK = 'compagnon.json'
 #: clés de `doc.extra` que le VND redonne lui-même (ou propres à un autre format lu)
 _FROM_VND = ('page_mm', 'compagnon', 'smb_fonts')
+#: ce que lève un .vdz abîmé, selon l'endroit (un octet changé au milieu : zlib.error) — traité comme illisible
+BROKEN = (OSError, ValueError, KeyError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError)
 #: réglages d'objet que le VND garde lui-même (trous, cotes TypeEdit)
 NATIVE = ('trou', 'cotation')
 #: outils d'un document TypeEdit (table de la fin du VND) : au-delà, leurs couleurs vont dans le compagnon
@@ -85,7 +88,7 @@ def _link(path) -> dict | None:
         with zipfile.ZipFile(path) as z:
             link = json.loads(z.read(LINK).decode('utf-8'))
         return link if isinstance(link, dict) else None
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+    except BROKEN:
         return None
 
 
@@ -237,6 +240,35 @@ def _put_plates(doc: Document, held: list) -> None:
 
 def _sha(path) -> str:
     return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+
+
+def worked(path, doubt: bool | None = False) -> bool | None:
+    """Le travail gardé dans le compagnon d'un AI, d'un PDF… : vrai, le fichier n'a pas changé depuis (compagnon
+    repris en entier, `_apply_foreign`) ; faux, il a changé : il fait foi. None : pas de compagnon. `doubt` : rendu
+    quand on ne peut pas le savoir (compagnon abîmé, fichier absent, partage muet) — jamais d'exception."""
+    try:
+        cp = companion_path(path)
+        if not cp.exists():
+            return None
+        link = _link(cp)
+        if link is None:
+            return doubt if is_companion(cp) else None
+        if str(link.get('fichier') or '').lower() != pathlib.Path(path).name.lower():
+            return None
+        return _sha(path) == link.get('sha256')
+    except Exception:                                    # noqa: BLE001
+        return doubt
+
+
+def replaced(path) -> bool:
+    """Un AI, un PDF, un DXF… est là, mais ce n'est plus celui que son compagnon accompagne (renvoyé sous le
+    même nom, retouché ailleurs) : un dessin gardé de ce travail ne s'enregistre plus à sa place sans question.
+    Faux dans le doute : le dessin revient comme avant. Un VND suit sa propre règle."""
+    from ..core import netguard
+    try:
+        return bool(path) and not te_native(path) and netguard.probe(lambda p: worked(p, None) is False, path, False)
+    except Exception:                                    # noqa: BLE001 — jamais un onglet perdu pour cette question
+        return False
 
 
 def is_companion(path) -> bool:
@@ -403,7 +435,7 @@ def apply(doc: Document, vnd_path, plates: bool = True) -> list[str]:
         with zipfile.ZipFile(cp) as z:
             link = json.loads(z.read(LINK).decode('utf-8'))
             comp = native.from_dict(native.loads(z.read('document.json').decode('utf-8')))
-    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as ex:
+    except BROKEN as ex:
         return [f'compagnon {cp.name} illisible ({ex}) : ignoré']
     if link.get('fichier', '').lower() != pathlib.Path(vnd_path).name.lower():
         return [f'{cp.name} accompagne {link.get("fichier")}, pas ce VND : ignoré']
@@ -810,7 +842,8 @@ def _apply_foreign(doc: Document, path, cp, link: dict, comp: Document) -> list[
         doc.layers, doc.plate, doc.tools, doc.active = comp.layers, comp.plate, comp.tools, comp.active
         doc.extra = dict(comp.extra or {})
         msgs = [f'compagnon {cp.name} relu : {kept}']
-    else:
+        doc.extra['compagnon'] = cp.name
+    else:                                                # sans cette marque : `open_path` l'ouvre sans chemin (20/12)
         doc.extra.update(_own_extra(comp.extra))
         held = _held_plates(comp, link)                  # plaques de reprise : le fichier ne les a pas reçues
         rest = [C for C in comp.layers if not any(C is P for _i, P in held)]
@@ -819,9 +852,9 @@ def _apply_foreign(doc: Document, path, cp, link: dict, comp: Document) -> list[
                 L.visible, L.locked = C.visible, C.locked
         _put_plates(doc, held)
         msgs = [f'{name} a changé depuis son compagnon {cp.name} (retouché dans un autre logiciel ?) : son dessin '
-                'fait foi ; seuls le réglage FAO, les guides et l\'état des calques sont repris']
+                'fait foi ; seuls le réglage FAO, les guides et l\'état des calques sont repris ; Ctrl+S demandera où '
+                'l\'enregistrer']
         msgs += _lost_operations(doc)
-    doc.extra['compagnon'] = cp.name
     return msgs
 
 

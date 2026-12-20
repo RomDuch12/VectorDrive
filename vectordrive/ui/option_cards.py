@@ -116,6 +116,7 @@ CARDS: dict = {
         ('Page et échelle', 'pdf', (
             'bat/page', 'bat/orientation', 'bat/margin', 'bat/scale_mode', 'bat/scale', 'bat/enlarge_below',
             'bat/enlarge', 'bat/after_pdf')),
+        ('Devis', 'quote', ('bat/garde_tarifs',)),
         ('Contenu et cotes', 'measure', (
             'bat/title_block', 'bat/dims', 'bat/legend', 'bat/show_bruts', 'bat/decimals', 'bat/keep_zeros')),
         ('Couleurs', 'fill', ('bat/mono', 'bat/fill_mode', 'bat/title_color', 'bat/theme_all')),

@@ -79,7 +79,8 @@ class TestLinkPrevious(unittest.TestCase):
         self.assertLess(n_link, n_full / 2)                                   # l'air n'est plus usiné
         diff = np.abs(heights(linked, s) - heights(full, s2))
         self.assertLess(float(diff.max()), 0.05)                             # même pièce finie
-        gap = [(m.x, m.y) for m in linked[1].moves if m.kind != 'rapid' and m.z < -0.5]
+        from vectordrive.cam.model import split_moves
+        gap = [(m.x, m.y) for m in split_moves(linked[1].moves) if m.kind != 'rapid' and m.z < -0.5]
         self.assertTrue(any(abs(x) < GAP / 2 and abs(y) < 2.5 for x, y in gap))   # le cône dans le passage
 
     def test_links_never_cut(self):

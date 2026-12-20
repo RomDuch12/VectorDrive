@@ -8,6 +8,7 @@ from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QDialogButtonBox, QHeaderView, QLabel,
                                QTableWidget, QTableWidgetItem, QVBoxLayout)
 
+from .. import portable
 from ..i18n import tr
 from ..io.quote_hold import ABSENT, label_of
 
@@ -41,13 +42,26 @@ def lines(changes: list) -> list:
     return list(out.items())
 
 
+def _names(changes: list) -> str:
+    names = [name for name, _cs in lines(changes)]
+    return ', '.join(names[:3]) + (' …' if len(names) > 3 else '')
+
+
 def reminder(changes: list) -> str:
     """La ligne dite quand un BAT se ferme sans que ses tarifs soient gardés ; '' s'il n'y en a pas."""
-    names = [name for name, _cs in lines(changes)]
-    if not names:
-        return ''
-    return tr('Tarifs changés dans ce BAT, pas gardés pour les prochains devis : {0}').format(
-        ', '.join(names[:3]) + (' …' if len(names) > 3 else ''))
+    return tr('Tarifs changés dans ce BAT, pas gardés pour les prochains devis : {0}').format(_names(changes)) \
+        if changes else ''
+
+
+def kept_note(changes: list) -> str:
+    """La ligne dite quand la validation du BAT a gardé ses tarifs (F10 › BAT, 20/12) ; '' : rien n'avait changé."""
+    return tr('Tarifs gardés : {0} (pour les prochains devis)').format(_names(changes)) if changes else ''
+
+
+def kept_alone(settings) -> bool:
+    """F10 › BAT : les tarifs changés dans un BAT sont gardés à sa validation, sans le bouton."""
+    from .options import value
+    return value(settings, 'bat/garde_tarifs') == 'validation'
 
 
 def _all(values) -> str:
@@ -60,6 +74,9 @@ class KeepQuote(QDialog):
 
     def __init__(self, parent, changes: list, why: str = ''):
         super().__init__(parent)
+        #: gardés à la validation (F10 › BAT) : tout décocher est une réponse, « aucun », pas un oubli (20/12)
+        self.alone = kept_alone(portable.base_settings())
+        off = getattr(getattr(parent, 'quote', None), 'declined', ()) if self.alone else ()
         self.setWindowTitle(tr('Garder pour les prochains devis'))
         lay = QVBoxLayout(self)
         text = QLabel(tr('Tarifs et montants changés depuis ce BAT. Cochés, ils deviennent ceux de ce poste pour les '
@@ -78,17 +95,22 @@ class KeepQuote(QDialog):
         t.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         t.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         t.verticalHeader().setVisible(False)
+        # une case décochée est un choix : en thème sombre, son contour ne se voyait pas
+        t.setStyleSheet('QTableWidget::indicator:unchecked { width: 11px; height: 11px; border: '
+                        '1px solid palette(text); border-radius: 2px; }')
         for r, (name, cs) in enumerate(self.rows):
             moved = [c for c in cs if c.moved]
             for i, v in enumerate((name, _all(shown(c.before, c.after) for c in cs),
                                    _all(shown(c.after, c.before) for c in cs),
-                                   _all(shown(c.now, c.after) for c in moved))):
+                                   tr('remplace {0}').format(_all(shown(c.now, c.after) for c in moved))
+                                   if moved else '')):
                 it = QTableWidgetItem(v if len(v) <= SHORT else v[:SHORT - 1] + '…')
                 it.setToolTip(v)
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 if i == 0:
                     it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-                    it.setCheckState(Qt.CheckState.Checked)
+                    it.setCheckState(Qt.CheckState.Unchecked if all((c.key, c.path, c.after) in off for c in cs)
+                                     else Qt.CheckState.Checked)
                 elif i == 3 and moved:                   # changé ailleurs : ce serait écrasé
                     font = it.font()
                     font.setBold(True)
@@ -104,21 +126,24 @@ class KeepQuote(QDialog):
         self.buttons.accepted.connect(self.accept)
         self.buttons.rejected.connect(self.reject)
         lay.addWidget(self.buttons)
+        self._ready()
         self.resize(760, min(520, 190 + 30 * len(self.rows)))
 
     def _ready(self) -> None:
-        self.buttons.button(QDialogButtonBox.StandardButton.Ok).setEnabled(bool(self.chosen()))
+        ok, some = self.buttons.button(QDialogButtonBox.StandardButton.Ok), bool(self.chosen())
+        ok.setEnabled(some or self.alone)
+        ok.setText(tr('Garder') if some or not self.alone else tr('Ne rien garder'))
 
     def chosen(self) -> list:
         return [c for r, (_name, cs) in enumerate(self.rows)
                 if self.table.item(r, 0).checkState() == Qt.CheckState.Checked for c in cs]
 
 
-def ask(parent, changes: list, why: str = '') -> list:
-    """Montre la liste ; rend les changements à garder ([] : aucun)."""
+def ask(parent, changes: list, why: str = '') -> list | None:
+    """Montre la liste ; rend les changements à garder ([] : aucun ; None : refermée)."""
     dlg = KeepQuote(parent, changes, why)
     try:
-        return dlg.chosen() if dlg.exec() == QDialog.DialogCode.Accepted else []
+        return dlg.chosen() if dlg.exec() == QDialog.DialogCode.Accepted else None
     finally:
         dlg.deleteLater()
 

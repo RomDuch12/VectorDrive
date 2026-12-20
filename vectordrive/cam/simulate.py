@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 
 from . import stamp_native as NS
 from .advanced import tool_profile
-from .model import CamTool, arc_points
+from .model import CamTool, arc_points, split_moves
 from ..core import progress
 
 
@@ -139,6 +139,216 @@ def _holder_hit(H, x: float, y: float, z_holder: float, radius: float, x0: float
         return 0.0
     top = float(H[j0:j1 + 1, i0:i1 + 1][disk].max())
     return max(0.0, top - z_holder - HOLDER_TOL)
+
+
+def _chunks(L: float, radius: float, res: float) -> list:
+    """Le trait de longueur `L` en tronçons, pour que la fenêtre de chacun reste petite (trait en biais)."""
+    n = max(1, int(math.ceil(L / max(4 * radius, 64 * res))))
+    return [(L * k / n, L * (k + 1) / n) for k in range(n)]
+
+
+def _capsule_max(H, a, b, radius: float, x0: float, y0: float, res: float, above: float) -> float:
+    """La plus haute matière à `radius` au plus du trait a → b (XY) : exacte au-dessus de `above`, sinon `above`.
+    Rangée par rangée : le balayage d'un disque est convexe, chaque rangée n'en a qu'un intervalle."""
+    import numpy as np
+    ny, nx = H.shape
+    i0 = max(0, int(math.floor((min(a[0], b[0]) - radius - x0) / res)))
+    i1 = min(nx - 1, int(math.ceil((max(a[0], b[0]) + radius - x0) / res)))
+    j0 = max(0, int(math.floor((min(a[1], b[1]) - radius - y0) / res)))
+    j1 = min(ny - 1, int(math.ceil((max(a[1], b[1]) + radius - y0) / res)))
+    if i1 < i0 or j1 < j0:
+        return above
+    sub = H[j0:j1 + 1, i0:i1 + 1]
+    if float(sub.max()) <= above:                        # rien d'assez haut dans toute la fenêtre (presque toujours)
+        return above
+    Y = y0 + np.arange(j0, j1 + 1) * res
+    lo, hi = np.full(len(Y), np.inf), np.full(len(Y), -np.inf)
+    for c in (a, b):                                     # les deux disques des bouts
+        h2 = radius * radius - (Y - c[1]) ** 2
+        h = np.sqrt(np.maximum(h2, 0.0))
+        lo = np.where(h2 >= 0, np.minimum(lo, c[0] - h), lo)
+        hi = np.where(h2 >= 0, np.maximum(hi, c[0] + h), hi)
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    L = math.hypot(vx, vy)
+    if abs(vy) > 1e-12 * max(1.0, L):                    # les deux bords droits entre eux
+        for side in (radius, -radius):
+            px, py = a[0] - vy / L * side, a[1] + vx / L * side
+            t = (Y - py) / vy
+            x = px + vx * t
+            on = (t >= 0) & (t <= 1)
+            lo, hi = np.where(on, np.minimum(lo, x), lo), np.where(on, np.maximum(hi, x), hi)
+    ok = lo <= hi
+    k0 = np.maximum(np.ceil((lo[ok] - x0) / res - 1e-9), i0).astype(np.int64) - i0
+    k1 = np.minimum(np.floor((hi[ok] - x0) / res + 1e-9), i1).astype(np.int64) - i0
+    J = np.flatnonzero(ok)[k0 <= k1]
+    k0, k1 = k0[k0 <= k1], k1[k0 <= k1]
+    if not len(J):
+        return above
+    w = sub.shape[1]
+    flat = np.full((sub.shape[0], w + 1), -np.inf)       # une colonne de garde : chaque intervalle a une fin
+    flat[:, :w] = sub
+    at = np.empty(2 * len(J), dtype=np.int64)
+    at[0::2], at[1::2] = J * (w + 1) + k0, J * (w + 1) + k1 + 1
+    return max(above, float(np.maximum.reduceat(flat.ravel(), at)[0::2].max()))
+
+
+def _holder_cells(H, a, b, so: float, radius: float, cut: float, x0: float, y0: float, res: float) -> tuple:
+    """(pénétration, point de l'outil) du porte-outil dans la matière H le long du trait a → b, cellule par cellule :
+    chacune est sous le disque d'un point t1 à un point t2 du trait, et le Z y est le plus bas à l'un des deux. `cut` :
+    rayon de l'outil qui coupe pendant ce trait (H d'avant lui) ; une cellule ne compte que jusqu'à ce qu'il
+    l'atteigne. 0 : H telle quelle."""
+    import numpy as np
+    ny, nx = H.shape
+    vx, vy, vz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    L = math.hypot(vx, vy)
+    worst, where = 0.0, None
+    if L < 1e-9:                                         # vertical : au plus bas (rien d'autre que le bout à voir)
+        low = a if a[2] < b[2] else b
+        return _holder_hit(H, low[0], low[1], low[2] + so, radius, x0, y0, res), tuple(low)
+    ux, uy = vx / L, vy / L
+    for c0, c1 in _chunks(L, radius, res):
+        px, qx = sorted((a[0] + ux * c0, a[0] + ux * c1))
+        py, qy = sorted((a[1] + uy * c0, a[1] + uy * c1))
+        i0 = max(0, int(math.floor((px - radius - x0) / res)))
+        i1 = min(nx - 1, int(math.ceil((qx + radius - x0) / res)))
+        j0 = max(0, int(math.floor((py - radius - y0) / res)))
+        j1 = min(ny - 1, int(math.ceil((qy + radius - y0) / res)))
+        if i1 < i0 or j1 < j0:
+            continue
+        sub = H[j0:j1 + 1, i0:i1 + 1]
+        J, I = np.nonzero(sub > min(a[2], b[2]) + so + HOLDER_TOL)         # les seules qui puissent toucher
+        if not len(J):
+            continue
+        h = sub[J, I]
+        X, Y = x0 + (I + i0) * res - a[0], y0 + (J + j0) * res - a[1]
+        u, d2 = X * ux + Y * uy, (X * uy - Y * ux) ** 2
+        half = np.sqrt(np.maximum(radius * radius - d2, 0.0))
+        t1, t2 = np.maximum(u - half, c0), np.minimum(u + half, c1)
+        ok = (d2 <= radius * radius) & (t1 <= t2)
+        if cut > 0:                                      # l'outil l'atteint en `u − demi-corde` : coupée ensuite
+            under = d2 < cut * cut
+            first = u - np.sqrt(np.maximum(cut * cut - d2, 0.0))
+            t2 = np.where(under, np.minimum(t2, first), t2)
+            ok &= ~under | ((first > 0) & (t1 <= t2))
+        if not ok.any():
+            continue
+        t = (t2 if vz < 0 else t1)[ok]
+        pen = h[ok] - (a[2] + vz * t / L + so) - HOLDER_TOL
+        k = int(np.argmax(pen))
+        if pen[k] > worst:
+            t = float(t[pen >= pen[k] - 1e-12].min())    # le premier point aussi profond
+            worst, where = float(pen[k]), (a[0] + ux * t, a[1] + uy * t, a[2] + vz * t / L)
+    return worst, where
+
+
+class _Holder:
+    """Contrôle du porte-outil (dépassement `so`, rayon `rh`) d'un parcours : tout le long de chaque mouvement, rapides
+    et arcs compris, sur la matière qui reste au moment où il passe. `flush` met la carte à jour : demandé seulement
+    quand un contact est possible (la matière ne fait que baisser : une carte en retard est un majorant)."""
+
+    def __init__(self, H, so: float, rh: float, r: float, x0: float, y0: float, res: float, top: float, flush):
+        self.H, self.so, self.rh, self.r = H, so, rh, r
+        self.grid, self.top, self.flush = (x0, y0, res), top, flush
+        self.last = None                                 # (point, pénétration) du dernier contrôle, sans coupe depuis
+
+    def _flat(self, pts) -> tuple:
+        """Traits à plat : la plus haute matière sous le disque balayé. Le porte-outil, plus large que l'outil, passe le
+        premier sur toute cellule : la matière d'avant le mouvement est la bonne, ce que l'outil coupe compris."""
+        floor = pts[0][2] + self.so + HOLDER_TOL
+        if floor >= self.top:
+            return 0.0, None
+        parts = []
+        for a, b in zip(pts, pts[1:]):
+            n = _chunks(math.hypot(b[0] - a[0], b[1] - a[1]), self.rh, self.grid[2])
+            L = n[-1][1]
+            if L < 1e-9:
+                parts.append((a, b))
+                continue
+            parts += [tuple(tuple(a[c] + (b[c] - a[c]) * t / L for c in range(3)) for t in ab) for ab in n]
+        late = [p for p in parts if _capsule_max(self.H, *p, self.rh, *self.grid, floor) > floor]
+        if not late:
+            return 0.0, None
+        self.flush()
+        worst, at = 0.0, None
+        for p in late:
+            pen = _capsule_max(self.H, *p, self.rh, *self.grid, floor) - floor
+            if pen > worst + 1e-12:
+                worst, at = pen, p
+        if worst <= 0:
+            return 0.0, None
+        pen, where = _holder_cells(self.H, *at, self.so, self.rh, 0.0, *self.grid)
+        return worst, where or at[1]
+
+    def end(self, p) -> tuple:
+        """Au point `p` seulement, la matière à jour (le contrôle d'avant le 20/12)."""
+        z = p[2] + self.so
+        if z >= self.top:
+            return 0.0, None
+        if self.last is None or self.last[0] != p:       # (le départ d'un mouvement : le bout de celui d'avant)
+            self.flush()
+            self.last = p, _holder_hit(self.H, p[0], p[1], z, self.rh, *self.grid)
+        return self.last[1], p
+
+    def _ceiling(self, pts) -> float:
+        """Un majorant de la pénétration le long de `pts` : la plus haute matière des fenêtres autour des traits."""
+        x0, y0, res = self.grid
+        ny, nx = self.H.shape
+        z, high = min(p[2] for p in pts) + self.so + HOLDER_TOL, -math.inf
+        for a, b in zip(pts, pts[1:]):
+            L = math.hypot(b[0] - a[0], b[1] - a[1])
+            for c0, c1 in _chunks(L, self.rh, res):
+                xs, ys = ([a[k] + (b[k] - a[k]) * (c / L if L > 0 else 0.0) for c in (c0, c1)] for k in (0, 1))
+                i0, i1 = int((min(xs) - self.rh - x0) / res) - 1, int((max(xs) + self.rh - x0) / res) + 2
+                j0, j1 = int((min(ys) - self.rh - y0) / res) - 1, int((max(ys) + self.rh - y0) / res) + 2
+                part = self.H[max(0, j0):max(0, min(ny, j1)), max(0, i0):max(0, min(nx, i1))]
+                if part.size:
+                    high = max(high, float(part.max()))
+                    if high >= self.top:                 # du brut intact : rien de plus haut à chercher
+                        return high - z
+        return high - z
+
+    def path(self, pts, cuts: bool, stamp, known: float = 0.0) -> tuple:
+        """(pénétration, point de l'outil) le long des points `pts` d'un mouvement, imprimé par `stamp(a, b)` s'il
+        coupe (`cuts`). À égalité, le bout du mouvement. `known` : la profondeur de l'avis en cours (0 : aucun) ; s'il
+        touche encore au départ et ne peut aller plus bas de 0,01 mm, les deux bouts suffisent."""
+        flat = all(abs(p[2] - pts[0][2]) <= 1e-9 for p in pts)
+        most = min(p[2] for p in pts) + self.so + HOLDER_TOL < self.top and self._ceiling(pts) or 0.0
+        if most <= 0 or (known > 0 and most <= known + HOLDER_TOL and not (flat and cuts and self.rh <= self.r)):
+            hit = self.end(pts[0]) if most > 0 else (0.0, None)
+            if most <= 0 or hit[0] > 0:
+                if cuts:
+                    self.last = None
+                    for a, b in zip(pts, pts[1:]):
+                        stamp(a, b)
+                last = self.end(pts[-1]) if most > 0 else hit
+                return last if last[0] >= hit[0] else hit
+        if flat:
+            if cuts and self.rh <= self.r:               # porte-outil caché par l'outil : tout y est déjà coupé
+                best = (0.0, None)
+            else:
+                best = self._flat(pts)
+            if cuts:
+                self.last = None
+                for a, b in zip(pts, pts[1:]):
+                    stamp(a, b)
+            if best[0] <= 0 and not (cuts and self.rh <= self.r):
+                return best
+        else:
+            # en pente : chaque cellule jusqu'à ce que l'outil l'atteigne. Coupée, elle n'est vue qu'au bout : la carte
+            # y est imprimée à la cote du point le plus proche du trait, trop haute sous un outil qui descend
+            best = (0.0, None)
+            for a, b in zip(pts, pts[1:]):
+                if min(a[2], b[2]) + self.so < self.top and math.hypot(b[0] - a[0], b[1] - a[1]) > 1e-9:
+                    how = (a, b, self.so, self.rh, self.r if cuts else 0.0, *self.grid)
+                    if _holder_cells(self.H, *how)[0] > 0:             # carte peut-être en retard : à refaire à jour
+                        self.flush()
+                        got = _holder_cells(self.H, *how)
+                        best = got if got[0] > best[0] else best
+                if cuts:
+                    self.last = None
+                    stamp(a, b)
+        last = self.end(pts[-1])
+        return last if last[0] >= best[0] - 1e-9 else best
 
 
 def _stamp_segment(H, a, b, tool: CamTool, r: float, x0: float, y0: float, res: float, top: float = 0.0) -> None:
@@ -351,7 +561,7 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
               max_cells: int = 2_000_000, stock=None) -> SimResult:
     import numpy as np
     feeds = [tp for tp in toolpaths if tp.moves]
-    boxes = [tp.bbox() for tp in feeds]
+    boxes = [tp.bbox(arcs=True) for tp in feeds]
     if not boxes:
         return SimResult(np.zeros((1, 1)), 0.0, 0.0, 1.0, warnings=['aucun parcours'])
     x0 = min(b[0] for b in boxes) - margin
@@ -389,44 +599,56 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
         prev = None
         batches: dict = {w: [] for w in WINDOWS}       # segments courts en attente, par largeur de fenêtre
         reach = cut_radius_of(tool, r, res)             # rayon de coupe selon la profondeur
-        for m in tp.moves:
+
+        def flush(batches=batches, tool=tool, r=r):
+            _flush(H, batches, tool, r, x0, y0, res)
+
+        def stamp(a, b, batches=batches, tool=tool, r=r, reach=reach):
+            if a[2] >= top and b[2] >= top:
+                return                                  # au-dessus de la matière : rien à creuser
+            rc = reach(top - min(a[2], b[2]))
+            span = max(abs(b[0] - a[0]), abs(b[1] - a[1])) + 2 * rc
+            if span > MAX_WINDOW * res:
+                _stamp_long(H, batches, a, b, tool, rc, x0, y0, res, top)
+            else:
+                batch = batches[next(w for w in WINDOWS if span <= w * res)]
+                batch.append((a[0], a[1], a[2], b[0], b[1], b[2], rc))
+                if len(batch) >= BATCH:
+                    _stamp_batch(H, batch, tool, r, x0, y0, res)
+                    batch.clear()
+        holder = _Holder(H, so, rh, r, x0, y0, res, top, flush) if check else None
+        for m in split_moves(tp.moves, steep=not check):     # (porte-outil : un avis par morceau, comme avant)
             done += 1
             if done % 200 == 0:
-                progress.step(done, total, 'Simulation : mouvement {0} sur {1}')
+                progress.step(min(done, total - 1), total, 'Simulation : mouvement {0} sur {1}')
             here = (m.x, m.y, m.z)
+            hit, at = 0.0, None
             if prev is not None and m.kind != 'rapid' and min(prev[2], m.z) < top:
                 pts = [prev] + (arc_points(prev, m, res / 2) if m.is_arc else [here])
-                for a, b in zip(pts, pts[1:]):
-                    if a[2] >= top and b[2] >= top:
-                        continue                        # au-dessus de la matière : rien à creuser
-                    rc = reach(top - min(a[2], b[2]))
-                    span = max(abs(b[0] - a[0]), abs(b[1] - a[1])) + 2 * rc
-                    if span > MAX_WINDOW * res:
-                        _stamp_long(H, batches, a, b, tool, rc, x0, y0, res, top)
-                    else:
-                        batch = batches[next(w for w in WINDOWS if span <= w * res)]
-                        batch.append((a[0], a[1], a[2], b[0], b[1], b[2], rc))
-                        if len(batch) >= BATCH:
-                            _stamp_batch(H, batch, tool, r, x0, y0, res)
-                            batch.clear()
-            elif prev is not None and m.kind == 'rapid' and min(prev[2], m.z) < top \
+                if check:                               # le porte-outil, tout le long, sur la matière de ce moment
+                    hit, at = holder.path(pts, True, stamp, event['depth'] if event else 0.0)
+                else:
+                    for a, b in zip(pts, pts[1:]):
+                        stamp(a, b)
+            elif check and prev is not None and min(prev[2], m.z) + so < top:
+                hit, at = holder.path([prev, here], False, None, event['depth'] if event else 0.0)
+            elif check:
+                hit, at = holder.end(here)
+            if prev is not None and m.kind == 'rapid' and min(prev[2], m.z) < top \
                     and not (m.z >= prev[2] and math.hypot(m.x - prev[0], m.y - prev[1]) < 1e-9):
                 _flush(H, batches, tool, r, x0, y0, res)  # remontée verticale : sûre ; le reste est contrôlé
-                hit, at = _rapid_hit(H, prev, here, tool, r, x0, y0, res, top)
-                if hit > RAPID_TOL:
-                    out.rapid_hits.append({'tool': real.name if real is not None else '', 'x': at[0], 'y': at[1],
-                                           'z': at[2], 'depth': hit})
+                deep, spot = _rapid_hit(H, prev, here, tool, r, x0, y0, res, top)
+                if deep > RAPID_TOL:
+                    out.rapid_hits.append({'tool': real.name if real is not None else '', 'x': spot[0], 'y': spot[1],
+                                           'z': spot[2], 'depth': deep})
             if check:
-                _flush(H, batches, tool, r, x0, y0, res)  # la matière doit être à jour sous le porte-outil
-                z_h = m.z + so                          # bas du porte-outil
-                hit = _holder_hit(H, m.x, m.y, z_h, rh, x0, y0, res) if z_h < top else 0.0
                 if hit > 0:
                     if event is None:
-                        event = {'tool': real.name, 'x': m.x, 'y': m.y, 'z': m.z, 'depth': hit, 'points': 0}
+                        event = {'tool': real.name, 'x': at[0], 'y': at[1], 'z': at[2], 'depth': hit, 'points': 0}
                         out.collisions.append(event)
                     event['points'] += 1
                     if hit > event['depth']:
-                        event.update(x=m.x, y=m.y, z=m.z, depth=hit)
+                        event.update(x=at[0], y=at[1], z=at[2], depth=hit)
                 else:
                     event = None
             prev = here
@@ -492,10 +714,9 @@ def simulate_range(toolpaths, setup, sim: SimResult, start: int, end: int) -> Si
             prev = (m0.x, m0.y, m0.z)
         reach = cut_radius_of(tool, r, res)             # fenêtres au rayon de coupe (même résultat)
         batches: dict = {w: [] for w in WINDOWS}
-        for i in range(max(0, start - k), min(n, end - k)):
+        for i, m in enumerate(split_moves(tp.moves[max(0, start - k):min(n, end - k)], steep=True, prev=prev)):
             if not i % 256:
                 progress.check()                        # Annuler (dans un calcul suivi) : sans attendre la fin du bloc
-            m = tp.moves[i]
             here = (m.x, m.y, m.z)
             if prev is not None and m.kind != 'rapid' and min(prev[2], m.z) < top:
                 pts = [prev] + (arc_points(prev, m, res / 2) if m.is_arc else [here])

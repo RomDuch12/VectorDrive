@@ -117,7 +117,7 @@ class ExportMixin:
             if not path.lower().endswith(tuple(e for _name, exts in pairs for e in exts)):
                 path += dict(pairs).get(chosen, (ext,))[0]
             self._remember_dir('enregistrer', path)
-            if self._write(path):
+            if self._may_replace_work(path) and self._write(path):
                 self.path = path
                 if tab is not None:
                     tab.title = ''                       # l'onglet prend le nom du fichier
@@ -210,6 +210,31 @@ class ExportMixin:
             from .. import closed_store                   # périmée, elle ne reviendra pas
             closed_store.forget(self.docs[self.doc_index].uid)
         return True
+
+    def _may_replace_work(self, path: str) -> bool:
+        """« Enregistrer sous » à la place d'un AI, d'un PDF, d'un DXF… déjà travaillé : le fichier et le .vdz qui
+        garde ce travail seraient remplacés, et la boîte de Windows ne parle que du premier ; demandé, Annuler
+        d'office (20/12). Pas pour le dessin de ce travail lui-même. Vrai : on écrit."""
+        from ...io import companion
+        from ..doctabs import same_file
+        from ..progress import Cancelled, run
+        if companion.te_native(path):                    # VND : sa copie .bak, et un compagnon qui le suit
+            return True
+        try:
+            state = run(self, tr('Vérification de {0}').format(pathlib.Path(path).name), companion.worked, path)
+        except Cancelled:
+            return False
+        if state is None or (state and same_file(path, self.path)):
+            return True
+        box = QMessageBox(QMessageBox.Icon.Warning, tr('Travail déjà gardé'), tr(
+            '{0} garde un travail fait sur {1}. Enregistrer à cette place remplacerait ce travail et le fichier '
+            '{1}.').format(companion.companion_path(path).name, pathlib.Path(path).name), parent=self)
+        over = box.addButton(tr('Remplacer'), QMessageBox.ButtonRole.DestructiveRole)
+        no = box.addButton(tr('Annuler'), QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(no)
+        box.setEscapeButton(no)
+        box.exec()
+        return box.clickedButton() is over
 
     # --- fichier modifié par un tiers ----------------------------------------------------------
     def _stamp_file(self, path: str | None, stamp: tuple | None = None) -> None:
@@ -377,15 +402,19 @@ class ExportMixin:
         """Le BAT validé, dans son onglet : imprimé, ou écrit en PDF."""
         from ...io import proof
         if getattr(self, '_bat_print', False):           # « Imprimer… » dans la fenêtre du BAT
-            self.print_dialog(what='bat', info=info)
+            self._bat_printed(info)
             return
         default = f'BAT {info.reference or pathlib.Path(self.path or "dessin").stem} n{info.bat_number}.pdf'
         # nom libre proposé d'office : écraser un BAT déjà envoyé reste un choix
         start = proof.free_name(pathlib.Path(self._last_dir('bat')) / default)
         path, _ = QFileDialog.getSaveFileName(self, tr('BAT PDF'), str(start), tr('PDF (*.pdf)'))
-        if not path:
-            return
-        self.write_proof(path, info)
+        if path and self.write_proof(path, info):
+            self.bat_validated()
+
+    def _bat_printed(self, info, printer=None) -> None:
+        """Le BAT validé, dans son onglet : imprimé."""
+        if self.print_dialog(printer=printer, what='bat', info=info):
+            self.bat_validated()
 
     def bat_from_mail(self, path=None, *, params: dict | None = None, exec_dialog: bool = True):
         """BAT depuis un mail… (08/12) : un .eml relu avant de créer le brouillon (`ui/mail_bat_dialog.py`)."""
@@ -430,6 +459,7 @@ class ExportMixin:
                 if getattr(info, 'quote_page', False) and isinstance(got, dict) and got.get('erreur'):
                     self.statusBar().showMessage(tr('BAT écrit sans la page du devis : {0}').format(got['erreur']),
                                                  15000)             # 08/12 : boîte noire du devis inutilisable
+                    self.bat_refused()                   # 20/12 : ni ses tarifs gardés
                 elif getattr(info, 'quote_page', False) and isinstance(got, dict) and not got.get('devis'):
                     self.statusBar().showMessage(tr('BAT écrit sans la page du devis (aucun devis disponible) : '
                                                     '{0}').format(p), 10000)
@@ -634,7 +664,7 @@ class ExportMixin:
                 return False
             what = 'bat' if mode == modes[1] else 'dessin'
         if what == 'bat' and info is None and exec_dialog:     # sa fenêtre n'arrête rien (19/12) : suite après
-            self.open_bat(lambda got: self.print_dialog(printer=printer, what='bat', info=got))
+            self.open_bat(lambda got: self._bat_printed(got, printer))
             return False
         if what == 'bat' and info is None:
             info = self._proof_info()
@@ -669,6 +699,8 @@ class ExportMixin:
                     quote = run(self, tr('Devis'), proof.quote_page_of, self.canvas.doc, info, sel, why)
             except Cancelled:
                 return False
+            if why:
+                self.bat_refused()
 
         def say() -> None:                               # 16/12 : sans la page du devis, ou à vérifier : dit aussi ici
             notes = list(getattr(quote, 'rappels', None) or [])

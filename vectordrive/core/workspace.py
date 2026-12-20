@@ -648,30 +648,90 @@ def jaw_floor(ws: Workspace) -> tuple[float, 'Element | None']:
 def deepest_near_jaws(el: Element, toolpaths, setup, margin: float = 0.5) -> float | None:
     """Cote la plus basse (Z) des coupes qui passent près des mors de
     l'étau ou du mandrin `el` (à un rayon d'outil + `margin` de leur face) ;
-    None : aucune."""
+    None : aucune. Chaque trait, chaque arc en entier : le Z varie régulièrement de l'un à l'autre bout, donc le plus
+    bas est à un bout ou là où le trait entre dans la zone (calculé, pas échantillonné)."""
+    if el.kind not in ('etau', 'mandrin'):
+        return None
     low = None
     for tp in toolpaths:
         tool = setup.tool(tp.tool_id)
         if tool is None or not tp.moves:
             continue
-        r = tool.body_diameter() / 2 + margin
-        pts = np.array([(m.x, m.y, m.z) for m in tp.moves if m.kind != 'rapid'], dtype=np.float64)
-        if not len(pts):
-            continue
-        q = local(el, pts)
-        if el.kind == 'etau':
-            near = (np.abs(q[:, 1]) >= el.p('opening') / 2 - r) & (np.abs(q[:, 0]) <= el.p('jaw_w') / 2 + r)
-        elif el.kind == 'mandrin':
-            d = el.p('clamp')
-            if int(round(el.p('jaws'))) == 4 and el.p('clamp2') > 0:
-                d = min(d, el.p('clamp2'))                 # 4 mors : la paire la plus serrée (côté sûr)
-            near = np.hypot(q[:, 0], q[:, 1]) >= d / 2 - r
-        else:
-            return None
-        if near.any():
-            z = float(pts[near, 2].min())
+        z = _near_jaws(el, tp.moves, tool.body_diameter() / 2 + margin)
+        if z is not None:
             low = z if low is None else min(low, z)
     return low
+
+
+#: arrondi de calcul toléré (mm) au bord de la zone des mors
+NEAR_EPS = 1e-9
+
+
+def _near_jaws(el: Element, moves, r: float) -> float | None:
+    """Z le plus bas des avances de `moves` à `r` au plus des mors de `el` ; None : aucune."""
+    P = np.array([(m.x, m.y, m.z) for m in moves], dtype=np.float64)
+    cut = np.array([m.kind != 'rapid' for m in moves])
+    arc = np.array([m.is_arc for m in moves])
+    arc[0] = False                                       # (sans départ connu : son bout)
+    Q = local(el, P)[:, :2]
+    if el.kind == 'etau':
+        hy, hx = el.p('opening') / 2 - r, el.p('jaw_w') / 2 + r
+
+        def near(x, y):
+            return (np.abs(y) >= hy - NEAR_EPS) & (np.abs(x) <= hx + NEAR_EPS)
+    else:
+        d = el.p('clamp')
+        if int(round(el.p('jaws'))) == 4 and el.p('clamp2') > 0:
+            d = min(d, el.p('clamp2'))                   # 4 mors : la paire la plus serrée (côté sûr)
+        R = d / 2 - r
+
+        def near(x, y):
+            return np.hypot(x, y) >= R - NEAR_EPS
+    lows = [P[cut & near(Q[:, 0], Q[:, 1]), 2]]          # les bouts (le départ d'un trait après un rapide : dessous)
+    with np.errstate(all='ignore'):
+        k = np.flatnonzero(cut & ~arc)
+        k = k[k > 0]
+        if len(k):
+            A, B = Q[k - 1], Q[k]
+            V = B - A
+            ts = [np.zeros(len(k))]
+            if el.kind == 'etau':
+                ts += [(s * h - A[:, c]) / V[:, c] for c, h in ((1, hy), (0, hx)) for s in (1, -1)]
+            elif R > 0:
+                a2, b2 = (V * V).sum(axis=1), (A * V).sum(axis=1)
+                root = np.sqrt(b2 * b2 - a2 * ((A * A).sum(axis=1) - R * R))
+                ts += [(-b2 - root) / a2, (-b2 + root) / a2]
+            for t in ts:
+                ok = (t >= 0) & (t <= 1) & near(A[:, 0] + V[:, 0] * t, A[:, 1] + V[:, 1] * t)
+                lows.append((P[k - 1, 2] + (P[k, 2] - P[k - 1, 2]) * t)[ok])
+        for i in np.flatnonzero(cut & arc).tolist():
+            lows.append(_arc_near(el, P[i - 1], moves[i], near, (hy, hx) if el.kind == 'etau' else R))
+    z = min((float(v.min()) for v in lows if len(v)), default=None)
+    return z
+
+
+def _arc_near(el: Element, start, m, near, zone):
+    """Les Z d'un arc là où il entre dans la zone des mors (`_near_jaws`) ou en part, et à son départ."""
+    from ..cam.model import arc_sweep
+    rad, a0, sweep = arc_sweep(start, m)
+    if rad <= 1e-9:
+        return np.empty(0)
+    cx, cy = local(el, (m.cx, m.cy, 0.0))[:2].tolist()
+    if isinstance(zone, tuple):                          # étau : les quatre droites
+        hy, hx = zone
+        an = [v for s in (1, -1) for q in (np.arcsin((s * hy - cy) / rad),) for v in (q, np.pi - q)]
+        an += [v for s in (1, -1) for q in (np.arccos((s * hx - cx) / rad),) for v in (q, -q)]
+    else:                                                # mandrin : le cercle de serrage
+        D = math.hypot(cx, cy)
+        q = np.arccos((zone * zone - D * D - rad * rad) / (2 * D * rad)) if D > 1e-12 else np.nan
+        an = [math.atan2(cy, cx) + q, math.atan2(cy, cx) - q]
+    first = a0 - math.radians(el.rot)                    # l'angle de départ dans le repère de l'élément
+    turn = 2 * math.pi
+    t = np.array([0.0] + [(math.copysign(1.0, sweep) * (v - first)) % turn / abs(sweep) for v in an])
+    t = t[np.isfinite(t) & (t <= 1)]
+    ang = first + sweep * t
+    ok = near(cx + rad * np.cos(ang), cy + rad * np.sin(ang))
+    return (start[2] + (m.z - start[2]) * t)[ok]
 
 
 def grip_for(box, deepest: float | None, jaw_h: float, min_grip: float = MIN_GRIP,

@@ -711,7 +711,10 @@ def _reply_asked(win, dlg, fields: dict, params, exec_dialog: bool, mc):
     if code == ReplyDialog.BAT:
         def back(info=None):
             if info is not None:
-                dlg.add_bat(bat_file(win, info))
+                path = bat_file(win, info)
+                if path:
+                    win.bat_validated()                  # avant que la réponse revienne : un autre BAT s'y demande
+                dlg.add_bat(path)
             _reply_asked(win, dlg, fields, params, exec_dialog, mc)
         win.open_bat(back, cancelled=back, dropped=dlg.deleteLater, keeps=tr('et le mail de réponse commencé'))
         return None

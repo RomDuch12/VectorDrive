@@ -185,6 +185,25 @@ def drop(k: Kept) -> None:
             (k.where / n).unlink(missing_ok=True)
 
 
+def broken(k: Kept) -> bool:
+    """Le dessin gardé est-il perdu pour de bon : absent de son dossier, zip ou texte abîmé ? Faux pour toute autre
+    erreur (disque, mémoire, défaut de VectorDrive) : il est peut-être bon, il reste gardé (20/12)."""
+    import zipfile
+    import zlib
+    from ..io import native
+    p = k.where / pathlib.Path(k.file).name
+    try:
+        if not p.is_file():
+            return k.where.is_dir()
+        with zipfile.ZipFile(p) as z:
+            native.loads(z.read('document.json').decode('utf-8'))
+        return False
+    except (zipfile.BadZipFile, zlib.error, EOFError, KeyError, ValueError):
+        return True
+    except Exception:                                    # noqa: BLE001
+        return False
+
+
 def load(k: Kept):
     """Le dessin d'un onglet gardé, relu, et ses parcours — l'entrée reste (`drop` une fois l'onglet ouvert). Rend
     (Document — sa `source_path` remise —, parcours ou None), ou lève l'erreur de lecture du dessin."""

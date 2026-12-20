@@ -7,7 +7,8 @@ Tant qu'elle est ouverte, son dessin ne change pas (`bat_tab_locked`) : la séle
 mêmes du dessin, qu'un simple Défaire remplace tous ; ce qui passerait quand même refait l'aperçu (`_bat_doc_changed`).
 
 Qui demande un BAT n'attend plus sa réponse : `open_bat(suite)` ; `suite(info)` est appelée une fois le BAT validé, dans
-son onglet, sur son dessin et sa sélection, même si l'utilisateur est ailleurs (`_in_tab`)."""
+son onglet, sur son dessin et sa sélection, même si l'utilisateur est ailleurs (`_in_tab`) ; elle dit
+`bat_validated()` quand le BAT est écrit."""
 from __future__ import annotations
 
 import contextlib
@@ -65,6 +66,9 @@ class BatMixin:
 
     #: la fermeture de VectorDrive a déjà demandé que faire des BAT ouverts
     _bats_settled = False
+
+    #: la fenêtre du BAT validé dont la suite est en cours (`bat_validated`)
+    _bat_following = None
 
     # --- ouvrir, terminer -------------------------------------------------------------------------------------------
     def _bat_waits(self) -> bool:
@@ -132,7 +136,11 @@ class BatMixin:
             with self._in_tab(tab, dlg.items), dlg.quote_held(windows=True):     # son devis, jamais celui du poste
                 if dlg.result() == QDialog.DialogCode.Accepted:
                     dlg.come_back()
-                    then(self._bat_taken(dlg))
+                    before, self._bat_following = self._bat_following, dlg
+                    try:
+                        then(self._bat_taken(dlg))
+                    finally:
+                        self._bat_following = before
                 elif cancelled is not None:
                     cancelled()
         finally:
@@ -141,14 +149,34 @@ class BatMixin:
             dlg.deleteLater()
             self._sync_tabs()
 
+    def bat_validated(self) -> None:
+        """À appeler par la suite d'un BAT une fois qu'il est vraiment écrit ou imprimé : si F10 › BAT le veut, les
+        tarifs changés depuis sa fenêtre sont gardés pour les prochains devis, par le chemin du bouton (20/12). Rien
+        hors de la suite d'un BAT, ni pour un enregistrement abandonné. Dit à la fin (`_bat_forgets`)."""
+        from ..quote_keep import kept_alone, kept_note, reminder
+        dlg = self._bat_following
+        if dlg is None or dlg.quote is None or dlg.quote_refused or not kept_alone(self.settings):
+            return
+        kept, why = dlg.quote.keep_all()
+        dlg.quote_said = ' · '.join(t for t in (kept_note(kept) or why, reminder(dlg.quote.changes())) if t)
+
+    def bat_refused(self) -> None:
+        """Le BAT dont c'est la suite s'écrit sans sa page du devis, refusée (boîte noire, prix à relire…) : ses tarifs
+        ne sont pas gardés tout seuls."""
+        if self._bat_following is not None:
+            self._bat_following.quote_refused = True
+
     def _bat_forgets(self, dlg) -> None:
-        """Un BAT se ferme avec des tarifs changés que le poste n'a pas : une ligne dans la barre d'état le rappelle, à
-        la suite de ce qui y est dit (« BAT écrit… »)."""
+        """Un BAT se ferme avec des tarifs changés que le poste n'a pas : une ligne dans la barre d'état le rappelle, ou
+        dit ce que sa validation a gardé. Avant « BAT écrit : chemin », qui la ferait couper ; après tout autre
+        message : une alerte ou une erreur reste la première lue (20/12)."""
         from ..quote_keep import reminder
-        text = reminder(dlg.quote.changes()) if dlg.quote is not None else ''
+        text = dlg.quote_said or (reminder(dlg.quote.changes()) if dlg.quote is not None else '')
         if text:
             bar = self.statusBar()
-            bar.showMessage(' · '.join(t for t in (bar.currentMessage(), text) if t), 15000)
+            now = bar.currentMessage()
+            plain = now.startswith(tr('BAT écrit : {0}').split('{0}')[0])
+            bar.showMessage(' · '.join(t for t in ((text, now) if plain else (now, text)) if t), 15000)
 
     @contextlib.contextmanager
     def _in_tab(self, tab, items=None):

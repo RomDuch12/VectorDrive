@@ -31,11 +31,12 @@ def read_ready(path: str, tol: float | None, with_companion: bool = True, prerea
     """Le document de `path` prêt à montrer (fil de calcul, 15/12) : lu (sauf `preread`, déjà lu par `open_paths`),
     raccordé (`after_read`), son compagnon repris hors .vdz (ses remarques en tête si `with_companion`, comme à
     l'ouverture ; tues sinon, comme à l'import), ses cadres calculés (`registry.warm`). Avant, tout cela
-    sauf la lecture se faisait dans le fil de l'interface : 1 à 2 s figées pour 20 000 objets."""
-    from ...io import companion
+    sauf la lecture se faisait dans le fil de l'interface : 1 à 2 s figées pour 20 000 objets. Lecture de l'original
+    (`import_choice.original`) : sans son compagnon."""
+    from ...io import companion, import_choice
     doc = preread if preread is not None else registry.open_document(path)
     after_read(doc, path, tol)
-    if pathlib.Path(path).suffix.lower() != '.vdz':
+    if pathlib.Path(path).suffix.lower() != '.vdz' and not import_choice.original():
         notes = companion.apply(doc, path)
         if with_companion:
             doc.report[:0] = notes
@@ -352,7 +353,7 @@ class FilesMixin:
         if not exec_dialog:
             return dlg
         ok = dlg.exec()
-        paths, insert = dlg.paths, dlg.insert
+        paths, insert, versions = dlg.paths, dlg.insert, getattr(dlg, 'versions', False)
         seen = getattr(getattr(dlg, 'panel', None), '_folder', None)
         dlg.deleteLater()
         if remember and seen is not None:                # même sans rien ouvrir : on y revient
@@ -361,6 +362,10 @@ class FilesMixin:
             return None
         if remember:
             self._remember_dir('ouvrir', paths[0])
+        if versions:                                     # « Choisir les versions… » : un seul AI ou PDF (20/12)
+            from ...io.import_choice import ALWAYS
+            self._import_file(paths[0], ask=ALWAYS) if insert else self.open_versions(paths[0])
+            return None
         from ..nc_preview import is_program
         drawings = []
         for path in paths:
@@ -431,57 +436,108 @@ class FilesMixin:
         from ...io.import_choice import may_ask
         return bool(self.open_path(path, ask=True) if may_ask(path) else self.open_path(path))
 
-    def _read_versions(self, title: str, path: str, work, ask: bool, opening: bool = False):
+    def open_versions(self, path: str) -> bool:
+        """`open_path` en choisissant les versions d'un AI ou d'un PDF : pour un bouton « Choisir les versions… »
+        (20/12), jamais pour une ouverture sans l'utilisateur. La fenêtre vient, même si F10 ne demande plus."""
+        from ...io.import_choice import ALWAYS, may_ask
+        return bool(self.open_path(path, ask=ALWAYS) if may_ask(path) else self.open_path(path))
+
+    def _read_versions(self, title: str, path: str, work, ask: bool | str, opening: bool = False):
         """`work()` (la lecture de `path`, son dessin et ses tracés d'affichage) dans le fil de calcul. `ask`, réglage
         F10 « Demander » : lu en filaire, et si le fichier s'importe de plusieurs façons (traits épais, plusieurs
         pages : `io.import_choice`), la fenêtre les propose ; un autre choix que le filaire entier : relu ainsi. Annuler
-        dans la fenêtre : `Cancelled`, comme pendant la lecture."""
+        dans la fenêtre : `Cancelled`, comme pendant la lecture. `ask` à `ALWAYS` : montrée dans tous les cas. Un
+        fichier déjà travaillé (son compagnon .vdz, et lui inchangé depuis) : le travail ; avec `ALWAYS`, au choix le
+        travail ou l'original (`_read_original` vrai alors)."""
+        from ...io import companion
         from ...io import import_choice as IC
         from ..options import value
         from ..progress import Cancelled, run
+        self._read_original, original, always = False, False, ask == IC.ALWAYS
 
         def read(choice=None, probe=None):
             def job():
-                with IC.reading(choice, probe):
+                with IC.reading(choice, probe, original):
                     return work()
-            return run(self, title, job)
-        if not (ask and IC.may_ask(path) and value(self.settings, 'import/traits') == IC.ASK):
+            got = run(self, title, job)
+            self._read_original = original               # (après la lecture : la fenêtre vivait)
+            return got
+        if not (ask and IC.may_ask(path) and (always or value(self.settings, 'import/traits') == IC.ASK)):
             return read()
+        if run(self, title, companion.worked, path):     # (fichier changé depuis : il fait foi, donc au choix)
+            answer = self._ask_worked(path, opening) if always else 'travail'
+            if answer is None:
+                raise Cancelled
+            if answer == 'travail':
+                return read()
+            original = True
         probe = IC.Probe()
         got = read(probe=probe)
         doc = got[0]
-        if not probe.several() or (isinstance(doc.extra, dict) and doc.extra.get('compagnon')):   # (son .vdz l'a
-            return got                                   # remplacé : le travail déjà fait dessus, rien à choisir)
-        choice = self._ask_versions(path, probe, doc, got[1], opening)
+        if not (always or probe.several()):
+            return got
+        choice = self._ask_versions(path, probe, doc, got[1], opening, always)
         if choice is None:
             raise Cancelled
         return got if choice == IC.Choice() else read(choice)
 
-    def _ask_versions(self, path: str, probe, doc, shown: dict, opening: bool = False):
-        """La fenêtre des versions ; rend le choix, None si annulée. « Ne plus demander » : gardé dans le réglage."""
+    def _ask_worked(self, path: str, opening: bool) -> str | None:
+        """Un AI ou un PDF déjà travaillé, dont on demande à choisir les versions : 'travail' (d'office), 'original', ou
+        None (annulé)."""
+        from ...io import companion
+        name = pathlib.Path(path).name
+        box = QMessageBox(QMessageBox.Icon.Question, tr('Déjà travaillé'), tr(
+            '{0} a déjà été travaillé ici : {1}, à côté de lui, garde ce travail.').format(
+                name, companion.companion_path(path).name), parent=self)
+        box.setInformativeText(tr('Relire l’original : le fichier tel que reçu, avec le choix de ses versions. Le '
+                                  'travail gardé n’est pas touché.'))
+        work = box.addButton(tr('Rouvrir le travail') if opening else tr('Importer le travail'),
+                             QMessageBox.ButtonRole.AcceptRole)
+        fresh = box.addButton(tr('Relire l’original'), QMessageBox.ButtonRole.ActionRole)
+        box.setEscapeButton(box.addButton(tr('Annuler'), QMessageBox.ButtonRole.RejectRole))
+        box.setDefaultButton(work)
+        with self._versions_question(box):
+            box.exec()
+            got = box.clickedButton()
+            return 'travail' if got is work else 'original' if got is fresh else None
+
+    def _versions_question(self, dlg):
+        """`with` : la fenêtre `dlg` posée sur un fichier ; ceux reçus entre-temps attendent qu'elle se ferme."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def held():
+            before, self._versions_shown = getattr(self, '_versions_shown', False), True
+            try:
+                yield
+            finally:
+                self._versions_shown = before
+                dlg.deleteLater()
+                if getattr(self, '_waiting_received', None) and not before:
+                    self._open_waiting_later(0)
+        return held()
+
+    def _ask_versions(self, path: str, probe, doc, shown: dict, opening: bool = False, always: bool = False):
+        """La fenêtre des versions ; rend le choix, None si annulée. « Ne plus demander » : gardé dans le réglage ; pas
+        proposé si elle vient d'être demandée (`always`)."""
         from ..import_choice_dialog import ImportChoiceDialog
-        dlg = ImportChoiceDialog(self, pathlib.Path(path).name, probe, doc, shown, opening=opening)
-        shown_before, self._versions_shown = getattr(self, '_versions_shown', False), True
-        try:
+        dlg = ImportChoiceDialog(self, pathlib.Path(path).name, probe, doc, shown, opening=opening, once=always)
+        with self._versions_question(dlg):
             choice = dlg.choice() if dlg.exec() else None
             if choice is not None and dlg.never():
                 from ...io import pdf_stroke
                 self.settings.setValue('import/traits', choice.traits)
                 pdf_stroke.MODE = choice.traits
             return choice
-        finally:
-            self._versions_shown = shown_before
-            dlg.deleteLater()
-            if getattr(self, '_waiting_received', None) and not shown_before:
-                self._open_waiting_later(0)
 
-    def open_path(self, path: str, preread=None, ask: bool = False) -> bool:
+    def open_path(self, path: str, preread=None, ask: bool | str = False) -> bool:
         """Ouvre un dessin dans un nouvel onglet. Déjà ouvert : relu dans son
         onglet s'il n'y est pas modifié (options d'import du moment) ; modifié,
         une copie fraîche s'ouvre à côté — rien n'est perdu. `preread` : le
         document déjà lu (ou l'erreur de lecture) par `open_paths`. Un
         programme machine (.iso, .nc…) s'ouvre dans le visualiseur. `ask` :
-        les versions d'un AI ou d'un PDF peuvent être demandées (`_read_versions`)."""
+        les versions d'un AI ou d'un PDF peuvent être demandées (`_read_versions`) ;
+        `import_choice.ALWAYS` : elles le sont toujours (`open_versions`)."""
         from ...io import companion
         if self._program_only(path):                     # ouvert d'un double-clic, glissé, récent…
             if self.view_nc_program(str(path)) is None:
@@ -539,10 +595,13 @@ class FilesMixin:
                 d = read_ready(path, tol, True, preread)
                 return d, paint_entries(d)
             doc, shown = self._read_versions(tr('Ouverture de {0}').format(pathlib.Path(path).name), path, work,
-                                             ask and preread is None, True)
+                                             ask if preread is None else False, True)
+            original = self._read_original
             again = self.tab_of(path)                    # la fenêtre a vécu pendant la lecture : onglets ouverts ou
             if again != already:                         # fermés entre-temps (fichier reçu…), la place est revue
                 reload_at = again if again >= 0 and not self.docs[again].modified else None
+            if original:                                 # relu sans son compagnon : à côté de l'onglet qui montre ce
+                reload_at = None                         # travail, et sans chemin (`working`)
         except Cancelled:
             self._open_cancelled = True
             return False
@@ -563,7 +622,7 @@ class FilesMixin:
         self._missing_fonts(doc)
         # Ctrl+S réenregistre le VDZ, ou le VND et le dessin LaserType (sauf fichier lu en partie, GVT : « Enregistrer
         # sous ») ; un autre format, modèle TypeEdit compris : seulement le fichier de travail, celui qui a son
-        # compagnon (un fichier reçu n'est jamais écrasé d'un Ctrl+S)
+        # compagnon et n'a pas changé depuis (un fichier reçu, ou renvoyé, n'est jamais écrasé d'un Ctrl+S)
         partial = isinstance(doc.extra, dict) and doc.extra.get('vnd_partial')
         te = suffix in companion.TE_DRAWINGS
         working = suffix != '.vdz' and not te and isinstance(doc.extra, dict) and bool(doc.extra.get('compagnon')) \
@@ -1019,7 +1078,7 @@ class FilesMixin:
         self.switch_tab(i)
         return True
 
-    def _import_file(self, path: str, ask: bool = False) -> list:
+    def _import_file(self, path: str, ask: bool | str = False) -> list:
         """Le fichier `path` ajouté au dessin (Ctrl+I, glisser-déposer, coller), en un pas d'annulation, choisi et
         montré (`_show_import`). Une fiche de Mac : le vrai fichier voisin est proposé ; un fichier sans rien à importer
         est dit, le dessin reste tel quel (16/12). `ask` : l'utilisateur est là, les versions d'un AI ou d'un PDF

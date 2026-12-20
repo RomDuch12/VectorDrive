@@ -1275,6 +1275,7 @@ class FileBrowser(QDialog):
         self.settings = win.settings
         self.paths: list[str] = []
         self.insert = False                              # « Insérer dans le dessin » plutôt qu'ouvrir
+        self.versions = False                            # « Choisir les versions… » de ce fichier (20/12)
         self.setWindowTitle(tr('Ouvrir'))
         self.setWindowFlag(Qt.WindowType.WindowMaximizeButtonHint, True)
         self.setSizeGripEnabled(True)
@@ -1365,6 +1366,13 @@ class FileBrowser(QDialog):
         self.b_open = bb.addButton(tr('Ouvrir'), QDialogButtonBox.ButtonRole.AcceptRole)
         self.b_insert = bb.addButton(tr('Insérer dans le dessin'), QDialogButtonBox.ButtonRole.ActionRole)
         self.b_insert.setToolTip(tr('Les fichiers choisis posés dans le dessin ouvert (comme Importer)'))
+        self.b_versions = QPushButton(tr('Choisir les versions…'))
+        pick = QMenu(self.b_versions)
+        pick.addAction(tr('Ouvrir dans un onglet'), lambda: self.choose(self._selected_files(), versions=True))
+        pick.addAction(tr('Insérer dans le dessin'),
+                       lambda: self.choose(self._selected_files(), insert=True, versions=True))
+        self.b_versions.setMenu(pick)
+        bb.addButton(self.b_versions, QDialogButtonBox.ButtonRole.ActionRole)
         self.b_system = QPushButton(tr('Boîte de Windows…'))
         self.b_system.setToolTip(tr('La boîte Ouvrir du système (sans vignettes)'))
         bb.addButton(self.b_system, QDialogButtonBox.ButtonRole.ResetRole)
@@ -1444,15 +1452,24 @@ class FileBrowser(QDialog):
         return [str(p) for p in self.panel.selected_paths(self.panel.list) if p.is_file()]
 
     def _selection_changed(self) -> None:
-        ok = bool(self._selected_files())
+        from ..io.import_choice import may_ask
+        files = self._selected_files()
+        ok = bool(files)
         self.b_open.setEnabled(ok)
         self.b_insert.setEnabled(ok)
+        one = len(files) == 1 and may_ask(files[0])
+        self.b_versions.setEnabled(one)
+        self.b_versions.setToolTip(
+            tr('Ce fichier seulement, en choisissant ce qui vient : le tracé des traits, les contours de leur '
+               'épaisseur ou les deux, et les pages. Même si F10 ne demande plus ; le réglage ne change '
+               'pas') if one else
+            tr('Choisissez un seul fichier AI ou PDF : eux seuls peuvent venir de plusieurs façons'))
 
-    def choose(self, paths, insert: bool = False) -> None:
+    def choose(self, paths, insert: bool = False, versions: bool = False) -> None:
         paths = [str(p) for p in paths if pathlib.Path(p).is_file()]
         if not paths:
             return
-        self.paths, self.insert = paths, insert
+        self.paths, self.insert, self.versions = paths, insert, versions
         self.accept()
 
     def _system_dialog(self) -> None:

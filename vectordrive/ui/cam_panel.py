@@ -4384,10 +4384,25 @@ class CamPanel(QWidget):
             self.win.settings.setValue(self.TOOLS_OPEN_KEY, on)
         return on
 
-    @staticmethod
-    def op_label(o) -> str:
+    def op_label(self, o) -> str:
+        """Son nom ; « (reprise) » si une reprise d'usinage est notée, sauf si son parcours ne peut plus la suivre."""
+        from ..cam import restart
         label = o.name or tr(model.op_kinds().get(o.kind, o.kind))
-        return tr('{0} (reprise)').format(label) if getattr(o, 'restart_sig', '') else label
+        if not getattr(o, 'restart_sig', '') or any(tp.op_id == o.id and restart.ignored(tp)
+                                                    for tp in getattr(self, 'toolpaths', None) or ()):
+            return label
+        return tr('{0} (reprise)').format(label)
+
+    def _sync_restarts(self, ops) -> None:
+        """« (reprise) » mis ou retiré dans la liste selon les parcours montrés (`op_label`)."""
+        self.ops.blockSignals(True)
+        for r, o in enumerate(ops):
+            it = self.ops.item(r, 0) if getattr(o, 'restart_sig', '') else None
+            if it is not None:
+                name = o.name or tr(model.op_kinds().get(o.kind, o.kind))
+                plain = it.text().replace(tr('{0} (reprise)').format(name), name, 1)
+                it.setText(plain.replace(name, self.op_label(o), 1))
+        self.ops.blockSignals(False)
 
     @staticmethod
     def chain_end(ops, r: int) -> int:
@@ -5805,7 +5820,7 @@ class CamPanel(QWidget):
                 return None
             s, r, op = self._current_op()
         tp = next((t for t in self.toolpaths if t.op_id == op.id), None)
-        moves = restart.full_moves(tp) if tp is not None else []
+        moves = restart.listed(op, restart.full_moves(tp)) if tp is not None else []
         if not restart.rows(moves):
             self.win.statusBar().showMessage(tr('Ce parcours n\'a aucun mouvement à reprendre'), 6000)
             return None
@@ -8069,6 +8084,7 @@ class CamPanel(QWidget):
         order = [rank[tp.op_id] if tp.op_id in known else len(ops) for tp in self.toolpaths]
         self.paths_group.setVisible(order != sorted(order))
         self._fill_loose_rows()
+        self._sync_restarts(ops or self.setup().operations)
         self._sync_eyes()
         self._sync_retarget()
         self._loading = False
