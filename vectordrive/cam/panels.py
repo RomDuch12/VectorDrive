@@ -244,11 +244,30 @@ def _keeps_cycle(c, p: Panel, shared: bool) -> bool:
     return _inside(q, p) and not (shared and _neighbour_owns(q, q, p))
 
 
+def _straddles(c, p: Panel) -> bool:
+    """Cycle d'une forme (poche, découpe, surfaçage) en partie dans le panneau et en partie dehors."""
+    if not str(c.get('kind', '')).startswith(('poche_', 'decoupe_', 'surfacage_')):
+        return False
+    ext = float(c.get('extension') or 0.0)
+    if 'diameter' in c:
+        w = h = float(c['diameter']) + ext               # surfaçage d'un cercle : déjà deux fois le débordement
+    else:
+        w, h = float(c.get('width') or 0.0) + 2 * ext, float(c.get('height') or 0.0) + 2 * ext
+        if c.get('angle'):
+            w = h = math.hypot(w, h)
+    x1, y1, x2, y2 = c['x'] - w / 2, c['y'] - h / 2, c['x'] + w / 2, c['y'] + h / 2
+    touches = x1 < p.x2 - EPS and x2 > p.x1 + EPS and y1 < p.y2 - EPS and y2 > p.y1 + EPS
+    return touches and (x1 < p.x1 - EPS or x2 > p.x2 + EPS or y1 < p.y1 - EPS or y2 > p.y2 + EPS)
+
+
 def cut_path(tp, p: Panel, shared: bool = True, tol: float = 0.01):
     """Copie du parcours réduite au panneau, None si rien n'y tombe. Les trous en cycle suivent les mouvements :
-    un post-processeur écrit l'un ou l'autre."""
+    un post-processeur écrit l'un ou l'autre. Une forme à cheval sur le bord : ses mouvements coupés, sans cycle (il
+    usinerait la forme entière, hors du panneau)."""
     found = chains(tp.moves, p, shared, tol) if tp.moves else []
     cycles = [c for c in tp.cycles or [] if not _is_real_cycle(c) or _keeps_cycle(c, p, shared)]
+    if tp.moves and any(_is_real_cycle(c) and _straddles(c, p) for c in tp.cycles or []):
+        cycles = [c for c in cycles if not _is_real_cycle(c)]
     if not found and not any(_is_real_cycle(c) for c in cycles):
         return None
     c = copy.copy(tp)

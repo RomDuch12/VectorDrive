@@ -33,6 +33,8 @@ PRICES = {
     'anthropic:claude-opus-5-5': (4.0, 20.0, 0.20),
     'anthropic:claude-sonnet-5-5': (2.0, 10.0, 0.10),
     'anthropic:claude-haiku-5-5': (0.10, 0.50, 0.01),
+    'anthropic:claude-opus-5-6': (4.0, 20.0, 0.20),      # les 5.6 : relevés le 23/12/2026
+    'anthropic:claude-sonnet-5-6': (2.0, 10.0, 0.10),
 }
 #: l'écriture en cache (Claude) : 1,25 × le prix d'entrée (cache de 5 minutes)
 CACHE_WRITE = {'anthropic': 1.25}

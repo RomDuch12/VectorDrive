@@ -9,11 +9,11 @@ le dessin sur sa plaque :
   si elle tient, sinon la réduction normalisée immédiatement inférieure),
   normalisée (plus grande échelle normalisée qui tient, agrandissements
   10:1, 5:1, 2:1 compris), ajustée à la page, ou imposée — l'échelle est
-  écrite ;
+  écrite au-dessus du dessin ;
 * les cotes d'encombrement (largeur × hauteur de la plaque, ou du dessin) ;
 * la légende des outils employés (couleur = outil) ;
-* un cartouche : client, référence, désignation, matière, dimensions,
-  date, numéro de BAT, remarques, case « Bon pour accord ».
+* un cartouche : client, référence, désignation, date, numéro de BAT,
+  auteur, case « Bon pour accord ».
 
 Les textes de la page sont des **contours vectoriels** (polices installées
 via `core.text`) : aucune police à embarquer, rendu identique partout. Le
@@ -34,6 +34,9 @@ from ..core import geom, text
 from ..core.document import Document, Group, Image
 from ..core.geom import Affine, Path
 from ..i18n import decimal_sep, tr
+from . import proof_cells as CE
+from . import proof_iso as IS
+from . import proof_views as VW
 
 PT_MM = 25.4 / 72
 SCALES = (1, 2, 2.5, 5, 10, 20, 25, 50, 100)
@@ -55,7 +58,7 @@ class ProofInfo:
     material: str = ''
     bat_number: str = '1'
     author: str = ''
-    notes: str = ''
+    notes: str = ''                  # (avant le 22/12) remarques : plus de case dans le cartouche
     date: str = field(default_factory=lambda: dt.date.today().strftime('%d/%m/%Y'))
     # mise en page
     content: str = 'auto'            # auto (la sélection s'il y en a une), selection, tout
@@ -107,9 +110,17 @@ class ProofInfo:
     open_folder: bool = False        # (avant le 15/12) son dossier ouvert : `after_pdf` = 'dossier'
     #: après l'écriture du PDF (F10 › BAT) : 'ouvrir', 'dossier' ou 'rien' ; '' : selon F10 (`ui.reveal.after_pdf`)
     after_pdf: str = ''
-    #: dos de la gravure (demande du 27/11) : {'on', 'w', 'h', 'ep', 'trous', 'filetage', 'pos', 'x', 'y', 'dx', 'dy'}
-    #: (voir `back_spec`) ; jamais dans les réglages : propre au client (carnet) et au dessin (`doc.extra`)
+    #: dos de la gravure (demande du 27/11) : {'on', 'w', 'h', 'ep', 'trous', 'filetage', 'pos', 'x', 'y', 'dx', 'dy',
+    #: 'rayon'} (voir `back_spec`) ; jamais dans les réglages : propre au client (carnet) et au dessin (`doc.extra`)
     back: dict = field(default_factory=dict)
+    #: textes du cartouche (demande du 20/12, `io.proof_cells`) : 'ajuster' à la case, retour à la ligne ('lignes') ou
+    #: 'taille' fixée, de `cell_size` millimètres de haut ou points (`cell_unit` : 'mm', 'pt')
+    cell_text: str = 'ajuster'
+    cell_size: float = 3.2
+    cell_unit: str = 'mm'
+    #: vue isométrique de la pièce (20/12, `io.proof_iso`) : {'on', 'ep', 'prof' (mm), 'sens' ('relief', 'creux'), 'miroir'…}
+    #: (`proof_iso.read`) ; jamais dans les réglages : gardée dans le dessin, comme le dos
+    iso: dict = field(default_factory=dict)
 
 #: champs du cartouche propres au dessin (round 1160, demande « BaT ne pas garder en mémoire champs clients et ref (sauf
 #: si plusieurs édition de bat dans un même fichier) car user doit choisir dans carnet client ») : jamais dans les
@@ -119,12 +130,15 @@ DOC_FIELDS = ('client', 'reference', 'designation', 'material', 'bat_number', 'l
 DOC_KEY = 'bat'
 #: le dos de la gravure du dernier BAT du dessin, dans `doc.extra[DOC_KEY]` (ignoré d'une version d'avant)
 BACK_KEY = 'dos'
+#: … et sa vue isométrique (20/12)
+ISO_KEY = 'iso'
 
 
-def doc_back(doc) -> dict:
-    """Réglages du dos de la gravure du dernier BAT édité de ce dessin ({} : aucun)."""
+def doc_back(doc, key: str = BACK_KEY) -> dict:
+    """Réglages du dos de la gravure (ou de la vue isométrique : `ISO_KEY`) du dernier BAT édité de ce dessin ({} :
+    aucun)."""
     kept = doc.extra.get(DOC_KEY) if isinstance(getattr(doc, 'extra', None), dict) else None
-    b = kept.get(BACK_KEY) if isinstance(kept, dict) else None
+    b = kept.get(key) if isinstance(kept, dict) else None
     return dict(b) if isinstance(b, dict) else {}
 
 
@@ -144,10 +158,18 @@ def keep_doc_fields(doc, info) -> bool:
     plate = getattr(doc, 'plate', None)
     if plate is not None and new['material'] == str(getattr(plate, 'material', '') or ''):
         new['material'] = ''
-    back = back_spec(info)
-    if not any(v for k, v in new.items() if k != 'bat_number') and new['bat_number'] in ('', '1') and not back:
+    back, iso = back_spec(info), IS.read(info)
+    if not back:                                     # décoché : ses dimensions restent dans le fichier (22/12)
+        got, d = back_read(info), back_defaults(doc)
+        if got.get('w', 0) > 0 and got['h'] > 0 and (doc_back(doc) or (any(v for k, v in new.items() if k != 'bat_number')
+                                                     and (got['w'], got['h']) != (d.get('w'), d.get('h')))):
+            back = got
+    if not any(v for k, v in new.items() if k != 'bat_number') and new['bat_number'] in ('', '1') \
+            and not back and not iso.get('on'):
         # cartouche vide (le n° d'office n'y compte pas), sans dos : rien à garder, ni compagnon pour lui
         return doc.extra.pop(DOC_KEY, None) is not None
+    if iso.get('on') or (iso and doc_back(doc, ISO_KEY)):    # décochée ensuite : ses valeurs restent
+        new[ISO_KEY] = iso
     if back:                                         # le dos de la gravure, repris à la prochaine édition du BAT
         new[BACK_KEY] = back
     if doc.extra.get(DOC_KEY) == new:
@@ -161,9 +183,15 @@ LAYOUT_FIELDS = ('content', 'fit_selection', 'page', 'orientation', 'scale_mode'
                  'company', 'logo', 'fill_mode', 'title_color', 'theme_all', 'decimals', 'keep_zeros', 'logo2',
                  'show_bruts', 'watermark', 'watermark_text', 'watermark_color', 'as_image', 'image_dpi',
                  'watermark_kind', 'watermark_logo', 'watermark_size', 'watermark_angle', 'watermark_gap',
-                 'watermark_strength', 'watermark_layout', 'price_page', 'quote_page')
-#: hauteur du logo dans l'en-tête de la page (mm) ; largeur au plus
-LOGO_H, LOGO_W = 10.0, 45.0
+                 'watermark_strength', 'watermark_layout', 'price_page', 'quote_page',
+                 'cell_text', 'cell_size', 'cell_unit')
+#: hauteur du logo dans l'en-tête de la page (mm) ; largeur au plus ; mention « à valider » (22/12 : 60 % de plus)
+LOGO_H, LOGO_W = 16.0, 72.0
+MENTION = 3.52
+#: place de l'en-tête au-dessus du dessin (mm) : sans logo, avec
+HEAD, HEAD_LOGO = 14.0, 24.0
+#: largeur laissée entre deux logos larges, pour la mention sur deux lignes
+MENTION_ROOM = 34.0
 _LOGOS: dict = {}
 #: logos gardés en mémoire (images, dessins) : l'en-tête, le deuxième logo, le filigrane…
 LOGO_CACHE = 4
@@ -366,21 +394,53 @@ def _logo_prims(prims: list, path: str, x: float, top: float, right: bool = Fals
     return w
 
 
+def head_height(info: 'ProofInfo') -> float:
+    """La place de l'en-tête : plus haute quand un logo s'y dessine."""
+    return HEAD_LOGO if any(p and (logo_vector(p) is not None or logo_image(p) is not None)
+                            for p in (info.logo, getattr(info, 'logo2', ''))) else HEAD
+
+
+def _two_lines(s: str) -> list:
+    """La mention coupée en deux lignes de longueurs voisines, entre deux mots."""
+    words = s.split()
+    cuts = [(' '.join(words[:k]), ' '.join(words[k:])) for k in range(1, len(words))] or [(s, '')]
+    return [t for t in min(cuts, key=lambda c: max(CE.wide(t, MENTION, FONT) for t in c)) if t]
+
+
 def _header(prims: list, info: 'ProofInfo', PW: float, PH: float, margin: float, scale_text: str) -> None:
     """En-tête de la page : logo, entreprise, puis « BAT — à valider avant fabrication » ; second logo à droite."""
     x, top = margin + 2, PH - margin - 1.5
-    w = _logo_prims(prims, info.logo, x, top)
+    logo2 = getattr(info, 'logo2', '')
+    inner = PW - 2 * margin - 4
+    wmax = min(LOGO_W, max(5.0, (inner - MENTION_ROOM) / (2 if info.logo and logo2 else 1)))
+    w = _logo_prims(prims, info.logo, x, top, wmax=wmax)
     if w:
         x += w + 3
-    _logo_prims(prims, getattr(info, 'logo2', ''), PW - margin - 2, top, right=True)
+    w2 = _logo_prims(prims, logo2, PW - margin - 2, top, right=True, wmax=wmax)
+    tc = (accent(info) if getattr(info, 'theme_all', False) else None) or (0.6, 0.1, 0.1)
+    text = tr('BAT — à valider avant fabrication') + (f'   {scale_text}' if not info.title_block else '')
+    room = PW - margin - 2 - x - (w2 + 3 if w2 else 0)       # 20/12 : jamais sur le second logo ni hors du cadre
+    if w or w2:                                      # à côté d'un logo : l'entreprise, la mention dessous (22/12)
+        room = max(5.0, room)
+        y = PH - margin - (5.5 if info.company else 9.0)
+        if info.company:
+            name, size = CE.one_line(info.company, 3.5, room, FONT, 2.0)
+            prims.append(_label(name, size, x, y))
+            y -= 5.6
+        lines = [text] if CE.wide(text, MENTION, FONT) <= room else _two_lines(text)
+        size = min(CE.one_line(s, MENTION, room, FONT)[1] for s in lines)
+        for k, s in enumerate(lines):
+            prims.append(_label(CE.shorten(s, size, room, FONT), size, x, y - 5.0 * k, color=tc))
+        return
     if info.company:
-        lab = _label(info.company, 3.5, x, PH - margin - 6.5)
+        name, size = CE.one_line(info.company, 3.5, max(10.0, room - CE.wide(text, MENTION, FONT) - 4), FONT, 2.0)
+        lab = _label(name, size, x, PH - margin - 6.5)
         prims.append(lab)
         bb = lab.path.bbox()
+        room -= (bb[2] if bb else x) + 4 - x
         x = (bb[2] if bb else x) + 4
-    text = tr('BAT — à valider avant fabrication') + (f'   {scale_text}' if not info.title_block else '')
-    tc = accent(info) if getattr(info, 'theme_all', False) else None
-    prims.append(_label(text, 2.2, x, PH - margin - 5, color=tc or (0.6, 0.1, 0.1)))
+    text, size = CE.one_line(text, MENTION, max(5.0, room), FONT)
+    prims.append(_label(text, size, x, PH - margin - 6, color=tc))
 
 
 def watermark_text(info: 'ProofInfo') -> str:
@@ -561,24 +621,6 @@ def wrap_text(s: str, size: float, width: float) -> list:
     return out
 
 
-#: remarques du cartouche : (corps, interligne) essayés du plus grand au plus petit
-NOTE_SIZES = ((2.6, 4.2), (2.2, 3.6), (1.9, 3.1), (1.6, 2.6))
-
-
-def notes_lines(notes: str, width: float, height: float) -> tuple:
-    """Les remarques mises à la ligne dans une case de `width` × `height` mm : (lignes, corps, interligne). Le plus
-    grand corps où tout tient ; au plus petit, ce qui dépasse est coupé et la dernière ligne finit par « … »."""
-    lines, size, pitch = [], NOTE_SIZES[0][0], NOTE_SIZES[0][1]
-    for size, pitch in NOTE_SIZES:
-        lines = wrap_text(notes, size, width)
-        room = max(1, int(max(0.0, height) // pitch) + 1)
-        if len(lines) <= room:
-            return lines, size, pitch
-    lines = lines[:room]
-    lines[-1] = (lines[-1][:-1] if len(lines[-1]) > 1 else lines[-1]) + '…'
-    return lines, size, pitch
-
-
 def number_format(info: 'ProofInfo'):
     """Écriture des cotes : `decimals` chiffres après la virgule, sans les zéros de la fin sauf `keep_zeros`."""
     try:
@@ -757,19 +799,104 @@ def _geometry(doc: Document, info: ProofInfo, items=None) -> dict:
     landscape = (FW >= FH) if info.orientation == 'auto' else info.orientation == 'paysage'
     PW, PH = (max(pw, ph), min(pw, ph)) if landscape else (min(pw, ph), max(pw, ph))
     margin = max(0.0, float(info.margin))
-    title_h = 42.0 if info.title_block else 0.0
-    back = back_spec(info)
-    room = info.dims or any(b.get('cotes') != 'aucune' for _it, b in bruts) or bool(back)    # (le dos : ses cotes)
+    rows = []
+    if info.title_block:                             # 20/12 : des rangées plus hautes s'il faut passer à la ligne
+        cols = CE.columns_of(0.0, PW - 2 * margin)
+        rows = CE.row_heights([(b - a - 4, v) for a, b, v in zip(cols, cols[1:], CE.values(info))], info, FONT, PH)
+    title_h = float(sum(rows))
+    back, iso = back_spec(info), IS.spec(info)
+    room = info.dims or any(b.get('cotes') != 'aucune' for _it, b in bruts) or bool(back or iso)   # (leurs cotes)
     pad = 12 if room else 4                          # place des cotes
-    area = (margin + pad, margin + title_h + (14 if room else 4), PW - margin - pad, PH - margin - 14)
-    back_area = None
-    if back:                                         # le dos de la gravure : sa part de la page (demande du 27/11)
-        area, back_area = split_back(area, FW, FH, back, pad)
+    area = (margin + pad, margin + title_h + (14 if room else 4), PW - margin - pad,
+            PH - margin - head_height(info))
     aw, ah = area[2] - area[0], area[3] - area[1]
-    views = plan_views(info, FW, FH, area, pad)
+    back_area = iso_area = None
+    back_k, iso_cols = 0.0, 1
+    parts, iso_notes = IS.pieces(doc, info, items, plate, bruts, back) if iso else ([], [])
+    if iso and not parts:                            # rien à graver : pas de vue
+        iso = {}
+    if back or iso:                                  # le dos et la vue isométrique autour de la face (20/12)
+        views, back_area, back_k, iso_area, iso_cols = _arranged(info, FW, FH, area, back, iso, len(parts))
+    else:
+        views = plan_views(info, FW, FH, area, pad)
     return dict(bb_draw=bb_draw, plate=plate, ref=ref, W0=W0, H0=H0, frame=frame, FW=FW, FH=FH, PW=PW, PH=PH,
                 margin=margin, title_h=title_h, area=area, aw=aw, ah=ah, k=views[0]['k'], views=views,
-                leaves=leaves, bruts=bruts, back=back, back_area=back_area)
+                leaves=leaves, bruts=bruts, back=back, back_area=back_area, back_k=back_k, iso=iso, iso_area=iso_area,
+                rows=rows, pieces=parts, iso_cols=iso_cols, iso_notes=iso_notes)
+
+
+def view_matrix(g: dict, view: dict) -> Affine:
+    """Le dessin → la page (mm), dans la vue `view` de la géométrie `g`."""
+    k, (x0, y0, x1, y1), frame = view['k'], view['area'], g['frame']
+    return Affine(k, 0, 0, k, x0 + (x1 - x0 - g['FW'] * k) / 2 - frame[0] * k,
+                  y0 + (y1 - y0 - g['FH'] * k) / 2 - frame[1] * k)
+
+
+def outline_at(doc: Document, info: ProofInfo, items, x: float, y: float, near: float = 1.0) -> list | None:
+    """Le contour fermé du dessin montré au point (`x`, `y`) de la page (mm), à choisir comme brut
+    (`proof_iso.outlines`) : celui dont le bord passe à moins de `near` mm, sinon le plus petit qui entoure ce point. None : rien là."""
+    from shapely.geometry import Point, Polygon
+    doc, items = _shown(doc, items)
+    g = _geometry(doc, info, items)
+    for view in g['views']:
+        m = view_matrix(g, view)
+        px, py = m.inverse().apply((x, y))
+        gap = near / view['k']
+        f = g['frame']
+        if not (f[0] - gap <= px <= f[2] + gap and f[1] - gap <= py <= f[3] + gap):
+            continue
+        p, best = Point(px, py), None
+        for ref, c in IS.outlines(doc):
+            if not (ref[2] - gap <= px <= ref[4] + gap and ref[3] - gap <= py <= ref[5] + gap):
+                continue
+            pts = c.flatten()
+            if len(pts) < 3:
+                continue
+            poly = Polygon(pts)
+            d = poly.exterior.distance(p)
+            inside = poly.buffer(0).contains(p)
+            if d <= gap or inside:
+                score = (0, d) if d <= gap else (1, (ref[4] - ref[2]) * (ref[5] - ref[3]))
+                if best is None or score < best[0]:
+                    best = (score, ref)
+        if best is not None:
+            return best[1]
+    return None
+
+
+def _arranged(info: 'ProofInfo', FW: float, FH: float, area: tuple, back: dict, iso: dict, isos: int = 1) -> tuple:
+    """(vues de la face, place du dos, son échelle, place des `isos` vues isométriques, combien par rangée) :
+    `proof_views.arrange`. Une pièce plus petite que son dos ou que la vue isométrique reçoit un agrandissement : les
+    logos gardent la plus grande place."""
+    size = (back['w'], back['h']) if back else None
+    legend = CE.wide(back_legend(back, 1.0, number_format(info)), BACK_LEGEND, FONT) if back else 0.0
+    face = (max(FW, 1e-6), max(FH, 1e-6))
+    ratio = IS.RATIO if iso else 0.0
+    less = [1 / s for s in SCALES[1:]]
+    more: tuple = ()
+    if info.scale_mode == 'imposee' and info.scale > 0:
+        scales = [float(info.scale)]
+    elif info.scale_mode == 'ajuster':
+        scales = [VW.largest(area, face, size, legend, less, ratio, isos)]
+    elif info.scale_mode == 'normalisee':
+        scales = list(NORMAL_FACTORS)
+    else:
+        scales = [1.0, *less]
+        wide_iso = VW.ISO_ENOUGH * (area[2] - area[0])
+        if info.scale_mode == 'vues' and (
+                max(FW, FH) < info.enlarge_below or info.enlarge or (back and back['w'] * back['h'] > FW * FH)
+                or (iso and wide_iso * wide_iso * ratio > FW * FH)):
+            more = VW.ENLARGEMENTS
+    got = VW.arrange(area, face, scales[:1], size, legend, less, ratio, more, isos)
+    if not got['tient'] and len(scales) > 1:
+        got = VW.arrange(area, face, scales, size, legend, less, ratio, (), isos)
+    zones, k = got['zones'], got['k']
+    label = (tr('Taille réelle') if k == 1 else tr('Réduction')) if info.scale_mode == 'vues' else ''
+    views = [{'k': k, 'area': VW.tight(zones['F'], FH * k), 'label': label}]
+    if 'E' in zones:
+        views.append({'k': float(got['ke']), 'area': VW.tight(zones['E'], FH * got['ke']),
+                      'label': tr('Agrandissement')})
+    return views, zones.get('B'), got['kb'], zones.get('I'), got['cols']
 
 
 def plan_views(info: 'ProofInfo', FW: float, FH: float, area, pad: float) -> list[dict]:
@@ -813,7 +940,7 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
         info = dataclasses.replace(info, prices=False)
     doc, items = _shown(doc, items)
     g = _geometry(doc, info, items)
-    plate, ref, W0, H0, frame, FW, FH = g['plate'], g['ref'], g['W0'], g['H0'], g['frame'], g['FW'], g['FH']
+    plate, ref, W0, H0 = g['plate'], g['ref'], g['W0'], g['H0']
     PW, PH, margin, title_h = g['PW'], g['PH'], g['margin'], g['title_h']
     prims: list[Prim] = []
     theme = accent(info)
@@ -828,15 +955,12 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
     drawn = len(prims)                                   # à partir d'ici : ce qui montre le dessin
     if getattr(info, 'watermark', False):                # en fond : sous la plaque, le dessin et les cotes
         prims.extend(watermark_prims(info, (margin + 1.5, margin + title_h + 1.5, PW - margin - 1.5,
-                                            PH - margin - 13.5)))
+                                            PH - margin - head_height(info) + 0.5)))
     fmt = number_format(info)
     overall = info.dims and not unit_dims(doc, info, items)
     for view in g['views']:
-        kv, (ax0, ay0, ax1, ay1) = view['k'], view['area']
-        aw, ah = ax1 - ax0, ay1 - ay0
-        ox = ax0 + (aw - FW * kv) / 2 - frame[0] * kv
-        oy = ay0 + (ah - FH * kv) / 2 - frame[1] * kv
-        m = Affine(kv, 0, 0, kv, ox, oy)
+        kv, ax0, ax1, ay1 = view['k'], view['area'][0], view['area'][2], view['area'][3]
+        m = view_matrix(g, view)
         # plaque
         if plate:
             prims.append(Prim(Path([geom.rect(plate.x, plate.y, plate.width, plate.height,
@@ -905,11 +1029,13 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
         if view is g['views'][0]:
             prims.extend(_engraving_dims(doc, info, items, m, fmt))
         # libellé de la vue (plusieurs vues, ou mode « vues »)
-        if view['label'] and (len(g['views']) > 1 or info.scale_mode == 'vues'):
-            prims.append(_label(f"{view['label']} {scale_label(kv)}", 2.6, (ax0 + ax1) / 2, ay1 + 3.0, 'center',
-                                color=(0.25, 0.25, 0.25)))
+        if info.title_block or (view['label'] and (len(g['views']) > 1 or info.scale_mode == 'vues')):
+            prims.append(_label(f"{view['label'] or tr('Échelle')} {scale_label(kv)}", 2.6, (ax0 + ax1) / 2, ay1 + 3.0,
+                                'center', color=(0.25, 0.25, 0.25)))
     if g['back']:                                    # le dos de la gravure (demande du 27/11) : à côté ou dessous
-        prims.extend(back_prims(g['back'], g['back_area'], g['views'][0]['k'], fmt))
+        prims.extend(back_prims(g['back'], g['back_area'], g['back_k'], fmt))
+    if g['iso']:                                     # la vue isométrique (demande du 20/12)
+        prims.extend(IS.sheet(g['iso'], g['iso_area'], g['iso_cols'], g['pieces'], fmt, info.mono))
     for pr in prims[drawn:]:
         pr.layer = 'dessin'
     scale_text = ' + '.join(scale_label(v['k']) for v in g['views'])
@@ -932,44 +1058,48 @@ def build(doc: Document, info: ProofInfo, items=None) -> tuple[list[Prim], float
     if tc:
         prims.append(Prim(Path([geom.rect(tx, ty, tw, th)]), tc, 0, True, tint(tc, 0.12)))
     prims.append(Prim(Path([geom.rect(tx, ty, tw, th)]), ink, 0.5))
-    cols = [tx, tx + tw * 0.34, tx + tw * 0.62, tx + tw * 0.80, tx + tw]
+    cols = CE.columns_of(tx, tw)
     for c in cols[1:-1]:
         prims.append(Prim(Path([geom.polyline([(c, ty), (c, ty + th)])]), ink, 0.25))
-    rows = 4
-    rh = th / rows
-    for r in range(1, rows):
-        prims.append(Prim(Path([geom.polyline([(tx, ty + r * rh), (cols[2], ty + r * rh)])]), ink, 0.15))
-    fr = fmt
-    one_brut = g['bruts'][0][1] if len(g['bruts']) == 1 and not plate else None   # un seul brut : sa taille, pas celle de la page
-    w_brut, h_brut = BR.size(one_brut) if one_brut else (W0, H0)
-    dims = f'{fr(w_brut)} × {fr(h_brut)} mm'
-    if plate and plate.thickness:
-        dims += tr(' × ép. {0}').format(fr(plate.thickness))
-    elif one_brut and one_brut.get('thickness'):
-        dims += tr(' × ép. {0}').format(fr(float(one_brut['thickness'])))
-    cells = [(tr('Client'), info.client), (tr('Référence'), info.reference),
-             (tr('Désignation'), info.designation), (tr('Matière'), info.material or (plate.material if plate else ''))]
-    cells2 = [(tr('Dimensions'), dims), (tr('Échelle'), scale_text),
-              (tr('Date'), info.date), (tr('BAT n°'), info.bat_number)]
-    for i, (lab, val) in enumerate(cells):
-        y = ty + th - (i + 1) * rh
-        prims.append(_label(lab, 2.0, cols[0] + 2, y + rh - 3.2, color=lab_col))
-        prims.append(_label(val, 3.2, cols[0] + 2, y + 1.8))
-    for i, (lab, val) in enumerate(cells2):
-        y = ty + th - (i + 1) * rh
-        prims.append(_label(lab, 2.0, cols[1] + 2, y + rh - 3.2, color=lab_col))
-        prims.append(_label(val, 3.2, cols[1] + 2, y + 1.8))
-    prims.append(_label(tr('Remarques'), 2.0, cols[2] + 2, ty + th - 3.2, color=lab_col))
-    lines, size, pitch = notes_lines(info.notes, cols[3] - cols[2] - 4, th - 10)     # à la ligne dans leur case
-    for j, line in enumerate(lines):
-        if line:
-            prims.append(_label(line, size, cols[2] + 2, ty + th - 8 - j * pitch))
-    prims.append(_label(tr('BON POUR ACCORD'), 2.2, cols[3] + 2, ty + th - 4.5, color=ink))
-    prims.append(_label(tr('Date et signature :'), 2.0, cols[3] + 2, ty + th - 9, color=lab_col))
+    y = ty + th
+    for h in g['rows'][:-1]:
+        y -= h
+        prims.append(Prim(Path([geom.polyline([(tx, y), (cols[2], y)])]), ink, 0.15))
+    prims.extend(title_cells(doc, info, g, ink, lab_col)[0])
     _header(prims, info, PW, PH, margin, scale_text)
-    if info.author:
-        prims.append(_label(info.author, 2.0, cols[3] + 2, ty + 2, color=(0.4, 0.4, 0.4)))
     return _mono(prims, info), PW, PH
+
+
+def title_cells(doc: Document, info: ProofInfo, g: dict, ink=(0, 0, 0), lab_col=(0.4, 0.4, 0.4)) -> tuple:
+    """(les textes du cartouche, les intitulés de ceux qui sont coupés) : chacun dans sa case (`proof_cells`)."""
+    tx, ty, tw, th = g['margin'], g['margin'], g['PW'] - 2 * g['margin'], g['title_h']
+    cols = CE.columns_of(tx, tw)
+    out: list = []
+    short: list = []
+
+    def put(s, size, x, y, width, color=(0, 0, 0), name=''):
+        """Une ligne, rapetissée s'il le faut ; raccourcie, elle compte parmi les coupées (`name`)."""
+        got, size = CE.one_line(s, size, max(0.5, width), FONT)
+        if name and got != s:
+            short.append(name)
+        out.append(_label(got, size, x, y, color=color))
+    for c, (names, values) in enumerate(zip(CE.labels(), CE.values(info))):
+        x, width, y = cols[c] + 2, max(0.5, cols[c + 1] - cols[c] - 4), ty + th
+        for name, val, h in zip(names, values, g['rows']):
+            y -= h
+            put(name, 2.0, x, y + h - 3.2, width, lab_col)
+            lines, size, over = CE.fitted(val, width, h - CE.TAKEN, info, FONT)
+            if over:
+                short.append(name)
+            base = max(1.8, 0.85 + 0.3 * size) if len(lines) == 1 else 0.85 + 0.3 * size
+            if h > CE.ROW + 0.1:                         # case allongée : sous l'intitulé
+                base = h - 3.8 - 1.3 * size - (len(lines) - 1) * CE.PITCH * size
+            for j, line in enumerate(lines):
+                out.append(_label(line, size, x, y + base + (len(lines) - 1 - j) * CE.PITCH * size))
+    x, width = cols[2] + 2, max(0.5, cols[3] - cols[2] - 4)
+    put(tr('BON POUR ACCORD'), 2.2, x, ty + th - 4.5, width, ink)
+    put(tr('Date et signature :'), 2.0, x, ty + th - 9, width, lab_col)
+    return out, short
 
 
 #: au-delà, coter et chiffrer chaque gravure n'a plus de sens — un dessin fait de centaines d'objets n'est pas une
@@ -1238,7 +1368,8 @@ BACK_NONE = {'on': False, 'trous': '', 'filetage': '', 'pos': 'entraxe', 'x': 0.
 
 def back_read(info) -> dict:
     """Les réglages du dos de `info.back` relus sans faute, même décochés ou sans brut : {'on', 'w', 'h', 'ep',
-    'trous', 'filetage', 'pos', 'x', 'y', 'dx', 'dy'} (mm ; 'trous' dans `BACK_HOLES`, 'pos' dans `BACK_POS`) ; {}
+    'trous', 'filetage', 'pos', 'x', 'y', 'dx', 'dy', 'rayon' (des coins)} (mm ; 'trous' dans `BACK_HOLES`, 'pos' dans
+    `BACK_POS`) ; {}
     s'il n'y en a pas."""
     b = getattr(info, 'back', None)
     if not isinstance(b, dict):
@@ -1254,7 +1385,7 @@ def back_read(info) -> dict:
     return {'on': b.get('on') in (True, 'true', 1), 'w': num('w'), 'h': num('h'), 'ep': num('ep'), 'x': num('x'),
             'y': num('y'), 'dx': num('dx', -10000.0), 'dy': num('dy', -10000.0),
             'trous': holes if holes in BACK_HOLES else '', 'pos': pos if pos in BACK_POS else 'entraxe',
-            'filetage': str(b.get('filetage') or '').strip()}
+            'filetage': str(b.get('filetage') or '').strip(), 'rayon': num('rayon')}
 
 
 def back_spec(info) -> dict:
@@ -1303,10 +1434,8 @@ def back_warnings(info, doc=None) -> list:
 
 
 def back_defaults(doc) -> dict:
-    """Le brut du dos proposé d'office : la plaque du dessin, sinon son brut s'il n'en a qu'un ({} : rien de connu)."""
-    plate = getattr(doc, 'plate', None)
-    if plate is not None and plate.width > 0 and plate.height > 0:
-        return {'w': float(plate.width), 'h': float(plate.height), 'ep': float(plate.thickness or 0)}
+    """Le brut du dos proposé d'office : celui du dessin s'il n'en a qu'un ({} : rien de connu). Jamais la plaque, qui
+    peut porter bien plus que cette gravure (22/12 : « La plaque du dessin n'influe pas « dos de la gravure » »)."""
     bruts = [b for L in doc.layers for _it, b in BR.walk(L.items)]
     if len(bruts) != 1:
         return {}
@@ -1316,6 +1445,12 @@ def back_defaults(doc) -> dict:
     except (TypeError, ValueError):
         ep = 0.0
     return {'w': w, 'h': h, 'ep': ep}
+
+
+def part_thickness(doc) -> float:
+    """L'épaisseur connue de la pièce, proposée à la vue isométrique : celle de la plaque, sinon du brut (0 : inconnue)."""
+    plate = getattr(doc, 'plate', None)
+    return float(getattr(plate, 'thickness', 0) or 0) or back_defaults(doc).get('ep', 0.0)
 
 
 def thread_sizes(name: str):
@@ -1366,20 +1501,18 @@ def back_drawn(back: dict) -> tuple:
     return inside, out
 
 
-def split_back(area: tuple, FW: float, FH: float, back: dict, pad: float) -> tuple:
-    """(place des vues de face, place de la vue de dos) : côte à côte (le dos à droite) ou l'une sur l'autre (le dos
-    dessous), selon ce qui les montre le plus grandes ; chacune en proportion de sa taille."""
-    x0, y0, x1, y1 = area
-    aw, ah = x1 - x0, y1 - y0
-    BW, BH = back['w'], back['h']
-    gap = 2 * pad + 6                                # les cotes de l'une, la légende de l'autre
-    side = min((aw - gap) / max(FW + BW, 1e-9), ah / max(FH, BH, 1e-9))
-    stack = min(aw / max(FW, BW, 1e-9), (ah - gap) / max(FH + BH, 1e-9))
-    if side >= stack:
-        wf = (aw - gap) * FW / max(FW + BW, 1e-9)
-        return (x0, y0, x0 + wf, y1), (x0 + wf + gap, y0, x1, y1)
-    hb = (ah - gap) * BH / max(FH + BH, 1e-9)
-    return (x0, y0 + hb + gap, x1, y1), (x0, y0, x1, y0 + hb)
+#: la légende du dos : son corps (mm)
+BACK_LEGEND = 2.6
+
+
+def back_legend(back: dict, k: float, fmt) -> str:
+    """« Dos 1:1 — 2 × M4 — ép. 3 » : l'échelle, les taraudages et l'épaisseur donnés."""
+    parts, holes = [f"{tr('Dos')} {scale_label(k)}"], back_drawn(back)[0]
+    if holes and back['filetage']:
+        parts.append(f"{len(holes)} × {back['filetage']}")
+    if back['ep'] > 0:
+        parts.append(tr('ép. {0}').format(fmt(back['ep'])))
+    return ' — '.join(parts)
 
 
 def back_prims(back: dict, area: tuple, k_face: float, fmt) -> list:
@@ -1397,7 +1530,8 @@ def back_prims(back: dict, area: tuple, k_face: float, fmt) -> list:
     fits = lambda k: W * k <= aw + 1e-9 and H * k <= ah + 1e-9          # noqa: E731
     k = k_face if fits(k_face) else next((1 / s for s in SCALES if fits(1 / s)), min(aw / W, ah / H))
     bx, by = ax0 + (aw - W * k) / 2, ay0 + (ah - H * k) / 2
-    out = [Prim(Path([geom.rect(bx, by, W * k, H * k)]), BACK_EDGE, 0.3, True, BACK_COLOR)]
+    r = min(back.get('rayon', 0.0), W / 2, H / 2) * k
+    out = [Prim(Path([geom.rect(bx, by, W * k, H * k, r)]), BACK_EDGE, 0.3, True, BACK_COLOR)]
     holes = [(bx + (W - x) * k, by + y * k) for x, y in back_drawn(back)[0]]   # vu de dos : miroir en X
     sizes = thread_sizes(back['filetage'])
     for x, y in holes:
@@ -1421,13 +1555,9 @@ def back_prims(back: dict, area: tuple, k_face: float, fmt) -> list:
         col = sorted((p for p in holes if abs(p[0] - left) < 1e-6), key=lambda p: -p[1])       # du haut en bas
         a, b = ((col[0][0], by + H * k), col[0]) if pos == 'bords' else (col[0], col[-1])
         out += _aligned_dim(a, b, fmt(back['y']), -(col[0][0] - bx) - 5.0, 2.4, BACK_INK)
-    parts = [f"{tr('Dos')} {scale_label(k)}"]
-    if holes and back['filetage']:
-        parts.append(f"{len(holes)} × {back['filetage']}")
-    if back['ep'] > 0:
-        parts.append(tr('ép. {0}').format(fmt(back['ep'])))
     # sous le brut : jamais sur l'en-tête, le second logo ou la légende des outils (en haut à droite de la page)
-    out.append(_label(' — '.join(parts), 2.6, bx + W * k / 2, by - under, 'center', color=(0.25, 0.25, 0.25)))
+    out.append(_label(back_legend(back, k, fmt), BACK_LEGEND, bx + W * k / 2, by - under, 'center',
+                      color=(0.25, 0.25, 0.25)))
     return out
 
 
@@ -1688,6 +1818,11 @@ def quote_page_of(doc: Document, info: ProofInfo, items=None, errors: list | Non
     return page
 
 
+def quote_pages(quote) -> list:
+    """Les pages du devis `quote` (`quote_page_of`) : elle-même et ses pages de suite (23/12) ; [] sans devis."""
+    return [] if quote is None else [quote, *(getattr(quote, 'suite', None) or ())]
+
+
 def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dict:
     """Écrit le BAT. Rend {'pages' : nombre de pages, 'devis' : vrai si la page du devis y est} et, si la
     boîte noire du devis le refuse, 'erreur' : pourquoi. La page du devis garde ses cases remplissables."""
@@ -1715,20 +1850,24 @@ def write(doc: Document, path, info: ProofInfo | None = None, items=None) -> dic
     shared: dict = {}                                    # la même image (filigrane répété) : un seul objet
     _page_ops(prims, m, ops, images, shared)
     more, sizes = [], []
-    if quote is not None:                                # la page du devis, à son format
+    quotes = quote_pages(quote)
+    for page in quotes:                                  # la page du devis, à son format, et ses pages de suite
         more.append(['1 J 1 j'])
-        _page_ops(quote.prims, m, more[-1], images, shared)
-        sizes.append((quote.width / PT_MM, quote.height / PT_MM))
+        _page_ops(page.prims, m, more[-1], images, shared)
+        sizes.append((page.width / PT_MM, page.height / PT_MM))
     for t, lines in pages:
         for page in price_page_prims(info, t, lines, PW, PH):
             more.append(['1 J 1 j'])
             _page_ops(page, m, more[-1], images, shared)
     title = 'BAT ' + (info.reference if info.reference else pathlib.Path(path).stem)
-    forms = [[], quote.pdf_fields()] if quote is not None and getattr(quote, 'fields', None) else ()
-    pathlib.Path(path).write_bytes(pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more, sizes, forms))
+    forms = [[], *([] if not getattr(page, 'fields', None) else page.pdf_fields() for page in quotes)] \
+        if any(getattr(page, 'fields', None) for page in quotes) else ()
+    from .registry import write_whole                   # un BAT refait : jamais coupé en route (disque plein, partage)
+    write_whole(path, pdf_bytes(ops, PW / PT_MM, PH / PT_MM, images, title, more, sizes, forms))
     got = {'pages': 1 + len(more), 'devis': quote is not None}
-    if getattr(quote, 'rappels', None) or note:      # 16/12 : ce que la page d'un plugin signale
-        got['rappels'] = [str(x) for x in getattr(quote, 'rappels', None) or []] + ([note] if note else [])
+    notes = [n for n in (note, CE.warning(doc, info, items)) if n]               # 20/12 : un texte coupé se dit
+    if getattr(quote, 'rappels', None) or notes:     # 16/12 : ce que la page d'un plugin signale
+        got['rappels'] = [str(x) for x in getattr(quote, 'rappels', None) or []] + notes
     if errors:                                       # 08/12 : boîte noire du devis inutilisable
         got['erreur'] = '\n'.join(errors)
     return got

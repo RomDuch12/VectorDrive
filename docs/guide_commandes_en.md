@@ -1,6 +1,134 @@
-# Command guide — VectorDrive 1.285.0
+# Command guide — VectorDrive 1.316.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
+
+## Moving around the drawing
+
+### In 2D: the mouse
+
+| Gesture or command | Shortcut | Effect |
+|---|---|---|
+| Wheel |  | Zoom, under the cursor |
+| Drag with the right button, or with the wheel pressed |  | Move the view, also while drawing |
+| Double-click the wheel |  | Zoom all |
+| Right-click without dragging |  | With a tool: leave it |
+
+### In 2D: the commands
+
+| Gesture or command | Shortcut | Effect |
+|---|---|---|
+| Zoom all | Ctrl+0, Home, Ctrl+À | The whole drawing and the plate in the view; in 3D, the whole part |
+| Zoom in | Ctrl+PgUp | Zoom in at the centre of the view |
+| Zoom out | Ctrl+PgDown | Zoom out at the centre of the view |
+| Zoom window |  | Drag a rectangle: it fills the view; a click zooms in; Esc to finish |
+| Selection |  | Zoom to selection |
+| Zoom plate |  | Frame the plate |
+| Previous zoom |  | Back to the view before the last zoom |
+| Mouse | F5 | Mouse use (F5): wheel to zoom or scroll, right-click role |
+
+### Switching between 2D and 3D
+
+| Gesture or command | Shortcut | Effect |
+|---|---|---|
+| 2D | Ctrl+1, Ctrl+& | 2D workspace (XY plane): draw and edit |
+| 3D | Ctrl+6, Ctrl+- | Dynamic 3D workspace: the machined part (drawing relief or simulated CAM toolpaths), rotate it with the mouse |
+
+### In 3D: the mouse
+
+| Gesture or command | Shortcut | Effect |
+|---|---|---|
+| Wheel |  | Zoom, under the cursor |
+| Drag with the right or left button |  | Rotate; with Shift, in 15° steps; Esc during the drag: the previous view. With the selector on, a left drag from empty space draws a rectangle |
+| Wheel pressed, or Ctrl + drag with the right button |  | Move the view |
+| Right-click without dragging |  | View menu |
+| Double-click |  | Isometric view |
+
+### In 3D: the keyboard
+
+| Gesture or command | Shortcut | Effect |
+|---|---|---|
+| Arrows |  | Rotate by 15°; with Shift, by 90° |
+| Ctrl + arrows |  | Move the view |
+| + and -, Page Up and Page Down |  | Zoom |
+| F, F6 or Home |  | Zoom all |
+| 7, 1, 3, 0 on the numeric keypad |  | Top, front, side, isometric view |
+| 5 or O |  | With or without perspective |
+
+### In 3D: the commands
+
+| Gesture or command | Shortcut | Effect |
+|---|---|---|
+| Top (3D) |  | The 3D view, from above  (7) |
+| Front (3D) |  | The 3D view, from the front  (1) |
+| Side (3D) |  | The 3D view, from the side  (3) |
+| Isometric view | Ctrl+5, Ctrl+( | 3D part in isometric view |
+| Engraver view | Ctrl+4, Ctrl+' | 3D part seen from the front and above, as from the machine |
+| Zoom all (3D) |  | Frame the whole part  (F) |
+| Orthographic (3D) |  | Projection without perspective: sizes read on screen  (O, 5) |
+
+## Tutorial: trochoidal milling
+
+### What it is for
+
+- **The principle** : Instead of pushing its whole diameter into the material, the tool advances in small loops. Each loop removes only a thin crescent, then the tool comes back without cutting.
+- **What you gain** : The load stays low and steady, the chips get out, the tool cools during the return. So you can go deep in one pass, with the whole edge.
+- **Engagement** : It is the share of the tool turn that touches the material, in degrees. A full slot is 180°. Trochoidal milling keeps it under the chosen value, corners included, once the tool is at depth.
+
+### When to use it, and when not
+
+- **Yes** : Deep slot (more than one diameter), hard or sticky material, long or fragile tool, profiling a thick plate, deep pocket.
+- **No** : Engraving or shallow pocket (less than half a diameter): an ordinary pocket is faster. Slot as wide as the tool: impossible, it needs room to turn.
+- **The machine** : It changes direction all the time: a machine slow to accelerate will not reach the feed asked for. The program is also longer than for ordinary profiling.
+
+### Three clicks: automatic mode
+
+- **1. The shape** : Select the contour of the pocket, with its islands, then Create a toolpath › Trochoidal. The pocket can have any shape.
+- **2. The cutter and the depth** : An end mill, smaller than the passages to clear. Its cutting length, flutes, spindle and feed come from its data.
+- **3. OK** : The rest is calculated: wide loops where there is room, narrow ones in the arms, the passes, the feeds, then a finishing pass along the edge.
+- **What is too narrow** : The tool does not go there: the calculation says so, with the area and the place, and shows it on the drawing. To be redone with a smaller cutter.
+
+### The Aggressiveness slider
+
+- **Careful, usual, pushed** : A single slider sets together the advance per loop, the depth per pass, the feed and the slowing in corners. In the middle: usual.
+- **Careful (0 %)** : ae 5 % of the diameter, ap half the cutting length, chip 8 tenths of the one in the tool data, return at cutting speed.
+- **Usual (50 %)** : ae 10 %, ap the whole cutting length, chip of the tool data, return 1.5 times faster.
+- **Pushed (100 %)** : ae 15 %, ap the whole cutting length, chip of the tool data, return 2 times faster, without slowing in corners.
+- **Its limits** : Never more than the cutting length, the chip of the tool data, or 1.5 times its feed. With a long cutter (more than 4 times its diameter) or a thin one (less than 2 mm), the top of the slider is held, and the form says so.
+- **Changing ae or ap** : Type the value you want: it stays, the slider sets the others. The Auto button gives it back to the calculation.
+- **To check** : These are starting points, not a cutting data table. Follow the tool maker, try in the air, then in a scrap piece.
+
+### Step by step, on the example
+
+- **1. Open the example** : A made-up plate of 120 × 80 × 10 mm, a 6 mm cutter, three operations: a pocket in automatic mode, a slot and a profile with tabs in manual mode.
+- **2. Open the pocket** : Double-click the operation. Move the slider: the drawing and the values follow.
+- **3. Read the result** : Under the settings: engagement, passes, feeds, chip, material removal, time. A red line says what is wrong.
+- **4. Compute and look** : OK, then Simulate: the loops, the entry and the end show in the material.
+- **5. Try manual mode** : Setting › Manual opens every setting. Its Careful, Usual and Pushed buttons fill in the fields, to be adjusted afterwards.
+- **6. Dry run** : Always a first run above the part, then a trial in a scrap piece.
+
+### Every setting
+
+- **Machine** : A pocket, a slot along an open or closed path, or profiling around or inside a contour.
+- **Slot width** : Wider than the tool. A wide slot turns smoothly and clears well; a narrow slot is faster. 1.5 times the diameter by default.
+- **Advance per loop (ae)** : The step between two loops, in % of the diameter, in mm or by the engagement angle. One calculates the other. A small step spares the tool.
+- **Depth per pass (ap)** : By default, the whole cutting length of the tool. This is where trochoidal milling saves time.
+- **Loop shape** : D shape: the return is straight, shorter. Circle: it completes the turn, gentler.
+- **Return feed and lift** : On the return the tool does not cut: it can go faster, and lift a little so as not to rub the bottom.
+- **Chip thickness** : A small engagement thins the chip: the tool rubs instead of cutting. Give the chip you want (maker’s catalogue): a corrected feed is suggested. It is written only if you take it.
+- **Entry** : Helix or ramp if the tool cuts at its end. Otherwise in a hole already drilled, or from outside the plate. During a helix or a ramp the tool cuts all around, over a small height: the slope sets it.
+- **Climb or conventional** : In climb milling the chip starts thick and ends thin: the usual choice.
+- **Allowance and finishing** : The allowance is left at the end. The finishing passes follow the edge to bring it to size and remove the waves of the loops.
+- **In corners** : Where a whole loop does not fit, the tool makes smaller ones down to the bottom of the corner. A shorter step and a slower feed are possible there.
+- **Tabs** : Below their height, the slot stops on each side of the tab, and the tool goes down again in a helix on the other side.
+
+### Common mistakes
+
+- **"Slot too narrow"** : The tool has no room to turn: wider slot, smaller tool, or less allowance.
+- **The tool whistles or heats up** : Chip too thin: raise the feed (see the target chip), not the spindle.
+- **The tool chatters** : Reduce the depth per pass, then the step. Check the tool stick-out.
+- **Places not cleared** : The pocket is narrower than the tool there. Redo with a smaller tool.
+- **The machine jerks** : Circle loop, lower feed, or wider slot.
+- **Very long program** : A larger step makes fewer loops: raise the slider, or ae.
 
 ## File
 
@@ -158,7 +286,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | On contour |  | Snap: on contour |
 | Grid |  | Snap: grid |
 | Tracking | F11 | Snap tracking (F11): the cursor aligns with the verticals and horizontals of the markers you place (“Tracking marker” command), and with their crossings; right-click: markers by hand or automatic |
-| Tracking marker | W | Tracking (F11): places a marker on the snapped point under the cursor, or removes it, also while drawing or moving with the mouse button held; placed with the arrow, markers pass on to the tool picked next; they are cleared when the tool ends, or by Esc with the arrow |
+| Tracking marker | W | Tracking (F11): places a marker on the snapped point under the cursor, or removes it, also while drawing or moving, mouse button held; the markers stay from one tool to the next, until Esc with the arrow |
 | Clear the tracking markers | Shift+W | Tracking (F11): removes all the markers placed, also while drawing or moving; Esc, with the arrow, removes them too |
 | Polar tracking | Shift+F12 | Polar tracking (Shift+F12): from the last clicked point, the cursor snaps to angles that are multiples of the step (15° by default; right-click the button: change the step) |
 
@@ -215,6 +343,64 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Colour-blind colours |  | CAM toolpaths and intersection marks in colours that can be told apart without red and green (Okabe–Ito palette) |
 | Full screen | F12, Shift+F11 | VectorDrive on the whole screen, without title bar; F12 a 2nd time: the Windows taskbar stays visible and usable; a 3rd time: the window; remembered at the next start |
 | Keep the taskbar |  | Full screen: the Windows taskbar stays visible and usable (VectorDrive without frame on the rest of the screen) |
+
+## 3D view
+
+### Views
+
+| Command | Shortcut | Purpose |
+|---|---|---|
+| Top (3D) |  | The 3D view, from above  (7) |
+| Zoom all (3D) |  | Frame the whole part  (F) |
+| Front (3D) |  | The 3D view, from the front  (1) |
+| Side (3D) |  | The 3D view, from the side  (3) |
+| Orthographic (3D) |  | Projection without perspective: sizes read on screen  (O, 5) |
+| Engraver view | Ctrl+4, Ctrl+' | 3D part seen from the front and above, as from the machine |
+| Isometric view | Ctrl+5, Ctrl+( | 3D part in isometric view |
+
+### Display
+
+| Command | Shortcut | Purpose |
+|---|---|---|
+| Wire (3D) |  | Wireframe (edges, toolpaths) |
+| Shaded (3D) |  | The part and the stock as shaded faces |
+| Edges (3D) |  | Shaded with edges |
+| Transparency (3D) |  | Translucent material and 3D model: toolpaths (and the drawing) show through — 0: opaque |
+| Part (3D) |  | The part: the 3D model, its solids, or the machined material (relief surface) |
+| Plate (3D) |  | Work plate (stock block, its edges in wireframe): untick to see only the toolpaths and the machined surface |
+| Toolpaths (3D) |  | The toolpaths: the drawing’s Toolpaths layer, in 2D and in 3D; each toolpath has its box in the Elements list (its eye) |
+| Rapids (3D) |  | Rapid moves of the toolpaths (grey dashes, like approaches and links above the stock) |
+| Tool (3D) |  | The tool in place while the toolpaths play |
+| Grid (3D) |  | Ground grid under the part (step shown top left) |
+| Axes (3D) |  | X, Y, Z axes in the bottom-left corner |
+| Origin (3D) |  | In the 3D view: the program origin (X0 Y0 Z0) — a circle, a cross and its X, Y, Z axes |
+| Dimensions (3D) |  | Part dimensions (X × Y × Z) and toolpath legend, overlaid |
+
+### Lists
+
+| Command | Shortcut | Purpose |
+|---|---|---|
+| Elements (3D) |  | The list of the elements of the 3D view, in a column: one box per element, toolpath, body and layer |
+| Machining list |  | In a column: the operations of the setup shown, their tool, their toolpath — double-click to edit, Delete to remove |
+
+### Playback
+
+| Command | Shortcut | Purpose |
+|---|---|---|
+| Start (3D) |  | Toolpath playback: to the start |
+| Previous move (3D) |  | Toolpath playback: one move back |
+| Play / pause (3D) |  | Toolpath playback, or pause  (Space in the view) |
+| Next move (3D) |  | Toolpath playback: one move forward |
+| End (3D) |  | Toolpath playback: to the end, the whole machining |
+
+### Tools
+
+| Command | Shortcut | Purpose |
+|---|---|---|
+| Recompute (3D) |  | The 3D view rebuilt from the drawing and the toolpaths |
+| Animation |  | The bodies of the 3D part in motion; joints, travel, direction and collisions in its window |
+| Image… (3D) |  | Save the 3D view as an image (PNG, JPEG) |
+| Measure a distance (3D) |  | In the 3D view: hover then click two items (point, line, curve, face) — distance, ΔX, ΔY, ΔZ, angle or parallelism; Esc or right click to leave |
 
 ## CAD
 
@@ -289,6 +475,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | On multiple arcs |  | Text lines on arcs with the same centre: radius, angle, direction, simple, radial or inclined deformation |
 | In columns |  | Spread the lines of the selected text into side-by-side columns |
 | Rows and columns |  | Text in rows and columns: width, alignment and margins per column, borders; double-click reopens it |
+| Auto date |  | Places today’s date, updated when the toolpaths are computed and when the program is written; right-click the button: format, font, size |
 | Variable text |  | Adds |Name| (variable, date or time) to the selected text, or a new variable text |
 | Variables |  | Variable table (one row per state), series, data import, displayed state |
 | Produce the states |  | One copy of the selection per row of the variable table, laid out on the plate; the originals are hidden |
@@ -572,7 +759,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Brush settings… |  | Liquify: what the brush does, its size, its strength and the detail it adds |
 | Blend |  | Join two open strokes with a tangent arc (or a sharp corner if the radius is zero), extending or trimming them |
 | Curve bridge |  | Connect the nearest ends of two open strokes (or both ends of one stroke) with a curve continuing them, tangent or smooth; the strokes stay whole |
-| Outline stroke |  | Replace a stroke by the outline of its width |
+| Outline stroke |  | Replace a stroke (a single line) by the closed outline of its width |
 | Variable width |  | Replace a stroke with a band of variable width: from the start width to the end width, tapered at both ends or wavy (thick and thin strokes, leaves, points) |
 | Width tool |  | On a stroke: click, a width point; drag, its width (Alt: one side only; Ctrl: move it along the stroke); Del: remove it; Enter or double-click: confirm, the stroke becomes a filled band |
 | Calligraphic nib |  | The chosen strokes, as drawn by a flat nib: wide across the nib, thin along it |
@@ -849,6 +1036,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 |---|---|---|
 | Back |  | End of text: the Select tool, and the previous tab |
 | Text |  |  |
+| Auto date |  | Places today’s date, updated when the toolpaths are computed and when the program is written; right-click the button: format, font, size |
 
 ### General
 
@@ -998,7 +1186,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 
 | Command | Shortcut | Purpose |
 |---|---|---|
-| Machining list |  | Right of the 3D view: the machining of the shown setup, their tool, their toolpath — double-click to edit, Del to delete |
+| Machining list |  | In a column: the operations of the setup shown, their tool, their toolpath — double-click to edit, Delete to remove |
 | Edit machining… |  | The form of the machining picked in the list: strategy, tool, passes, stock to leave, slopes, area…; its toolpath is recomputed |
 | Machining tool… |  | Diameter, cutting length, feed, speed… of the tool of the picked machining; the toolpaths of the machining that use it are recomputed |
 | Delete machining |  | The picked machining and its toolpath deleted (Undo brings it back) |
@@ -1072,7 +1260,7 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 
 | Command | Shortcut | Purpose |
 |---|---|---|
-| Commands | F1 | Command and shortcut guide |
+| Commands | F1 | Guide to commands and shortcuts, in a column panel; again: hide it |
 | About |  | Version, licences and third-party components |
 | Updates |  | Check for a new version |
 | What's new |  | What changed in the latest versions (development log, in French) |

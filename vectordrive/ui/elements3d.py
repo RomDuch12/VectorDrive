@@ -1,7 +1,8 @@
-"""Liste « Éléments » du plan de travail en 3D (demande du 07/12 : « Mode 3d améliorer fonctions : bouton icones et
-affichage dynamique des affiché/masqué ») : une case par élément de la vue (pièce, plaque, trajectoires, rapides,
-outil, grille, trièdre, cotes), par parcours, par corps de la pièce 3D et par calque du dessin. Cochée ou décochée, la
-vue change tout de suite : seul l'objet touché paraît ou disparaît, rien n'est recalculé (voir `View3D.visible_draws`).
+"""Liste « Éléments » du plan de travail en 3D, dans un panneau de colonne depuis le 20/12 (demande du 07/12 : « Mode 3d
+améliorer fonctions : bouton icones et affichage dynamique des affiché/masqué ») : une case par élément de la vue
+(pièce, plaque, trajectoires, rapides, outil, grille, trièdre, cotes), par parcours, par corps de la pièce 3D et par
+calque du dessin. Cochée ou décochée, la vue change tout de suite : seul l'objet touché paraît ou
+disparaît, rien n'est recalculé (voir `View3D.visible_draws`).
 Clic droit : tout montrer, tout masquer, seulement celui-ci.
 
 Règle 2D ↔ 3D (celle du cœur) : la case d'un parcours est son œil (panneau FAO, calque Trajectoires) ; la case
@@ -44,7 +45,8 @@ class Elements3D(QWidget):
         self.title.setToolTip(tr('Ce que montre la vue 3D : une case par élément, parcours, corps et calque — la vue '
                                  'suit tout de suite, sans recalcul ; clic droit : tout montrer, tout masquer, '
                                  'seulement celui-ci'))
-        top.addWidget(self.title, 1)
+        top.addWidget(self.title)
+        top.addStretch(1)
         self.buttons = {}
         for key, name, tip, slot in (('montrer', 'show_all', tr('Tout montrer'), lambda: self.show_all(True)),
                                      ('masquer', 'hide', tr('Tout masquer'), lambda: self.show_all(False))):

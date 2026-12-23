@@ -4,16 +4,17 @@ Les réglages sont rangés en modules (`module_board.ModuleBoard`, demande du 15
 graphiques, organisation user+mémoire ») que l'utilisateur déplace, élargit, replie ou masque ; l'aperçu reste là."""
 from __future__ import annotations
 
+import copy
 import dataclasses
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPixmap, QTransform
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+                               QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMenu, QPushButton,
                                QSizePolicy, QSpinBox, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 from ..i18n import tr
-from ..io import proof
+from ..io import proof, proof_cells, proof_iso
 from .module_board import GAP, ModuleBoard
 
 PREVIEW_W, PREVIEW_H = 520, 400
@@ -53,10 +54,11 @@ def held_quote(fn=None, *, windows: bool = False):
 
 
 def page_job(doc, info, items):
-    """(primitives, largeur, hauteur, libellé d'échelle) de la page — dans le fil de l'aperçu."""
+    """(primitives, largeur, hauteur, libellé d'échelle, textes coupés) de la page — dans le fil de l'aperçu."""
     prims, PW, PH = proof.build(doc, info, items)
     g = proof._geometry(doc, info, items)
-    return prims, PW, PH, ' + '.join(proof.scale_label(v['k']) for v in g['views'])
+    return (prims, PW, PH, ' + '.join(proof.scale_label(v['k']) for v in g['views']),
+            proof_cells.warning(doc, info, items))
 
 
 def paint_page(prims, PW: float, PH: float, w: int = PREVIEW_W, h: int = PREVIEW_H) -> QPixmap:
@@ -114,13 +116,6 @@ def store_logo_copies(settings, copies: dict) -> None:
                                                        ensure_ascii=False))
 
 
-class Notes(QPlainTextEdit):
-    """Les remarques : trois lignes d'office ; le module allongé, elles prennent la place."""
-
-    def sizeHint(self) -> QSize:                          # noqa: N802 (API Qt)
-        return QSize(160, 64)
-
-
 class PagePreview(QLabel):
     """L'aperçu de la page : il prend la place qu'on lui donne ; `resized` est rappelé une fois qu'elle ne change plus
     (une grande page ne se repeint pas à chaque pas du séparateur)."""
@@ -135,6 +130,14 @@ class PagePreview(QLabel):
         self.setMinimumSize(280, 220)
         self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        #: « Choisir sur l'aperçu » (22/12) : appelé avec le point cliqué (pixels) ; None : un clic ne fait rien
+        self.pick = None
+
+    def mousePressEvent(self, ev) -> None:                # noqa: N802 (API Qt)
+        if self.pick is not None and ev.button() == Qt.MouseButton.LeftButton:
+            self.pick(ev.position().x(), ev.position().y())
+            return
+        super().mousePressEvent(ev)
 
     def resizeEvent(self, ev) -> None:                    # noqa: N802 (API Qt)
         super().resizeEvent(ev)
@@ -150,7 +153,7 @@ class BatDialog(QDialog):
     échelle, marge, éléments affichés) ; aperçu mis à jour en direct."""
 
     TEXT = (('client', 'Client'), ('reference', 'Référence'), ('designation', 'Désignation'),
-            ('material', 'Matière'), ('bat_number', 'BAT n°'), ('author', 'Établi par'), ('date', 'Date'),
+            ('date', 'Date'), ('bat_number', 'BAT n°'), ('author', 'Établi par'),
             ('company', 'Entreprise (en-tête)'))
     LOGOS_KEY = 'bat/logos'                              # les logos déjà employés
     COPIES_KEY = 'bat/logos_copies'                      # {logo d'origine : nom de sa copie de « Logos BAT »}, en JSON
@@ -184,6 +187,8 @@ class BatDialog(QDialog):
         f_quote = form('devis', tr('Devis et prix'), 'quote')
         back_body = QWidget()
         self.board.add('dos', tr('Dos de la gravure'), 'holes', back_body)
+        iso_body = QWidget()
+        self.board.add('iso', tr('Vue isométrique'), 'view_iso', iso_body)
         f3 = form('filigrane', tr('Filigrane'), 'texture')
         f_pdf = form('pdf', tr('PDF'), 'pdf')
         self.edits = {}
@@ -195,14 +200,7 @@ class BatDialog(QDialog):
             self.edits[key] = e
         # round 1160 : un dessin sans BAT ouvre un cartouche vide ; le client se choisit dans le carnet
         self.edits['client'].setPlaceholderText(tr('Choisir dans le carnet de clients'))
-        self.notes = Notes(info.notes)
-        self.notes.setMinimumHeight(64)                  # (le module allongé : elles prennent la place)
-        self.notes.setTabChangesFocus(True)
-        self.notes.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
-        self.notes.setToolTip(tr('Le texte passe à la ligne tout seul, ici comme sur le BAT ; Entrée commence une '
-                                 'nouvelle ligne'))
-        self.notes.textChanged.connect(self._later)
-        f1.addRow(tr('Remarques'), self.notes)
+        self._cell_rows(f1, info)
         n = len(self.items)
         self.content = self._combo([('auto', tr('La sélection ({0} objet(s))').format(n) if n
                                      else tr('Tout le dessin (rien n\'est sélectionné)')),
@@ -278,6 +276,12 @@ class BatDialog(QDialog):
         # 28/11 : la page du devis (sa mise en page : « Mise en page du devis… ») en page 2 ; sans devis, c'est dit
         self.checks['quote_page'].setToolTip(tr('La page du devis (mise en page réglable, gardée) après la page '
                                                 'technique, à la place de la page des prix'))
+        self.quote_open_btn = QPushButton(tr('Devis…'))   # 23/12 : le devis lui-même, si un plugin a sa fenêtre
+        self.quote_open_btn.setToolTip(tr('Ouvre le devis de ces gravures par-dessus le BAT ; une fois fermé, le BAT '
+                                          'est refait avec ses prix'))
+        self.quote_open_btn.clicked.connect(lambda _=False: self.open_quote())
+        f_quote.addRow(self.quote_open_btn)
+        f_quote.setRowVisible(self.quote_open_btn, bool(REGISTRY.quote_windows))
         self.quote_btn = QPushButton(tr('Mise en page du devis…'))
         self.quote_btn.setToolTip(tr('En-tête, colonnes, totaux, TVA, conditions, police, couleurs, marges… de la '
                                      'page du devis ; modèles enregistrés'))
@@ -335,6 +339,9 @@ class BatDialog(QDialog):
         back = QVBoxLayout(back_body)                    # le dos de la gravure (demande du 27/11)
         back.setContentsMargins(10, 6, 10, 6)
         back.addWidget(self._back_group(info))
+        iso = QVBoxLayout(iso_body)                      # la pièce en volume (demande du 20/12)
+        iso.setContentsMargins(10, 6, 10, 6)
+        iso.addWidget(self._iso_group(info))
         from .fit import VScroll
         self.options_scroll = VScroll(self.board)        # (barre toujours là : son arrivée changerait les colonnes)
         self.options_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
@@ -579,21 +586,51 @@ class BatDialog(QDialog):
             self.quote_kept(dlg)
         return dlg
 
+    @held_quote(windows=True)
+    def open_quote(self, exec_dialog: bool = True):
+        """Le devis des gravures de ce BAT, par-dessus lui (23/12) : la fenêtre du plugin (`Api.add_quote(window=…)`).
+        Refermée, l'aperçu et la page du devis sont refaits. Le dessin reste protégé : seul ce qu'il garde du devis
+        change. Rend la fenêtre (None : ouverture abandonnée)."""
+        from ..plugins import REGISTRY
+        if not REGISTRY.quote_windows:
+            return None
+        before = copy.deepcopy(self.doc.extra)
+        eng = [it for it in proof.engravings(self.doc, self.result_info(), self.items) if it.bbox()]
+        dlg = REGISTRY.quote_windows[0](self.parent(), self, eng, exec_dialog)
+        if exec_dialog:
+            self.quote_changed(self.doc.extra != before)
+        return dlg
+
+    def quote_changed(self, doc_changed: bool = False) -> None:
+        """Le devis vient d'être réglé : la page du devis, les prix et l'aperçu sont refaits ; `doc_changed` : le dessin
+        garde autre chose du devis, il est à enregistrer."""
+        self._quote_done = False
+        if doc_changed:
+            self._doc_modified()
+        self.page2.reload()                              # la page 2 a pu y être choisie
+        self.check_quote()
+        self._later()
+
     def quote_kept(self, dlg) -> None:
         """La fenêtre du devis fermée : le devis gardé suit ce qui y a été tapé ; le dessin modifié si elle y a
         changé numéro, date, référence ou client."""
         from ..io import quote_page as QP
         if self.quote_data is not None:
             self.quote_data.update({k: v for k, v in QP.doc_fields(self.doc).items() if v.strip()})
+        if getattr(dlg, 'doc_changed', False):
+            self._doc_modified()
+        self.check_quote()
+
+    def _doc_modified(self) -> None:
+        """Le dessin est à enregistrer."""
         win = self.parent()
-        if getattr(dlg, 'doc_changed', False) and win is not None and hasattr(win, 'modified'):
+        if win is not None and hasattr(win, 'modified'):
             if self._owned:                              # 19/12 : l'onglet de ce BAT, affiché ou non
                 win.bat_modified(self)
             else:
                 win.modified = True
             if hasattr(win, '_title'):
                 win._title()
-        self.check_quote()
 
     def fit_to_screen(self) -> tuple:
         """Taille de la fenêtre à l'ouverture : celle de la dernière fois si l'écran la contient ; sinon le moins de
@@ -791,7 +828,8 @@ class BatDialog(QDialog):
         if not hasattr(self, 'alerts'):                  # (la fenêtre se construit)
             return
         out = [f'{self.board.cards[k].title} : {note.text()}' for k, note in (
-            ('dos', self.back_note), ('devis', self.quote_note), ('client', self.client_note))
+            ('cartouche', self.cell_note), ('dos', self.back_note), ('iso', self.iso_note),
+            ('devis', self.quote_note), ('client', self.client_note))
             if k in self.board.hidden | self.board.folded and note.text() and not note.isHidden()
             and (k != 'devis' or note.styleSheet())]     # (en rouge : « un devis est réglé » n'alerte pas)
         self.alerts.setText('\n'.join(out))
@@ -912,7 +950,8 @@ class BatDialog(QDialog):
         for key, box in (('page', self.page), ('orientation', self.orient), ('scale_mode', self.mode),
                          ('fill_mode', self.fill_mode), ('title_color', self.title_color),
                          ('watermark_color', self.watermark_color), ('watermark_kind', self.watermark_kind),
-                         ('watermark_layout', self.watermark_layout)):
+                         ('watermark_layout', self.watermark_layout), ('cell_text', self.cell_text),
+                         ('cell_unit', self.cell_unit)):
             if key in values:
                 pick(box, values[key] or '')
         for key, box in (('logo', self.logo), ('watermark_logo', self.watermark_logo)):
@@ -921,6 +960,7 @@ class BatDialog(QDialog):
                 pick(box, v, pathlib.Path(v).name)
         for key, spin in (('scale', self.scale), ('enlarge_below', self.enlarge_below), ('margin', self.margin),
                           ('decimals', self.decimals), ('image_dpi', self.image_dpi),
+                          ('cell_size', self.cell_size),
                           ('watermark_size', self.watermark_size), ('watermark_angle', self.watermark_angle),
                           ('watermark_gap', self.watermark_gap), ('watermark_strength', self.watermark_strength)):
             if key in values:
@@ -1044,11 +1084,12 @@ class BatDialog(QDialog):
             return
         self.edits['client'].setText(str(c['nom']))
         self.set_logo(self.logo2, netguard.probe(lambda w: CL.logo_path(w, c), self._clients_dir(), ''))
-        if isinstance(c.get('dos'), dict):               # son dos de gravure gardé (le brut du dessin prime)
-            self.load_back(self._with_drawing_brut(c['dos']))
+        if isinstance(c.get('dos'), dict):               # son dos de gravure gardé (les dimensions du fichier priment)
+            self.load_back(self._with_own_brut(c['dos']))
             self._back_from_client = True
         elif self._back_from_client:                     # sans dos : celui du client choisi juste avant ne reste
-            self.load_back(dict(proof.BACK_NONE))        # pas ; un dos saisi ou venu du dessin, lui, reste
+            self.load_back(self._with_own_brut(dict(proof.BACK_NONE, w=0.0, h=0.0, ep=0.0, rayon=0.0)))     # pas ; un
+            #                                              dos saisi ou venu du dessin, lui, reste
             self._back_from_client = False
         self._later()
 
@@ -1079,10 +1120,193 @@ class BatDialog(QDialog):
                 self.set_logo(self.logo2, got[1])        # le BAT emploie désormais la copie du carnet
         return '' if self._book_write(keep, then=then) is False else name
 
+    # --- textes du cartouche, vue isométrique (demande du 20/12) ----------------------------------------------------
+    def _cell_rows(self, f, info) -> None:
+        """Comment un texte trop long tient dans sa case du cartouche ; ce qui est coupé se dit dessous."""
+        self.cell_text = self._combo([('ajuster', tr('Ajuster à la case')), ('lignes', tr('Retour à la ligne')),
+                                      ('taille', tr('Taille de police'))], info.cell_text)
+        self.cell_text.setToolTip(tr('Un texte trop long ne sort jamais de sa case. Ajuster : il rapetisse (sur deux '
+                                     'lignes s’il devenait trop petit). Retour à la ligne : il garde sa taille et la '
+                                     'case s’allonge. Taille de police : fixe, ce qui dépasse est coupé, et c’est dit'))
+        self.cell_size = QDoubleSpinBox()
+        self.cell_size.setRange(0.5, 40.0)
+        self.cell_size.setDecimals(1)
+        self.cell_size.setSingleStep(0.1)
+        self.cell_size.setToolTip(tr('Hauteur des capitales en mm ({0} à {1}), ou corps de la police en points').format(
+            *(f'{v:g}' for v in proof_cells.FIXED)))
+        try:
+            self.cell_size.setValue(float(info.cell_size))
+        except (TypeError, ValueError):
+            self.cell_size.setValue(proof_cells.SIZE)
+        self.cell_size.valueChanged.connect(self._later)
+        self.cell_unit = QComboBox()
+        for u in ('mm', 'pt'):
+            self.cell_unit.addItem(u, u)
+        self.cell_unit.setCurrentIndex(max(0, self.cell_unit.findData(info.cell_unit)))
+        self.cell_unit.currentIndexChanged.connect(lambda _k: self._cell_unit_changed())
+        row = QHBoxLayout()
+        row.addWidget(self.cell_text, 1)
+        row.addWidget(self.cell_size)
+        row.addWidget(self.cell_unit)
+        f.addRow(tr('Textes longs'), row)
+        self.cell_note = QLabel()
+        self.cell_note.setWordWrap(True)
+        self.cell_note.setStyleSheet('color: #b22222')
+        self.cell_note.hide()
+        f.addRow(self.cell_note)
+
+    def _cell_unit_changed(self) -> None:
+        """mm ↔ pt : la même taille dans l'autre unité."""
+        pt = proof_cells.points_to_mm(1.0, proof.FONT)
+        v = self.cell_size.value()
+        self.cell_size.setValue(v / pt if self.cell_unit.currentData() == 'pt' else v * pt)
+        self._later()
+
+    def _say_cut(self, note: str) -> None:
+        self.cell_note.setText(note)
+        self.cell_note.setVisible(bool(note))
+        self._alerts()
+
+    def _iso_group(self, info) -> QWidget:
+        """« Montrer la pièce en volume » (décochée d'office) : épaisseur totale, profondeur de gravure, relief ou
+        creux, le brut (22/12 : ses coins, ou un contour du dessin), une vue par gravure ; gardés avec le BAT, dans le
+        dessin."""
+        box = QWidget()                                  # une case, et ses réglages dessous quand elle est cochée
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        g = self.iso_box = QCheckBox(tr('Montrer la pièce en volume'))
+        lay.addWidget(g)
+        g.setToolTip(tr('La pièce en perspective isométrique, sa gravure en relief ou en creux ; sans échelle : les '
+                        'deux cotes données ici sont écrites dessous'))
+        fields = QWidget()                               # repliés tant que la case est décochée : la fenêtre tient
+        f = QFormLayout(fields)                          # sur l'écran sans défiler
+        f.setContentsMargins(18, 0, 0, 0)
+        lay.addWidget(fields)
+        v = proof_iso.read(info)
+        self.iso_ep, self.iso_prof = QDoubleSpinBox(), QDoubleSpinBox()
+        for s, val in ((self.iso_ep, v.get('ep') or proof.part_thickness(self.doc)),
+                       (self.iso_prof, v.get('prof', 0.0))):
+            s.setRange(0.0, 10000.0)
+            s.setDecimals(2)
+            s.setSuffix(' mm')
+            s.setValue(float(val))
+            s.valueChanged.connect(self._later)
+        f.addRow(tr('Épaisseur totale'), self.iso_ep)
+        f.addRow(tr('Profondeur de gravure'), self.iso_prof)
+        self.iso_sens = self._combo([('relief', tr('En relief, évidée autour')), ('creux', tr('En creux'))],
+                                    v.get('sens', 'relief'))
+        f.addRow(tr('Gravure'), self.iso_sens)
+        self.iso_mirror = QCheckBox(tr('Miroir (frappe)'))       # outil de frappe : à l'envers de l'empreinte (22/12)
+        self.iso_mirror.setChecked(proof_iso.mirror_first(v))
+        self.iso_mirror.setToolTip(tr('La gravure d’un outil de frappe est à l’envers de l’empreinte : cette vue seule est '
+                                      'retournée, le logo 1:1 et le dos ne changent pas. Un dessin déjà en miroir n’est '
+                                      'reconnu que par ses textes ; s’ils sont vectorisés, décocher'))
+        self.iso_mirror.toggled.connect(self._later)
+        f.addRow(self.iso_mirror)
+        #: les bruts choisis dans le dessin (`proof_iso.outlines`) ; [] : celui de l'ensemble, du dos, ou la plaque
+        self.iso_refs = [list(r) for r in v.get('contours') or []]
+        self.iso_brut = QPushButton()
+        self.iso_brut.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.iso_brut.setToolTip(tr('Le contour de la pièce : d’office le brut de l’ensemble, celui du dos ou la plaque ; '
+                                    'ou un contour fermé du dessin, qui n’est alors pas gravé'))
+        menu = QMenu(self.iso_brut)
+        menu.aboutToShow.connect(lambda: self.fill_brut_menu(menu))
+        self.iso_brut.setMenu(menu)
+        self.iso_pick = QToolButton()
+        self.iso_pick.setText(tr('Choisir sur l’aperçu'))
+        self.iso_pick.setCheckable(True)
+        self.iso_pick.setToolTip(tr('Cliquer un contour du dessin sur la page : il devient le brut de la pièce ; un second '
+                                    'clic l’enlève'))
+        self.iso_pick.toggled.connect(self._pick_mode)
+        row = QHBoxLayout()
+        row.addWidget(self.iso_brut, 1)
+        row.addWidget(self.iso_pick)
+        f.addRow(tr('Brut'), row)
+        self.iso_r = QDoubleSpinBox()
+        self.iso_r.setRange(0.0, 10000.0)
+        self.iso_r.setDecimals(2)
+        self.iso_r.setSuffix(' mm')
+        self.iso_r.setToolTip(tr('0 : ceux du dos ou de la plaque'))
+        self.iso_r.setValue(float(v.get('rayon', 0.0)))
+        self.iso_r.valueChanged.connect(self._later)
+        f.addRow(tr('Rayon des coins'), self.iso_r)
+        self.iso_each = QCheckBox(tr('Une vue par gravure (groupe)'))
+        self.iso_each.setChecked(not v.get('seule'))
+        self.iso_each.setToolTip(tr('Décoché : toute la page dans une seule pièce'))
+        self.iso_each.toggled.connect(self._later)
+        f.addRow(self.iso_each)
+        self._say_brut()
+        self.iso_note = QLabel()
+        self.iso_note.setWordWrap(True)
+        self.iso_note.setStyleSheet('color: #b22222')
+        self.iso_note.hide()
+        f.addRow(self.iso_note)
+        g.setChecked(bool(v.get('on')))
+        fields.setVisible(g.isChecked())
+        g.toggled.connect(lambda on: (fields.setVisible(on), on or self.iso_pick.setChecked(False)))
+        g.toggled.connect(self._later)
+        return box
+
+    def _say_brut(self) -> None:
+        """Le bouton du brut dit ce qui est choisi ; ses coins ne se règlent que s'il n'est pas un contour."""
+        fmt, refs = proof.number_format(proof.ProofInfo()), self.iso_refs
+        said = tr('D’office')
+        if len(refs) > 1:
+            said = tr('{0} contours du dessin').format(len(refs))
+        elif refs:
+            said = tr('Contour de {0} × {1} mm').format(fmt(refs[0][4] - refs[0][2]), fmt(refs[0][5] - refs[0][3]))
+        self.iso_brut.setText(said)
+        self.iso_r.setEnabled(not refs)
+
+    def fill_brut_menu(self, menu) -> None:
+        """« D'office », puis les plus grands contours fermés du dessin qui en entourent un autre, à cocher."""
+        from ..cam.fixture import shown
+        menu.clear()
+        act = menu.addAction(tr('D’office'))
+        act.setCheckable(True)
+        act.setChecked(not self.iso_refs)
+        act.triggered.connect(lambda _=False: self.set_bruts([]))
+        menu.addSeparator()
+        fmt = proof.number_format(proof.ProofInfo())
+        for ref in proof_iso.around(shown(self.doc, self.items)[0], self.BRUTS_MAX):
+            act = menu.addAction(tr('Contour de {0} × {1} mm').format(fmt(ref[4] - ref[2]), fmt(ref[5] - ref[3])))
+            act.setCheckable(True)
+            act.setChecked(any(proof_iso.same_box(ref[2:], r[2:]) for r in self.iso_refs))
+            act.triggered.connect(lambda _=False, r=ref: self.toggle_brut(r))
+
+    BRUTS_MAX = 20                                       # contours proposés au menu (les autres : sur l'aperçu)
+
+    def set_bruts(self, refs: list) -> None:
+        self.iso_refs = [list(r) for r in refs]
+        self._say_brut()
+        self._later()
+
+    def toggle_brut(self, ref: list) -> None:
+        """Le contour `ref` choisi comme brut, ou rendu à la gravure s'il l'était."""
+        left = [r for r in self.iso_refs if not proof_iso.same_box(ref[2:], r[2:])]
+        self.set_bruts(left if len(left) < len(self.iso_refs) else left + [ref])
+
+    def _pick_mode(self, on: bool) -> None:
+        self.preview.pick = self._picked if on else None
+        self.preview.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+
+    def _picked(self, x: float, y: float) -> None:
+        """L'aperçu cliqué en (`x`, `y`) : le contour montré là devient un brut (`toggle_brut`)."""
+        if self._page is None:
+            return
+        _prims, PW, PH = self._page
+        w, h = self._preview_size()
+        k = min((w - 16) / PW, (h - 16) / PH)            # (comme `paint_page`)
+        X, Y = (x - (w - PW * k) / 2) / k, ((h + PH * k) / 2 - y) / k
+        ref = proof.outline_at(self.doc, self.result_info(), self.items, X, Y, near=4.0 / k)
+        if ref is not None:
+            self.toggle_brut(ref)
+
     # --- dos de la gravure (demande du 27/11) ---------------------------------------------------------------------
     def _back_group(self, info) -> QGroupBox:
-        """« Représenter le dos de la gravure » (case du groupe) : le brut — repris d'office de la plaque ou du brut
-        du dessin —, ses taraudages et leurs positions ; décoché, le BAT reste celui d'avant. Les signaux sont branchés
+        """« Représenter le dos de la gravure » (case du groupe) : le brut — celui de l'ensemble s'il n'y en a qu'un,
+        jamais la plaque du dessin (22/12) ; ses dimensions sont gardées dans le fichier —, ses taraudages
+        et leurs positions ; décoché, le BAT reste celui d'avant. Les signaux sont branchés
         une fois les valeurs posées (le minuteur de l'aperçu n'existe pas encore)."""
         g = self.back_box = QGroupBox(tr('Représenter le dos de la gravure'))
         g.setCheckable(True)
@@ -1106,8 +1330,12 @@ class BatDialog(QDialog):
                     row.addWidget(QLabel(sep[k]))
                 row.addWidget(w, 1)
             return row
-        self.back_w, self.back_h, self.back_ep = spin(), spin(), spin()
+        self.back_w, self.back_h, self.back_ep, self.back_r = spin(), spin(), spin(), spin()
+        for s in (self.back_w, self.back_h):
+            s.setToolTip(tr('Les dimensions de la pièce, gardées dans ce fichier ; la plaque du dessin n’y change rien'))
         f.addRow(tr('Brut (largeur × hauteur)'), pair(self.back_w, self.back_h, ('', '×')))
+        self.back_r.setToolTip(tr('0 : coins droits'))
+        f.addRow(tr('Rayon des coins'), self.back_r)
         self.back_ep.setToolTip(tr('0 : pas écrite'))
         f.addRow(tr('Épaisseur'), self.back_ep)
         self.back_holes = QComboBox()
@@ -1143,8 +1371,12 @@ class BatDialog(QDialog):
         #: le dos affiché vient-il du client choisi juste avant ? (levé à toute saisie ; jamais pour celui du dessin)
         self._back_from_client = False
         self._back_loading = False
-        self.load_back(self._with_drawing_brut(values), later=False)
-        for s in (self.back_w, self.back_h, self.back_ep, self.back_x, self.back_y, self.back_dx, self.back_dy):
+        self.load_back(values, later=False)
+        #: les dimensions du brut données par le fichier, le dessin ou la main : un client du carnet ne les change pas
+        self._brut_own = {k for k, s in self._brut_spins() if s.value() > 0}
+        for k, s in self._brut_spins():
+            s.valueChanged.connect(lambda v, k=k: self._brut_edited(k, v))
+        for s in (self.back_x, self.back_y, self.back_dx, self.back_dy):
             s.valueChanged.connect(self._back_edited)
         for c in (self.back_holes, self.back_pos):
             c.currentIndexChanged.connect(self._back_edited)
@@ -1158,17 +1390,20 @@ class BatDialog(QDialog):
             self._back_from_client = False
         self._later()
 
-    def _with_drawing_brut(self, values: dict) -> dict:
-        """`values` avec le brut du dessin (sa plaque, ou son brut unique) s'il en a un : il prime sur celui d'un
-        client du carnet ou d'un BAT d'avant — la face et le dos ont la même taille ; le carnet donne les taraudages
-        et leurs positions. L'épaisseur gardée reste si le dessin n'en dit rien."""
-        v = dict(values or {})
-        d = proof.back_defaults(self.doc)
-        if d:
-            v.update(w=d['w'], h=d['h'])
-            if d['ep'] > 0:
-                v['ep'] = d['ep']
-        return v
+    def _brut_spins(self) -> tuple:
+        return ('w', self.back_w), ('h', self.back_h), ('ep', self.back_ep), ('rayon', self.back_r)
+
+    def _brut_edited(self, key: str, value: float) -> None:
+        """Une dimension du brut tapée est celle de ce fichier ; remise à zéro : plus à personne."""
+        if not self._back_loading:
+            (self._brut_own.add if value > 0 else self._brut_own.discard)(key)
+        self._back_edited()
+
+    def _with_own_brut(self, values: dict) -> dict:
+        """`values` (le dos d'un client du carnet) sans les dimensions que ce fichier a déjà : elles priment, le carnet
+        donne les taraudages, leurs positions, et ce qui manque."""
+        own = self._brut_own | ({'w', 'h'} if self._brut_own & {'w', 'h'} else set())
+        return {k: v for k, v in values.items() if k not in own}
 
     def load_back(self, values: dict, later: bool = True) -> None:
         """Les réglages du dos `values` (ceux d'un client du carnet, du dessin, ou d'office) posés dans le groupe ;
@@ -1176,8 +1411,8 @@ class BatDialog(QDialog):
         v = values if isinstance(values, dict) else {}
         self._back_loading = True                        # (pas une saisie : `_back_edited`)
         try:
-            for key, s in (('w', self.back_w), ('h', self.back_h), ('ep', self.back_ep), ('x', self.back_x),
-                           ('y', self.back_y), ('dx', self.back_dx), ('dy', self.back_dy)):
+            for key, s in (('w', self.back_w), ('h', self.back_h), ('ep', self.back_ep), ('rayon', self.back_r),
+                           ('x', self.back_x), ('y', self.back_y), ('dx', self.back_dx), ('dy', self.back_dy)):
                 if key in v:
                     try:
                         s.setValue(float(v[key] or 0))
@@ -1201,7 +1436,7 @@ class BatDialog(QDialog):
                 'ep': self.back_ep.value(), 'trous': self.back_holes.currentData() or '',
                 'filetage': self.back_thread.currentText().strip(), 'pos': self.back_pos.currentData() or 'entraxe',
                 'x': self.back_x.value(), 'y': self.back_y.value(), 'dx': self.back_dx.value(),
-                'dy': self.back_dy.value()}
+                'dy': self.back_dy.value(), 'rayon': self.back_r.value()}
 
     def ask_remove_client(self, ask=None) -> None:
         """« Retirer » : le client choisi dans la liste, nommé, après confirmation (`ask(question)` → vrai : essais)."""
@@ -1348,7 +1583,6 @@ class BatDialog(QDialog):
         i = self.info
         for key, e in self.edits.items():
             setattr(i, key, e.text())
-        i.notes = self.notes.toPlainText()
         i.page, i.orientation, i.scale_mode = self.page.currentData(), self.orient.currentData(), self.mode.currentData()
         i.content, i.fit_selection = self.content.currentData(), self.fit.isChecked()
         i.enlarge_below, i.enlarge = self.enlarge_below.value(), self.enlarge.isChecked()
@@ -1374,6 +1608,13 @@ class BatDialog(QDialog):
         i.after_pdf = self.after_pdf.currentData() or 'ouvrir'
         i.open_folder = i.after_pdf == 'dossier'
         i.back = self.back_values()
+        i.cell_text = self.cell_text.currentData() or 'ajuster'
+        i.cell_size, i.cell_unit = self.cell_size.value(), self.cell_unit.currentData() or 'mm'
+        i.iso = {'on': self.iso_box.isChecked(), 'ep': self.iso_ep.value(), 'prof': self.iso_prof.value(),
+                 'sens': self.iso_sens.currentData() or 'relief', 'rayon': self.iso_r.value(),
+                 'contours': [list(r) for r in self.iso_refs], 'seule': not self.iso_each.isChecked(),
+                 'miroir': self.iso_mirror.isChecked()} \
+            if self.iso_box.isChecked() or self.iso_prof.value() > 0 or self.iso_refs else {}
         return i
 
     @held_quote
@@ -1395,7 +1636,7 @@ class BatDialog(QDialog):
         self.image_dpi.setEnabled(info.as_image)
         holes, pos = info.back.get('trous', ''), info.back.get('pos', 'entraxe')      # dos : les champs qui servent
         on = self.back_box.isChecked()                   # (groupe décoché : tout reste grisé)
-        for w in (self.back_w, self.back_h, self.back_ep, self.back_holes):
+        for w in (self.back_w, self.back_h, self.back_ep, self.back_r, self.back_holes):
             w.setEnabled(on)
         self.back_thread.setEnabled(on and bool(holes))
         self.back_pos.setEnabled(on and holes in ('2h', '2v', '4'))
@@ -1406,6 +1647,12 @@ class BatDialog(QDialog):
         notes = proof.back_warnings(info, self.doc)      # jamais un trou qui disparaît sans le dire
         self.back_note.setText('\n'.join(notes))
         self.back_note.setVisible(bool(notes))
+        notes = self._iso_notes(info)
+        self.iso_note.setText('\n'.join(notes))
+        self.iso_note.setVisible(bool(notes))
+        self.cell_text.setEnabled(info.title_block)
+        for w in (self.cell_size, self.cell_unit):
+            w.setEnabled(info.title_block and info.cell_text == 'taille')
         self._alerts()
         self.mode.setEnabled(not (sel and info.fit_selection))
         self.scale.setEnabled(info.scale_mode == 'imposee' and self.mode.isEnabled())
@@ -1417,9 +1664,19 @@ class BatDialog(QDialog):
             return
         try:
             self._show_page(proof.build(self.doc, info, self.items))
+            self._say_cut(proof_cells.warning(self.doc, info, self.items))
             self.scale_info.setText(tr('Échelle du dessin sur la page : {0}').format(self.current_scale(info)))
         except Exception as ex:                       # aperçu seulement : jamais bloquant
             self.scale_info.setText(str(ex))
+
+    def _iso_notes(self, info) -> list:
+        """Ce que la vue isométrique a à dire ; un gros dessin : ses seuls réglages, sans le parcourir."""
+        if sum(1 for _ in self.doc.iter_leaves()) > ASYNC_ITEMS:
+            return proof_iso.warnings(info)
+        try:
+            return proof_iso.notes(self.doc, info, self.items)
+        except Exception as ex:                       # aperçu seulement : jamais bloquant
+            return [str(ex)]
 
     def _refresh_later(self, info) -> None:
         import contextvars
@@ -1447,8 +1704,9 @@ class BatDialog(QDialog):
         if gen != self._pgen:
             return
         try:
-            prims, PW, PH, scale = fut.result()
+            prims, PW, PH, scale, short = fut.result()
             self._show_page((prims, PW, PH))
+            self._say_cut(short)
             self.scale_info.setText(tr('Échelle du dessin sur la page : {0}').format(scale))
         except Exception as ex:                       # aperçu seulement : jamais bloquant
             self.scale_info.setText(str(ex))

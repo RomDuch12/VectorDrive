@@ -226,9 +226,10 @@ class TestPrecision(unittest.TestCase):
         got = [s.replace(',', '.') for s in self.written(decimals=1)]
         self.assertIn('33.3', got)
 
-    def test_in_the_title_block(self):
+    def test_not_in_the_title_block(self):                   # 22/12 : les cotes du dessin suffisent
         got = [s.replace(',', '.') for s in self.written(decimals=1, keep_zeros=True)]
-        self.assertTrue(any('33.3 × 33.3 mm' in s for s in got))
+        self.assertFalse(any('33.3 × 33.3 mm' in s for s in got))
+        self.assertEqual(got.count('33.3'), 2)
 
     def test_on_each_engraving(self):
         seen = []

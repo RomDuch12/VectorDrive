@@ -23,8 +23,11 @@ qu'un parcours faux.
 from __future__ import annotations
 
 import math
+import os
+import threading
 from dataclasses import dataclass
 
+from ..core import progress
 from .model import Move
 
 MODES = {
@@ -99,8 +102,258 @@ class Wrap:
         return X, Y, r * math.cos(t) - self.radius
 
 
-def apply(moves: list[Move], wrap: Wrap, safe_z: float, tol: float = 0.01) -> tuple[list[Move], list[str]]:
-    """Parcours enroulé et avertissements ; liste vide si refusé."""
+def _foot(tool) -> list:
+    """Le pied de l'outil : [(dx, dy, hauteur de son profil)], son axe compris ; [] sans outil."""
+    if tool is None or not tool.diameter > 0:
+        return []
+    import numpy as np
+    from .advanced import tool_profile
+    r = tool.diameter / 2
+    rho = np.array([r / 3, 2 * r / 3, r])
+    prof = tool_profile(tool, rho)
+    return [(0.0, 0.0, 0.0)] + [(d * math.cos(k * math.pi / 12), d * math.sin(k * math.pi / 12), float(h))
+                                for d, h in zip(rho, prof) if math.isfinite(h) for k in range(24)]
+
+
+def _over(z_at, foot, x: float, y: float) -> float:
+    """La hauteur où la pointe de l'outil, à la verticale de (x, y), touche la surface `z_at` par un point de son
+    pied : sur une pente, son bord touche avant son axe."""
+    found = [z_at(x + dx, y + dy) - h for dx, dy, h in foot]
+    return max((z for z in found if math.isfinite(z)), default=-math.inf)
+
+
+_PART_LOCK = threading.Lock()
+_PARTS: dict = {}                                        # {(mode, fichier, date, taille) : [triangles, carte]}, les derniers
+
+
+def is_round(op) -> bool:
+    """Opération enroulée sur un cylindre ou un cône (les autres sont à plat, ou projetées sur une pièce modelée)."""
+    return (getattr(op, 'wrap', 'none') or 'none').startswith(('cylindre', 'cone'))
+
+
+def _part_key(op):
+    mode, path = getattr(op, 'wrap', 'none') or 'none', getattr(op, 'wrap_model', '') or ''
+    if mode not in ('surface', 'locale') or not path:
+        return None
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return mode, str(path), st.st_mtime_ns, st.st_size
+
+
+def part_triangles(op):
+    """Les triangles de la pièce d'une opération projetée ; gardés tant que le fichier ne change pas. Lève l'erreur du
+    lecteur si le fichier est illisible."""
+    key = _part_key(op)
+    with _PART_LOCK:
+        if key in _PARTS:
+            return _PARTS[key][0]
+    path = getattr(op, 'wrap_model', '')
+    if op.wrap == 'surface':
+        from ..io.neostep import step3d
+        tris = step3d.lire_modele(path).triangles
+    else:
+        from ..io import model3d
+        tris = model3d.load(path).triangles
+    if key is not None:
+        with _PART_LOCK:
+            while len(_PARTS) >= 2:
+                _PARTS.pop(next(iter(_PARTS)))
+            _PARTS[key] = [tris, None]
+    return tris
+
+
+def part_map(op) -> 'PartMap | None':
+    """La carte des hauteurs de la pièce d'une opération projetée ; None : à plat, pièce ronde, fichier absent ou
+    illisible (elle n'est alors pas contrôlée)."""
+    key = _part_key(op)
+    if key is None:
+        return None
+    try:
+        tris = part_triangles(op)
+        with _PART_LOCK:
+            entry = _PARTS.get(key)
+        if entry is None or not len(tris):
+            return None
+        if entry[1] is None:
+            entry[1] = PartMap(tris)
+        return entry[1]
+    except progress.Cancelled:
+        raise
+    except Exception:                                    # noqa: BLE001 — fichier tiers
+        return None
+
+
+def unread_parts(ops) -> list:
+    """Les opérations projetées dont la pièce n'est pas encore lue (la lecture d'un gros STEP prend des secondes)."""
+    keys = [(o, _part_key(o)) for o in ops]
+    with _PART_LOCK:
+        return [o for o, k in keys if k is not None and (k not in _PARTS or _PARTS[k][1] is None)]
+
+
+def read_parts(ops) -> None:
+    """Lit d'avance les pièces de ces opérations (dans un fil : avancement, Annuler)."""
+    for i, op in enumerate(ops):
+        progress.step(i, len(ops))
+        part_map(op)
+
+
+class PartMap:
+    """Hauteur d'une pièce modelée vue de dessus, son dessus à Z = 0, pour CONTRÔLER les parcours projetés : en chaque
+    point, la plus basse des mailles voisines. Près d'une paroi raide elle dit donc un peu moins de matière (une maille,
+    au plus 1/2000 de la pièce ou 0,05 mm), jamais plus : pas de fausse alerte ; −inf hors de la pièce."""
+
+    def __init__(self, tris):
+        import numpy as np
+        pts = np.asarray(tris, dtype=float).reshape(-1, 3)
+        (x0, y0), (x1, y1) = pts[:, :2].min(0), pts[:, :2].max(0)
+        smap = SurfaceMap(tris, (x0, y0, x1, y1), 0.05)
+        self.x0, self.y0, self.res = smap.x0, smap.y0, smap.res
+        H = np.pad(np.where(np.isfinite(smap.H), smap.H, -np.inf), 1, constant_values=-np.inf)
+        for axis in (0, 1):                              # la plus basse des 3 × 3 mailles voisines
+            H = np.minimum(np.minimum(H, np.roll(H, 1, axis)), np.roll(H, -1, axis))
+        self.H = H[1:-1, 1:-1].astype(np.float32)
+
+    def z(self, x: float, y: float) -> float:
+        i, j = round((x - self.x0) / self.res), round((y - self.y0) / self.res)
+        if 0 <= i < self.H.shape[1] and 0 <= j < self.H.shape[0]:
+            return float(self.H[j, i])
+        return -math.inf
+
+    def heights(self, x, y):
+        import numpy as np
+        i = np.rint((x - self.x0) / self.res).astype(int)
+        j = np.rint((y - self.y0) / self.res).astype(int)
+        on = (i >= 0) & (i < self.H.shape[1]) & (j >= 0) & (j < self.H.shape[0])
+        return np.where(on, self.H[np.where(on, j, 0), np.where(on, i, 0)], -np.inf)
+
+
+def surface_of(op, origin=None):
+    """(x, y) du programme → Z de la pièce ronde, ou de la pièce modelée d'une projection, sous ce point (Z de départ
+    compris ; −inf à côté d'elle) ; None pour une opération à plat, ou une pièce illisible. `origin` : le zéro du
+    programme, en mm du dessin."""
+    w = Wrap.of(op)
+    if w is None or w.mode not in MODES or is_round(op) and w.problem():
+        return None
+    ox, oy = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
+    z0 = float(getattr(op, 'z_start', 0.0) or 0.0)
+    if not is_round(op):
+        part = part_map(op)
+        return None if part is None else lambda x, y: part.z(x + ox, y + oy) + z0
+
+    def height(x: float, y: float) -> float:
+        u, a = w.split(x + ox, y + oy)
+        r, d = w.radius_at(a), abs(u - w.origin)
+        return math.sqrt(r * r - d * d) - w.radius + z0 if r > d else -math.inf
+    return height
+
+
+class RoundStock:
+    """La pièce ronde comme brut de la vérification des rapides (`rapid_check`) : `inside`, `top`, `heights`."""
+
+    def __init__(self, op, plate=None, origin=None):
+        w = self.wrap = Wrap.of(op)
+        self.z0 = float(getattr(op, 'z_start', 0.0) or 0.0)
+        self.origin = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
+        lo, hi = (-w.length, 2 * w.length) if w.cone else (-math.inf, math.inf)
+        if plate is not None and plate.width > 0 and plate.height > 0:       # sa longueur : celle de la plaque
+            lo = w.split(plate.x, plate.y)[1]
+            hi = w.split(plate.x + plate.width, plate.y + plate.height)[1]
+        self.lo, self.hi = lo, hi
+        self.top = self.z0 + (max(w.radius_at(lo), w.radius_at(hi)) - w.radius if w.cone else 0.0)
+
+    def heights(self, x, y):
+        import numpy as np
+        x, y = np.broadcast_arrays(np.asarray(x, dtype=float) + self.origin[0],
+                                   np.asarray(y, dtype=float) + self.origin[1])
+        u, a = self.wrap.split(x, y)
+        r, d = self.wrap.radius_at(a) + np.zeros(a.shape), np.abs(u - self.wrap.origin)
+        on = (r > d) & (a >= self.lo - 1e-9) & (a <= self.hi + 1e-9)
+        return np.where(on, np.sqrt(np.maximum(r * r - d * d, 0.0)) - self.wrap.radius + self.z0, -1e9)
+
+    def inside(self, x, y):
+        return self.heights(x, y) > -1e8
+
+
+class PartStock:
+    """La pièce modelée d'un parcours projeté comme brut de la vérification des rapides, comme `RoundStock`."""
+
+    def __init__(self, op, origin=None):
+        self.part = part_map(op)
+        self.top = float(getattr(op, 'z_start', 0.0) or 0.0)
+        self.origin = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
+
+    def heights(self, x, y):
+        import numpy as np
+        x, y = np.broadcast_arrays(np.asarray(x, dtype=float) + self.origin[0],
+                                   np.asarray(y, dtype=float) + self.origin[1])
+        return np.maximum(self.part.heights(x, y) + self.top, -1e9)
+
+    def inside(self, x, y):
+        return self.heights(x, y) > -1e8
+
+
+def round_stock(ops, plate=None, origin=None):
+    """Le brut d'opérations toutes enroulées sur la même pièce ronde, ou projetées sur la même pièce modelée ; None
+    sinon."""
+    ops = [o for o in ops if o is not None and getattr(o, 'kind', '') != 'instruction']
+    if not ops or any(surface_of(o) is None for o in ops):
+        return None
+    if len({repr(Wrap.of(o)) if is_round(o) else repr(_part_key(o)) for o in ops}) > 1:
+        return None
+    op = max(ops, key=lambda o: float(getattr(o, 'z_start', 0.0) or 0.0))
+    return RoundStock(op, plate, origin) if is_round(op) else PartStock(op, origin)
+
+
+def flat(moves: list, op) -> list | None:
+    """Les mouvements d'un parcours enroulé sur un cylindre ou un cône, remis à plat (points alignés réunis) ; None
+    s'ils ne se déroulent pas."""
+    w, z_at = Wrap.of(op), surface_of(op) if is_round(op) else None
+    if z_at is None or any(m.is_arc for m in moves):
+        return None
+    out = []
+    for m in moves:
+        u, a = w.split(m.x, m.y)
+        r = w.radius_at(a)
+        if r <= 0 or abs(u - w.origin) > r:
+            return None
+        x, y = w.join(w.origin + w.radius * math.asin((u - w.origin) / r), a)
+        n = Move(m.kind, x, y, m.z - z_at(m.x, m.y), fin=m.fin)
+        if len(out) > 1 and out[-1].kind == out[-2].kind == n.kind == 'feed':
+            p, q = out[-2], out[-1]
+            s = (q.x - p.x, q.y - p.y, q.z - p.z)
+            t = (n.x - q.x, n.y - q.y, n.z - q.z)
+            ls, lt = math.hypot(*s), math.hypot(*t)
+            if ls > 1e-9 and lt > 1e-9 and math.dist([v / ls for v in s], [v / lt for v in t]) < 1e-4:
+                out.pop()
+        out.append(n)
+    return out
+
+
+def low_rapids_hit(moves: list, op, tool) -> bool:
+    """Un rapide bas de ce parcours enroulé (approche, ou traversée) touche-t-il la pièce, bord de l'outil compris ?"""
+    z_at, foot = surface_of(op), _foot(tool)
+    if z_at is None or not foot:
+        return False
+    prev = None
+    for m in moves:
+        if m.kind == 'rapid':
+            z = m.z - z_at(m.x, m.y)
+            aside = prev is not None and math.hypot(m.x - prev.x, m.y - prev.y) > 1e-6
+            if (aside and z <= 0.0 or 0.0 < z < op.safe_z) and m.z < _over(z_at, foot, m.x, m.y) - 0.01:
+                return True
+            if aside and min(prev.z, m.z) < op.safe_z + max(z_at(prev.x, prev.y), z_at(m.x, m.y)) - 1e-6 and any(
+                    prev.z + f * (m.z - prev.z) < _over(z_at, foot, prev.x + f * (m.x - prev.x),
+                                                        prev.y + f * (m.y - prev.y)) - 0.02 for f in (0.25, 0.5, 0.75)):
+                return True                              # traversée droite sous le haut de la pièce
+        prev = m
+    return False
+
+
+def apply(moves: list[Move], wrap: Wrap, safe_z: float, tol: float = 0.01, tool=None) -> tuple[list[Move], list[str]]:
+    """Parcours enroulé et avertissements ; liste vide si refusé. `tool` : ses rapides bas (hauteur d'approche) passent
+    au-dessus de la pièce sur toute la largeur de l'outil, pas seulement sous son axe."""
     p = wrap.problem()
     if p:
         return [], [p]
@@ -124,10 +377,26 @@ def apply(moves: list[Move], wrap: Wrap, safe_z: float, tol: float = 0.01) -> tu
     top = r_max - wrap.radius if wrap.cone else 0.0          # point le plus haut de la surface (θ = 0)
     step = 2 * math.acos(1 - tol / r_max) if tol < r_max else math.pi / 8
     step = min(step, math.radians(5))
+    foot = _foot(tool)
+
+    def z_at(X, Y):
+        u, a = wrap.split(X, Y)
+        r, d = wrap.radius_at(a), abs(u - wrap.origin)
+        return math.sqrt(r * r - d * d) - wrap.radius if r > d else -math.inf
 
     def mapped(kind, x, y, z, high, fin=False):
         X, Y, zs = wrap.surface(x, y)
+        if kind == 'rapid' and foot and not high and z > 0:
+            zs = max(zs, _over(z_at, foot, X, Y))
         return Move(kind, X, Y, z + top if high else zs + z, fin=fin)
+
+    if foot and low:                                     # au plus raide : ce que le bord de l'outil creuse de plus
+        m = max(low, key=lambda m: abs(wrap.angle(wrap.split(m.x, m.y)[0])))
+        X, Y, zs = wrap.surface(m.x, m.y)
+        more = _over(z_at, foot, X, Y) - zs
+        if more > 0.1:
+            warnings.append(f'enroulement : l\'outil reste vertical, son bord creuse jusqu\'à {more:.2f} mm de plus '
+                            'que la profondeur là où la pièce est la plus en pente (un outil plus fin en creuse moins)')
 
     out = []
     prev = None
@@ -152,7 +421,7 @@ class SurfaceMap:
     pièce à Z = 0 (comme la finition 3D), lue par interpolation bilinéaire ;
     nan hors de la pièce."""
 
-    def __init__(self, tris, bounds, res: float):
+    def __init__(self, tris, bounds, res: float, margin: float = 0.0):
         import numpy as np
         from .advanced import heightmap_from_triangles
         tris = np.asarray(tris, dtype=float)
@@ -162,6 +431,9 @@ class SurfaceMap:
         self.x0, self.y0 = x0 - self.res, y0 - self.res
         self.nx = int(math.ceil((x1 - x0) / self.res)) + 3
         self.ny = int(math.ceil((y1 - y0) / self.res)) + 3
+        more = math.ceil(margin / self.res)              # le bord de l'outil dépasse le parcours : des mailles en plus,
+        self.x0, self.y0 = self.x0 - more * self.res, self.y0 - more * self.res      # les autres aux mêmes points
+        self.nx, self.ny = self.nx + 2 * more, self.ny + 2 * more
         self.H = heightmap_from_triangles(tris, self.x0, self.y0, self.nx, self.ny, self.res) - self.top
 
     def z(self, x: float, y: float) -> float:
@@ -176,13 +448,13 @@ class SurfaceMap:
         return float((1 - u) * (1 - v) * c[0, 0] + u * (1 - v) * c[0, 1] + (1 - u) * v * c[1, 0] + u * v * c[1, 1])
 
 
-def project(moves: list[Move], smap: SurfaceMap, safe_z: float, step: float) -> tuple[list[Move], list[str]]:
+def project(moves: list[Move], smap: SurfaceMap, safe_z: float, step: float, tool=None) -> tuple[list[Move], list[str]]:
     """Parcours projeté verticalement sur la surface (projection parallèle) :
     au-dessous du dégagement, Z = surface + profondeur, segments découpés
     au pas `step` ; refus (liste vide) si un point tombe hors de la pièce."""
     if any(m.is_arc for m in moves):
         return [], ['projection : parcours avec des arcs (importé) — non pris en charge']
-    out, prev = [], None
+    out, prev, foot = [], None, _foot(tool)
     for m in moves:
         high = m.z >= safe_z - 1e-9
         pts = []
@@ -197,6 +469,8 @@ def project(moves: list[Move], smap: SurfaceMap, safe_z: float, step: float) -> 
             zs = smap.z(x, y)
             if not math.isfinite(zs):
                 return [], [f'projection : le parcours sort de la pièce (X {x:.2f}, Y {y:.2f}) — rien d\'écrit']
+            if m.kind == 'rapid' and foot and z > 0:     # le bord de l'outil passe aussi au-dessus de la pièce
+                zs = max(zs, _over(smap.z, foot, x, y))
             out.append(Move(m.kind, x, y, zs + z, fin=m.fin))
         prev = (m.x, m.y, m.z, high)
     return out, []
@@ -233,7 +507,7 @@ def _normal(smap: SurfaceMap, x: float, y: float):
 
 
 def local_project(moves: list[Move], smap: SurfaceMap, guide, safe_z: float, step: float,
-                  ref=None) -> tuple[list[Move], list[str]]:
+                  ref=None, tool=None) -> tuple[list[Move], list[str]]:
     """Projection locale (TypeEdit) : le dessin à plat est posé le long de la
     courbe guide sur la surface — son point de référence (coin bas-gauche
     des parcours, ou `ref`) au départ de la guide ; l'abscisse devient la
@@ -267,7 +541,7 @@ def local_project(moves: list[Move], smap: SurfaceMap, guide, safe_z: float, ste
         B = (N[1] * T[2] - N[2] * T[1], N[2] * T[0] - N[0] * T[2], N[0] * T[1] - N[1] * T[0])
         bn = math.sqrt(sum(c * c for c in B)) or 1.0
         return P, tuple(c / bn for c in B)
-    out, prev = [], None
+    out, prev, foot = [], None, _foot(tool)
     for m in moves:
         high = m.z >= safe_z - 1e-9
         pts = []
@@ -288,6 +562,8 @@ def local_project(moves: list[Move], smap: SurfaceMap, guide, safe_z: float, ste
             zs = smap.z(qx, qy)
             if not math.isfinite(zs):
                 return [], [f'projection locale : le parcours sort de la pièce (X {qx:.2f}, Y {qy:.2f}) — rien d\'écrit']
+            if m.kind == 'rapid' and foot and z > 0:
+                zs = max(zs, _over(smap.z, foot, qx, qy))
             out.append(Move(m.kind, qx, qy, zs + z, fin=m.fin))
         prev = (m.x, m.y, m.z, high)
     return out, [f'projection locale : {total:.2f} mm de courbe guide sur la surface']

@@ -29,9 +29,21 @@ def eye_pixmap(on: bool, color: str = '', size: int = 18) -> QPixmap:
     return pm
 
 
+#: icônes déjà peintes : les mêmes à chaque ligne des listes (600 repeintes à chaque Ctrl+Z sur 300 opérations)
+_ICONS: dict = {}
+
+
+def _kept(key: tuple, paint) -> QIcon:
+    if key not in _ICONS:
+        if len(_ICONS) > 256:
+            _ICONS.clear()
+        _ICONS[key] = QIcon(paint())
+    return QIcon(_ICONS[key])
+
+
 def eye_icon(on: bool, color: str = '', size: int = 18) -> QIcon:
     """L'icône de l'œil : ouvert (`on`), à la couleur du tracé qu'il montre, ou barré."""
-    return QIcon(eye_pixmap(on, color, size))
+    return _kept(('œil', bool(on), color, size), lambda: eye_pixmap(on, color, size))
 
 
 #: couleurs du bouton marche/arrêt : en marche, en partie (des parcours à l'arrêt), à l'arrêt
@@ -57,7 +69,8 @@ def power_pixmap(on, size: int = 18) -> QPixmap:
 
 def power_icon(on, size: int = 18) -> QIcon:
     """L'icône du bouton marche/arrêt : en marche (`on`, vert), à l'arrêt (gris), en partie (None, orangé)."""
-    return QIcon(power_pixmap(on, size))
+    on = None if on is None else bool(on)
+    return _kept(('marche', on, size), lambda: power_pixmap(on, size))
 
 
 _CHECK = QStyleOptionViewItem.ViewItemFeature.HasCheckIndicator

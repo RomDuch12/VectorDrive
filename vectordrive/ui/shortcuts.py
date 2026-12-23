@@ -564,7 +564,7 @@ FIXED_KEYS = (
     ('Rectangle de sélection', 'E (bouton de la souris tenu)', 'Objets touchés ou entièrement inclus ; gardé pour les '
                                                                'suivants'),
     ('Plan de travail', 'Échap', 'Abandonner l’outil en cours ; sans outil : vider la sélection'),
-    ('Repérage (F11)', 'Échap', 'Avec la flèche : effacer les marqueurs posés ; avec un outil : le finir, et eux avec'),
+    ('Repérage (F11)', 'Échap', 'Avec la flèche : effacer les marqueurs posés ; avec un outil : le finir, ils restent'),
     ('Plan de travail', 'Alt', 'Accrochage : le point suivant sous le curseur (multi-accrochage de TypeEdit)'),
     ('Tracé (polyligne, Bézier, courbes…)', 'Entrée', 'Terminer le tracé'),
     ('Tracé (polyligne, Bézier, courbes…)', 'Retour arrière', 'Retirer le dernier point posé'),
@@ -963,8 +963,9 @@ def dialog_class():
                     return False
             data = {'format': 'vectordrive-raccourcis', 'version': 1, 'jeu': self.scheme, 'reglages': self.custom,
                     'typeedit': self.te_entries}
+            from ..io.registry import write_whole_text
             try:
-                pathlib.Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+                write_whole_text(path, json.dumps(data, ensure_ascii=False, indent=1))
             except OSError as ex:
                 QMessageBox.warning(self, tr('Raccourcis clavier'), str(ex))
                 return False

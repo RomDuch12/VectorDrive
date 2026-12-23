@@ -11,14 +11,14 @@ from __future__ import annotations
 import math
 import weakref
 
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QByteArray, QDataStream, QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QFont, QPolygonF, QColor, QKeyEvent, QMouseEvent, QPainter,
                            QPainterPath, QPainterPathStroker, QPen, QPixmap, QTransform,
                            QWheelEvent)
 from PySide6.QtWidgets import QWidget
 
 from ..cam import travel
-from ..core import geom
+from ..core import geom, geom_native
 from ..core.document import Document, Group, Image, Item, Shape, Text
 from ..core.geom import Affine, Conic, Cubic, Line, Path
 from ..core.snap import LABELS as SNAP_LABELS, Snap
@@ -102,8 +102,20 @@ def conic_cubics_fast(c: Conic, tol: float = 1e-3) -> list:
     return out
 
 
+#: segments à partir desquels `to_qpath` passe par le moteur natif (en dessous, Qt point par point va plus vite)
+QPATH_MIN = 24
+
+
 def to_qpath(p: Path) -> QPainterPath:
     q = QPainterPath()
+    # le même chemin, écrit d'un bloc (23/12)
+    data = geom_native.qpath_bytes(p) if p.segment_count() >= QPATH_MIN else None
+    if data is not None:
+        ds = QDataStream(QByteArray(data))
+        ds >> q
+        if ds.status() == QDataStream.Status.Ok:
+            return q
+        q = QPainterPath()
     q.setFillRule(Qt.FillRule.OddEvenFill)
     for c in p.contours:
         if not c.segments:
@@ -140,6 +152,12 @@ def dib_to_qimage(data: bytes):
     bmp = b'BM' + struct.pack('<IHHI', 14 + len(data), 0, 0, off) + data
     img = safe_image.decode(bmp)
     return None if img.isNull() else img
+
+
+def display_entry(src) -> tuple:
+    """(tracé, QPainterPath, rectangle) : une entrée du cache d'affichage (`Canvas._entry`)."""
+    q = to_qpath(src)
+    return src, q, _cull_rect(q)
 
 
 def item_path(it: Item) -> Path | None:
@@ -197,6 +215,18 @@ def _transformed_shapes(items: list, m: Affine, qt: QTransform, entries: list) -
             else:
                 e = None
             out.append((t, e))
+    return out
+
+
+def _transformed_each(jobs: list) -> list:
+    """`_transformed_shapes` avec une matrice par forme (`Canvas.transform_each`) ; `jobs` : [(forme, matrice, entrée du
+    cache d'affichage ou None)]."""
+    from ..core import progress as P
+    out = []
+    for k, (it, m, e) in enumerate(jobs):
+        if not k % 500:
+            P.step(k, len(jobs))
+        out += _transformed_shapes([it], m, QTransform(m.a, m.b, m.c, m.d, m.e, m.f), [e])
     return out
 
 
@@ -548,7 +578,7 @@ class Canvas(QWidget):
         return what, at
 
     def forget_marks(self, everywhere: bool = False) -> int:
-        """Marqueurs du repérage oubliés (fin de l'outil, Échap avec la flèche) ; `everywhere` : aussi ceux mis de
+        """Marqueurs du repérage oubliés (Maj+W, Échap avec la flèche) ; `everywhere` : aussi ceux mis de
         côté avec les autres dessins. Leur nombre dans ce dessin."""
         n = self.snap.clear_marks()
         if everywhere:
@@ -796,10 +826,13 @@ class Canvas(QWidget):
         e = self._cache.get(id(src))
         if e is not None and e[0] is src:
             return e
-        q = to_qpath(src)
-        e = (src, q, _cull_rect(q))
+        e = display_entry(src)
         self._cache[id(src)] = e
         return e
+
+    def keep_entries(self, entries: list) -> None:
+        """Chemins d'affichage calculés d'avance (`display_entry`, dans un fil), mis dans le cache."""
+        self._cache.update((id(e[0]), e) for e in entries)
 
     def _oriented(self, src) -> list:
         """[(sens, QPainterPath)] d'un tracé (Ctrl+7), depuis le cache."""
@@ -2476,6 +2509,45 @@ class Canvas(QWidget):
                                 q = qt.map(e[1])
                                 self._cache[id(src)] = (src, q, _cull_rect(q))
         self.selection = new_sel
+        self._prune = True                               # (les chemins d'affichage d'avant : pas gardés sans fin)
+        self.documentChanged.emit()
+        self.selectionChanged.emit()
+        self.update()
+        return True
+
+    def transform_each(self, moves: list) -> bool:
+        """Chaque objet par sa propre matrice (`moves` : [(objet du dessin, matrice)]) en un seul changement du dessin —
+        aligner 6 000 objets un par un reparcourait tout le dessin à chacun (22/12 : plusieurs minutes sans réponse).
+        Les objets changés deviennent la sélection. Le pas d'annulation est à l'appelant. Rend vrai si c'est fait, faux
+        sinon (rien, ou calcul d'une grosse sélection annulé : rien n'a changé)."""
+        by_id = {id(it): m for it, m in moves}
+        doc = self.doc
+        spots = [(L, i, it) for L in doc.layers for i, it in enumerate(L.items) if id(it) in by_id]
+        if not spots:
+            return False
+        items = [it for _L, _i, it in spots]
+        if all(type(it) is Shape for it in items):       # comme `_transform_big` : dans un fil si c'est gros
+            jobs = [(it, by_id[id(it)], self._entry(it) if it.path else None) for it in items]
+            if sum(it.path.segment_count() for it in items) > self.TRANSFORM_THREAD_SEGMENTS:
+                from ..i18n import tr
+                from .progress import Cancelled, run
+                try:
+                    got = run(self.window(), tr('Transformer la sélection'), _transformed_each, jobs)
+                except Cancelled:
+                    return False
+                if self.doc is not doc or any(not any(L is x for x in doc.layers) or i >= len(L.items) or
+                                              L.items[i] is not it for L, i, it in spots):
+                    return False                         # le dessin a changé pendant le calcul : rien n'est posé
+            else:
+                got = _transformed_each(jobs)
+        else:                                            # textes, groupes, images : leurs chemins refaits à l'affichage
+            got = [(it.transformed(by_id[id(it)]), None) for it in items]
+        for (L, i, _it), (t, e) in zip(spots, got):
+            L.items[i] = t
+            if e is not None:
+                self._cache[id(e[0])] = e
+        self.selection = [t for t, _e in got]
+        self._prune = True
         self.documentChanged.emit()
         self.selectionChanged.emit()
         self.update()
@@ -2517,6 +2589,7 @@ class Canvas(QWidget):
             if e is not None:
                 self._cache[id(e[0])] = e
         self.selection = new_sel
+        self._prune = True                               # (les chemins d'affichage d'avant : pas gardés sans fin)
         self.documentChanged.emit()
         self.selectionChanged.emit()
         self.update()
@@ -2911,8 +2984,10 @@ class Canvas(QWidget):
                     if math.dist(m[:2], dp) <= tol:
                         if self.undo_push:
                             self.undo_push()
-                        del marks[i]
-                        if not marks:
+                        left = marks[:i] + marks[i + 1:]      # liste neuve : le pas d'annulation garde l'ancienne
+                        if left:
+                            leaf.extra['tabs_xy'] = left
+                        else:
                             leaf.extra.pop('tabs_xy', None)
                         self.documentChanged.emit()
                         return False
@@ -2929,7 +3004,7 @@ class Canvas(QWidget):
             return None
         if self.undo_push:
             self.undo_push()
-        best[1].extra.setdefault('tabs_xy', []).append([best[2][0], best[2][1]])
+        best[1].extra['tabs_xy'] = [*(best[1].extra.get('tabs_xy') or []), [best[2][0], best[2][1]]]
         self.documentChanged.emit()
         return True
 
@@ -3929,7 +4004,7 @@ class Canvas(QWidget):
             return
         if k == Qt.Key.Key_Escape:
             if self.tool == 'select' and not self._drag and not self.snap.auto_marks:
-                self.forget_marks()                      # la flèche n'a pas de fin : Échap oublie ses marqueurs
+                self.forget_marks()                      # avec un outil, Échap le finit et les garde
             self._drag = None
             if self.tool_obj is not None:
                 self.tool_obj.cancel()

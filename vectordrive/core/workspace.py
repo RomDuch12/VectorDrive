@@ -1159,7 +1159,8 @@ def save_user(ws: Workspace) -> pathlib.Path:
         raise ValueError('espace de travail sans nom')
     f = _file(ws.name)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(ws.to_dict(), ensure_ascii=False, indent=1), encoding='utf-8')
+    from ..io.registry import write_whole_text
+    write_whole_text(f, json.dumps(ws.to_dict(), ensure_ascii=False, indent=1))
     return f
 
 

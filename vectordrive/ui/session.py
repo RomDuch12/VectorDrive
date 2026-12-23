@@ -64,6 +64,20 @@ def fin_spans(moves) -> list:
     return out
 
 
+def rate_spans(moves) -> list:
+    """[[début, fin), avance] des suites de mouvements à avance propre (`model.Rate`)."""
+    from ..cam.model import Rate
+    out: list = []
+    for i, m in enumerate(moves):
+        fin = getattr(m, 'fin', False)
+        if isinstance(fin, Rate):
+            if out and out[-1][1] == i and out[-1][2] == float(fin):
+                out[-1][1] = i + 1
+            else:
+                out.append([i, i + 1, float(fin)])
+    return out
+
+
 def pass_marks(moves) -> list:
     """[[rang, k]] des débuts de passages laser (`cam.strategies.pass_marks`)."""
     from ..cam.strategies import pass_marks as marks
@@ -90,6 +104,9 @@ def paths_bytes(tps) -> bytes:
                       'fin': fin_spans(moves)})
         if getattr(tp, 'finishes', None) is not None:    # un morceau garde l'avance de son parcours entier
             heads[-1]['finishes'] = bool(tp.finishes)
+        rates = rate_spans(moves)                        # avances propres (boucles trochoïdales)
+        if rates:
+            heads[-1]['avances'] = rates
         marks = pass_marks(moves)                        # débuts des passages laser (`strategies.mark_pass`)
         if marks:
             heads[-1]['passes'] = marks
@@ -106,7 +123,7 @@ def paths_bytes(tps) -> bytes:
 
 def paths_from_bytes(data: bytes) -> list:
     """Octets (PATHS_MAGIC) ou ancien JSON gzip → parcours."""
-    from ..cam.model import Move, Toolpath
+    from ..cam.model import Move, Rate, Toolpath
     raw = gzip.decompress(data)
     if not raw.startswith(PATHS_MAGIC):
         return _paths_from_json(json.loads(raw))
@@ -134,6 +151,10 @@ def paths_from_bytes(data: bytes) -> list:
         for a, b in h.get('fin', []):                    # les passes de finition (leur avance)
             for i in range(max(0, int(a)), min(int(b), len(tp.moves))):
                 tp.moves[i].fin = True
+        for a, b, rate in h.get('avances', []):          # les avances propres
+            rate = Rate(rate)
+            for i in range(max(0, int(a)), min(int(b), len(tp.moves))):
+                tp.moves[i].fin = rate
         for i, k in h.get('passes', []):                 # les débuts des passages laser
             if 0 <= int(i) < len(tp.moves):
                 tp.moves[int(i)].passe = int(k)
@@ -190,6 +211,9 @@ def snapshot(win) -> dict:
         entry = {'path': t.path, 'modified': bool(t.modified), 'view': list(t.view) if t.view else None,
                  'source': getattr(t.doc, 'source_path', None) or None, 'file': None, 'paths': None,
                  'current': i == win.doc_index, 'uid': t.uid, 'title': t.title, 'pinned': bool(t.pinned)}
+        if keep_doc and t.path:                            # le fichier tel qu'il a été lu ou écrit : changé par un
+            seen = getattr(win, '_file_stamps', {}).get(os.path.normcase(os.path.abspath(t.path)))
+            entry['seen'] = list(seen) if seen else None   # autre poste avant la réouverture, Ctrl+S le dira
         cp = getattr(win, 'cam_panel', None)
         if cp is not None and t.toolpaths:                 # ce qu'on savait de leur calcul : gardé avec eux
             entry['cam'] = cp.memo_of(t.doc)
@@ -201,6 +225,7 @@ def snapshot(win) -> dict:
         docs.append((entry, snap, list(t.toolpaths) if t.toolpaths else None))
     r = win.ribbon
     return {'docs': docs, 'written': dict(getattr(win, '_session_written', {}) or {}), 'win': win,
+            'names': win.__dict__.setdefault('_session_names', {}),
             'pending': [dict(p['e'], rank=p['k']) for p in getattr(win, '_session_pending', ())],  # (15/12)
             'ribbon': r.tabText(r.currentIndex()) if r.currentIndex() >= 0 else '',
             'geometry': bytes(win.saveGeometry().toBase64()).decode('ascii'),
@@ -276,6 +301,20 @@ def _attach_source(doc, folder: pathlib.Path, entry: dict) -> None:
     native.attach_source(doc, data)
 
 
+def _drawing_name(names: dict, uid: str, n: int, folder: pathlib.Path, taken: set) -> str:
+    """Le fichier du dessin de l'onglet `uid` : le sien d'une sauvegarde à l'autre, jamais celui d'un autre onglet.
+    Nommé par le rang (avant le 22/12), un arrêt entre deux dessins et l'index rendait à un onglet le dessin et au
+    chemin d'un autre (onglet fermé ou déplacé depuis la sauvegarde d'avant)."""
+    key = (os.path.normcase(str(folder)), uid)
+    name = names.get(key)
+    if name is None or name in taken:
+        while f'dessin_{n}.vdz' in taken or (folder / f'dessin_{n}.vdz').exists():
+            n += 1
+        name = names[key] = f'dessin_{n}.vdz'
+    taken.add(name)
+    return name
+
+
 def write(snap: dict, folder: pathlib.Path) -> pathlib.Path:
     """Écrit un instantané (peut tourner dans un fil de fond) ; rend l'index.
     Les parcours d'un onglet sont réécrits seulement s'ils ont changé depuis
@@ -290,11 +329,13 @@ def write(snap: dict, folder: pathlib.Path) -> pathlib.Path:
     names: dict = {}
     pending = snap.get('pending') or []                  # (15/12) entrées de la session encore en lecture : gardées
     taken = {p['file'] for p in pending if p.get('file')}               # telles quelles, leurs fichiers aussi
+    files = snap.get('names')
+    files = {} if files is None else files               # {(dossier, uid de l'onglet) : nom de son dessin}
     for n, (entry, doc_snap, paths) in enumerate(snap['docs']):
         e = dict(entry)
         uid = e.pop('uid', None) or str(n)
         if doc_snap is not None:
-            e['file'] = f'dessin_{n}.vdz' if f'dessin_{n}.vdz' not in taken else f'dessin_{n}_{uid}.vdz'
+            e['file'] = _drawing_name(files, uid, n, folder, taken)
             src = native.vnd_source(doc_snap)
             if src is not None:
                 data = doc_snap.extra['vnd_source']
@@ -459,6 +500,8 @@ class Reopen:
             return
         if not aside:
             t = win.docs[win.doc_index]
+        if kind == 'doc' and path and e.get('seen'):       # le dessin vient de la session, pas du fichier : sa date
+            win._stamp_file(path, tuple(e['seen']))        # d'alors, jamais celle d'aujourd'hui
         if self.steps:
             self._put(k, t)
         t.title, t.pinned = str(e.get('title') or ''), bool(e.get('pinned'))     # son nom donné, son épingle

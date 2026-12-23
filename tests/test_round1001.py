@@ -151,6 +151,7 @@ class Bars(Base):
         acts = {a.text(): a for a in m.actions() if a.text()}
         self.assertEqual([t for t in acts if t not in (tr('Au-dessus de'), tr('Au-dessous de'),     # 1028
                                                        'Titres entiers dans les onglets',             # 1049
+                                                       tr('Renommer l’onglet…'), tr('Noms d’office'),  # 1443
                                                        tr('Tous les panneaux'))],                     # rcol2
                          [tr('Seul à gauche'), tr('Seul à droite'), tr('Masquer'),   # rcol2 : le modèle du 27/11
                           tr('Plein écran translucide'), tr('Détacher seul')])                # 1093

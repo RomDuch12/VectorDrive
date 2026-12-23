@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout,
                                QInputDialog, QLabel, QLineEdit, QListWidget, QListWidgetItem, QPlainTextEdit,
-                               QPushButton, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+                               QPushButton, QSpinBox, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from ..i18n import tr
 from ..io import blackbox as BB
@@ -254,11 +254,32 @@ class QuotePageDialog(QDialog):
         self.preview = QLabel()
         self.preview.setFixedSize(PREVIEW_W, PREVIEW_H)
         right.addWidget(self.preview, 0, Qt.AlignmentFlag.AlignHCenter)
+        self.turn = QWidget()                            # 23/12 : les pages d'un long devis, une à la fois
+        row = QHBoxLayout(self.turn)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.page_label, self._page_at = QLabel(), 0
+        self.page_prev, self.page_next = QToolButton(), QToolButton()
+        for b, arrow, d, tip in ((self.page_prev, Qt.ArrowType.LeftArrow, -1, tr('Page précédente')),
+                                 (self.page_next, Qt.ArrowType.RightArrow, 1, tr('Page suivante'))):
+            b.setArrowType(arrow)
+            b.setToolTip(tip)
+            b.clicked.connect(lambda _=False, d=d: self.turn_page(d))
+        row.addStretch(1)
+        for b in (self.page_prev, self.page_label, self.page_next):
+            row.addWidget(b)
+        row.addStretch(1)
+        self.turn.hide()
+        right.addWidget(self.turn)
         self.note = QLabel(tr('Exemple : aucun devis calculé — la mise en page réglée ici sert aux prochains devis et '
                               'à la page 2 du BAT') if self.example else '')
         self.note.setWordWrap(True)
         self.note.setVisible(self.example)
         right.addWidget(self.note)
+        self.missing = QLabel()                          # ce qui ne tient pas sur la page
+        self.missing.setWordWrap(True)
+        self.missing.setStyleSheet('color: #e8590c;')
+        self.missing.hide()
+        right.addWidget(self.missing)
         self.lock_note = QLabel()                        # boîte noire du devis (08/12)
         self.lock_note.setWordWrap(True)
         right.addWidget(self.lock_note)
@@ -605,9 +626,24 @@ class QuotePageDialog(QDialog):
     def page_now(self) -> QP.QuotePage:
         return QP.build(self.data(), self.layout_values())
 
+    def turn_page(self, d: int) -> None:
+        """L'aperçu montre la page suivante (`d` = 1) ou précédente (-1) du devis."""
+        self._page_at += d
+        self.show_page(self.page_now())
+
+    def show_page(self, pg) -> None:
+        """Peint le devis `pg` dans l'aperçu : la page où l'on en est, et les flèches s'il y en a plusieurs."""
+        from .batdialog import paint_page
+        pages = [pg, *pg.suite]
+        self._page_at = k = max(0, min(self._page_at, len(pages) - 1))
+        self.preview.setPixmap(paint_page(pages[k].prims, pages[k].width, pages[k].height, PREVIEW_W, PREVIEW_H))
+        self.page_label.setText(tr('Page {0} / {1}').format(k + 1, len(pages)))
+        self.page_prev.setEnabled(k > 0)
+        self.page_next.setEnabled(k < len(pages) - 1)
+        self.turn.setVisible(len(pages) > 1)
+
     def refresh(self) -> None:
         """L'aperçu refait ; la mise en page gardée (celle des prochains devis et du BAT)."""
-        from .batdialog import paint_page
         L = self.layout_values()
         if not BB.active(self.settings):                 # boîte noire : rien dans les réglages du poste (08/12)
             QP.save_layout(L, self.settings)
@@ -618,9 +654,12 @@ class QuotePageDialog(QDialog):
                 pass
         try:
             pg = QP.build(self.data(), L)
-            self.preview.setPixmap(paint_page(pg.prims, pg.width, pg.height, PREVIEW_W, PREVIEW_H))
+            self.show_page(pg)
             self.preview.setToolTip(tr('{0} ligne(s) ne tiennent pas sur la page').format(pg.hidden) if pg.hidden
                                     else '')
+            self.missing.setText('\n'.join(pg.rappels))
+            self.missing.setMinimumHeight(self.missing.heightForWidth(PREVIEW_W))   # la fenêtre lui fait la place
+            self.missing.setVisible(bool(pg.rappels))
         except Exception as ex:                          # aperçu seulement : jamais bloquant
             self.preview.setText(str(ex))
 

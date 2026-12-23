@@ -44,6 +44,21 @@ DENIED_KEYS = frozenset((
     'add_svg_font', 'plate_remnant', 'stepgen_drawing', 'cam_machines', 'step_depot_folder', 'assistant_ia',
     'cam_typeedit', 'ribbon_editor', 'shortcuts', 'mouse_settings', 'ui_mode', 'news', 'font_editor',
     'texture_create'))
+#: ses réglages (`settings`) sont ceux d'une commande refusée ci-dessus (…_options) ou de F10
+NO_SETTINGS = frozenset(('punch', 'tool_punchout', 'text_italic', 'text_underline', 'tool_text', 'tool_center_line'))
+#: les fenêtres des commandes, en tête du guide des commandes (`read_documentation`)
+WINDOWS_DOC = """Commands that open a settings window (run_command)
+1. Select the objects (select_objects), find the key (list_commands), run it: you get the fields of its window (name,
+type, value, unit, min, max, choices) and nothing is done.
+2. Run it again with "values": {"field name": value, ...}. A field you leave out keeps the value shown; a "choice" takes
+one of its choices, "choices" a list of them, "tab" the title of a tab. {} presses OK with the values shown. A wrong
+value, or one out of range, is refused and nothing is done.
+3. A second window that follows: its values go in "then", a list (at most 3 windows in all).
+One command, one undo step. "settings": true opens the settings kept by a tool (the right click on its button).
+Fields named "inactive" depend on another choice; "left_to_the_user" ones (keys, paths, addresses) are never filled.
+Examples: line to closed outline of thickness 2 mm: stroke {"Rayon": 1}; offset, fillet, chamfer, texture, var_stroke
+(variable width), perforate, duplicate, fill_plate, nib_stroke. Field names are in the language of the window.
+"""
 #: au plus tant de pas pour un script lancé par l'assistant, tant de segments dessinés
 SCRIPT_STEPS = 200000
 SCRIPT_SEGMENTS = 20000
@@ -74,7 +89,7 @@ CAM_FIXED = frozenset({'id', 'kind', 'items', 'sources', 'gravure_rule', 'finish
 CAM_FREE_TEXT = frozenset({'pass_depths'})
 CAM_STEP_FIELDS = frozenset({'step_down', 'peck', 'troch_step', 'vcarve_step', 'stepover_mm', 'resolution', 'hatch_step',
                              'line_step', 'fill_dx', 'fill_dy', 'wobble_pitch', 'pitch', 'tex_len_min', 'tex_len_max',
-                             'tab_spacing'})
+                             'tab_spacing', 'troch_pitch', 'troch_down'})
 CAM_STEP_MIN = 0.01
 #: jamais négatifs (le formulaire : les valeurs de l'outil, au moins 0 ; les hauteurs de dégagement : jamais sous la
 #: surface) ; la profondeur au plus (mm)
@@ -82,7 +97,7 @@ CAM_POSITIVE = frozenset({'step_down', 'feed', 'plunge', 'spindle', 'finish_feed
                           'safe_z_faced'})
 CAM_DEPTH_MAX = 500.0
 CAM_FLOAT_MAX = 100000.0
-CAM_INT_MAX = {'copies_x': 200, 'copies_y': 200, 'laser_passes': 100, 'tabs': 200, 'tab_max': 200,
+CAM_INT_MAX = {'troch_push': 100, 'troch_fin_n': 20, 'copies_x': 200, 'copies_y': 200, 'laser_passes': 100, 'tabs': 200, 'tab_max': 200,
                'parallel_slices': 100}
 CAM_PROGRAM_CHARS = 40000
 #: le programme écrit par l'assistant (`cam_write_program`) : au plus tant de noms essayés (« nom (2) »…)
@@ -508,6 +523,8 @@ class ToolSet:
         a('undo', 'Undo the last change (one step of the undo history of the window).', _schema({}), self.undo, True)
         if self.extended:                                # le panneau de l'assistant seulement, pas le serveur MCP
             self._declare_extended(a)
+        else:
+            self._declare_commands(a)
 
     def get_document(self, _args: dict) -> dict:
         doc = self.doc
@@ -823,6 +840,21 @@ class ToolSet:
         self.win.undo()
         return {'objects': sum(len(L.items) for L in self.doc.layers)}
 
+    def _declare_commands(self, a) -> None:
+        """Les commandes de l'application et leurs fenêtres : au panneau et au serveur MCP (23/12)."""
+        a('list_commands', 'The commands (ribbon, menus): key, label, tip, shortcut, enabled. '
+          '"query": only those whose key, label or tip contains all its words.',
+          _schema({'query': {'type': 'string'}}), self.list_commands)
+        a('run_command', 'Run a command by its key (list_commands), as its button does, on the '
+          'selection. If it opens a settings window, nothing is done and you get its fields; run it again '
+          'with "values" {field name: value} to fill them and press OK ({}: OK as shown; "then": the values of the '
+          'windows that follow). "settings": true: the settings of a tool (its right click) instead. Commands that '
+          'save, export, print, open or close files, change settings or clear the history are refused; questions '
+          'stay for the user.',
+          _schema({'key': {'type': 'string'}, 'values': {'type': 'object'},
+                   'then': {'type': 'array', 'items': {'type': 'object'}}, 'settings': {'type': 'boolean'}}, ['key']),
+          self.run_command, True)
+
     def _declare_extended(self, a) -> None:
         a('memory_read', 'Read your persistent memory (shared by all conversations).', _schema({}), self.memory_read)
         a('memory_write', f'Write your persistent memory: mode "append" (default) adds the text at the end, "replace" '
@@ -854,15 +886,7 @@ class ToolSet:
           'only the sections that contain it), "step" (how to make STEP parts with the step tools).',
           _schema({'topic': {'type': 'string', 'enum': ['scripts', 'commands', 'step']}, 'query': {'type': 'string'}},
                   ['topic']), self.read_documentation)
-        a('list_commands', 'The commands of the application (ribbon, menus): key, label, tip, shortcut, enabled. '
-          '"query": only those whose key, label or tip contains it.',
-          _schema({'query': {'type': 'string'}}), self.list_commands)
-        a('run_command', 'Run a command of the application by its key (from list_commands), as if the user clicked '
-          'it: it acts on the selection like the button does. Commands that save, export, print, write files, open or '
-          'close drawings, switch tabs, change the settings or clear the history are refused. '
-          'A command that opens a window (form, question) does not wait: the window is closed unanswered and you are '
-          'told what it asked; prefer the tools that take parameters.',
-          _schema({'key': {'type': 'string'}}, ['key']), self.run_command, True)
+        self._declare_commands(a)
         a('cam_machines', 'CAM: the machines (post-processors) available, and the one this drawing uses.', _schema({}),
           self.cam_machines)
         a('cam_set_machine', 'CAM: choose the machine (post-processor) of this drawing by its key (cam_machines). One '
@@ -905,8 +929,9 @@ class ToolSet:
           _schema({'ids': {'type': 'array', 'items': {'type': 'string'}}}), self.cam_compute, True)
         a('cam_program', f'CAM: the machine program of the toolpaths shown, as it would be written (nothing is written '
           f'to disk: cam_write_program writes it in your copies folder). "recompute": toolpaths redone first if the '
-          f'drawing changed since. At most {CAM_PROGRAM_CHARS} characters per file.',
-          _schema({'recompute': {'type': 'boolean'}}), self.cam_program, True)
+          f'drawing changed since. At most {CAM_PROGRAM_CHARS} characters per file. "check": true gives instead what '
+          f'the check before writing says ("blocking", "checks", "warnings"), without writing anything.',
+          _schema({'recompute': {'type': 'boolean'}, 'check': {'type': 'boolean'}}), self.cam_program, True)
         a('cam_write_program', 'CAM: write the machine program of the toolpaths, as the Post-process button does, '
           'with the machine of this drawing (cam_machines), into your copies folder only: never anywhere else, never '
           'over an existing file (a name taken: "name (2)"…). The check before writing runs first, as in the CAM '
@@ -1179,22 +1204,27 @@ class ToolSet:
         try:
             text = (here / name).read_text(encoding='utf-8')
         except OSError:
-            return {'topic': topic, 'text': '', 'note': 'the guide is not installed here: use list_commands'}
+            return {'topic': topic, 'text': WINDOWS_DOC, 'note': 'the guide is not installed here: use list_commands'}
         if query:
             parts = text.split('\n#')
             text = '\n#'.join(p for p in parts if query in p.lower())
+        text = WINDOWS_DOC + '\n' + text
         return {'topic': topic, 'text': text[:MAX_DOC], 'truncated': len(text) > MAX_DOC}
 
     def list_commands(self, args: dict) -> dict:
-        query = str(args.get('query') or '').strip().lower()
-        out = []
+        from .forms import flat
+        words, out, best = flat(args.get('query')).split(), [], 1
         for key, act in getattr(self.win, 'A', {}).items():
             if denied(key):                              # refusées : pas montrées
                 continue
             label = act.text().replace('&', '')
             tip = act.toolTip() if act.toolTip() != act.text() else ''
-            if query and query not in f'{key} {label} {tip}'.lower():
+            about = flat(f'{key} {label} {tip}')         # sans accents ni casse, dans tout ordre
+            n = sum(w in about for w in words)
+            if words and n < best:
                 continue
+            if words and n > best:                       # tous les mots ; à défaut, le plus de mots
+                best, out = n, []
             out.append({'key': key, 'label': label, 'tip': tip[:200], 'shortcut': act.shortcut().toString(),
                         'enabled': act.isEnabled()})
         return {'commands': out[:MAX_COMMANDS], 'more': max(0, len(out) - MAX_COMMANDS)}
@@ -1208,13 +1238,43 @@ class ToolSet:
             raise ToolError(f'"{key}" is refused: the assistant never saves, exports, prints, writes files, opens or '
                             f'closes drawings, switches tabs, changes the settings or clears the history '
                             f'(save_copy, when available, writes copies of the drawing)')
-        act = acts[key]
-        if not act.isEnabled():
+        act, values, then = acts[key], args.get('values'), args.get('then') or []
+        if values is not None and not isinstance(values, dict) or not isinstance(then, list) \
+                or not all(isinstance(x, dict) for x in then):
+            raise ToolError('"values" is an object {field name: value}, "then" a list of such objects')
+        run = act.trigger                                # la commande pose son pas d'annulation, comme au clic
+        if args.get('settings') is True:                 # ses réglages (le clic droit sur son bouton)
+            if key in NO_SETTINGS:
+                raise ToolError(f'the settings of "{key}" are left to the user')
+            run = getattr(self.win, '_tool_settings', lambda _a: None)(act)
+            if run is None:
+                raise ToolError(f'"{key}" has no settings of its own: run it without "settings"')
+        elif not act.isEnabled():
             raise ToolError(f'"{key}" is not available now (nothing selected, or another mode)')
-        before = getattr(self.win, '_undo_pushes', 0)
-        act.trigger()                                    # la commande pose son pas d'annulation, comme au clic
+        before, was = getattr(self.win, '_undo_pushes', 0), getattr(self.win.canvas, 'tool', 'select')
         seen = getattr(self, '_seen', None)
-        if seen is not None and seen.asked:              # une question, un formulaire : jamais répondu à sa place
+        if seen is not None and values is not None:
+            seen.answers = [values, *then]
+        bar = getattr(self.win, 'statusBar', lambda: None)()
+        if bar is not None:
+            bar.clearMessage()
+        run()
+        name = act.text().replace('&', '')
+        if seen is not None and (seen.refused or seen.asked and seen.asked[-1].get('form')):
+            asked, seen.asked = list(seen.asked), []
+            form = next(({'window': d['title'], **d['form']} for d in reversed(asked) if d.get('form')), {})
+            self._take_back(getattr(self.win, '_undo_pushes', 0) - before)
+            if seen.refused:                             # une valeur refusée : rien n'est fait, et pourquoi
+                raise ToolError(f'"{key}" was not done, its window was closed without an answer (as Cancel): '
+                                + ' ; '.join(seen.refused) + '. The window: '
+                                + text_content(form)['text'])
+            next_ = ('Nothing is done yet: the window was closed without an answer (as Cancel). Run the command again '
+                     'with ' + ('the same "values" and, in "then", the values of this second window'
+                                if seen.done else '"values" {field name: value}; the fields you leave out keep the '
+                                                  'value shown'))
+            return {'ran': False, 'command': name, **({'filled': seen.done} if seen.done else {}), **form,
+                    'next': next_}
+        if seen is not None and seen.asked:              # une question : jamais répondu à sa place
             from .windows import said
             asked, seen.asked = list(seen.asked), []
             steps = getattr(self.win, '_undo_pushes', 0) - before
@@ -1224,8 +1284,47 @@ class ToolSet:
                 + (f'{steps} undo step(s) had already been made: read the drawing again. ' if steps else '')
                 + f'Do not run "{key}" again: use a tool that takes these values as parameters, or another way; '
                 'failing that, go on with the rest of the request and tell the user to run this command')
-        return {'ran': key, 'objects': sum(len(L.items) for L in self.doc.layers),
-                'selected': [it.id for it in self.win.canvas.selection][:MAX_LISTED]}
+        steps = getattr(self.win, '_undo_pushes', 0) - before
+        self._one_step(steps)
+        out = {'ran': key, 'command': name, 'undo_step': steps > 0,
+               'objects': sum(len(L.items) for L in self.doc.layers),
+               'selected': [it.id for it in self.win.canvas.selection][:MAX_LISTED]}
+        if seen is not None and seen.done:
+            out['windows'] = list(seen.done)
+        if bar is not None and bar.currentMessage():     # « Sélectionnez des traits. » : dit aussi à l'assistant
+            from .forms import scrub
+            out['status_bar'] = scrub(bar.currentMessage())[:300]
+        tool = getattr(self.win.canvas, 'tool', 'select')
+        if tool not in (was, 'select'):
+            out['mouse_tool'] = f'{tool}: now active, it waits for the clicks of the user'
+        if seen is not None and seen.answers and any(seen.answers):
+            out['note'] = 'values not used, no window asked for them: ' + ', '.join(
+                k for v in seen.answers for k in v)
+        return out
+
+    def _take_back(self, steps: int) -> None:
+        """Ce qu'une commande interrompue à sa deuxième fenêtre avait déjà changé est défait, sans rien à rétablir."""
+        for _ in range(max(0, steps)):
+            if self.win._undo:
+                self.win.undo()
+                if self.win._redo:
+                    self.win._redo.pop()
+        if steps > 0:
+            self.win._undo_pushes = max(0, self.win._undo_pushes - steps)
+            self.win._history_changed()
+
+    def _one_step(self, steps: int) -> None:
+        """Les `steps` derniers pas d'annulation, posés par une seule commande : un seul (le premier)."""
+        stack = getattr(self.win, '_undo', None)
+        if steps < 2 or not stack or steps > len(stack):
+            return
+        first = stack[-steps]
+        for later in stack[1 - steps:]:
+            for k, v in later[7].items():
+                first[7].setdefault(k, v)
+        del stack[1 - steps:]
+        self.win._undo_pushes -= steps - 1
+        self.win._history_changed()
 
 
     # --- la FAO (demande du 20/11, 15 h 59 : « Assistant IA peut générer des programmes FAO, sélectionner la machine,
@@ -1312,6 +1411,9 @@ class ToolSet:
                 raise ToolError(f'"{k}": expected a '
                                 f'{type(default).__name__ if default is not None else "simple value"}{why}')
             out[k] = v
+        from ..cam.trochoidal import AUTO
+        if 'troch_mode' not in out and AUTO.keys() & out.keys():     # un réglage du mode manuel : ce mode
+            out['troch_mode'] = 'manuel'
         return out
 
     @staticmethod
@@ -1606,45 +1708,47 @@ class ToolSet:
 
     def cam_program(self, args: dict) -> dict:
         cam = self._cam()
+        if args.get('check'):                            # le contrôle d'avant l'écriture, sans fichier (question 20)
+            return self._cam_check(args)
         got = cam.program_preview(recompute=bool(args.get('recompute', False)))
         files = [{'name': n, 'text': t[:CAM_PROGRAM_CHARS], 'truncated': len(t) > CAM_PROGRAM_CHARS,
                   'characters': len(t)} for n, t in got.get('files', [])]
         return {'machine': got.get('key', ''), 'files': files, 'warnings': list(got.get('warnings', []))[:40],
                 'note': got.get('note', '')}
 
-    # --- le programme écrit (enquête du 12/12 : la demande du 20/11 « générer des programmes FAO » s'arrêtait au
-    # programme montré) : par le post-processeur de la machine choisie, comme le bouton Post-traitement, dans le
-    # dossier des copies seulement, jamais par-dessus un fichier ; la vérification d'avant l'écriture d'abord
-    # (`preflight.inspect` et `preflight.safety`) : un avis bloquant, rien d'écrit ------------------------------------
-    def cam_write_program(self, args: dict) -> dict:
-        import os
+    def _cam_check(self, args: dict) -> dict:
+        """Ce que dit le contrôle d'avant l'écriture, et la relecture du programme, sans rien écrire (23/12)."""
+        from ..cam import postcheck
+        from ..ui.progress import Cancelled, run
+        g = self._cam_ready(args)
+        warnings = list(g['notes'])
+        if g['tps']:
+            try:
+                warnings += run(self.win, tr('Contrôle du programme écrit'), postcheck.verify,
+                                getattr(g['probe'], 'check_files', None) or g['probe'].files, g['tps'], g['setup'],
+                                g['origin'])
+            except Cancelled:
+                warnings.append('reading the program back was cancelled by the user: it was not compared with the '
+                                'toolpaths')
+        warnings += [str(w) for w in g['probe'].warnings]
+        return {'machine': g['key'], 'would_be_written': not g['blocking'], 'blocking': g['blocking'][:20],
+                'checks': g['checks'][:40], 'warnings': list(dict.fromkeys(warnings))[:40],
+                'note': 'check only: nothing was written'}
+
+    def _cam_ready(self, args: dict) -> dict:
+        """Le programme fait en mémoire et ce qu'en dit le contrôle d'avant l'écriture : la même préparation pour le
+        contrôler seulement (`cam_program`, "check") et pour l'écrire (`cam_write_program`)."""
         import pathlib
-        import re as _re
         from ..cam import post
         from ..cam import preflight as PF
         from ..cam import rapid_check as RC
         from ..cam import timing as TM
         from ..core import variables as V
-        if 'copies' in self.without or not copies_allowed(self.win):   # un fichier écrit, comme les copies : coupées
-            raise ToolError('writing files is turned off for the assistant here (F10 › Assistant, or the tools of '
-                            'this AI button): the program is not written; cam_program shows it')
-
-        def valid(text: str) -> bool:                    # un nom de fichier sûr, sans dossier ni extension
-            return bool(_re.fullmatch(r'[\w -]{1,60}', text)) \
-                and not _re.fullmatch(r'(CON|PRN|AUX|NUL|(COM|LPT)[0-9¹²³])', text, _re.IGNORECASE)
         cam = self._cam()
         recompute = args.get('recompute', False)
         if not isinstance(recompute, bool):
             raise ToolError('"recompute" must be true or false')
-        name = args.get('name')
-        if name is not None:
-            if not isinstance(name, str) or _re.search(r'[\\/:]', name) or name.strip() in ('.', '..'):
-                raise ToolError('"name" is a file name only, without folder or drive: the program is written in your '
-                                'copies folder, nowhere else')
-            name = name.strip()
-            if not valid(name):
-                raise ToolError('"name": 1 to 60 letters, digits, spaces, - or _, without extension (not a reserved '
-                                'name of the system)')
+        blocking = []
         s = cam.setup()
         available = post.posts(cam.machines_dir())
         key = s.post if s.post in available or s.post.startswith('mah:') else next(iter(available), '')
@@ -1687,7 +1791,7 @@ class ToolSet:
                 raise ToolError(cam._orient_note())
         try:
             if box is not None:
-                tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
+                tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box, s)
             probe = post.run(key, tps, s, title=title, stem='programme', box_mm=box, origin=origin, doc=mine_doc)
         except Exception as ex:                          # noqa: BLE001 — post absent ou en défaut : dit au modèle
             raise ToolError(f'the post-processor failed: {type(ex).__name__}: {ex}') from ex
@@ -1706,11 +1810,45 @@ class ToolSet:
             blocking = list(dict.fromkeys(blocking + rep.blocking() + (RC.locking(rapids, mode) if mode != 'non'
                                                                        else [])))
             checks = [f'{lv}: {t}' for lv, t in rep.notes if lv != PF.BLOQUANT]
-            if blocking:                                 # refus net : rien n'est écrit, l'avis rendu au modèle
-                raise ToolError('the program is NOT written: the check before writing found what would make it '
-                                'wrong or unsafe (fix it in the drawing or the CAM operations, then call again):\n'
-                                + '\n'.join('- ' + t for t in blocking[:20])
-                                + (f'\n… and {len(blocking) - 20} more' if len(blocking) > 20 else ''))
+        return {'setup': s, 'key': key, 'tps': tps, 'title': title, 'box': box, 'origin': origin, 'mine_doc': mine_doc,
+                'notes': notes, 'probe': probe, 'blocking': blocking, 'checks': checks}
+
+    # --- le programme écrit (enquête du 12/12 : la demande du 20/11 « générer des programmes FAO » s'arrêtait au
+    # programme montré) : par le post-processeur de la machine choisie, comme le bouton Post-traitement, dans le
+    # dossier des copies seulement, jamais par-dessus un fichier ; la vérification d'avant l'écriture d'abord
+    # (`preflight.inspect` et `preflight.safety`) : un avis bloquant, rien d'écrit ------------------------------------
+    def cam_write_program(self, args: dict) -> dict:
+        import os
+        import pathlib
+        import re as _re
+        from ..cam import post
+        if 'copies' in self.without or not copies_allowed(self.win):   # un fichier écrit, comme les copies : coupées
+            raise ToolError('writing files is turned off for the assistant here (F10 › Assistant, or the tools of '
+                            'this AI button): the program is not written; cam_program shows it')
+
+        def valid(text: str) -> bool:                    # un nom de fichier sûr, sans dossier ni extension
+            return bool(_re.fullmatch(r'[\w -]{1,60}', text)) \
+                and not _re.fullmatch(r'(CON|PRN|AUX|NUL|(COM|LPT)[0-9¹²³])', text, _re.IGNORECASE)
+        cam = self._cam()
+        if not isinstance(args.get('recompute', False), bool):
+            raise ToolError('"recompute" must be true or false')
+        name = args.get('name')
+        if name is not None:
+            if not isinstance(name, str) or _re.search(r'[\\/:]', name) or name.strip() in ('.', '..'):
+                raise ToolError('"name" is a file name only, without folder or drive: the program is written in your '
+                                'copies folder, nowhere else')
+            name = name.strip()
+            if not valid(name):
+                raise ToolError('"name": 1 to 60 letters, digits, spaces, - or _, without extension (not a reserved '
+                                'name of the system)')
+        g = self._cam_ready(args)
+        s, key, tps, title, box, origin, mine_doc, notes, checks, blocking = (
+            g[k] for k in ('setup', 'key', 'tps', 'title', 'box', 'origin', 'mine_doc', 'notes', 'checks', 'blocking'))
+        if blocking:                                     # refus net : rien n'est écrit, l'avis rendu au modèle
+            raise ToolError('the program is NOT written: the check before writing found what would make it '
+                            'wrong or unsafe (fix it in the drawing or the CAM operations, then call again):\n'
+                            + '\n'.join('- ' + t for t in blocking[:20])
+                            + (f'\n… and {len(blocking) - 20} more' if len(blocking) > 20 else ''))
         from ..plugins import REGISTRY
         if REGISTRY.post_exports.get(key) or REGISTRY.post_exports.get(post.family(key)):
             notes.append('this machine also has its own export in the CAM panel (job, folder, quantity…): only the '

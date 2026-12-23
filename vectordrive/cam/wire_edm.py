@@ -1126,6 +1126,8 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
         prev = None
         for i, mp in enumerate(mains):
             fwd = (i % 2 == 0) if tab else True
+            if i == 1:
+                c['reprise'] = len(blocks)               # rang du bloc qui ouvre la 2e passe
             seq = mp if fwd else _reverse(mp)
             blocks += [{'op': 'comp', 'cote': comp if fwd else _flip(comp), 'd': i + 1 if comp else 0,
                         'valeur': ds[i] if comp else 0.0},
@@ -1228,7 +1230,17 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
                          f'{steps[freed]["cut"]["n"]}')
         for m, pc in enumerate(pieces, 1):
             chutes.append(_chute(m, pc, steps[pc['step']], T, H, k1, p, angle, mode))
-    for ch in chutes:
+    for ch in chutes:                                    # reprises : la première passe a déjà libéré la pièce
+        c = cuts[ch['contour'] - 1]
+        if len(ds) > 1 and ch['genre'] == 'pièce' and not ch['attache'] and c.get('reprise'):
+            first = c['blocks'][c.pop('reprise')]        # la machine s'arrête avant la 2e passe (demande du 23/12)
+            blocks.insert(next(k for k, b in enumerate(blocks) if b is first), {
+                'op': 'arret', 'ferme': True, 'texte': f'piece du contour {c["n"]} liberee : la tenir avant '
+                                                         'de relancer'})
+            notes.append(f'ATTENTION, contour {c["n"]}{_name(c)} : la première passe libère la pièce. La machine '
+                         f's\'arrête (M00) avant la 2e passe : tenir la pièce (aimant, colle…) avant de '
+                         f'relancer, sinon '
+                         f'{len(ds) - 1} reprise(s) la coupent sans qu\'elle soit tenue. Une attache évite cet arrêt')
         if ch['risque'] in ('moyen', 'fort'):
             notes.append(_chute_text(ch))
             tp.zones.append({'kind': 'chute', 'risque': ch['risque'], 'pts': ch['pts']})
@@ -1265,6 +1277,12 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
         'bride': list(p['bride']),
     }]
     return tp
+
+
+def refused_passes(tp) -> bool:
+    """Un parcours gardé d'avant le 23/12, refusé pour ses reprises sur une pièce libérée : à recalculer (l'arrêt M00
+    manque à ses blocs)."""
+    return any(str(w).startswith(BLOCKING) and 'reprise(s) couperaient une pièce' in str(w) for w in tp.warnings)
 
 
 def _step_data(st: dict, k1: float) -> dict:

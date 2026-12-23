@@ -64,7 +64,7 @@ class Bat(unittest.TestCase):
         self.assertEqual(len(prims) - len(plain), len(marks))
         for pr in marks:
             b = pr.path.bbox()
-            self.assertTrue(10 < b[0] and b[2] < PW - 10 and 10 + 42 < b[1] and b[3] < PH - 10)
+            self.assertTrue(10 < b[0] and b[2] < PW - 10 and 10 + 31.5 < b[1] and b[3] < PH - 10)
         first_line = next(k for k, pr in enumerate(prims) if pr.width > 0 and pr.path.contours
                           and len(pr.path.contours[0].segments) >= 100)     # l'étoile
         self.assertLess(max(prims.index(pr) for pr in marks), first_line)   # en fond : avant le dessin
@@ -91,21 +91,14 @@ class Bat(unittest.TestCase):
         self.assertGreater(min(w, h), 800)                                  # 200 dpi sur la zone du dessin
         self.assertIn('/Im0 Do', content(image))
 
-    def test_notes_wrap_inside_their_cell(self):
+    def test_no_notes_in_the_title_block(self):              # 22/12 : plus de case Remarques
         d = drawing()
         long = ('Graver le logo au centre de la plaque, en respectant la marge de cinq millimètres ; '
                 'fond sablé, bords polis, perçage des quatre coins au diamètre trois.')
-        prims, PW, PH = proof.build(d, info_with(notes=long))
-        tw = PW - 20
-        c2, c3 = 10 + tw * 0.62, 10 + tw * 0.80
-        cell = [pr for pr in prims if pr.fill and pr.width == 0 and pr.path.contours
-                and c2 < pr.path.bbox()[0] < c3 and pr.path.bbox()[1] < 10 + 42]
-        self.assertGreaterEqual(len(cell), 4)                               # « Remarques » et plusieurs lignes
-        self.assertLess(max(pr.path.bbox()[2] for pr in cell), c3)          # avant : une ligne, qui sortait de la case
-        self.assertGreater(min(pr.path.bbox()[1] for pr in cell), 10)
-        lines, size, pitch = proof.notes_lines(long * 6, c3 - c2 - 4, 32)
-        self.assertLess(size, 2.6)                                          # beaucoup de texte : corps réduit
-        self.assertLessEqual(len(lines), int(32 // pitch) + 1)
+        self.assertEqual(len(proof.build(d, info_with(notes=long))[0]), len(proof.build(d, info_with())[0]))
+        lines = proof.wrap_text(long, 2.6, 40.0)                             # (la page des prix s'en sert encore)
+        self.assertGreater(len(lines), 3)
+        self.assertEqual(' '.join(lines), long)
 
 
 class Window(unittest.TestCase):

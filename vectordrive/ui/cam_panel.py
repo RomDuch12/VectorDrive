@@ -20,6 +20,8 @@ from ..i18n import tr
 import itertools as _it
 
 _UNIQUE = _it.count()                       # empreintes illisibles : jamais deux fois la même
+from . import words
+from . import trochoidal_form as TROCH
 from .layers import swatch
 
 #: libellés des champs (outils et opérations)
@@ -62,6 +64,7 @@ LABELS = {
     'thread_start_angle': 'Angle de départ (°, depuis OX)', 'thread_lead': 'Entrée et sortie',
     'thread_lead_dist': "Distance d'entrée / sortie (mm, filetage extérieur)",
     'hole_diameter': 'Ø du trou (mm, 0 = celui du cercle)',
+    'keep_core': 'Garder le noyau (grand trou : le bord seul)',
     'extension': 'Débordement (mm)', 'face_angle': 'Angle des passes (°)', 'face_direction': 'Sens des passes',
     'prism_hollow': 'En creux (sinon en relief)', 'prism_lateral': 'Passes latérales',
     'prism_rest': 'Reste jusqu’à l’outil d’avant (XY) : la matière que les opérations d’avant ont laissée près des '
@@ -89,7 +92,7 @@ LABELS = {
     'vcarve_offset': 'Décalage XY du contour (mm, + vers l\'intérieur)',
     'contour_ref': 'Outil conique : contour respecté', 'trace_mode': 'Mode de tracé',
     'knife_mode': 'Type de découpe', 'knife_angle': 'Angle latéral minimum (°)',
-    'knife_angle_max': 'Angle latéral maximum (°)', 'loop_min_side': 'Longueur min. des côtés (mm)',
+    'knife_angle_max': 'Angle latéral maximum (°)', 'loop_min_side': 'Longueur minimale des côtés (mm)',
     'loop_length': 'Distance entrée/sortie de boucle (mm)', 'loop_radius': 'Rayon de boucle (mm)',
     'loop_check': 'Vérifier les intersections (boucles hors matière et hors dessin)',
     'corner_loops': 'Ajouter des boucles aux angles extérieurs',
@@ -101,6 +104,7 @@ LABELS = {
     'trochoidal': 'Trochoïdal (avance en boucles, rainure plus large que l\'outil)',
     'troch_width': 'Trochoïdal : largeur de rainure (mm, 0 : 1,5 × Ø)',
     'troch_step': 'Trochoïdal : avance par boucle (mm, 0 : 10 % du Ø)',
+    **TROCH.LABELS,
     'sweep_contour_stock': "Surépaisseur du cassé d'angle (mm, -1 : celle des hachures)",
     'pocket_spiral': 'En spirale (passes concentriques sans plongée entre elles)',
     'corner_opt': "Optimisation des angles (reprendre la matière des angles aigus)",
@@ -168,6 +172,7 @@ PRESETS = {
     'trace': ('Tracé', 'gravure', {}, 'conique'),
     'percage': ('Perçage', 'percage', {'depth': 1.0}, 'foret'),
     'decoupe': ('Découpe', 'contour', {'side': 'exterieur', 'depth': 1.0}, 'fraise'),
+    'trochoidal': ('Trochoïdal', 'trochoidal', {'depth': 3.0, 'troch_geom': 'poche'}, 'fraise'),
     'gravure': ('Gravure', 'poche', {}, 'fraise'),
     'decoupe3d': ('Découpe 3D', 'decoupe3d', {'side': 'exterieur', 'depth': 0.5}, 'conique'),
     'gravure3d': ('Gravure 3D', 'vcarve', {'depth': 0.3}, 'conique'),
@@ -199,6 +204,7 @@ UNIFIED = {
                                                 ('laser_decoupe', 'Laser'))),
     'graver': ('Gravure', 'Fond', (('gravure', 'Plat'), ('gravure3d', 'En V'), ('prismatique', 'Prismatique'),
                                    ('laser_gravure', 'Laser'))),
+    'trochoides': ('Trochoïdal', '', (('trochoidal', ''),)),
     'reprise': ('Reprise', '', (('reste', ''),)),
     'relief3d': ('Relief 3D', 'Étape', (('relief', 'Relief'), ('gamme_relief', 'Gamme : ébauche et finition'),
                                         ('finition', 'Finition 3D'), ('finition25d', 'Finition 2,5D'))),
@@ -309,6 +315,7 @@ def toolpath_title(kind: str, preset: str = '', note: str = '') -> str:
 SIDES = {'exterieur': 'Extérieur', 'interieur': 'Intérieur', 'sur': 'Sur le trait'}
 #: champs à choix (listes)
 FIELD_CHOICES = {
+    **TROCH.CHOICES,
     'feed_frame': {'ebauche': 'Ébauche', 'finition': 'Finition'},
     'setup_face': {'': 'Comme le dessin', '+Z': 'Dessus (comme lue)', '-Z': 'Dessous (pièce retournée)',
                    '+X': 'Côté +X', '-X': 'Côté −X', '+Y': 'Côté +Y (arrière)', '-Y': 'Côté −Y (avant)'},
@@ -617,6 +624,7 @@ def path_colors() -> list:
 OP_SECTIONS = [
     ('Outil', ('tool_id', 'ref_tool_id', 'ramp')),   # ramp : bouton « Plongée angulaire » et son angle, sous l'outil
     ('Opération', ('name', 'kind', 'instruction', 'params', 'link_previous', 'rest_previous', 'enabled')),
+    (TROCH.MAIN, TROCH.MAIN_FIELDS), (TROCH.MORE, TROCH.MORE_FIELDS),
     ('Où usiner', ('sources', 'items', 'side', 'climb')),     # sources, items : repliés en fin de formulaire
     ('Profondeurs', ('z_start', 'depth', 'vcarve_step', 'step_down', 'pass_depths', 'pass_order', 'link_passes', 'stock', 'vcarve_finish', 'stock_z', 'finish',
                      'finish_skip_frame', 'relief_band', 'finish_shut_levels',
@@ -632,7 +640,7 @@ OP_SECTIONS = [
                  'sweep_contour', 'sweep_contour_stock', 'sweep_texture', 'tex_depth_min', 'tex_depth_max', 'tex_len_min', 'tex_len_max',
                  'tex_overlap', 'tex_seed')),
     ('Avancé', ('peck', 'drill_points', 'drill_mode', 'drill_feed_retract', 'thread', 'thread_left',
-                     'thread_external', 'thread_start_angle', 'thread_lead', 'thread_lead_dist', 'pitch', 'hole_diameter', 'extension', 'face_angle', 'face_direction',
+                     'thread_external', 'thread_start_angle', 'thread_lead', 'thread_lead_dist', 'pitch', 'hole_diameter', 'keep_core', 'extension', 'face_angle', 'face_direction',
                      'tabs', 'tab_spacing', 'tab_gap', 'tab_max', 'tab_mode', 'tab_width', 'tab_shape',
                      'tab_height', 'common_line', 'chain_cut', 'trochoidal', 'troch_width', 'troch_step',
                      'small_first', 'small_first_by', 'order_mode', 'holes_order',
@@ -652,8 +660,12 @@ OP_SECTIONS = [
 #: formulaire d'opération : la disposition d'origine des sections, en deux colonnes (demandes du 14/11) — en haut
 #: l'outil et les vitesses ; à gauche dessous l'opération, les profondeurs puis « Avancé » (ex-« Particulier »), à
 #: droite les entrées et liaisons ; puis le reste ; Multicopie, Enroulement et Autres tout en bas
-OP_LAYOUT = [['Outil', 'Opération', 'Profondeurs', 'Avancé', 'Où usiner', 'Évidage', 'Angles', 'Multicopie', 'Autres'],
+OP_LAYOUT = [['Outil', 'Opération', 'Profondeurs', 'Avancé', 'Où usiner', 'Évidage', 'Angles', TROCH.MAIN,
+              TROCH.MORE, 'Multicopie', 'Autres'],
              ['Vitesses', 'Entrées et liaisons', 'Laser', 'Boucles', 'Enroulement']]
+#: … d'un usinage trochoïdal : l'outil, la profondeur, puis ses réglages (demande du 23/12)
+TROCH_LAYOUT = [['Outil', 'Profondeurs', TROCH.MAIN] + [k for k in OP_LAYOUT[0] if k not in (
+    'Outil', 'Profondeurs', TROCH.MAIN)], OP_LAYOUT[1]]
 #: … d'un parcours laser : la section Laser en tête de la deuxième colonne (demande du 15/12)
 LASER_LAYOUT = [OP_LAYOUT[0], ['Laser', 'Vitesses', 'Entrées et liaisons', 'Boucles', 'Enroulement']]
 #: sections renommées : (ancien titre, nouveau) — dans les dispositions gardées aussi
@@ -667,6 +679,15 @@ TOOL_SECTIONS = [
     ('Coupe', ('spindle', 'feed', 'finish_feed', 'plunge', 'ramp_feed', 'step_down', 'stepover')),
     ('Laser', ('power', 'pulse', 'frequency', 'couple')),
 ]
+
+
+def _cases_of(kind) -> tuple:
+    """(clé de la disposition gardée, disposition d'origine) des sections du formulaire d'une nature d'opération."""
+    if str(kind).startswith('laser'):
+        return LASER_CASES_KEY, LASER_LAYOUT
+    return (TROCH_CASES_KEY, TROCH_LAYOUT) if kind == 'trochoidal' else (CASES_KEYS[True], OP_LAYOUT)
+
+
 #: champs propres à certaines stratégies : masqués pour les autres
 KIND_FIELDS = {
     'percage': {'peck', 'drill_points', 'drill_mode', 'drill_feed_retract'},
@@ -685,6 +706,7 @@ KIND_FIELDS = {
                 'corner_loops',
                 'loop_angle_min', 'loop_angle_max', 'loop_min_side', 'loop_length', 'loop_radius', 'loop_check',
                 'corner_round', 'offset_add'},
+    'trochoidal': set(TROCH.FIELDS),
     'poche': {'pass_order', 'link_passes', 'link_previous', 'rest_previous',
               'climb', 'stock', 'stock_z', 'finish', 'finish_skip_frame', 'finish_shut_levels', 'contour_ref',
               'vcarve_max_steps', 'relief_band',
@@ -727,7 +749,7 @@ KIND_FIELDS = {
                       'fill_dy', 'hatch_auto'},
     'taraudage': {'thread', 'thread_left', 'pitch', 'climb', 'thread_external', 'thread_start_angle', 'thread_lead',
                   'thread_lead_dist'},
-    'percage_fraise': {'hole_diameter', 'climb'},
+    'percage_fraise': {'hole_diameter', 'climb', 'keep_core'},
     'chanfrein': {'stock'},
     'surfacage': {'extension', 'face_angle', 'face_direction'},
     'instruction': {'instruction', 'params'},
@@ -738,7 +760,7 @@ OPTIONAL = set().union(*KIND_FIELDS.values())
 STOCK_XY = 'Surépaisseur XY : le long des flancs (mm)'
 STOCK_3D = 'Surépaisseur 3D : en XY et en Z (mm)'
 STOCK_LABELS = {
-    **{k: STOCK_XY for k in ('contour', 'poche', 'reste', 'decoupe3d', 'vcarve')},
+    **{k: STOCK_XY for k in ('contour', 'poche', 'reste', 'decoupe3d', 'vcarve', 'trochoidal')},
     **{k: STOCK_3D for k in ('relief', 'surface3d', 'ebauche3d', 'reprise3d', 'niveaux3d')},
     'finition25d': 'Surépaisseur 3D de l’ébauche (mm, le décalage en XY s’y ajoute)',
     'chanfrein': 'Largeur du chanfrein (mm, 0 : 0,2 mm)',
@@ -944,6 +966,10 @@ class OpIllustration(QWidget):
             depth = round(box.deep, 3)
         finish = bool(self.value('finish', False))
         skip = bool(self.value('finish_skip_frame', False))
+        if kind == 'trochoidal':                         # la boucle, à l'échelle
+            TROCH.paint(self, p)
+            p.end()
+            return
         title = QColor('#495057')
         p.setPen(title)
         p.drawText(QRectF(8, 4, W - 16, 18), Qt.AlignmentFlag.AlignLeft,
@@ -1055,8 +1081,13 @@ COLOR_FIELDS = ('sources', 'items')
 LARGE_KEY = 'fao/formulaire_agrandi'
 #: réglage : disposition des cases d'un parcours laser (celle du fraisage n'y change rien)
 LASER_CASES_KEY = 'fao/cases_laser'
+TROCH_CASES_KEY = 'fao/cases_trochoidal'
 #: réglages : disposition des cases (sections) des formulaires d'opération et d'outil
 CASES_KEYS = {True: 'fao/cases_operation2', False: 'fao/cases_outil'}   # « 2 » : la disposition d'origine a changé
+
+
+#: largeur d'écran (points) sous laquelle les libellés du formulaire d'une opération passent à la ligne
+SMALL_SCREEN = 1500
 
 
 class FieldsDialog(QDialog):
@@ -1125,7 +1156,7 @@ class FieldsDialog(QDialog):
             fs = [n for n in fields if n in self.widgets and n not in color]
             if not fs:
                 continue
-            g = QGroupBox(tr(sec_title))
+            g = QGroupBox(words.label(tr(sec_title)))
             if is_op and sec_title == 'Vitesses':        # cadres Ébauche et Finition (demande du 14/11, 19 h 45)
                 self._feed_frames(g, fs)
             else:
@@ -1135,6 +1166,11 @@ class FieldsDialog(QDialog):
             if is_op and (sec_title == 'Laser' or str(obj.kind).startswith('laser')) \
                     and isinstance(g.layout(), QFormLayout):
                 self._narrow(g.layout())
+            elif is_op and self._small_screen():         # 1366, ou 1920 à 150 % : la profondeur était hors de vue
+                for n in fs:                             # (les listes gardent leur largeur : le nom de l'outil se lit)
+                    lab = self.rows[n][0] if n in self.rows else None
+                    if isinstance(lab, QLabel):
+                        lab.setWordWrap(True)
             if is_op and sec_title in EXPERT_SECTIONS and not self._expert() and not self._section_used(fs):
                 g.setProperty('vd_expert_only', True)    # mode simple : pas de multicopie, d'enroulement, d'« autres »
                 g.setVisible(False)
@@ -1144,8 +1180,8 @@ class FieldsDialog(QDialog):
         cols = QHBoxLayout()
         self._laser_cases = is_op and str(obj.kind).startswith('laser')
         self.board = TileBoard(dict(groups), self._cases_settings(),
-                               LASER_CASES_KEY if self._laser_cases else CASES_KEYS[is_op], 2,
-                               default=(LASER_LAYOUT if self._laser_cases else OP_LAYOUT) if is_op else None)
+                               _cases_of(obj.kind)[0] if is_op else CASES_KEYS[False], 2,
+                               default=_cases_of(obj.kind)[1] if is_op else None)
         cols.addWidget(self.board, 1)
         # illustration
         if is_op:
@@ -1238,11 +1274,13 @@ class FieldsDialog(QDialog):
                     break
         if 'params' in self.widgets:
             self._build_params()
+        if is_op and 'troch_geom' in self.widgets:       # usinage trochoïdal : le pas, les recettes, les résultats
+            TROCH.attach(self)
         self._changed()
         if self.wants_proposed_tool():                   # mode expert : l'outil conseillé, proposé et vérifié
             self.propose_tool()
         avail = self.screen().availableGeometry() if self.screen() is not None else None
-        want_w = 980 if is_op else 860
+        want_w = (SMALL_SCREEN if self._small_screen() else 980) if is_op else 860
         want_h = 640
         if avail is not None:
             want_w, want_h = min(want_w, avail.width() - 40), min(want_h, avail.height() - 60)
@@ -1398,7 +1436,7 @@ class FieldsDialog(QDialog):
             if n == 'ramp' and is_op:
                 self._ramp_row(form)
                 continue
-            lab = QLabel(tr(LABELS.get(n, n)))
+            lab = QLabel(words.label(tr(LABELS.get(n, n))))
             if is_op and n == 'name':                    # en tête du formulaire, sur la ligne du modèle
                 self.rows[n] = (lab, self.widgets[n])
                 continue
@@ -1486,6 +1524,11 @@ class FieldsDialog(QDialog):
             self.rows[key] = (lab, w)
         form.insertRow(len(LASER_SOURCE), self.source_note)
         self.source_note.hide()
+
+    def _small_screen(self) -> bool:
+        """L'écran n'a pas la place de deux colonnes de libellés sur une ligne, à côté du schéma."""
+        screen = self.screen()
+        return screen is not None and screen.availableGeometry().width() < SMALL_SCREEN
 
     @staticmethod
     def _narrow(form) -> None:
@@ -1643,12 +1686,14 @@ class FieldsDialog(QDialog):
         return show and n not in LASER_HIDDEN
 
     def _follow_layout(self, kind: str) -> None:
-        """La stratégie devient laser, ou cesse de l'être : les cases dans la disposition qui va avec."""
+        """La stratégie devient laser ou trochoïdale, ou cesse de l'être : les cases dans la disposition qui va
+        avec."""
+        key, order = _cases_of(kind)
         laser = str(kind).startswith('laser')
-        if getattr(self, '_laser_cases', laser) != laser:
+        if self.board.key != key:
             self._laser_cases = laser
-            self.board.key = LASER_CASES_KEY if laser else CASES_KEYS[True]
-            self.board.default = [list(c) for c in (LASER_LAYOUT if laser else OP_LAYOUT)]
+            self.board.key = key
+            self.board.default = [list(c) for c in order]
             self.board.arrange(self.board.saved() or self.board.default_layout())
 
     def _follow_outline(self, kind: str) -> None:
@@ -1703,7 +1748,7 @@ class FieldsDialog(QDialog):
                 if n not in fs:
                     continue
                 wn = self.widgets[n]
-                lab = QLabel(tr(LABELS.get(n, n)))
+                lab = QLabel(words.label(tr(LABELS.get(n, n))))
                 form.addRow(lab, wn)
                 self.rows[n] = (lab, wn)
                 wn.installEventFilter(self)              # clic, focus donné à la souris
@@ -1873,7 +1918,7 @@ class FieldsDialog(QDialog):
         form = QFormLayout(box)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
         for n in fields:
-            lab = QLabel(tr(LABELS.get(n, n)))
+            lab = QLabel(words.label(tr(LABELS.get(n, n))))
             form.addRow(lab, self.widgets[n])
             self.rows[n] = (lab, self.widgets[n])
         box.setVisible(False)
@@ -2362,12 +2407,14 @@ class FieldsDialog(QDialog):
                 else:
                     show = ((not known) or n not in OPTIONAL or n in own)
                 show = show and n not in UNREAD_FIELDS.get(kind, ())
+                if kind == 'trochoidal':
+                    show = show and TROCH.shows(self, n)
                 if laser and kind not in ('instruction', 'fil_edm'):
                     show = self._laser_shows(n, kind, show)
                 elif n in LASER_SOURCE:
                     show = False
                 if n == 'finish' or n in LASER_LABELS:
-                    lab.setText(tr(field_label(n, kind)))
+                    lab.setText(words.label(tr(field_label(n, kind))))
                 elif n == 'feed':
                     lab.setText(tr('Vitesse de gravure (mm/min)') if laser else tr(LABELS['feed']))
                 if n == 'kind' and getattr(self, 'fixed_kind', False):
@@ -2381,7 +2428,7 @@ class FieldsDialog(QDialog):
                     w.setText(tr(pre[0]) if pre is not None and pre[1] == kind     # le parcours de la palette
                               else tr(model.op_kinds().get(kind, kind)))
                 if n == 'stock':                             # XY, 3D, largeur de chanfrein : selon le parcours
-                    lab.setText(tr(field_label(n, kind)))
+                    lab.setText(words.label(tr(field_label(n, kind))))
                 if n == 'vcarve_finish' and kind == 'prismatique':    # seulement avec un OffsetXY
                     show = show and offset
                 lab.setVisible(show)
@@ -2399,6 +2446,7 @@ class FieldsDialog(QDialog):
                         g.setVisible(rows_shown and self.color_toggle.isChecked())
                     elif g.parent() is not self.widgets.get('params'):
                         g.setVisible(rows_shown and not g.property('vd_expert_only'))
+            TROCH.sync(self, kind)
             frames = getattr(self, 'feed_frames', None)
             if frames:                                   # cadres de vitesses : masqués avec leurs champs
                 for key, _t, fnames in FEED_FRAMES:
@@ -2428,7 +2476,9 @@ class FieldsDialog(QDialog):
         seen = self.illustration.value
         return feeds_text(SimpleNamespace(kind=kind, **{n: seen(n, getattr(self.obj, n)) for n in (
             'stock', 'finish', 'vcarve_finish', 'feed', 'finish_feed', 'feed_frame', 'side', 'leave_uncut', 'common_line',
-            'lead_in', 'lead_out', 'pocket_mode', 'sweep_texture')}), self.current_tool())
+            'lead_in', 'lead_out', 'pocket_mode', 'sweep_texture', 'troch_mode',
+            'troch_push', 'troch_geom', 'troch_side', 'troch_by', 'troch_pct', 'troch_pitch', 'troch_angle',
+            'troch_down', 'troch_slot', 'troch_fin_n', 'troch_fin_e')}), self.current_tool())
 
     def _follow_passes(self, kind: str) -> None:
         """Le bloc « Passe en Z de la gravure » à jour : l'outil choisi, les réglages qui bornent la profondeur.
@@ -2464,7 +2514,7 @@ class FieldsDialog(QDialog):
             show = model.shows_field(n, kind)
             lab.setVisible(show)
             w.setVisible(show)
-            lab.setText(tr(model.tool_field_label(n, kind, LABELS.get(n, n))))
+            lab.setText(words.label(tr(model.tool_field_label(n, kind, LABELS.get(n, n)))))
         for g in self.findChildren(QGroupBox):
             lay = g.layout()
             if isinstance(lay, QFormLayout) and lay.rowCount():
@@ -3030,6 +3080,25 @@ def _faced_warm(panel, s, tps) -> None:
         panel._computing = was
 
 
+class OpsTable(QTableWidget):
+    """La liste des opérations. Colonne large : le nom et l'outil se partagent la place ; étroite : l'outil et le nom
+    gardent au moins la largeur de leur titre (22/12 : « Opération » coupé en « pérati » à 250 px), le reste défile."""
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self.fit()
+
+    def fit(self) -> None:
+        h = self.horizontalHeader()
+        room = self.viewport().width() - sum(h.sectionSize(c) for c in range(self.columnCount()) if c not in (0, 2))
+        name, tool = max(60, h.sectionSizeHint(0)), h.sectionSizeHint(2)
+        narrow = room < 2 * max(name, tool)
+        for c, width in ((0, max(name, room - tool)), (2, tool)):
+            h.setSectionResizeMode(c, QHeaderView.ResizeMode.Fixed if narrow else QHeaderView.ResizeMode.Stretch)
+            if narrow:
+                h.resizeSection(c, width)
+
+
 class CamPanel(QWidget):
     def __init__(self, win):
         super().__init__()
@@ -3151,10 +3220,11 @@ class CamPanel(QWidget):
         tb.addWidget(self.tools_toggle)
         tb.addWidget(g, 1)
         # opérations
-        g = ElideGroupBox(tr('Opérations (dans l\'ordre d\'usinage)'))   # (son titre n'élargit pas la colonne)
+        g = self.ops_box = ElideGroupBox('')              # (son titre n'élargit pas la colonne)
         gl = QVBoxLayout(g)
-        self.ops = QTableWidget(0, 6)
-        self.ops.setHorizontalHeaderLabels([tr('Opération'), tr('Stratégie'), tr('Outil'), tr('Prof.'), '', '⟳'])
+        self.ops = OpsTable(0, 6)
+        self.ops.setHorizontalHeaderLabels([tr('Opération'), tr('Stratégie'), tr('Outil'), tr('Profondeur'), '', '⟳'])
+        words.follow(self, CamPanel._word_labels)
         hh = self.ops.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
@@ -3241,7 +3311,7 @@ class CamPanel(QWidget):
         b.setObjectName('programButton')
         b.setIcon(machine_icon(64))
         b.setIconSize(QSize(30, 30))
-        b.setText(tr('Programme'))
+        words.follow(b, lambda x: x.setText(words.label(tr('Programme'))))
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         b.setStyleSheet('QToolButton#programButton { font-weight: bold; padding: 2px 10px; border: 2px solid #f76707; '
                         'border-radius: 6px; } QToolButton#programButton:hover { background: rgba(247, 103, 7, 60); }')
@@ -3359,8 +3429,23 @@ class CamPanel(QWidget):
     def doc(self):
         return self.win.canvas.doc
 
+    _reading = None             # Défaire en cours : [`model.Reading` du réglage remis, ou None avant la 1re lecture]
+
+    def read_once(self, on: bool) -> None:
+        """Le réglage FAO vient d'être remis par Défaire ou Refaire : lu une seule fois jusqu'à `read_once(False)`, au
+        lieu de onze (300 opérations, 23/12). `setup()` rend toujours un réglage à soi."""
+        self._reading = [None] if on else None
+
+    def _read_kept(self):
+        raw = self.doc.extra.get('fao') if self._reading is not None else None
+        if not raw:
+            return None
+        if self._reading[0] is None or self._reading[0].raw is not raw:      # (enregistré entre-temps : relu)
+            self._reading[0] = model.Reading(raw)
+        return self._reading[0].setup()
+
     def setup(self) -> model.CamSetup:
-        s = model.setup_of(self.doc)
+        s = self._read_kept() or model.setup_of(self.doc)
         if 'fao' not in self.doc.extra:                  # dessin sans réglage : le post-processeur des Options
             v = str(self.win.settings.value('fao/post', '') or '')
             if v:
@@ -3402,6 +3487,12 @@ class CamPanel(QWidget):
         opérations désactivées ou supprimées depuis le calcul n'en sont plus."""
         from ..core import surface2d
         s = self.setup()
+        old = strategies.old_paths(s, self.toolpaths)        # session d'avant une correction : elles seules refaites
+        if old and (self._memo('_only') or ('couleur',))[0] == 'couleur':
+            for o in [o for o in s.operations if o.id in old and o.enabled]:
+                if self.compute_op(o) is None:               # annulé : rien d'écrit
+                    return []
+            s, old = self.setup(), set()
         moved = self._surfaces(s)
         if moved:
             model.store(self.doc, s)
@@ -3411,7 +3502,7 @@ class CamPanel(QWidget):
         placed = self._memo('_placement_states')             # pièce 3D placée autrement depuis le calcul
         changed = changed or (placed is not None and placed != self._placement_state())
         inputs = self._memo('_inputs_states')                # objets, outils, opérations retouchés depuis
-        changed = changed or self._inputs_changed(inputs, self._inputs_state())
+        changed = changed or self._inputs_changed(inputs, self._inputs_state()) or bool(old)
         if moved or changed or (dates and self.refresh_dates()):
             had = bool(self.toolpaths)
             tps = self._recompute(dates)
@@ -3451,6 +3542,8 @@ class CamPanel(QWidget):
         placed = self._memo('_placement_states')
         if placed is not None and placed != self._placement_state():
             return True
+        if strategies.old_paths(self.setup(), self.toolpaths):   # d'une session d'avant une correction
+            return True
         return self._inputs_changed(self._memo('_inputs_states'), self._inputs_state(), new=False)
 
     def _ids(self) -> set:
@@ -3481,9 +3574,28 @@ class CamPanel(QWidget):
                     out[name] = '?' if self._inputs_changed(e[1], self._inputs_state(doc)) else 'ok'
         return out
 
+    def _readable_paths(self) -> list:
+        """Les parcours de la session à relire : la pièce des parcours projetés est lue dans un fil ; Annuler : eux ne
+        sont pas relus (l'écriture du programme les contrôlera)."""
+        from ..cam import wrap
+        from .progress import Cancelled, run
+        used = {tp.op_id for tp in self.toolpaths if tp.moves and tp.source == 'vectordrive'}
+        ops = wrap.unread_parts([o for o in self.setup().operations if o.id in used])
+        if not ops:
+            return self.toolpaths
+        try:
+            run(self.win, tr('Lecture de la pièce'), wrap.read_parts, ops)
+        except Cancelled:
+            left = {o.id for o in wrap.unread_parts(ops)}
+            return [tp for tp in self.toolpaths if tp.op_id not in left]
+        return self.toolpaths
+
     def restore_memo(self, d) -> None:
         """Ce que `memo_of` a gardé, remis pour le document affiché (session
-        reprise) ; rien de gardé (session d'avant) : `from_session`."""
+        reprise) ; rien de gardé (session d'avant) : `from_session`. Les
+        parcours calculés avant une correction : `strategies.mend_kept`."""
+        if strategies.mend_kept(self.setup(), self._readable_paths()):
+            self.display(self.toolpaths)                 # (leurs avertissements)
         if not isinstance(d, dict):
             self.from_session()
             return
@@ -3746,7 +3858,10 @@ class CamPanel(QWidget):
         self.display(tps)
         return tps
 
-    def save(self, s: model.CamSetup) -> None:
+    def save(self, s: model.CamSetup, *, step: bool = True, field: str = '') -> None:
+        """Le réglage `s` devient celui du dessin. Ce qu'il change est un pas de Défaire, sauf si la commande en cours
+        en a posé un (réponse du 23/12 : « chaque création et chaque réglage ») ; rien de changé : pas de pas. `step`
+        faux : l'appelant s'en occupe. `field` : un champ du panneau, dont les retouches à la suite n'en font qu'un."""
         locked = getattr(self.win, 'bat_tab_locked', None)
         if locked is not None and locked() is True:      # le BAT du dessin est ouvert (19/12) : rien n'est gardé
             self.win._tab_refused()
@@ -3757,6 +3872,8 @@ class CamPanel(QWidget):
                 finally:
                     self._refusing = False
             return
+        if step:
+            self._pose_step(s, field)
         self._surfaces(s)                               # objets d'une surface posée : sa prise, sa cote
         from ..cam import mill3d
         mill3d.bind_volumes(self.doc, s)                # volume du dessin usiné seul : son objet gardé
@@ -3764,6 +3881,147 @@ class CamPanel(QWidget):
         self.win.modified = True
         self.refresh()
         self._program_changed()
+
+    def _pose_step(self, s, field: str = '') -> None:
+        """Le pas de Défaire du réglage `s`, avant qu'il remplace celui du dessin (`save`)."""
+        win = self.win
+        covered = getattr(win, 'fao_covered', None)
+        if covered is None:                              # une fenêtre réduite (essais, outils)
+            return
+        was, new = self.setup().to_dict(), s.to_dict()
+        if was == new or covered():
+            return
+        if field and win._undo and not win._redo and getattr(self, '_field_step', None) == (field, win._undo_pushes):
+            return
+        win.push_undo(self._step_name(was, new), with_cam=True)
+        import sys
+        win.step_opened(sys._getframe(2))                # la commande qui enregistre, pas `save`
+        self._field_step = (field, getattr(win, '_undo_pushes', 0))
+
+    def _step_name(self, was: dict, new: dict) -> str:
+        """Le nom du pas de Défaire qui mène du réglage `was` au réglage `new`."""
+        a, b = ({o['id']: o for o in d['operations']} for d in (was, new))
+        added, gone = [k for k in b if k not in a], [k for k in a if k not in b]
+        if added and not gone:
+            return tr('Créer l’opération « {0} »').format(self._op_title(b[added[0]])) if len(added) == 1 else \
+                tr('Créer {0} opérations').format(len(added))
+        if gone and not added:
+            return tr('Supprimer l\'opération') if len(gone) == 1 else tr('Supprimer {0} opérations').format(len(gone))
+        if added:
+            return tr('Réglages d’usinage')
+        changed = [k for k in b if a[k] != b[k]]
+        if changed:
+            if all({**a[k], 'enabled': b[k]['enabled']} == b[k] for k in changed):
+                return tr('Marche/arrêt des opérations')
+            return tr('Régler l’opération « {0} »').format(self._op_title(b[changed[0]])) if len(changed) == 1 else \
+                tr('Régler {0} opérations').format(len(changed))
+        if list(a) != list(b):
+            return tr('Ordre des opérations')
+        return tr('Outils du document') if was['tools'] != new['tools'] else tr('Réglages d’usinage')
+
+    @staticmethod
+    def _op_title(d: dict) -> str:
+        t = str(d.get('name') or tr(model.op_kinds().get(d.get('kind'), d.get('kind') or '')))
+        return t if len(t) <= 24 else t[:23].rstrip() + '…'    # (la liste des modifications est étroite)
+
+    def paths_kept(self) -> dict:
+        """Les parcours calculés et ce que le panneau en sait, pour un pas de Défaire (`paths_back`)."""
+        return {'parcours': list(self.toolpaths), 'memos': {n: self._memo(n) for n in self.MEMOS}}
+
+    def paths_back(self, kept: dict | None, was: dict, tools=()) -> None:
+        """Défaire ou Refaire vient de remettre un réglage : les parcours suivent, sans calcul. Une opération disparue
+        emmène les siens ; pour les autres, le parcours montré s'il est encore juste, sinon celui de `kept`
+        (`paths_kept`), sinon l'un des deux, à refaire avant l'écriture. Ce qui n'a pas d'opération ne bouge pas.
+        `was` : {opération : son réglage écrit d'avant le pas} ; `tools` : les outils écrits d'avant."""
+        from ..core import surface2d
+        s, kept = self.setup(), kept or {'parcours': [], 'memos': {}}
+        lost = {t.tool_id for t in self.toolpaths if t.tool_id and t.op_id not in was} - {t.id for t in s.tools}
+        back = [t for t in tools if t.get('id') in lost]
+        if back:                                         # l'outil d'un parcours lu, qui reste : gardé aussi
+            s.tools.extend(model.CamTool.from_dict(t) for t in back)
+            model.store(self.doc, s)
+        fao = self.doc.extra.get('fao') or {}
+        raw = {d.get('id'): d for d in fao.get('operations') or () if isinstance(d, dict)}
+        mine, old = {}, {}
+        for paths, by in ((self.toolpaths, mine), (kept['parcours'], old)):
+            for t in paths:
+                if t.op_id:
+                    by.setdefault(t.op_id, []).append(t)
+        if not any(k in was or k in raw for k in (*mine, *old)):
+            return
+        now, place, surf = self._inputs_state(), self._placement_state(), surface2d.state(self.doc)
+        want = now[2] if len(now) == 3 else {}
+
+        def entries(memos) -> dict:                      # {opération : empreinte du calcul}, le reste étant le même
+            e, p, f = (memos.get(n) for n in ('_inputs_states', '_placement_states', '_surface_states'))
+            same = isinstance(e, tuple) and len(e) == 3 and e[:2] == now[:2] and p in (None, place) and (
+                f == surf if f is not None else not surf)
+            return e[2] if same else {}
+        memos = {n: self._memo(n) for n in self.MEMOS}
+        here, then = entries(memos), entries(kept['memos'])
+        before = [k for k, d in was.items() if d.get('enabled', True)]
+        ahead, use, seen, taken = [], {}, {}, set()      # opérations actives d'avant, parcours pris, leurs empreintes
+        for o in s.operations:
+            k, v = o.id, want.get(o.id)
+            cur, prev, changed = mine.get(k), old.get(k), was.get(k) != raw.get(k)
+            chained = o.link_previous or getattr(o, 'rest_previous', False) or self._needs_previous(o) or \
+                self._relief_chain(s, o)
+            right = v is not None and here.get(k) == v and (not chained or (
+                k in before and before[:before.index(k)] == ahead and all(here.get(x) == want.get(x) for x in ahead)))
+            if cur and right:
+                use[k], seen[k] = cur, v
+            elif prev and v is not None and then.get(k) == v and (cur or changed):
+                use[k], seen[k] = prev, v
+                taken.add(k)
+            elif prev and changed:
+                use[k], seen[k] = prev, '?'
+                taken.add(k)
+            elif cur:
+                use[k], seen[k] = cur, '?'
+            elif v is not None and v in (here.get(k), then.get(k)):      # calculée, puis son parcours retiré
+                seen[k] = v
+            if v is None:                                # à l'arrêt : calculée quand elle sera remise en marche
+                seen.pop(k, None)
+            else:
+                ahead.append(k)
+        order = {o.id: i for i, o in enumerate(s.operations)}
+        out, put = [], set()
+        for t in self.toolpaths:
+            if t.op_id not in order:
+                if t.op_id not in was and getattr(t, 'replaced_by', None) not in order:
+                    out.append(t)                        # sans opération : reste
+            elif t.op_id in use and t.op_id not in put:
+                put.add(t.op_id)
+                out.extend(use[t.op_id])
+        for t in kept['parcours']:                       # programme lu dont l'opération disparaît : le sien revient
+            by = getattr(t, 'replaced_by', None)
+            if by in was and by not in order and not any(t is x for x in out):
+                n = next(i for i, x in enumerate(kept['parcours']) if x is t)
+                out.insert(min(n, len(out)), t)
+        for o in s.operations:
+            if o.id in use and o.id not in put:
+                at = next((i for i, t in enumerate(out) if order.get(t.op_id, -1) > order[o.id]), len(out))
+                out[at:at] = use[o.id]
+        if use:
+            note = {'_inputs_states': (now[0], now[1], seen) if len(now) == 3 else '?',
+                    '_placement_states': place, '_surface_states': surf,
+                    '_only': memos['_only'] if set(use) - taken else kept['memos'].get('_only') or memos['_only'],
+                    '_computed': set(memos['_computed'] or ()) | set(use),
+                    '_whole': (set(memos['_whole'] or ()) - taken) | (set(kept['memos'].get('_whole') or ()) & taken)}
+        else:                                            # plus rien de calculé : comme au moment du pas
+            note = kept['memos']
+        for n in self.MEMOS:
+            if note.get(n) is None:
+                (getattr(self, n, None) or {}).pop(id(self.doc), None)
+            else:
+                self._remember(n, note[n])
+        shown, self.toolpaths = [(t, t.name, t.moves) for t in self.toolpaths], out
+        self._rename_toolpaths(s)
+        _faced_warm(self, s, out)                        # liaisons basses, reprises : d'après ce réglage
+        strategies.apply_faced_all(s, out)
+        if len(out) != len(shown) or any(t is not x or t.name != n or t.moves is not m
+                                         for t, (x, n, m) in zip(out, shown)):
+            self.display(out)
 
     def _program_changed(self) -> None:
         """La fenêtre du programme machine prévenue : opérations, machine, parcours montrés ont changé."""
@@ -3817,7 +4075,7 @@ class CamPanel(QWidget):
             warnings.append(self._orient_note())
         try:
             if box is not None:
-                tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
+                tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box, s)
             groups = post.program_groups(tps, s.program_group, self._plan_of_path, lot_of=self.lot_of())
             out_dir = str(self.program_dir())            # une fois (un dossier fixé sur un partage : une attente)
             for gi, (suffix, part) in enumerate(groups):
@@ -4029,7 +4287,7 @@ class CamPanel(QWidget):
         for r, o in enumerate(s.operations):
             t = s.tool(o.tool_id)
             it = QTableWidgetItem(('↳ ' if o.link_previous else '') + self.op_label(o)
-                                  + (tr(' ({0} obj.)').format(len(o.items)) if o.items else ''))
+                                  + self._count_text(len(o.items)))
             if o.link_previous:                          # liée : rattachée à l'opération d'avant
                 head = next((p for p in reversed(s.operations[:r]) if p.enabled), None)
                 it.setToolTip(tr('Liée à « {0} » : ne reprend que la matière laissée par les opérations '
@@ -4240,9 +4498,10 @@ class CamPanel(QWidget):
             if r in rows and len(rows) > 1 and not self._composing():   # plusieurs lignes : l'œil les prend toutes
                 at = self.op_paths(r)
                 on = not any(getattr(self.toolpaths[i], 'shown', True) for i in at) if at else True
+                ops = self.setup().operations            # lu une fois : 300 opérations, 8 s par clic avant (22/12)
                 with self.eyes_held():                   # la suite une fois, à la fin (et non une fois par ligne)
                     for x in rows:
-                        self.toggle_op_paths(x, on)
+                        self.toggle_op_paths(x, on, ops)
                 self._reselect(rows)
                 self._sync_multi()
                 return
@@ -4302,11 +4561,11 @@ class CamPanel(QWidget):
         self.info.setText(tr('« {0} » : {1} forme(s) sélectionnée(s)').format(self.op_label(op), len(items)))
         return True
 
-    def toggle_op_paths(self, r: int, on: bool | None = None):
+    def toggle_op_paths(self, r: int, on: bool | None = None, ops=None):
         """L'œil de l'opération de la ligne `r` : ses parcours calculés montrés ou cachés — à l'écran seulement
         (dessin, calque Trajectoires, vue 3D), comme leurs yeux de la liste des parcours ; le programme suit le bouton
-        marche/arrêt. Rend l'état obtenu ; None sans parcours."""
-        at = self.op_paths(r)
+        marche/arrêt. Rend l'état obtenu ; None sans parcours. `ops` : les opérations, déjà lues."""
+        at = self.op_paths(r, ops)
         if not at:
             return None
         if on is None:
@@ -4383,6 +4642,22 @@ class CamPanel(QWidget):
         if remember:
             self.win.settings.setValue(self.TOOLS_OPEN_KEY, on)
         return on
+
+    def _word_labels(self) -> None:
+        """Le titre et les en-têtes de la liste des opérations, en mots entiers ou abrégés (F10, `words`) ; le compte
+        d'objets de chaque ligne suit."""
+        was = not self.ops_box.title()                   # à la construction : pas encore de ligne
+        self.ops_box.setTitle(words.label(tr('Opérations (dans l\'ordre d\'usinage)')))
+        for c, text in ((0, tr('Opération')), (3, tr('Profondeur'))):
+            self.ops.horizontalHeaderItem(c).setText(words.label(text))
+        if not was:
+            self.refresh()
+        self.ops.fit()
+
+    @staticmethod
+    def _count_text(n: int) -> str:
+        """« (1 objet) », « (3 objets) » au bout du nom d'une opération ; aucun : rien."""
+        return words.label(tr(' ({0} objets)') if n > 1 else tr(' ({0} objet)')).format(n) if n else ''
 
     def op_label(self, o) -> str:
         """Son nom ; « (reprise) » si une reprise d'usinage est notée, sauf si son parcours ne peut plus la suivre."""
@@ -4465,7 +4740,7 @@ class CamPanel(QWidget):
         s.laser_field = self.laser_field.value()
         s.laser_tiles = self.laser_tiles.isChecked()
         s.laser_marks = self.laser_marks.isChecked()
-        self.save(s)
+        self.save(s, field='laser')
 
     @staticmethod
     def _on_tip(_index=None, on: bool = True) -> str:
@@ -4585,6 +4860,9 @@ class CamPanel(QWidget):
             o.enabled = item.checkState() == Qt.CheckState.Checked
             from ..cam import external
             if external.is_external(o) and external.active(o, s.post):   # le plugin la (dé)coche chez lui aussi
+                push = getattr(self.win, 'push_undo', None)              # (son réglage à lui revient avec le pas)
+                if push is not None:
+                    push(tr('Marche/arrêt des opérations'), with_cam=True, keys=external.undo_keys(o))
                 external.call(o, 'set_enabled', self.doc, external.ref_of(o), o.enabled)
             self.save(s)
             if self.toolpaths:                           # le temps estimé : ce qui est écrit
@@ -4707,7 +4985,9 @@ class CamPanel(QWidget):
         self._sim_only = ''
         self.link_note = ''
         if any(s.operations[k].enabled != bool(on) for k in done):
-            self.win.push_undo(tr('Marche/arrêt des opérations'), with_cam=True)   # (dans un pas tenu : rien)
+            keys = tuple(sorted({x for k in done if external.is_external(s.operations[k])
+                                 for x in external.undo_keys(s.operations[k])}))
+            self.win.push_undo(tr('Marche/arrêt des opérations'), with_cam=True, keys=keys)  # (pas tenu : rien)
             s = self.setup()                             # (relu : l'instantané pris)
         for r in rows:
             if 0 <= r - n < len(loose):
@@ -4796,9 +5076,10 @@ class CamPanel(QWidget):
             return None
         if on is None:
             on = state is not True
+        ops = self.setup().operations                    # lu une fois : 300 opérations, 8 s par clic avant (22/12)
         with self.eyes_held():                           # la suite une fois, à la fin (et non une fois par ligne)
             for r in rows:
-                self.toggle_op_paths(r, bool(on))
+                self.toggle_op_paths(r, bool(on), ops)
         self._sync_multi()
         return bool(on)
 
@@ -5288,7 +5569,8 @@ class CamPanel(QWidget):
         path, _ = QFileDialog.getSaveFileName(self, tr('Base d\'outils TypeEdit'), 'VectorDrive.Dbt',
                                               tr('Base d\'outils (*.Dbt)'))
         if path:
-            pathlib.Path(path).write_bytes(tooldb.write_bytes(s.tools))
+            from ..io.registry import write_whole
+            write_whole(path, tooldb.write_bytes(s.tools))
             self.info.setText(tr('Base d\'outils écrite (à valider dans TypeEdit) : {0}').format(path))
 
     def import_tools(self) -> None:
@@ -5309,9 +5591,9 @@ class CamPanel(QWidget):
     def export_tools(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, tr('Bibliothèque d\'outils'), 'outils.json', 'JSON (*.json)')
         if path:
+            from ..io.registry import write_whole_text
             s = self.setup()
-            pathlib.Path(path).write_text(json.dumps({'tools': [t.to_dict() for t in s.tools]}, indent=1,
-                                                     ensure_ascii=False), encoding='utf-8')
+            write_whole_text(path, json.dumps({'tools': [t.to_dict() for t in s.tools]}, indent=1, ensure_ascii=False))
 
     # --- Mes outils dans le panneau ------------------------------------------------------------
     def library_tools(self) -> list:
@@ -6336,12 +6618,14 @@ class CamPanel(QWidget):
     @staticmethod
     def _lcs(a, b) -> set:
         """Éléments d'une plus longue sous-suite commune à `a` et `b`."""
+        k = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
+        out, a, b = set(a[:k]), a[k:], b[k:]             # (le début commun en est toujours)
         n, m = len(a), len(b)
         L = [[0] * (m + 1) for _ in range(n + 1)]
         for i in range(n - 1, -1, -1):
             for j in range(m - 1, -1, -1):
                 L[i][j] = L[i + 1][j + 1] + 1 if a[i] == b[j] else max(L[i + 1][j], L[i][j + 1])
-        out, i, j = set(), 0, 0
+        i = j = 0
         while i < n and j < m:
             if a[i] == b[j]:
                 out.add(a[i])
@@ -8043,8 +8327,8 @@ class CamPanel(QWidget):
     def export_setup(self) -> None:
         path, _ = QFileDialog.getSaveFileName(self, tr('Réglage FAO'), 'fao.json', 'JSON (*.json)')
         if path:
-            pathlib.Path(path).write_text(json.dumps(self.setup().to_dict(), indent=1, ensure_ascii=False),
-                                          encoding='utf-8')
+            from ..io.registry import write_whole_text
+            write_whole_text(path, json.dumps(self.setup().to_dict(), indent=1, ensure_ascii=False))
 
     # --- parcours ------------------------------------------------------------------------------------
     def display(self, toolpaths) -> None:
@@ -8267,6 +8551,7 @@ class CamPanel(QWidget):
             self.save(s)
             at = next((i for i, t in enumerate(self.toolpaths) if t is tp), len(self.toolpaths))
             self.display([t for t in self.toolpaths if t is not tp])
+            tp.replaced_by = op.id                             # (Défaire le rend, `paths_back`)
             new = self.compute_op(op)
             if new is not None and new in self.toolpaths:      # à la place du parcours du programme
                 rest = [t for t in self.toolpaths if t is not new]
@@ -8689,10 +8974,13 @@ class CamPanel(QWidget):
         lundi et gravée mercredi porte la date de mercredi. Un pas
         d'annulation ; rend le nombre de textes changés."""
         from ..core import variables as V
-        if not self.dates_enabled() or not V.refresh_dates(self.doc, now, dry=True):
+        if not self.dates_enabled() or not V.dates_late(self.doc, now):
             return 0
         self.win.push_undo(tr('Date du jour'))
-        n = len(V.refresh_dates(self.doc, now))
+        before = {t.id: t.text for t in V.variable_texts(self.doc)}
+        done = V.refresh_dates(self.doc, now)
+        n = len(done)
+        self._dates_done = [(before.get(t.id, ''), t.text) for t in done]
         self.win.canvas.invalidate()
         self.win._on_doc_changed()
         guard = getattr(self.win, 'fao_guard', None)
@@ -8700,6 +8988,49 @@ class CamPanel(QWidget):
             guard.forget()
         self.win.statusBar().showMessage(tr('Date du jour mise dans {0} texte(s)').format(n), 5000)
         return n
+
+    def dates_note(self) -> str:
+        """Ce que l'écriture du programme doit dire des dates gravées : celles qui viennent d'être remises au jour (les
+        parcours ont été recalculés), ou celles restées d'avant (réglage coupé, police illisible). '' : rien."""
+        from ..core import variables as V
+
+        def few(texts) -> str:
+            texts = [' '.join(x.split()) for x in dict.fromkeys(texts)]
+            return ', '.join(texts[:3]) + (' …' if len(texts) > 3 else '')
+        out = []
+        done, self._dates_done = getattr(self, '_dates_done', None) or [], []
+        if done:
+            out.append(tr('Date du jour mise dans {0} texte(s), parcours recalculés : {1}').format(
+                len(done), few(f'« {a} » → « {b} »' for a, b in done)))
+        if not self.dates_enabled():
+            old = V.refresh_dates(self.doc, dry=True)
+            if old:
+                out.append(tr('ATTENTION : la mise à jour des dates est coupée (Réglages FAO). Ancienne date gravée : '
+                              '{0}').format(few(f'« {t.text} »' for t in old)))
+        old = V.unreadable_dates(self.doc)
+        if old:
+            out.append(tr('ATTENTION : police illisible, date non mise à jour. Ancienne date gravée : {0}').format(
+                few(f'« {t.text} » ({t.font})' for t in old)))
+        return '\n'.join(out)
+
+    def dates_written(self) -> str:
+        """La date (ou l'heure) que porte le programme : celle des textes gravés par les parcours montrés, lue dans les
+        textes eux-mêmes. '' : aucun texte daté gravé."""
+        from ..cam import strategies
+        from ..core import variables as V
+        doc = self.doc
+        said = {t.id: ' '.join(got) for t in V.variable_texts(doc) if (got := V.written_clocks(t))}
+        if not said:
+            return ''
+        done, cut = {tp.op_id for tp in self.toolpaths}, set()
+        for op in self.setup().operations:
+            if op.id in done:
+                cut.update(it.id for it in strategies.source_items(doc, op) if it.id in said)
+        dates = list(dict.fromkeys(said[i] for i in said if i in cut))
+        if not dates:
+            return ''
+        return tr('Date écrite : {0} ({1} texte(s))').format(
+            ', '.join(dates[:3]) + (' …' if len(dates) > 3 else ''), len(cut))
 
     def compute(self, *, dates: bool = True, only=None, every: bool = False) -> list:
         """Tous les parcours ; `only` : objets à usiner (mode sélection) au
@@ -8930,40 +9261,68 @@ class CamPanel(QWidget):
         return tr('Orientation de sortie : les opérations propres à la machine (celles de son plugin) ne sont pas '
                   'écrites, elles ne suivent pas l\'orientation')
 
-    def post_process(self, choice: str | None = None, retouch: str | None = None) -> None:
+    def post_process(self, choice: str | None = None, retouch: str | None = None, window: bool | None = None) -> None:
         """Le programme machine écrit. Programme U01 dont le calque a été retouché : la même question que la fenêtre
         des réglages U01 (`choice` : 'calque', 'refaire', sinon demandé ; `_u01_retouched_ok`). Programme retouché à
         la main dans la fenêtre Programme (14/12) : écrit tel quel s'il est à jour, sinon demandé (`retouch` :
         'ecrire', 'reprendre', 'annuler' ; `_retouch_plan`), contrôlé par le post avant d'être écrit. Un fichier
         joint (l'image du programme) du même nom qu'un programme qui existait — remplacé, confirmé — le suit sans
-        question (14/12) ; sinon, s'il existe déjà, demandé."""
+        question (14/12) ; sinon, s'il existe déjà, demandé.
+
+        Tout se passe dans une seule fenêtre (`ui.write_window`, demande du 22/12) ; `window` faux, ou hors écran
+        (essais) : les questions une par une. Le même moteur dans les deux cas : `_post_prepare` (rien n'est écrit),
+        puis `_post_write`."""
+        from . import write_window as WW
+        if WW.wanted(window):
+            WW.write_program(self, choice, retouch)
+            return
         if not self._u01_retouched_ok(choice):
             return
+        ask = WW.Popups(self)
+        job = self._post_prepare(ask, retouch)
+        if job is None:
+            return
+        if job.tps and not self.preflight(job.tps, job.probe.warnings, files=job.probe.files):   # sans parcours : rien
+            return                                                                               # à vérifier
+        if self._post_special(job):
+            return
+        path, _ = QFileDialog.getSaveFileName(self, tr('Programme machine'), self._post_start(job),
+                                              tr('Programme ({0})').format('*' + job.probe.extension))
+        if path:
+            self._post_write(job, path, ask)
+
+    def _post_prepare(self, ask, retouch: str | None = None):
+        """Ce qui sera écrit, sans rien écrire : les parcours à jour, le post-processeur, la retouche à la main,
+        l'orientation de sortie, un premier programme (`probe`). `ask` : qui parle à l'opérateur
+        (`write_window.Popups` ou la fenêtre). Rend le travail pour `_post_write`, None : rien à écrire (dit)."""
+        import types
         from ..cam import post
+        self._dates_done = []
         tps = self.current_paths()                       # parcours d'avant : ancienne date, surface déplacée…
         if not tps:
             old = self.checked_paths()
             if old and not self._writable(old):          # tous d'opérations désactivées ou supprimées depuis
-                QMessageBox.information(self, tr('Post-traitement'), tr(
+                ask.inform(tr('Post-traitement'), tr(
                     'Rien à écrire : les parcours cochés sont ceux d\'opérations désactivées ou supprimées '
                     'depuis le calcul. Recalculer les parcours.'))
-                return
+                return None
             if not self.machine_ops():                   # opérations propres à la machine : un programme quand même
-                return
+                ask.nothing()
+                return None
         s = self.setup()
         available = post.posts(self.machines_dir())
         key = s.post if s.post in available or s.post.startswith('mah:') else next(iter(available), '')
         if not key:
-            QMessageBox.information(self, tr('Post-traitement'), tr(
+            ask.inform(tr('Post-traitement'), tr(
                 'Aucun post-processeur : VectorDrive n\'en contient pas, ils viennent des plugins de l\'atelier. '
                 'Les parcours se calculent, se voient et se simulent sans eux.'))
-            return
+            return None
         if key.startswith('mah:') and not pathlib.Path(key[4:]).exists():
-            QMessageBox.warning(self, tr('Post-traitement'), tr('Fiche machine introuvable : {0}').format(key[4:]))
-            return
-        plan = self._retouch_plan(key, retouch)          # la retouche à la main de la fenêtre Programme (14/12)
+            ask.warn(tr('Post-traitement'), tr('Fiche machine introuvable : {0}').format(key[4:]))
+            return None
+        plan = self._retouch_plan(key, retouch, ask.retouch)     # la retouche à la main de la fenêtre Programme (14/12)
         if plan is None:
-            return
+            return None
         src = self.win.path or self.doc.source_path
         title = pathlib.Path(src).stem if src else 'VectorDrive'
         box = self._stock_box()
@@ -8973,72 +9332,99 @@ class CamPanel(QWidget):
         if box is not None and how != 'normal' and self.machine_ops():
             mine_doc, mine_note = None, self._orient_note()      # elles ne suivent pas l'orientation de sortie
             if not tps:
-                QMessageBox.information(self, tr('Post-traitement'), mine_note)
-                return
+                ask.inform(tr('Post-traitement'), mine_note)
+                return None
         if box is not None:                              # orientation de sortie : ce qui est écrit, contrôlé et noté
-            tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
-        probe = post.run(key, tps, s, title=title, stem='programme', box_mm=box, origin=origin, doc=mine_doc)
+            tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box, s)
+        probe = ask.work(tr('Préparation du programme'), lambda: post.run(
+            key, tps, s, title=title, stem='programme', box_mm=box, origin=origin, doc=mine_doc))
         if not probe.files:                              # export refusé (ex. oscillation trop rapide) : rien à écrire
-            QMessageBox.warning(self, tr('Post-traitement'), tr('Aucun programme écrit.') + '\n\n' +
-                                '\n'.join('• ' + w for w in probe.warnings[:20]))
-            return
-        if tps and not self.preflight(tps, probe.warnings, files=probe.files):   # sans parcours : rien à vérifier
-            return
+            ask.warn(tr('Post-traitement'), tr('Aucun programme écrit.') + '\n\n' +
+                     '\n'.join('• ' + w for w in probe.warnings[:20]))
+            return None
+        return types.SimpleNamespace(tps=tps, s=s, key=key, plan=plan, title=title, box=box, origin=origin, how=how,
+                                     mine_doc=mine_doc, mine_note=mine_note, probe=probe)
+
+    @staticmethod
+    def special_export(key: str):
+        """L'export propre à la machine du post `key` (un plugin l'apporte : travail, dossier, quantité…), ou None."""
+        from ..cam import post
         from ..plugins import REGISTRY
-        special = REGISTRY.post_exports.get(key) or REGISTRY.post_exports.get(post.family(key))
-        if special is not None:                          # export propre à la machine (travail, dossier, quantité…)
-            try:
-                from ..cam import wire_edm               # électroérosion à fil (round 1178) : pas pour
-                if special(self, wire_edm.split_wire(tps)[0], s):   # l'export propre (comme `post.run`)
-                    return
-            except Exception as ex:                      # un plugin ne casse pas l'export : l'ordinaire suit
-                self.win.statusBar().showMessage(tr('Plugin : {0}').format(ex), 10000)
-        start = str(self.program_dir() / (title + probe.extension))
-        path, _ = QFileDialog.getSaveFileName(self, tr('Programme machine'), start,
-                                              tr('Programme ({0})').format('*' + probe.extension))
-        if not path:
-            return
+        return REGISTRY.post_exports.get(key) or REGISTRY.post_exports.get(post.family(key))
+
+    def _post_special(self, job) -> bool:
+        """L'export propre à la machine, s'il y en a un ; faux : l'écriture ordinaire suit."""
+        special = self.special_export(job.key)
+        if special is None:
+            return False
+        from ..core.progress import Cancelled
+        try:
+            from ..cam import wire_edm                   # électroérosion à fil (round 1178) : pas pour
+            return bool(special(self, wire_edm.split_wire(job.tps)[0], job.s))   # l'export propre (comme `post.run`)
+        except Cancelled:                                # annulé : rien d'autre n'est écrit à la place
+            return True
+        except Exception as ex:                          # un plugin ne casse pas l'export : l'ordinaire suit
+            self.win.statusBar().showMessage(tr('Plugin : {0}').format(ex), 10000)
+            return False
+
+    def _post_start(self, job) -> str:
+        """Le fichier proposé : le nom du dessin, dans le dossier des programmes."""
+        return str(self.program_dir() / (job.title + job.probe.extension))
+
+    def _post_groups(self, job) -> list:
+        """[(suffixe, parcours)] : un programme par groupe (« Grouper les programmes »)."""
+        from ..cam import post
+        return post.program_groups(job.tps, job.s.program_group, self._plan_of_path, lot_of=self.lot_of())
+
+    def _post_write(self, job, path: str, ask) -> list | None:
+        """Le travail de `_post_prepare` écrit : `path`, le fichier choisi. Les fichiers qui existent déjà sont demandés
+        avant (`ask.replace`). Rend les noms écrits ; None : rien n'est écrit."""
+        from ..cam import post
+        tps, s, key, plan, title = job.tps, job.s, job.key, job.plan, job.title
+        box, origin, how, mine_doc, mine_note = job.box, job.origin, job.how, job.mine_doc, job.mine_note
         out = pathlib.Path(path)
         self.win.settings.setValue('dossier/programmes', str(out.parent))
-        groups = post.program_groups(tps, s.program_group, self._plan_of_path, lot_of=self.lot_of())
-        results = [(part, post.run(key, part, s, title=title, stem=f'{out.stem}_{suffix}' if suffix else out.stem, box_mm=box,
-                                   out_dir=str(out.parent), origin=origin, **post.attach_kw(),
-                                   doc=mine_doc if gi == len(groups) - 1 else None))      # une seule fois : à la fin
-                   for gi, (suffix, part) in enumerate(groups)]
+        groups = self._post_groups(job)
+        results = ask.work(tr('Préparation du programme'), lambda: [
+            (part, post.run(key, part, s, title=title, stem=f'{out.stem}_{suffix}' if suffix else out.stem, box_mm=box,
+                            out_dir=str(out.parent), origin=origin, **post.attach_kw(),
+                            doc=mine_doc if gi == len(groups) - 1 else None))             # une seule fois : à la fin
+            for gi, (suffix, part) in enumerate(groups)])
         others = [out.with_name(name) for _p, r in results for name, _t in r.files if out.with_name(name) != out]
         others = [f.name for f in others if f.exists()]          # le nom choisi a déjà été confirmé par la fenêtre
         retouched, unread = [], []
         if plan:                                         # la retouche à la main à la place du texte du post (14/12)
             retouched = self._put_retouched(results, plan)
             if retouched is None:
-                QMessageBox.warning(self, tr('Programme machine'), tr(
+                ask.warn(tr('Programme machine'), tr(
                     'Le programme n’a plus les mêmes fichiers que lors de la retouche à la main : rien n’est écrit. '
                     '« Actualiser » dans la fenêtre Programme réécrit le programme.'))
-                return
+                return None
             faults, unread = self._retouch_faults(key, results, retouched)
-            if faults and self._retouch_dialog(
+            if faults and ask.retouch(
                     tr('Le contrôle du programme trouve des fautes dans la retouche à la main :') + '\n\n'
                     + '\n'.join('• ' + f for f in faults[:15]), ('ecrire', 'annuler')) != 'ecrire':
-                return
+                return None
         joined = []                                      # un fichier joint qui existe déjà : demandé — sauf l'image
         for _p, r in results:                            # du même nom qu'un programme qui existait (remplacé,
             kept = {pathlib.Path(n).stem.lower() for n, _t in r.files if out.with_name(n).exists()}   # confirmé)
             joined += [f.name for f, _d in post.attachment_paths(r, out.parent)
                        if f.exists() and f.stem.lower() not in kept]
         others += [n for n in joined if n not in others]
-        if others and (len(results) > 1 or joined) and QMessageBox.question(
-                self, tr('Programme machine'), tr('Ces fichiers existent déjà. Les remplacer ?') + '\n\n' + '\n'.join(others[:20])
-        ) != QMessageBox.StandardButton.Yes:
-            return
-        written = []
+        if not ask.replace(out, results, others, joined):
+            return None
+        written = job.written = []
         from ..cam import postcheck
         from .progress import Cancelled, run
-        for part, r in results:
+
+        def put(r) -> None:
             for name, text in r.files:
                 f = out.with_name(name)
-                f.write_text(text, encoding=r.encoding, errors='replace', newline='\r\n')
+                post.write_text(f, text, r.encoding)
                 written.append(f.name)
-            written += [f.name for f in post.write_attachments(r, out.parent)]   # l'image de l'aperçu…
+            written.extend(f.name for f in post.write_attachments(r, out.parent))    # l'image de l'aperçu…
+        for part, r in results:
+            ask.save(lambda r=r: put(r))
             try:                                         # programme relu et comparé aux parcours (sans les
                 r.warnings = run(self.win, tr('Contrôle du programme écrit'), postcheck.verify,  # opérations propres
                                  getattr(r, 'check_files', None) or r.files, part, s, origin) + r.warnings  # à la machine)
@@ -9074,8 +9460,8 @@ class CamPanel(QWidget):
             msg += '\n\n' + '\n'.join('• ' + w for w in res.warnings[:20])
         first = out.with_name(res.files[0][0]) if res.files else out
         self._remember_program(first)
-        from .reveal import done_message
-        self.done_box = done_message(self, tr('Post-traitement'), msg, first)
+        self.done_box = ask.report(tr('Post-traitement'), msg, first)
+        return written
 
     # --- la retouche à la main de la fenêtre Programme (14/12) --------------------------------------------------------
     def program_key(self) -> str:
@@ -9101,13 +9487,13 @@ class CamPanel(QWidget):
         raw = json.dumps(data, sort_keys=True, default=repr)
         return key, hashlib.sha1(raw.encode('utf-8')).hexdigest()
 
-    def _retouch_plan(self, key: str, choice: str | None = None):
+    def _retouch_plan(self, key: str, choice: str | None = None, dialog=None):
         """La retouche à la main de la fenêtre Programme pour ce post-traitement : {} sans retouche (ou abandonnée :
         le programme calculé), l'état de la retouche à écrire (`ProgramPanel.retouch_state`), None : annulé. À
         jour : écrite. Faite pour une autre machine, ou machine à export propre : jamais écrite — « Reprendre le
         programme calculé » (la retouche abandonnée) ou « Annuler ». Périmée (parcours, opérations, réglages
         changés) : « Écrire la retouche quand même », « Reprendre le programme calculé » ou « Annuler ». `choice` :
-        la réponse ('ecrire', 'reprendre', 'annuler'), sinon demandée (`_retouch_dialog`)."""
+        la réponse ('ecrire', 'reprendre', 'annuler'), sinon demandée (`dialog`, d'office `_retouch_dialog`)."""
         prog = getattr(self.win, 'program_panel', None)
         get = getattr(prog, 'retouch_state', None)
         state = get() if callable(get) else None
@@ -9129,7 +9515,7 @@ class CamPanel(QWidget):
         else:
             return state
         if choice not in opts:
-            choice = self._retouch_dialog(why, opts)
+            choice = (dialog or self._retouch_dialog)(why, opts)
         if choice not in opts:                           # (jamais « écrire » pour une autre machine)
             return None
         if choice == 'ecrire':
@@ -9408,38 +9794,49 @@ class CamPanel(QWidget):
         07/12) : la même question que la fenêtre des réglages U01 — `choice` 'calque' (son texte écrit tel quel,
         `write_layer_text`, rien d'autre), 'refaire' (le post-traitement, le calque refait), sinon demandé. Rend vrai
         pour continuer le post-traitement."""
-        from ..cam import fanuc_u01, post
-        try:
-            fn, _machine = post._resolve(self.setup().post)
-        except Exception:                                # noqa: BLE001 — le post-traitement le dira
-            return True
-        found = fanuc_u01.main_layers(self.doc) if callable(getattr(fn, 'u01_layer', None)) else []
-        if not found or not fanuc_u01.retouched(found[-1]):
+        layer = self.retouched_layer()
+        if layer is None:
             return True
         if choice is None:
             from . import u01_dialog
             choice = u01_dialog._ask_write(self.win)
         if choice == 'calque':
-            self.write_layer_text(found[-1])
+            self.write_layer_text(layer)
         return choice == 'refaire'
+
+    def retouched_layer(self):
+        """Le calque du dernier programme U01 principal s'il a été retouché depuis sa pose (machine à calque), ou
+        None."""
+        from ..cam import fanuc_u01, post
+        try:
+            fn, _machine = post._resolve(self.setup().post)
+        except Exception:                                # noqa: BLE001 — le post-traitement le dira
+            return None
+        found = fanuc_u01.main_layers(self.doc) if callable(getattr(fn, 'u01_layer', None)) else []
+        return found[-1] if found and fanuc_u01.retouched(found[-1]) else None
+
+    def layer_start(self, layer) -> tuple:
+        """(fichier proposé, extension) pour le texte du calque `layer`."""
+        from ..cam import fanuc_u01
+        rec = fanuc_u01.record(layer) or {}
+        name = str(rec.get('nom') or 'programme.U01')
+        return str(rec.get('chemin') or self.program_dir() / name), pathlib.Path(name).suffix or '.U01'
 
     def write_layer_text(self, layer, path: str | None = None) -> str:
         """Le texte du calque du programme (retouché : éditeur, points déplacés) écrit tel quel dans un fichier (CRLF,
         comme le post-traitement) ; `path` : sinon demandé. Le calque prend le nom du fichier et le retient (texte
         écrit). Rend le chemin écrit ('' : rien)."""
-        from ..cam import fanuc_u01
+        from ..cam import fanuc_u01, post
         rec = fanuc_u01.record(layer) or {}
-        name = str(rec.get('nom') or 'programme.U01')
         if not path:
-            ext = pathlib.Path(name).suffix or '.U01'
-            start = str(rec.get('chemin') or self.program_dir() / name)
+            start, ext = self.layer_start(layer)
             path, _ = QFileDialog.getSaveFileName(self, tr('Programme machine'), start,
                                                   tr('Programme ({0})').format('*' + ext))
         if not path:
             return ''
         out = pathlib.Path(path)
         text = str(rec.get('texte') or '').replace('\r\n', '\n')
-        out.write_text(text, encoding='ascii', errors='replace', newline='\r\n')
+        post.write_text(out, text, 'ascii')
         self.win.settings.setValue('dossier/programmes', str(out.parent))
         self.win.push_undo(tr('Calque du programme U01'))
         fanuc_u01.rename(layer, out.name, tr('Programme U01 : {0}').format(out.name))
@@ -9449,10 +9846,12 @@ class CamPanel(QWidget):
         self.win.statusBar().showMessage(tr('Programme écrit : {0}').format(out), 8000)
         return str(out)
 
-    def post_panels(self) -> None:
-        """Parcellisation : les panneaux, puis un programme par panneau et leur rapport."""
+    def post_panels(self, window: bool | None = None) -> None:
+        """Parcellisation : les panneaux, puis un programme par panneau et leur rapport (`window` : comme
+        `post_process`)."""
         from ..cam import post
         from .panels_dialog import PanelsDialog
+        self._dates_done = []
         tps = self.current_paths()
         if not tps:
             QMessageBox.information(self, tr('Parcellisation'), tr('Rien à découper : calculez d’abord les parcours.'))
@@ -9479,6 +9878,10 @@ class CamPanel(QWidget):
         model.store(self.doc, s)
         src = self.win.path or self.doc.source_path
         title = pathlib.Path(src).stem if src else 'VectorDrive'
+        from . import write_window as WW
+        if WW.wanted(window):
+            WW.write_panels(self, key, tps, dlg.panels, dlg.values(), dlg.bounds(), title)
+            return
         probe = post.run(key, tps, s, title=title, stem='programme', box_mm=box, origin=self.program_origin())
         if not probe.files:
             QMessageBox.warning(self, tr('Parcellisation'), tr('Aucun programme écrit.') + '\n\n' +
@@ -9495,8 +9898,11 @@ class CamPanel(QWidget):
         if written:
             self.win.settings.setValue('dossier/programmes', str(pathlib.Path(path).parent))
 
-    def write_panels(self, key: str, tps, panels: list, values: dict, path: str, bounds) -> list:
-        """Un programme par panneau où quelque chose tombe, et le rapport : les fichiers écrits."""
+    def write_panels(self, key: str, tps, panels: list, values: dict, path: str, bounds, confirm=None,
+                     work=None) -> list:
+        """Un programme par panneau où quelque chose tombe, et le rapport : les fichiers écrits. `confirm(fichiers)` :
+        faux, ceux qui existent déjà sont gardés et rien n'est écrit ; `work(titre, fonction)` : fait un calcul (hors
+        du fil de l'interface), sinon ici."""
         import datetime
 
         from ..cam import panels as PN
@@ -9514,6 +9920,12 @@ class CamPanel(QWidget):
         if not panels:
             QMessageBox.information(self, tr('Parcellisation'), tr('Aucun parcours ne tombe dans ces panneaux.'))
             return []
+        if confirm is not None:                          # ceux d'avant, du même nom : dits avant d'écrire
+            from .write_window import panel_files
+            there = panel_files(out, panels)
+            if there and not confirm(there):
+                return []
+        work = work or (lambda _title, fn: fn())
         stock = self._stock_box()
         src = self.win.path or self.doc.source_path
         title = pathlib.Path(src).stem if src else 'VectorDrive'
@@ -9522,13 +9934,14 @@ class CamPanel(QWidget):
             box = (p.x1, p.y1, stock[2], p.x2, p.y2, stock[5]) if stock else None
             origin = p.origin(where)
             stem = f'{out.stem}_P{p.rank:02d}'
-            res = post.run(key, cut[p.rank], s, title=f'{title} - {p.rank}/{len(panels)}', stem=stem, box_mm=box,
-                           out_dir=str(out.parent), origin=origin, **post.attach_kw())
+            res = work(tr('Préparation du programme'), lambda p=p, box=box, origin=origin, stem=stem: post.run(
+                key, cut[p.rank], s, title=f'{title} - {p.rank}/{len(panels)}', stem=stem, box_mm=box,
+                out_dir=str(out.parent), origin=origin, **post.attach_kw()))
             if not res.files:
                 warnings.append(tr('Panneau {0} : aucun programme.').format(p.rank))
             for name, text in res.files:
                 f = out.with_name(name)
-                f.write_text(text, encoding=res.encoding, errors='replace', newline='\r\n')
+                post.write_text(f, text, res.encoding)
                 written.append(f)
             written += post.write_attachments(res, out.parent)
             names[p.rank] = res.files[0][0] if res.files else stem
@@ -9545,7 +9958,7 @@ class CamPanel(QWidget):
         text = PN.report(panels, cut, s, bounds, out.stem, names=names, overlap=overlap, where=where, when=when,
                          spec=TM.spec_from_settings(self.win.settings))
         rep = out.with_name(out.stem + '_panneaux.txt')
-        rep.write_text(text, encoding='utf-8', newline='\r\n')
+        post.write_text(rep, text)
         written.append(rep)
         msg = tr('{0} panneau(x), {1} fichier(s) écrit(s).').format(len(panels), len(written))
         msg += '\n' + tr('Dossier : {0}').format(out.parent)
@@ -9613,21 +10026,51 @@ class CamPanel(QWidget):
         pièce soit retournée). Les rapides des parcours et du programme écrit
         `files` (relu) sont vérifiés (cam.rapid_check) ; le réglage F10 « bloquer
         la sortie » refuse l'écriture s'il en trouve, vérification coupée ou non."""
+        got = self.preflight_data(tps, warnings, files)
+        if got.kind == 'annulee':
+            return False
+        if got.kind == 'rapides':
+            return self._rapid_guard(got.texts, exec_dialog)
+        if got.kind == 'securite':
+            return self._safety_guard(tps, got.texts, got.missing, exec_dialog)
+        if got.kind != 'rapport':
+            return True
+        from .preflight_dialog import PreflightDialog
+        self.last_preflight = PreflightDialog(self, got.report,
+                                              add_stops=(lambda: self.add_stops(tps)) if got.missing else None)
+        if not exec_dialog:
+            return not got.report.locked
+        ok = bool(self.last_preflight.exec()) and not got.report.locked
+        if self.last_preflight.stops_added:
+            self.info.setText(tr('{0} arrêt(s) ajouté(s) entre les prises : relancer l\'écriture du programme')
+                              .format(len(self.last_preflight.stops_added)))
+        if ok and self.last_preflight.skip_next_time():
+            self.win.settings.setValue('fao/verifier', False)
+        return ok
+
+    def preflight_data(self, tps, warnings=(), files=None):
+        """Ce que trouve la vérification avant l'écriture, sans rien montrer : `kind` — 'rapport' (`report`), et,
+        vérification coupée, 'rapides' (sortie bloquée : `texts`), 'securite' (programme faux : `texts`) ou '' (rien à
+        dire) ; 'annulee' — ; `missing` : des arrêts manquent entre deux prises (`add_stops`)."""
+        import types
         from ..cam import post
         from ..cam import preflight as PF
         from ..cam import rapid_check as RC
         s = self.setup()
-        missing = any(lv == PF.BLOQUANT for lv, _t in PF.setup_changes(self.doc, s, tps)) \
+        out = types.SimpleNamespace(kind='', report=None, texts=[], missing=False)
+        out.missing = any(lv == PF.BLOQUANT for lv, _t in PF.setup_changes(self.doc, s, tps)) \
             and bool(PF.add_stops(self.doc, model.CamSetup.from_dict(s.to_dict()), tps))     # il en ajouterait
         mode = RC.block_mode(self.win.settings)
         if not self.preflight_enabled():
             locked = RC.locking(self.rapid_issues(tps, files), mode) if mode != 'non' else []
             if locked:
-                return self._rapid_guard(locked, exec_dialog)
+                out.kind, out.texts = 'rapides', locked
+                return out
             problems = PF.safety(self.doc, s, tps, warnings, all_paths=self.toolpaths, linked=self._place())
-            return self._safety_guard(tps, problems, missing, exec_dialog) if problems else True
+            if problems:
+                out.kind, out.texts = 'securite', problems
+            return out
         from ..cam import timing as TM
-        from .preflight_dialog import PreflightDialog
         rapids = self.rapid_issues(tps, files)
         from .progress import Cancelled, run
         args = (self.doc, s, list(tps))                  # (15/12 : dans le fil de calcul ; annulée : rien d'écrit)
@@ -9640,20 +10083,13 @@ class CamPanel(QWidget):
             try:
                 rep = run(self.win, tr('Vérification avant l\'écriture du programme'), PF.inspect, *args, **kw)
             except Cancelled:
-                return False
+                out.kind = 'annulee'
+                return out
         rep.locked = RC.locking(rapids, mode)
         from . import skipped_pockets
         skipped_pockets.preflight_notes(self, rep, tps)  # poches qu'aucun parcours du programme ne grave (19/12)
-        self.last_preflight = PreflightDialog(self, rep, add_stops=(lambda: self.add_stops(tps)) if missing else None)
-        if not exec_dialog:
-            return not rep.locked
-        ok = bool(self.last_preflight.exec()) and not rep.locked
-        if self.last_preflight.stops_added:
-            self.info.setText(tr('{0} arrêt(s) ajouté(s) entre les prises : relancer l\'écriture du programme')
-                              .format(len(self.last_preflight.stops_added)))
-        if ok and self.last_preflight.skip_next_time():
-            self.win.settings.setValue('fao/verifier', False)
-        return ok
+        out.kind, out.report = 'rapport', rep
+        return out
 
     def rapid_issues(self, tps, files=None) -> list:
         """Les rapides suspects (cam.rapid_check, demande du 02/12) : ceux du programme écrit `files` [(nom, texte)]
@@ -9674,6 +10110,11 @@ class CamPanel(QWidget):
             rules = ncpaths.mappings()
             box = self.rapid_box()
             top = RC.material_of(self.doc, s, list(tps or ()))[1]
+            if normal:                                   # tout est enroulé sur la même pièce ronde : c'est elle le brut
+                from ..cam.wrap import round_stock
+                used = {tp.op_id for tp in tps or () if tp.moves}
+                got = round_stock([o for o in ops if o.id in used or not used], self.doc.plate, self.program_origin())
+                box, top = (box, top) if got is None else (got, got.top)
             return run(self.win, tr('Vérification des rapides'), RC.check_output, list(tps or ()), s,
                        self.doc if normal else None, list(files or ()), box=box, top=top, heights=heights,
                        heights_by_op=by_op, rules=rules)
@@ -9856,4 +10297,4 @@ class CamPanel(QWidget):
             tp.warnings.append(tr('avances et régimes TypeEdit non lus : ceux de l\'outil {0} sont utilisés')
                                .format(t.name))
         if changed:
-            self.save(s)
+            self.save(s, step=False)                     # (les parcours lus ne se défont pas : leurs outils non plus)

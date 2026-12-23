@@ -297,6 +297,16 @@ class EffectsMixin:
         spec.tolerance = max(1e-4, spec.tolerance)
         return spec
 
+    def _tracked(self, title: str, fn, *args):
+        """`fn(*args)` dans le fil de calcul, avec avancement et Annuler (22/12 : un logo vectorisé de 50 000 points
+        laissait la fenêtre sans réponse plus de 45 s) ; None si l'utilisateur annule : rien n'a changé."""
+        from ..progress import Cancelled, run
+        try:
+            return run(self, title, fn, *args)
+        except Cancelled:
+            self.statusBar().showMessage(tr('Calcul annulé'), 5000)
+            return None
+
     def new_envelope(self) -> None:
         from ...core import envelope as EN
         sel = list(self.canvas.selection)
@@ -313,7 +323,7 @@ class EffectsMixin:
             return
         for k, v in (('forme', spec.kind), ('intensite', spec.amount), ('ecart', spec.tolerance)):
             s.setValue(f'enveloppe/{k}', v)
-        g = EN.build(sel, spec)
+        g = self._tracked(tr('Enveloppe'), EN.build, sel, spec)
         if g is not None:
             self._replace_selection([g], used=self._shown_leaves(), into=g)
 
@@ -369,7 +379,11 @@ class EffectsMixin:
             turn, tolerance = base.turn, base.tolerance
             s.setValue('enveloppe/rangement', turn)
             s.setValue('enveloppe/garder', keep)
-        g = EN.build_in_curves(objs, sides, turn, tolerance)
+        from ..progress import Cancelled, run
+        try:
+            g = run(self, tr('Enveloppe par courbes'), EN.build_in_curves, objs, sides, turn, tolerance)
+        except Cancelled:
+            return []
         if g is None:
             QMessageBox.information(self, tr('Enveloppe par courbes'), tr('Ces objets n’ont pas de contours à déformer.'))
             return []
@@ -421,7 +435,7 @@ class EffectsMixin:
             spec = self._envelope_dialog(EN.EnvelopeSpec.from_dict(g.extra['envelope']))
         if spec is None:
             return
-        new = EN.rebuild(g, spec)
+        new = self._tracked(tr('Enveloppe'), EN.rebuild, g, spec)
         if new is None:
             return
         self.push_undo()
@@ -499,8 +513,11 @@ class EffectsMixin:
                          ('depart', spec.start), ('entre', spec.gap), ('retourne', spec.flip), ('sens', spec.reverse),
                          ('garder', spec.keep_guide), ('tolerance', spec.tolerance)):
                 s.setValue(f'courber/{k}', v)
+        from ..progress import Cancelled, run
         try:
-            g = PB.build(objs, guide, spec)
+            g = run(self, title, PB.build, objs, guide, spec)
+        except Cancelled:
+            return []
         except ValueError as ex:
             self._bend_refused(ex)
             return []
@@ -520,8 +537,11 @@ class EffectsMixin:
             spec = self._bend_dialog(PB.BendSpec.from_dict(g.extra['path_bend']), creating=False)
             if spec is None:
                 return None
+        from ..progress import Cancelled, run
         try:
-            new = PB.rebuild(g, spec)
+            new = run(self, tr('Courber le long d’un tracé'), PB.rebuild, g, spec)
+        except Cancelled:
+            return None
         except ValueError as ex:
             self._bend_refused(ex)
             return None
@@ -567,7 +587,10 @@ class EffectsMixin:
         for k, v in (('type', spec.kind), ('angle', spec.angle), ('longueur', spec.distance),
                      ('ecart', spec.gap), ('garder', spec.keep)):
             s.setValue(f'ombrage/{k}', v)
-        g = self._minimal_group(SH.build(sel, spec, sel[0].tool), tr('Ombrage'))
+        g = self._tracked(tr('Ombrage'), SH.build, sel, spec, sel[0].tool)
+        if g is None:
+            return
+        g = self._minimal_group(g, tr('Ombrage'))
         if g is not None:
             self._replace_selection([g], used=self._closed_leaves())
 
@@ -576,7 +599,10 @@ class EffectsMixin:
         spec = self._shadow_dialog(SH.ShadowSpec.from_dict(g.extra['shadow']))
         if spec is None:
             return
-        new = self._minimal_group(SH.rebuild(g, spec), tr('Ombrage'))
+        new = self._tracked(tr('Ombrage'), SH.rebuild, g, spec)
+        if new is None:
+            return
+        new = self._minimal_group(new, tr('Ombrage'))
         self.push_undo()
         out = self._replace_in_layers([g], {id(g): [new]})
         self.canvas.invalidate()

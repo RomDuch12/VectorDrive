@@ -27,8 +27,15 @@ devis donne passe avant la mise en page ; sans total, le prix est le HT de la pa
 Boîte noire (`io.blackbox`) : quand le poste en a une, la mise en page en vigueur est celle qu'elle scelle
 (`saved_layout`) ; elle n'est réglable qu'en mode direction.
 
+23/12 : une ligne peut proposer une option (`'option'` : {'cle', 'libelle', 'total' (HT)}) : sous la ligne, sa case à
+cocher et son prix, jamais dans les totaux ; dans le PDF remplissable, un champ « option_<clé> ».
+
 09/12 : chaque champ de la page (`PAGE_FIELDS`) suit l'état que la direction lui donne (`blackbox.policy`) ; ceux
-« laissés au technicien » se règlent sur le poste (`CHOICES_KEY`) et passent avant la valeur scellée."""
+« laissés au technicien » se règlent sur le poste (`CHOICES_KEY`) et passent avant la valeur scellée.
+
+22/12 : frais de port, si le devis en donne (`'port'` : {'montant' (HT), 'libelle', 'logo' (image du transporteur)}) :
+une ligne sous les totaux, hors remise, avec la TVA ; comptés dans le prix de chaque délai. Une durée qui finit par
+« * » renvoie au pied de page (`DELAY_NOTE`)."""
 from __future__ import annotations
 
 import contextlib
@@ -36,7 +43,6 @@ import dataclasses
 import datetime as dt
 import json
 import math
-import pathlib
 from dataclasses import dataclass, field
 
 from ..core import geom, text
@@ -66,7 +72,8 @@ DECIMALS = (0, 4)
 #: les trois délais du devis (08/12) : clé → libellé et durée d'office (ceux d'une case laissée vide)
 DELAY_KEYS = ('standard', 'eco', 'garanti')
 DELAY_LABELS = {'standard': 'Standard', 'eco': 'Éco', 'garanti': 'Garanti'}
-DELAY_DURATIONS = {'standard': 'moins d’une semaine', 'eco': '1 à 2 semaines', 'garanti': 'prioritaire'}
+DELAY_DURATIONS = {'standard': '5 jours ouvrés au plus*', 'eco': '5 à 10 jours ouvrés*', 'garanti': 'prioritaire'}
+DELAY_NOTE = '* Délai en jours ouvrés.'                  # 22/12 : au pied de page, si une durée finit par « * »
 MAJORATION = (-90.0, 500.0)                              # bornes de la majoration d'un délai (%)
 #: champs de la page sous boîte noire (09/12) : clé → (libellé, réglages de `QuoteLayout` qu'il couvre)
 PAGE_FIELDS = {
@@ -361,6 +368,15 @@ def line_total(line: dict) -> float:
     return q * pu * (1 - r / 100)
 
 
+def port_of(data) -> dict | None:
+    """Les frais de port du devis : {'libelle', 'montant' (HT), 'logo'} ; None s'il n'en donne pas (0, illisible)."""
+    p = data.get('port') if isinstance(data, dict) else None
+    v = _num(p.get('montant')) if isinstance(p, dict) else None
+    if v is None or v <= 0:
+        return None
+    return {'libelle': str(p.get('libelle') or '').strip(), 'montant': v, 'logo': str(p.get('logo') or '')}
+
+
 def normalized(data) -> dict:
     """Le devis reçu, ramené à sa forme : textes en texte, lignes en dicts (sans les lignes vides)."""
     d = dict(data) if isinstance(data, dict) else {}
@@ -370,6 +386,9 @@ def normalized(data) -> dict:
     delays = d.get('delais')
     if isinstance(delays, (list, tuple)):                # les délais à cocher (08/12), s'il en donne
         out['delais'] = [dict(x) for x in delays if isinstance(x, dict) and str(x.get('cle') or '').strip()]
+    port = port_of(d)
+    if port:                                             # 22/12
+        out['port'] = port
     lines = d.get('lignes') or []
     out['lignes'] = [dict(x) for x in lines if isinstance(x, dict) and any(str(v).strip() for v in x.values())]
     return out
@@ -386,26 +405,30 @@ def sample() -> dict:
 def totals(data: dict, layout: QuoteLayout) -> dict:
     """{'brut', 'remise', 'ht', 'tva', 'ttc'} : la somme des lignes, la remise du total, le HT après remise, la TVA
     et le TTC. Chaque ligne, la remise et la TVA arrondies à `decimals` avant d'être additionnées : les totaux écrits
-    sont la somme des montants écrits. TVA décochée : pas de TVA (TTC = HT)."""
+    sont la somme des montants écrits. TVA décochée : pas de TVA (TTC = HT). Avec des frais de port, 'port' en plus :
+    hors remise et hors 'ht', compris dans la TVA et le TTC."""
     d = int(layout.decimals)
     brut = round(sum(round(line_total(x), d) for x in normalized(data)['lignes']), d)
     remise = round(brut * float(layout.discount) / 100, d)
     ht = round(brut - remise, d)
-    tva = round(ht * float(layout.tva) / 100, d) if layout.show_tva else 0.0
-    return {'brut': brut, 'remise': remise, 'ht': ht, 'tva': tva, 'ttc': round(ht + tva, d)}
+    port = round((port_of(data) or {}).get('montant', 0.0), d)
+    tva = round((ht + port) * float(layout.tva) / 100, d) if layout.show_tva else 0.0
+    return dict({'brut': brut, 'remise': remise, 'ht': ht, 'tva': tva, 'ttc': round(ht + port + tva, d)},
+                **({'port': port} if port else {}))
 
 
 def delay_rows(data, layout: QuoteLayout) -> list:
     """Les délais à cocher du devis : [{'cle', 'libelle', 'duree', 'ht', 'ttc'}] ; [] si la mise en page ne les
     montre pas ou que le devis n'en donne pas. Libellé et durée : ceux du devis, sinon ceux de la mise en page, sinon
     ceux d'office. Prix : le total du devis pour ce délai (remise de la page déduite), sinon le HT de la page majoré
-    du délai ; le TTC avec la TVA de la page (sans TVA : TTC = HT)."""
+    du délai, frais de port ajoutés ; le TTC avec la TVA de la page (sans TVA : TTC = HT)."""
     L = layout
     given = normalized(data).get('delais')
     if not L.show_delays or not given:
         return []
     dec = int(L.decimals)
-    ht_page = totals(data, L)['ht']
+    t = totals(data, L)
+    ht_page, port = t['ht'], t.get('port', 0.0)
     mine = {x['cle']: x for x in clean_delays(L.delays)}
     out, seen = [], set()
     for g in given:
@@ -422,10 +445,12 @@ def delay_rows(data, layout: QuoteLayout) -> list:
             or (tr(DELAY_DURATIONS[k]) if k in DELAY_DURATIONS else '')
         total = _num(g.get('total'))
         if total is not None:
-            ht = round(round(total, dec) * (1 - float(L.discount) / 100), dec)
+            ht = round(total, dec)                       # la remise arrondie comme dans `totals` : au centime près, le
+            ht = round(ht - round(ht * float(L.discount) / 100, dec), dec)     # prix du délai est le HT de la page
         else:
             maj = _num(g.get('majoration'), _num(own.get('majoration'), 0.0))
             ht = round(ht_page * (1 + maj / 100), dec)
+        ht = round(ht + port, dec)
         tva = round(ht * float(L.tva) / 100, dec) if L.show_tva else 0.0
         out.append({'cle': k, 'libelle': lab, 'duree': dur, 'ht': ht, 'ttc': round(ht + tva, dec)})
     return out
@@ -472,6 +497,18 @@ def _minutes(v) -> str:
     return f'{m} min' if m < 60 else f'{m // 60} h {m % 60:02d}'
 
 
+def _unit_price(line: dict, layout: QuoteLayout, currency: str = '') -> str:
+    """Le prix unitaire d'une ligne ; tout petit, avec les décimales qu'il faut (six au plus) pour que « quantité ×
+    prix » retrouve le total à 0,5 % près : 10 000 pièces à 0,047 €, pas à 0,05 €."""
+    v = _num(line.get('prix_unitaire'))
+    if v is None:
+        return str(line.get('prix_unitaire'))
+    d = int(layout.decimals)
+    while d < 6 and abs(round(v, d) - v) > 0.005 * abs(v):
+        d += 1
+    return money(v, dataclasses.replace(layout, decimals=d), currency)
+
+
 def cell(line: dict, key: str, layout: QuoteLayout, currency: str = '') -> str:
     """Le texte d'une case du tableau."""
     kind = COLUMNS[key][2]
@@ -480,6 +517,8 @@ def cell(line: dict, key: str, layout: QuoteLayout, currency: str = '') -> str:
     v = line.get(key)
     if v in (None, ''):
         return ''
+    if key == 'prix_unitaire':
+        return _unit_price(line, layout, currency)
     if kind == 'prix':
         n = _num(v)
         return money(n, layout, currency) if n is not None else str(v)
@@ -513,6 +552,10 @@ class QuotePage:
     #: cases remplissables (08/12) : [{'nom', 'rect' (x0, y0, x1, y1 en mm), 'libelle'}] ; [] si non remplissable
     fields: list = field(default_factory=list)
     delays: list = field(default_factory=list)          # les délais montrés (`delay_rows`)
+    cut: bool = False                                    # la fin des remarques ou des conditions ne tient pas
+    rappels: list = field(default_factory=list)          # ce qui manque sur la page, dit une fois le BAT écrit
+    #: les pages de suite (23/12), sur la première page d'un long devis : à écrire après elle ; [] : une seule page
+    suite: list = field(default_factory=list)
 
     def pdf_fields(self) -> list:
         """Les cases remplissables en points PDF (pour `proof.pdf_bytes(forms=…)`)."""
@@ -562,6 +605,60 @@ def _fit(s: str, font: str, size: float, width: float) -> str:
     return s.rstrip() + '…'
 
 
+#: 23/12 : la page montre l'option d'une ligne avec sa case (lu par les plugins)
+LINE_OPTIONS = True
+
+
+def option_of(line: dict) -> dict | None:
+    """L'option proposée par une ligne du devis ; None sans option, sans libellé ou sans prix."""
+    x = line.get('option')
+    if not isinstance(x, dict) or not str(x.get('libelle') or '').strip() or _num(x.get('total')) is None:
+        return None
+    return x
+
+
+def _option_rows(line: dict, L: QuoteLayout, currency: str, cols: list, xs: list, pad: float) -> tuple:
+    """(lignes de texte, corps, abscisse) de l'option d'une ligne du devis, dans la colonne de la désignation (la première si
+    elle n'est pas montrée) : d'un bloc, un peu plus petite s'il le faut, sinon à la ligne ; le prix toujours entier.
+    Sans option : aucune ligne."""
+    opt = option_of(line)
+    if not opt or not cols:
+        return [], L.size_text, 0.0
+    i = cols.index('designation') if 'designation' in cols else 0
+    x, fs = xs[i] + pad, L.font
+    room = max(1.0, xs[i + 1] - pad - x - L.size_text * 1.1 - 1.5)     # à droite de la case à cocher
+    name, price = str(opt['libelle']).strip(), tr('{0} HT').format(money(_num(opt['total']), L, currency))
+    whole = tr('{0} : {1}').format(name, price)
+    size = _shrunk(whole, fs, L.size_text, room, L.size_text * 0.85)
+    if _wide(whole, fs, size) <= room:
+        return [whole], size, x
+    size = L.size_text * 0.85
+    rows = _lines(tr('{0} : {1}').format(name, '').rstrip(), fs, size, room)
+    if _wide(rows[-1] + ' ' + price, fs, size) <= room:
+        rows[-1] += ' ' + price
+    else:
+        rows.append(price)
+    return rows, size, x
+
+
+def _option(pg, line: dict, y: float, lead: float, currency: str, cols: list, xs: list, pad: float) -> None:
+    """La case à cocher d'une option et son texte, la dernière ligne de base en `y`."""
+    L = pg.L
+    rows, size, x = _option_rows(line, L, currency, cols, xs, pad)
+    if not rows:
+        return
+    box, y = L.size_text * 1.1, y + (len(rows) - 1) * lead
+    by = y - box * 0.14
+    pg.prims.append(proof.Prim(Path([geom.rect(x, by, box, box)]), proof._rgb(L.color_text), 0.25))
+    room = next(v for v in xs if v > x) - pad - x - box - 1.5
+    for k, s in enumerate(rows):
+        pg.text(s, _shrunk(s, L.font, size, room), x + box + 1.5, y - k * lead)
+    if L.fillable:
+        opt = option_of(line)
+        name = ''.join(c if c.isascii() and c.isalnum() else '_' for c in str(opt.get('cle') or ''))
+        pg.options.append({'nom': f'option_{name}', 'rect': (x, by, x + box, by + box), 'libelle': ' '.join(rows)})
+
+
 #: lignes d'une case de texte du tableau, au plus
 CELL_LINES = 3
 
@@ -576,6 +673,12 @@ def _lines(s: str, font: str, size: float, width: float) -> list:
     return rows
 
 
+def _shrunk(s: str, font: str, size: float, width: float, low: float = 0.0) -> float:
+    """La plus grande taille, de `size` à `low`, où `s` tient dans `width`."""
+    w = _wide(s, font, size)
+    return size if w <= width else max(low, size * width / w * 0.995)
+
+
 class _Page:
     """Ce qu'on pose sur la page : primitives et textes écrits (pour les essais et la relecture)."""
 
@@ -583,6 +686,7 @@ class _Page:
         self.L = layout
         self.prims: list = []
         self.texts: list = []
+        self.options: list = []                          # cases des options des lignes (23/12)
 
     def text(self, s: str, size: float, x: float, y: float, align: str = 'left', color: str = '') -> float:
         """Écrit `s` (point de base à `y`) ; rend sa largeur."""
@@ -602,10 +706,48 @@ class _Page:
 
 
 def build(data, layout: QuoteLayout | None = None) -> QuotePage:
-    """La page du devis `data` selon `layout` (d'office : la mise en page neutre). Une seule page : les lignes qui ne
-    tiennent pas sont dites au bas du tableau (« … n ligne(s) de plus »), toujours comptées dans les totaux."""
+    """La page du devis `data` selon `layout` (d'office : la mise en page neutre). Un devis trop long continue sur des
+    pages de suite (`QuotePage.suite`, 23/12) : en-tête et titres des colonnes repris, pages numérotées ; totaux,
+    délais, remarques et conditions sur la dernière seulement."""
     L = (layout or QuoteLayout()).bounded()
     d = normalized(data)
+    only = _sheet(d, L)
+    if not only.hidden:
+        return only
+    pages, start, count = [], 0, len(d['lignes'])
+    while True:
+        end = _sheet(d, L, start, several=True)
+        if not end.hidden:
+            pages.append(end)
+            break
+        # pleine, sans les totaux ; une ligne au moins reste pour la page des totaux, sauf si elle n'y tient pas, ou si
+        # les remarques et les conditions ont besoin de toute cette page
+        full = _sheet(d, L, start, count if end.cut else max(start + 1, count - 1), several=True)
+        if not full.shown:                               # même une ligne seule ne tient pas : page trop petite, dite
+            return only
+        pages.append(full)
+        start += full.shown
+    for i, page in enumerate(pages, 1):
+        _number(page, L, i, len(pages))
+    first = pages[0]
+    first.suite, first.rappels, first.cut = pages[1:], end.rappels, end.cut
+    return first
+
+
+def _number(page: QuotePage, L: QuoteLayout, i: int, n: int) -> None:
+    """« Page 1 / 2 » au bas de `page`, dans la place que `_sheet(several=True)` lui a gardée."""
+    pg = _Page(L)
+    pg.text(tr('Page {0} / {1}').format(i, n), L.size_small, page.width / 2, L.margin_bottom, 'center', '#555555')
+    page.prims.extend(pg.prims)
+    page.texts.extend(pg.texts)
+
+
+def _sheet(d: dict, L: QuoteLayout, start: int = 0, stop: int | None = None, several: bool = False) -> QuotePage:
+    """Une page du devis, à partir de la ligne `start`. `stop` : une page de suite pleine, sans rien de ce qui va à la
+    fin, qui s'arrête avant cette ligne au plus ; None : la dernière page, dont `hidden` dit les lignes qui ne tiennent
+    pas. `several` : la place du numéro de page gardée au bas."""
+    last = stop is None
+    lines_in = d['lignes'][start:stop]
     PW, PH = page_size(L)
     pg = _Page(L)
     ml, mr, mt, mb = L.margin_left, L.margin_right, L.margin_top, L.margin_bottom
@@ -618,46 +760,63 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
     top = PH - mt
     logo_w = proof._logo_prims(pg.prims, L.logo, x0, top, h=L.logo_h, wmax=width / 2) \
         if L.logo and L.logo_h > 0 else 0.0
-    lines = [s for s in str(L.company or '').splitlines()]
     right = L.company_side == 'droite'
     cx = x1 if right else x0 + (logo_w + 4 if logo_w else 0)
+    room = max(10.0, width - (logo_w + 4 if logo_w else 0))
+    lines = [(s, size) for i, t in enumerate(str(L.company or '').splitlines())
+             for size in (L.size_company if i == 0 else L.size_text,) for s in _wrap(t, fs, size, room)]
     y = top - L.size_company
-    for i, s in enumerate(lines):
-        size = L.size_company if i == 0 else L.size_text
+    for i, (s, size) in enumerate(lines):
         if i:
             y -= size * 1.5
         pg.text(s, size, cx, y, 'right' if right else 'left')
     company_h = (top - y + L.size_text * 0.6) if lines else 0.0
     head = top - max(L.logo_h if logo_w else 0.0, company_h) - (6 if (logo_w or lines) else 0)
     # titre, numéro, date, référence (à gauche) ; client (à droite)
+    title = L.title or d['titre'] or tr('Devis')
+    mine = [label.format(v) for on, label, v in (
+        (L.show_number, tr('N° {0}'), d['numero']), (L.show_date, tr('Date : {0}'), d['date']),
+        (L.show_reference, tr('Référence : {0}'), d['reference'])) if on and v.strip()]
+    client = [(d['client'], L.size_text * 1.15)] + [(s, L.size_text) for s in d['client_info'].splitlines()]
+    if not (L.show_client and (d['client'].strip() or d['client_info'].strip())):
+        client = []
+    mark = 0.0                                           # la place du logo du client, à droite de son nom
+    if client and L.client_logo and d['client_logo']:
+        mark = proof._logo_prims(pg.prims, d['client_logo'], x1, head, right=True, h=min(L.logo_h or 14.0, 14.0),
+                                 wmax=width / 4)
+        mark += 3 if mark else 0
+    # chacun sa largeur : s'ils se toucheraient, le côté le plus long passe à la ligne (le titre, plus petit)
+    lw = max([_wide(title, fs, L.size_title)] + [_wide(s, fs, L.size_text) for s in mine]) + 0.05
+    rw = max([0.0] + [_wide(s, fs, size) for s, size in client])
+    if lw + rw + mark + (5 if client else 0) > width:
+        half = (width - 5) / 2 if client else width
+        rw = min(rw, max(half, width - 5 - lw) - mark) if client else 0.0
+        lw = width - (rw + mark + 5 if client else 0)
+        mine = [s for t in mine for s in _wrap(t, fs, L.size_text, lw)]
+        client = [(s, size) for t, size in client for s in _wrap(t, fs, size, rw)]
+    size = _shrunk(title, fs, L.size_title, lw, L.size_title * 0.6)
     y = head - L.size_title
-    pg.text(L.title or d['titre'] or tr('Devis'), L.size_title, x0, y, color=L.color_accent)
+    for i, s in enumerate(_wrap(title, fs, size, lw)):
+        y -= size * 1.4 if i else 0.0
+        pg.text(s, size, x0, y, color=L.color_accent)
     y -= L.size_title * 0.6
-    for on, label, v in ((L.show_number, tr('N° {0}'), d['numero']), (L.show_date, tr('Date : {0}'), d['date']),
-                         (L.show_reference, tr('Référence : {0}'), d['reference'])):
-        if on and v.strip():
-            y -= lead
-            pg.text(label.format(v), L.size_text, x0, y)
+    for s in mine:
+        y -= lead
+        pg.text(s, L.size_text, x0, y)
     left_end = y
     y = head
-    if L.show_client and (d['client'].strip() or d['client_info'].strip()):
-        rx = x1
-        if L.client_logo and d['client_logo']:
-            h = min(L.logo_h or 14.0, 14.0)
-            w = proof._logo_prims(pg.prims, d['client_logo'], rx, head, right=True, h=h, wmax=width / 4)
-            rx -= (w + 3) if w else 0
+    if client:
         y -= L.size_text * 0.8
-        pg.text(tr('Client'), L.size_small, rx, y, 'right', '#777777')
-        y -= lead
-        pg.text(d['client'], L.size_text * 1.15, rx, y, 'right')
-        for s in d['client_info'].splitlines():
-            y -= lead
-            pg.text(s, L.size_text, rx, y, 'right')
+        pg.text(tr('Client'), L.size_small, x1 - mark, y, 'right', '#777777')
+        for i, (s, size) in enumerate(client):
+            y -= max(lead, size * 1.5) if i else lead
+            pg.text(s, size, x1 - mark, y, 'right')
     y = min(left_end, y) - 7
     # le bas, de la marge vers le haut : pied de page, conditions et remarques, totaux
-    foot = [s for t in str(L.footer or '').splitlines() for s in (_wrap(t, fs, L.size_small, width) or [''])]
-    notes = _wrap(d['notes'], fs, L.size_small, width) if d['notes'].strip() else []
-    conds = _wrap(L.conditions, fs, L.size_small, width) if str(L.conditions or '').strip() else []
+    drows = delay_rows(d, L) if last else []             # les délais à cocher (08/12)
+    star = '*' not in str(L.footer or '') and any(r['duree'].endswith('*') for r in drows)       # 22/12 : le renvoi
+    foot = _wrap(tr(DELAY_NOTE), fs, L.size_small, width) if star else []
+    foot += [s for t in str(L.footer or '').splitlines() for s in (_wrap(t, fs, L.size_small, width) or [''])]
     t = totals(d, L)
     rows = []
     if L.show_ht:
@@ -665,25 +824,50 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
     if L.discount > 0:
         rows.append((tr('Remise ({0} %)').format(_qty(L.discount)), -t['remise'], False))
         rows.append((tr('Total HT après remise'), t['ht'], False))
+    port = d.get('port') if t.get('port') else None
+    if port:                                             # 22/12
+        rows.append((port['libelle'] or tr('Frais de port'), t['port'], False))
+        if L.show_ht:
+            rows.append((tr('Total HT, port compris'), t['ht'] + t['port'], False))
     if L.show_tva:
         rows.append((tr('TVA ({0} %)').format(_qty(L.tva)), t['tva'], False))
     if L.show_ttc:
         rows.append((tr('Total TTC'), t['ttc'], True))
+    if not last:
+        rows = []
     totals_h = len(rows) * lead + (L.size_text * 0.6 if rows else 0) + (4 if rows else 0)
-    texts_h = (len(notes) + len(conds)) * small_lead + (4 if notes or conds else 0)
-    foot_h = len(foot) * small_lead + (3 if foot else 0)
-    drows = delay_rows(d, L)                             # les délais à cocher (08/12)
+    foot_h = (len(foot) + several) * small_lead + (3 if foot or several else 0)
     delays_h = ((len(drows) + 1) * lead + 4) if drows else 0.0
-    floor = mb + foot_h + texts_h + totals_h + delays_h
-    # le tableau
+    floor = mb + foot_h + totals_h + delays_h
     cols = [k for k in L.columns if k in COLUMNS] or list(DEFAULT_COLUMNS)
+    hh = L.size_text * 2.2                               # la ligne des titres
+    if start and not lines_in:                           # il ne restait que les totaux : pas de tableau vide
+        cols, hh = [], 0.0
     total_w = sum(WEIGHTS[k] for k in cols)
     xs = [x0]
     for k in cols:
         xs.append(xs[-1] + width * WEIGHTS[k] / total_w)
     pad = 1.2
-    hh = L.size_text * 2.2
-    if L.color_header.strip():
+    # remarques et conditions : la place qui reste sous la première ligne du tableau ; plus petites, puis coupées
+    one = sum(len(_option_rows(x, L, cur, cols, xs, pad)[0]) for x in lines_in[:1])     # 23/12 : son option, dessous
+    one += max([1 if cols else 0] + [len(_lines(cell(x, k, L, cur), fs, L.size_text, xs[i + 1] - xs[i] - 2 * pad))
+                     for x in lines_in[:1] for i, k in enumerate(cols) if COLUMNS[k][2] == 'texte'])
+    room = y - hh - L.size_text * 0.9 - one * lead - (lead + 1 if len(lines_in) > 1 else 0) - floor - 4
+    size_notes, texts, cut = L.size_small, [], False
+    for k in (1.0, 0.9, 0.8, 0.7):
+        size_notes = L.size_small * k
+        texts = [s for t in (d['notes'], str(L.conditions or '')) if last and t.strip()
+                 for s in _wrap(t, fs, size_notes, width)]
+        if len(texts) * size_notes * 1.5 <= room:
+            break
+    else:
+        keep = max(0, int(room / (size_notes * 1.5)))
+        cut, texts = len(texts) > keep, texts[:keep]
+        if cut and texts:
+            texts[-1] = _fit(texts[-1] + ' …', fs, size_notes, width)
+    floor += len(texts) * size_notes * 1.5 + (4 if texts else 0)
+    # le tableau
+    if L.color_header.strip() and cols:
         pg.rect(x0, y - hh, width, hh, L.color_header)
     for i, k in enumerate(cols):
         al = COLUMNS[k][1]
@@ -692,56 +876,62 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
                 al, L.color_accent)
     table_top = y
     y -= hh
-    if L.grid:
+    if L.grid and cols:
         pg.line(x0, y, x1, y, 0.3)
     shown = 0
-    lines_in = d['lignes']
     for n, line in enumerate(lines_in):
         cells = []
         for i, k in enumerate(cols):
             room = xs[i + 1] - xs[i] - 2 * pad
             s = cell(line, k, L, cur)
-            cells.append(_lines(s, fs, L.size_text, room) if COLUMNS[k][2] == 'texte' else
-                         [_fit(s, fs, L.size_text, room)])
-        nl = max(1, max(len(c) for c in cells))
+            cells.append(_lines(s, fs, L.size_text, room) if COLUMNS[k][2] == 'texte' else [s])
+        nl = max(1, max(len(c) for c in cells)) + len(_option_rows(line, L, cur, cols, xs, pad)[0])
         rh = L.size_text * 0.9 + nl * lead
         left = len(lines_in) - n
-        if y - rh - (lead + 1 if left > 1 else 0) < floor:  # la ligne (et le « … » des suivantes) ne tient pas
+        if y - rh - (lead + 1 if left > 1 and last else 0) < floor:  # la ligne (et le « … » des suivantes) ne tient pas
             break
-        if L.zebra and n % 2:
+        if L.zebra and (start + n) % 2:
             pg.rect(x0, y - rh, width, rh, '#f2f2f2')
         for i, k in enumerate(cols):
             al = COLUMNS[k][1]
-            for j, s in enumerate(cells[i]):
-                pg.text(s, L.size_text, xs[i + 1] - pad if al == 'right' else xs[i] + pad,
+            for j, s in enumerate(cells[i]):             # un montant se rapetisse, il n'est jamais coupé
+                pg.text(s, _shrunk(s, fs, L.size_text, xs[i + 1] - xs[i] - 2 * pad),
+                        xs[i + 1] - pad if al == 'right' else xs[i] + pad,
                         y - L.size_text * 0.45 - (j + 1) * lead + L.size_text * 0.35, al)
+        _option(pg, line, y - L.size_text * 0.1 - nl * lead, lead, cur, cols, xs, pad)
         y -= rh
         shown += 1
         if L.grid:
             pg.line(x0, y, x1, y)
-    hidden = len(lines_in) - shown
+    hidden = len(lines_in) - shown if last else 0        # (page pleine : la suite est sur la page d'après)
     if hidden:
         y -= lead
         pg.text(tr('… {0} ligne(s) de plus (comprises dans les totaux)').format(hidden), L.size_small, x0 + pad, y,
                 color='#777777')
         y -= 1
-    if L.grid:                                           # le cadre et les traits des colonnes
+    if L.grid and cols:                                  # le cadre et les traits des colonnes
         bottom = y if not hidden else y + lead + 1
         for xv in xs:
             pg.line(xv, table_top, xv, bottom)
         pg.line(x0, table_top, x1, table_top)
     # les totaux, sous le tableau, à droite
     y -= 4
-    bx = x1 - min(width, 85.0)
-    for label, v, strong in rows:
+    need = max([85.0] + [_wide(lab, fs, z) + _wide(money(v, L, cur), fs, z) + 4 for lab, v, strong in rows
+                         for z in (L.size_text * (1.15 if strong else 1.0),)])     # grands montants, gros textes
+    bx = x1 - min(width, need)
+    port_row = len(rows) - 1 - int(L.show_ttc) - int(L.show_tva) - int(L.show_ht) if port and port['logo'] else -1
+    for i, (label, v, strong) in enumerate(rows):
         y -= lead
+        if i == port_row:                                # le logo du transporteur, à gauche de sa ligne
+            h = lead * (2.0 if L.show_ht else 1.0)
+            proof._logo_prims(pg.prims, port['logo'], bx - 4, y + L.size_text * 1.1, True, h, max(5.0, bx - x0 - 4))
         col = L.color_accent if strong else ''
         size = L.size_text * (1.15 if strong else 1.0)
         pg.text(label, size, bx, y, color=col)
         pg.text(money(v, L, cur), size, x1, y, 'right', col)
     if rows:
         y -= L.size_text * 0.6
-    fields = []
+    fields = pg.options
     if drows:                                            # les délais, chacun sa case et son prix (08/12)
         y -= 4 + lead
         pg.text(L.delays_title or tr('Délai : cochez votre choix'), L.size_text, x0, y, color=L.color_accent)
@@ -759,29 +949,41 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
             if L.fillable:
                 fields.append({'nom': field_name(r['cle']), 'rect': (x0, by, x0 + box, by + box), 'libelle': label})
     # remarques du devis, conditions, puis le pied de page au bas
-    if notes or conds:
+    if texts:
         y -= 4
-    for s in notes + conds:
-        y -= small_lead
-        pg.text(s, L.size_small, x0, y)
-    fy = mb + (len(foot) - 1) * small_lead
+    for s in texts:
+        y -= size_notes * 1.5
+        pg.text(s, size_notes, x0, y)
+    short = last and y < mb + foot_h - 0.5               # totaux et délais descendent dans le pied, ou plus bas
+    fy = mb + (len(foot) - 1 + several) * small_lead
     for s in foot:
         pg.text(s, L.size_small, PW / 2, fy, 'center', '#555555')
         fy -= small_lead
-    return QuotePage(pg.prims, PW, PH, pg.texts, cols, shown, hidden, fields, drows)
+    missing = [tr('Page du devis : {0} ligne(s) ne tiennent pas sur la page').format(hidden)] if hidden else []
+    if cut:
+        missing.append(tr('Page du devis : la fin des remarques ou des conditions ne tient pas sur la page'))
+    if short:
+        missing.append(tr('Page du devis : tout ne tient pas (page trop petite, ou textes trop gros)'))
+    return QuotePage(pg.prims, PW, PH, pg.texts, cols, shown, hidden, fields, drows, cut, missing)
 
 
 def write(path, data, layout: QuoteLayout | None = None) -> QuotePage:
-    """Écrit la page du devis dans un PDF d'une page ; rend la page faite."""
+    """Écrit la page du devis, et ses pages de suite, dans un PDF ; rend la (première) page faite."""
     page = build(data, layout)
+    pages = [page, *page.suite]
     m = Affine.scaling(1 / proof.PT_MM)
-    ops = ['1 J 1 j']
+    all_ops: list = []
     images: list = []
-    proof._page_ops(page.prims, m, ops, images, {})
+    shared: dict = {}                                    # le logo, repris à chaque page : une seule image
+    for pg in pages:
+        all_ops.append(['1 J 1 j'])
+        proof._page_ops(pg.prims, m, all_ops[-1], images, shared)
     d = normalized(data)
     title = (tr('Devis') + ' ' + d['numero']).strip()
-    pathlib.Path(path).write_bytes(proof.pdf_bytes(ops, page.width / proof.PT_MM, page.height / proof.PT_MM, images,
-                                                   title, forms=[page.pdf_fields()] if page.fields else ()))
+    from .registry import write_whole
+    forms = [pg.pdf_fields() for pg in pages] if any(pg.fields for pg in pages) else ()
+    write_whole(path, proof.pdf_bytes(all_ops[0], page.width / proof.PT_MM, page.height / proof.PT_MM, images, title,
+                                      all_ops[1:], forms=forms))
     return page
 
 

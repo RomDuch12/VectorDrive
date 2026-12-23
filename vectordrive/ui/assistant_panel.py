@@ -916,6 +916,9 @@ class AssistantPanel(QWidget):
                 if p == 'anthropic' and self.conv.log and [t['name'] for t in old.tools.specs()] != names:
                     self.conv.compact()                  # Claude : d'autres outils jamais au milieu d'une discussion
                 else:
+                    if p == 'anthropic' and getattr(old._backend, 'messages', None):
+                        self.conv.system = old.system    # Claude : ses raisonnements ne valent qu'avec les consignes
+                        # d'alors (la mémoire a pu changer) ; les neuves à la discussion suivante
                     self.conv.doc_sig = getattr(old, 'doc_sig', None)
                     for attr in ('messages', 'last_id', '_pending'):
                         if hasattr(old._backend, attr) and hasattr(self.conv._backend, attr):
@@ -1637,8 +1640,31 @@ class AssistantPanel(QWidget):
         elif name == 'memory_write' and isinstance(_args, dict):    # ce qu'il retient : dit, pour le voir
             what = str(_args.get('text', ''))[:300]
             self.relay.tool.emit(f'⚙ {name} — {what}' if what else f'⚙ {name}')
+        elif name == 'run_command':                      # la commande, et les valeurs mises dans sa fenêtre (23/12)
+            self.relay.tool.emit(f'⚙ {name} — {self._command_said(out)}')
         else:
             self.relay.tool.emit(f'⚙ {name}')
+
+    @staticmethod
+    def _command_said(out: list) -> str:
+        """« Contour du trait : Rayon = 1 ; Coins = Aigus », d'après ce que `run_command` a rendu."""
+        import json
+        try:
+            got = json.loads(out[0]['text'])
+        except (ValueError, KeyError, IndexError, TypeError):
+            return ''
+        said = str(got.get('command') or got.get('ran') or '')
+        if got.get('ran') is False:
+            return tr('{0} : lit les réglages de la fenêtre').format(said)
+
+        def shown(v) -> str:
+            if isinstance(v, bool):
+                return tr('oui') if v else tr('non')
+            return ', '.join(map(str, v)) if isinstance(v, list) else f'{v:g}' if isinstance(v, float) else str(v)
+        for x in got.get('windows') or ():
+            values = ' ; '.join(f'{k} = {shown(v)}' for k, v in x['values'].items()) or tr('OK, valeurs montrées')
+            said += (' : ' if x['window'] in ('', said) else f' › {x["window"]} : ') + values
+        return said[:600]
 
     def _say_status(self, key: str) -> None:
         """Dans le fil de travail : une étape, dite dans la ligne d'état du panneau."""

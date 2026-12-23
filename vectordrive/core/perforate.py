@@ -16,6 +16,8 @@ import math
 
 import numpy as np
 
+from . import progress
+
 #: dispositions des trous
 PATTERNS = {'quinconce': 'Quinconce (60°)', 'carre': 'Grille carrée'}
 
@@ -59,6 +61,7 @@ def _clearance(P: np.ndarray, segs: np.ndarray, chunk: int = 2048) -> np.ndarray
     a, d = segs[:, 0], segs[:, 1] - segs[:, 0]
     ll = np.maximum((d * d).sum(axis=1), 1e-300)
     for i in range(0, len(P), chunk):
+        progress.step(i, len(P))
         q = P[i:i + chunk, None, :]
         t = np.clip(((q - a) * d).sum(axis=2) / ll, 0.0, 1.0)
         out[i:i + chunk] = np.linalg.norm(q - (a + d * t[..., None]), axis=2).min(axis=1)

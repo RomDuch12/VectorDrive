@@ -465,6 +465,6 @@ class ThemeEditor(QDialog):
                                                   tr('Thème (*.json)'))
         if not path:
             return None
-        with open(path, 'w', encoding='utf-8') as f:
-            json.dump(self.work.to_json(), f, ensure_ascii=False, indent=1)
+        from ..io.registry import write_whole_text
+        write_whole_text(path, json.dumps(self.work.to_json(), ensure_ascii=False, indent=1))
         return path

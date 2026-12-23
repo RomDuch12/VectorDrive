@@ -124,8 +124,8 @@ class OneBatPerTab(Base):
         self.assertFalse(bat_a.isModal())
         self.assertIsNone(QApplication.activeModalWidget())
         bat_a.move(QPoint(37, 41))
-        bat_a.notes.setPlainText('une remarque en cours')
-        bat_a.notes.setFocus()
+        bat_a.edits['designation'].setText('une saisie en cours')
+        bat_a.edits['designation'].setFocus()
         at = bat_a.pos()
         bat_b = self.open(self.b, self.b1, client='Client B')
         self.assertIsNot(bat_a, bat_b)
@@ -138,10 +138,10 @@ class OneBatPerTab(Base):
         self.go(self.a)
         self.assertTrue(bat_a.isVisible())
         self.assertFalse(bat_b.isVisible())
-        self.assertEqual((bat_a.edits['client'].text(), bat_a.notes.toPlainText()),
-                         ('Client A', 'une remarque en cours'))
+        self.assertEqual((bat_a.edits['client'].text(), bat_a.edits['designation'].text()),
+                         ('Client A', 'une saisie en cours'))
         self.assertEqual(bat_a.pos(), at)
-        self.assertIs(bat_a.focusWidget(), bat_a.notes)
+        self.assertIs(bat_a.focusWidget(), bat_a.edits['designation'])
         self.assertEqual(w.canvas.selection, [self.a1], 'la sélection que montre le BAT, à l’écran aussi')
         w.export_proof()                                                    # déjà ouvert : pas un second
         self.assertIs(self.a.bat, bat_a)

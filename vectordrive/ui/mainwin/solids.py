@@ -41,10 +41,11 @@ class SolidsMixin:
 
     def _put_solids(self, solids: list, replace: list = ()) -> list:
         """Volumes ajoutés au dessin (calque actif, outil du calque), à la
-        place des objets `replace` s'il y en a ; annulable. Rend les formes."""
+        place des objets `replace` s'il y en a ; annulable. Rend les formes. (Un volume déjà mis en forme par
+        `SO.make_shape`, dans un calcul suivi, est posé tel quel.)"""
         from ...core import solids as SO
         tool = self.canvas.current_tool_index
-        new = [SO.make_shape(s, tool) for s in solids]
+        new = [s if isinstance(s, Shape) else SO.make_shape(s, tool) for s in solids]
         if not new:
             return []
         if replace:
@@ -668,13 +669,14 @@ class SolidsMixin:
                        ('delete', bool, True, tr('Remplacer les profils par les volumes'))], params=params)
         if p is None:
             return []
-        out = []
-        try:
-            for prof in profiles:
-                s = SO.sweep(path_item.path.contours[0], prof.path, float(p['z']), float(p['twist']),
-                             float(p['scale_end']))
-                s.name = prof.name or tr('Balayage')
-                out.append(s)
+        from ..progress import Cancelled, run
+        jobs = [('balayage', path_item.path.contours[0],
+                 (prof.path, float(p['z']), float(p['twist']), float(p['scale_end'])),
+                 prof.name or tr('Balayage'), self.canvas.current_tool_index) for prof in profiles]
+        try:                                             # (un contour de milliers de points : des dizaines de secondes)
+            out = run(self, tr('Balayage 3D'), SO.swept_shapes, jobs)
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []

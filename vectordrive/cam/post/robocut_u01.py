@@ -485,7 +485,7 @@ def _blocks(w: _TapeCut, blocks: list, regs: dict) -> None:
             w.want_cone = (side, float(b.get('angle') or 0.0)) if side and float(b.get('angle') or 0) > 0 \
                 else ('', 0.0)
         elif op == 'arret':
-            w.emit(o['arret'])
+            w.emit('M00' if b.get('ferme') else o['arret'])      # pièce libérée : jamais un arrêt optionnel
         elif op == 'coupe':
             w.cut(b.get('pts') or [])
 

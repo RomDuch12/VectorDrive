@@ -88,9 +88,13 @@ def _jsonable(v, depth: int = 0):
 
 
 def _item_out(it) -> dict:
+    curve = it.extra.get('on_path')                      # courbe d'un texte : un tracé, pas une donnée JSON
+    extra = it.extra if curve is None else {k: v for k, v in it.extra.items() if k != 'on_path'}
     base = {'id': it.id, 'name': it.name, 'tool': it.tool,
             'visible': it.visible, 'locked': it.locked,
-            'extra': _jsonable(it.extra) or {}}
+            'extra': _jsonable(extra) or {}}
+    if curve is not None:                                # (une version d'avant ignore ce champ)
+        base['courbe'] = _path_out(Path([curve]))[0]
     if isinstance(it, Shape):
         base.update(kind='shape', path=_path_out(it.path), filled=it.filled)
     elif isinstance(it, Text):
@@ -110,6 +114,8 @@ def _item_in(d: dict):
     common = dict(id=d.get('id') or new_id(), name=d.get('name', ''), tool=d.get('tool', 0),
                   visible=d.get('visible', True), locked=d.get('locked', False),
                   extra=d.get('extra') or {})
+    if d.get('courbe'):                                  # texte sur courbe : modifiable le long de sa courbe
+        common['extra'] = dict(common['extra'], on_path=_path_in([d['courbe']]).contours[0])
     k = d.get('kind')
     if k == 'shape':
         return Shape(path=_path_in(d.get('path')) or Path(), filled=d.get('filled', False), **common)
@@ -181,6 +187,15 @@ def from_dict(d: dict) -> Document:
             doc.layers[-1].tool = next((it.tool for it in doc.layers[-1].items), 0)
     doc.active = d.get('active', '')
     doc.extra = d['extra'] if isinstance(d.get('extra'), dict) else {}
+    bare = [lf for lf in doc.iter_leaves() if 'on_path' in lf.extra and lf.extra['on_path'] is None]
+    for lf in bare:
+        del lf.extra['on_path']
+    bare = [lf for lf in bare if not lf.extra.get('arc')]
+    if bare:                                             # enregistrés avant le 22/12 : la courbe n'y était pas
+        from ..i18n import tr
+        doc.report.append(tr('{0} texte(s) sur courbe enregistré(s) sans leur courbe par une version d’avant : justes '
+                             'tels quels ; modifiés, ils redeviendraient droits (à reposer sur la courbe)').format(
+                                 len(bare)))
     return doc
 
 

@@ -270,15 +270,16 @@ def adaptive_map(fn, jobs: list, *, text: str = 'Objet {0} sur {1}', switch_s: f
 
 
 def run_pool(fn, jobs: list, *, offset: int = 0, total: int | None = None, text: str = 'Objet {0} sur {1}',
-             min_items: int | None = None) -> list:
+             min_items: int | None = None, limit: int | None = None) -> list:
     """[fn(*job) for job in jobs] sur des processus, dans l'ordre (paquets de
-    plusieurs éléments : peu d'échanges pour de petits calculs)."""
+    plusieurs éléments : peu d'échanges pour de petits calculs). `limit` : processus au plus (calculs gourmands en
+    mémoire). Annuler, ou une erreur : les processus sont arrêtés, leur calcul ne finit pas pour rien."""
     import multiprocessing
     from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
     from . import progress
     from .. import plugins as PL
     total = total or len(jobs)
-    n = max(1, processes(len(jobs), min_items))
+    n = max(1, min(processes(len(jobs), min_items), limit or PROCESS_MAX))
     size = max(1, len(jobs) // (n * 8))
     chunks = [jobs[k:k + size] for k in range(0, len(jobs), size)]
     out: list = [None] * len(chunks)
@@ -295,6 +296,6 @@ def run_pool(fn, jobs: list, *, offset: int = 0, total: int | None = None, text:
                 for f in ready:
                     out[futures[f]] = f.result()
         except BaseException:
-            ex.shutdown(wait=False, cancel_futures=True)
+            terminate_pool(ex)
             raise
     return [r for part in out for r in part]

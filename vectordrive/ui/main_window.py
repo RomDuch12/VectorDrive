@@ -674,6 +674,10 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self.dock_shapes = d12
         from .templates_panel import make_dock           # « Modèles FAO » (demande du 07/12) : un panneau de colonne,
         make_dock(self)                                  # son contenu fait la première fois qu'il paraît
+        from .view3d_tab import make_docks               # « Éléments », « Usinages » : en 3D seulement (20/12)
+        make_docks(self)
+        from .guide import make_dock as make_guide       # « Guide des commandes » (F1, demande du 22/12)
+        make_guide(self)
         from .fao_guard import Guard                     # formes à la base d'un parcours : l'alarme (17/11, 0 h 15)
         self.fao_guard = Guard(self)
         self.cam_panel.ops.itemSelectionChanged.connect(lambda: self.program_panel.follow_op())
@@ -838,7 +842,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         leurs parcours, les dossiers favoris et de la bibli, le carnet de clients du BAT (`book_lines`), les fichiers
         remplacés et leur copie de secours, une copie arrêtée, les échecs — rien de passé sous silence."""
         lines = [tr('Repris de « {0} » ({1}) : {2} fichier(s), {3} onglet(s) avec leurs parcours, {4} dossier(s) '
-                    'favori(s), {5} dossier(s) de la bibli.').format(res.name, res.folder, res.copied, res.tabs,
+                    'favori(s), {5} dossier(s) de la bibliothèque.').format(res.name, res.folder, res.copied, res.tabs,
                                                                      res.favorites, res.bibli)]
         replaced = list(getattr(res, 'replaced', None) or [])
         if replaced:
@@ -855,7 +859,7 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
             lines.append(tr('{0} fichier(s) déjà là, différent(s), gardé(s) tel(s) quel(s).').format(
                 len(res.skipped)))
         if getattr(res, 'kept', 0):
-            lines.append(tr('{0} réglage(s) déjà posé(s) ici gardé(s) (dossiers favoris et de la bibli : '
+            lines.append(tr('{0} réglage(s) déjà posé(s) ici gardé(s) (dossiers favoris et de la bibliothèque : '
                             'réunis).').format(res.kept))
         if getattr(res, 'book', None) is not None:
             lines += MainWindow.book_lines(res.book, res.book_taken, res.book_here, res.book_local, backups=False)

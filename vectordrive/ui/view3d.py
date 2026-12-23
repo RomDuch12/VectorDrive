@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QMatrix4x4, QPainter, QVector2D, QVector3D
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QToolButton,
@@ -101,8 +101,10 @@ DISPLAY = {'aretes': 'Ombré et arêtes', 'ombre': 'Ombré', 'filaire': 'Filaire
 ELEMENT_FLAGS = {'matiere': None, 'plaque': 'show_plate', 'parcours': 'show_paths', 'rapides': 'show_rapids',
                  'outil': None, 'grille': 'grid', 'triedre': 'triad', 'cotes': 'overlay',
                  'origine': 'show_origin'}
-#: réglage : la liste Éléments montrée à gauche de la vue
+#: réglage : la liste Éléments montrée (dans sa colonne ; d'office : non, 20/12)
 LIST_KEY = 'vue3d/elements'
+#: réglage : la légende sur l'image dépliée (d'office : une ligne)
+LEGEND_KEY = 'vue3d/legende'
 #: taille des icônes de la barre de la vue 3D (px), F10 › taille des icônes du ruban « normales » (au prorata sinon)
 ICON_PX = 20
 #: éléments d'un onglet neuf (sans état retenu) : tous montrés sauf les rapides
@@ -653,6 +655,10 @@ class View3D(QOpenGLWidget):
         from ..core.pick3d import DEFAULT as _PICK_DEFAULT
         self.pick_filters: set = set(_PICK_DEFAULT)      # ses cases (menu F3)
         self._rect = None                   # rectangle du sélecteur en cours (x0, y0, x1, y1 à l'écran)
+        self.band_host = None               # le plan de travail 2D, qui garde le mode du rectangle (touche E) ;
+        self._band_touch = False            # sans lui, celui de la vue : objets touchés, sinon inclus
+        self._rect_toggled = False          # E pendant ce rectangle : la notification reste, même sans glisser
+        self._rect_key_held = False         # E encore tenue : ses répétitions après le rectangle
         self._sel_scene = None              # (clé, scène, contours du dessin, leurs objets, leur tracé) du sélecteur
         self._sel_priming = False           # la scène du sélecteur se fait dans un fil de travail (`selector_scene`)
         self._scene_rev = 0                 # change à chaque pièce ou relief posé : la scène du sélecteur à refaire
@@ -683,6 +689,10 @@ class View3D(QOpenGLWidget):
         self._bufs = []
         self.setMinimumSize(200, 150)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.note = ''                                  # le message du panneau, dans la légende
+        self._legend = None                             # dépliée ? (None : lu au premier besoin)
+        self._legend_box = None                         # sa ligne cliquable, à l'écran
+        self._legend_click = False
         from PySide6.QtGui import QSurfaceFormat
         fmt = QSurfaceFormat(self.format())
         fmt.setSamples(samples())                       # anticrénelage : traits et arêtes lissés (repli si absent)
@@ -992,6 +1002,10 @@ class View3D(QOpenGLWidget):
         f.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT)
         f.glEnable(GL_DEPTH_TEST)                      # à chaque image : le trièdre (QPainter) remet l'état à zéro
         if self.relief is None and self.model is None:
+            if self.note:                              # rien à montrer : le message dit pourquoi
+                p = QPainter(self)
+                self.paint_overlay(p)
+                p.end()
             return
         if self.model is not None and self._dark_bg is not None and self._dark_bg != (bg.lightness() < 128):
             self._dirty = True                         # thème clair ↔ sombre : arêtes recolorées
@@ -1223,6 +1237,49 @@ class View3D(QOpenGLWidget):
         sec, feed = self._stat(tp)
         return f'  — {format_duration(sec)}, {feed / 1000:.2f} m'.replace('.', ',')
 
+    # --- légende sur l'image : une ligne, dépliable d'un clic (20/12) ---------------------------
+    def _settings(self):
+        """Les réglages de la fenêtre (panneau 3D, ou fenêtre posée sur la fenêtre principale), ou None."""
+        w = self.parent()
+        while w is not None:
+            cand = getattr(getattr(w, 'win', None), 'settings', None) or getattr(w, 'settings', None)
+            if hasattr(cand, 'value') and hasattr(cand, 'contains'):   # un QSettings
+                return cand
+            w = w.parent()
+        return None
+
+    def legend_open(self) -> bool:
+        """La légende est-elle dépliée (retenu ; d'office : une ligne) ?"""
+        if self._legend is None:
+            st = self._settings()
+            self._legend = st is not None and st.value(LEGEND_KEY, False) in (True, 'true', '1', 1)
+        return self._legend
+
+    def set_legend(self, on: bool) -> None:
+        self._legend = bool(on)
+        st = self._settings()
+        if st is not None:
+            st.setValue(LEGEND_KEY, self._legend)
+        self.update()
+
+    def legend_lines(self) -> list:
+        """Ce que la légende écrit, [(texte, couleur ou None)] : dépliée, tout et le message du panneau ; repliée, les
+        cotes et la durée sur une ligne, puis ce qu'on vient de choisir ou un avertissement ; vue vide, le message."""
+        note = [(self.note, None)] if self.note else []
+        if self.relief is None and self.model is None:
+            return note
+        lines = self.overlay_lines()
+        if self.legend_open():
+            return [('▾ ' + lines[0][0], None)] + lines[1:] + note
+        picks = [(t, None) for t in self.pick_lines()]
+        total = [t for t, c in lines[1:len(lines) - len(picks)] if c is None][1:2]   # la ligne « Total : … »
+        told = note if self.sel_faces or self.sel_loops or self.sel_items or '⚠' in self.note else []
+        return [('▸ ' + '  —  '.join([lines[0][0]] + total), None)] + picks + told
+
+    def legend_at(self, pos) -> bool:
+        """La souris est-elle sur la ligne qui plie et déplie la légende ?"""
+        return self.overlay and self._legend_box is not None and self._legend_box.contains(pos)
+
     def paint_overlay(self, p: QPainter) -> None:
         from PySide6.QtGui import QFont
         dark = self._background().lightness() < 128
@@ -1230,8 +1287,21 @@ class View3D(QOpenGLWidget):
         fnt = QFont(p.font())
         fnt.setPointSizeF(max(7.5, fnt.pointSizeF()))
         p.setFont(fnt)
+        fm = p.fontMetrics()
+        room = max(60, self.width() - 16)
+        lines = [(fm.elidedText(t, Qt.TextElideMode.ElideRight, room - (20 if c is not None else 0)), c)
+                 for t, c in self.legend_lines()]
+        wide = max((fm.horizontalAdvance(t) + (20 if c is not None else 0) for t, c in lines), default=0)
+        plate = QColor(self._background())               # fond voilé : lisible sur les trajectoires
+        plate.setAlpha(190)
+        if lines:
+            p.fillRect(QRectF(3, 4, wide + 10, 16 * len(lines) + 4), plate)
+        empty = self.relief is None and self.model is None
+        self._legend_box = QRectF(3, 4, fm.horizontalAdvance(lines[0][0]) + 10, 18) if lines and not empty else None
+        if not self.legend_open():
+            ink.setAlpha(205)                            # repliée : discrète
         y = 18
-        for text, col in self.overlay_lines():
+        for text, col in lines:
             if col is not None:
                 p.fillRect(8, y - 9, 14, 9, QColor.fromRgbF(*col))
                 p.setPen(ink)
@@ -1445,11 +1515,7 @@ class View3D(QOpenGLWidget):
         """L'usage des boutons de la souris (réglage `vue3d/souris`) : 'vectorcraft' ou 'classique' — les réglages
         de la fenêtre (panneau 3D, ou fenêtre d'analyse posée sur la fenêtre principale)."""
         from ..core.nav3d import scheme_of
-        w, st = self.parent(), None
-        while w is not None and st is None:
-            cand = getattr(getattr(w, 'win', None), 'settings', None) or getattr(w, 'settings', None)
-            st = cand if hasattr(cand, 'value') and hasattr(cand, 'contains') else None   # un QSettings
-            w = w.parent()
+        st = self._settings()
         if st is None:
             return scheme_of(None)
         from .options import value
@@ -1465,6 +1531,10 @@ class View3D(QOpenGLWidget):
         return None
 
     def mousePressEvent(self, ev) -> None:
+        if ev.button() == Qt.MouseButton.LeftButton and self.legend_at(ev.position()):
+            self.set_legend(not self.legend_open())      # la ligne de la légende : pliée, dépliée
+            self._legend_click = True
+            return
         self._last = ev.position()
         self._press = ev.position()
         self._grab = (self.yaw, self.pitch, QVector3D(self.pan), self.mouse_scheme())   # Échap : la vue d'avant
@@ -1476,6 +1546,7 @@ class View3D(QOpenGLWidget):
                 and self.face_at(ev.position()) is None:  # sélecteur, glissé depuis le vide : rectangle
             x, y = ev.position().x(), ev.position().y()
             self._rect = (x, y, x, y)
+            self._rect_toggled = False
 
     def mouseMoveEvent(self, ev) -> None:
         if self._last is None:
@@ -1516,6 +1587,9 @@ class View3D(QOpenGLWidget):
 
     def mouseReleaseEvent(self, ev) -> None:
         from ..core import nav3d as NV
+        if self._legend_click:
+            self._legend_click = False
+            return
         self._last = None
         p0, self._press = self._press, None
         grab, self._grab = self._grab, None
@@ -2063,9 +2137,58 @@ class View3D(QOpenGLWidget):
         self._apply_items(PK.apply(cur, [item], 'toggle' if toggle else 'set'))
         return item
 
+    @property
+    def band_touch(self) -> bool:
+        """Le rectangle prend-il les objets touchés (sinon : entièrement inclus) ? Un seul mode, 2D et 3D (22/12)."""
+        return bool(self.band_host.band_touch) if self.band_host is not None else self._band_touch
+
+    def toggle_band_mode(self) -> bool:
+        """Objets touchés ↔ entièrement inclus (touche E pendant le rectangle) ; gardé, en 2D aussi. Rend le mode."""
+        if self.band_host is not None:
+            self.band_host.toggle_band_mode()
+        else:
+            self._band_touch = not self._band_touch
+        self.update()
+        return self.band_touch
+
+    def event(self, ev) -> bool:
+        from PySide6.QtCore import QEvent
+        if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease) \
+                and ev.key() == Qt.Key.Key_E and self._rect_key(ev):
+            return True
+        if ev.type() == QEvent.Type.ShortcutOverride and self._own_key(ev):
+            ev.accept()
+            return True
+        return super().event(ev)
+
+    @staticmethod
+    def _own_key(ev) -> bool:
+        """Les touches seules de la vue 3D (vues, tout voir, perspective) passent avant les raccourcis de la fenêtre :
+        O et 0 y lançaient « Point de départ » et « Points doubles » sur le dessin 2D caché, et Origine le cadrait."""
+        mods, k = ev.modifiers(), Qt.Key
+        return mods in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier) and ev.key() in (
+            k.Key_0, k.Key_1, k.Key_3, k.Key_5, k.Key_7, k.Key_F, k.Key_O, k.Key_Home, k.Key_F6)
+
+    def _rect_key(self, ev) -> bool:
+        """E pendant le rectangle : prise avant les raccourcis (ShortcutOverride), comme au plan de travail
+        (`Canvas._band_key`) ; ses répétitions après lui ne lancent rien."""
+        t = ev.type()
+        if t == ev.Type.KeyRelease:
+            if not ev.isAutoRepeat():
+                self._rect_key_held = False
+            return False
+        if self._rect is None and not (self._rect_key_held and ev.isAutoRepeat()):
+            return False
+        ev.accept()
+        if t == ev.Type.KeyPress and not ev.isAutoRepeat():
+            self._rect_key_held = self._rect_toggled = True
+            self.toggle_band_mode()
+        return True
+
     def select_rect(self, rect, add: bool = False) -> list:
-        """Rectangle du sélecteur (x0, y0, x1, y1 à l'écran) : ce qui y est entièrement, selon les cases, et vu
-        (filaire : tout) remplace la sélection ; `add` (Ctrl ou Maj) : ajouté. Rend les éléments du rectangle."""
+        """Rectangle du sélecteur (x0, y0, x1, y1 à l'écran) : ce qui y est entièrement ou ce qu'il touche
+        (`band_touch`), selon les cases, et vu (filaire : tout) remplace la sélection ; `add` (Ctrl ou Maj) : ajouté.
+        Rend les éléments du rectangle."""
         from ..core import pick3d as PK
         from .progress import Cancelled
         try:
@@ -2074,7 +2197,8 @@ class View3D(QOpenGLWidget):
             return []
         items = [self._stable2d(it) for it in PK.rect_items(sc, self.pick_filters, list(self.camera().data()),
                                                              self.width(), self.height(), rect,
-                                                             through=self.display == 'filaire', closed2d=loops)]
+                                                             through=self.display == 'filaire', closed2d=loops,
+                                                             touch=self.band_touch)]
         self._localize(items, sc)
         if items or not add:
             self._apply_items(PK.apply(self.selector_items(), items, 'add' if add else 'set'))
@@ -2191,11 +2315,17 @@ class View3D(QOpenGLWidget):
             from PySide6.QtCore import QRectF
             x0, y0, x1, y1 = self._rect
             r = QRectF(QPointF(min(x0, x1), min(y0, y1)), QPointF(max(x0, x1), max(y0, y1)))
-            fill = QColor(hi)
+            from .canvas import CROSSING_COLOR
+            touch = self.band_touch                      # objets touchés : vert, tirets longs, comme en 2D
+            band = QColor(CROSSING_COLOR) if touch else hi
+            fill = QColor(band)
             fill.setAlpha(40)
             p.setBrush(fill)
-            p.setPen(QPen(hi, 1.2, Qt.PenStyle.DashLine))
+            p.setPen(QPen(band, 1.2, Qt.PenStyle.DashDotLine if touch else Qt.PenStyle.DashLine))
             p.drawRect(r)
+            if r.width() >= 3 or r.height() >= 3 or self._rect_toggled:    # un simple clic ne montre rien
+                from .band_note import paint_note
+                paint_note(p, self, QPointF(x1, y1), band, touch)
         p.restore()
 
     def selected_triangles(self):
@@ -2305,7 +2435,8 @@ class View3D(QOpenGLWidget):
         return out
 
     def mouseDoubleClickEvent(self, ev) -> None:
-        if self.measure3d is not None:                   # deux clics rapprochés : deux éléments, la vue reste
+        # la mesure : deux clics rapprochés, deux éléments, la vue reste ; la ligne de la légende : pliée, dépliée
+        if self.measure3d is not None or self.legend_at(ev.position()):
             self.mousePressEvent(ev)
             return
         if self.select_mode == 'filtre' and self.model is not None and (
@@ -2354,7 +2485,8 @@ class View3D(QOpenGLWidget):
         elif k == Qt.Key.Key_O:                        # orthogonale / perspective
             self.set_ortho(not self.ortho)
         elif k == Qt.Key.Key_Space and not ev.modifiers() and self._player() is not None \
-                and self._player().isVisible():          # Espace seul : lecture / pause ; gardée appuyée, la
+                and (self._player().isVisible() or len(self._player().moves)):   # caché : il est dans le ruban (20/12)
+            # Espace seul : lecture / pause ; gardée appuyée, la
             if not ev.isAutoRepeat():                    # répétition ne fait pas alterner lecture et pause
                 self._player().command('lecture')
         else:
@@ -2471,6 +2603,7 @@ class Player(QWidget):
     les mouvements, lecture, pas à pas, vitesse ; l'outil est dessiné à sa
     place, la suite des parcours estompée et — en simulation — la matière
     enlevée jusque-là (étapes calculées à la suite, mises en cache)."""
+    changed = Signal()                                   # parcours chargés, curseur, lecture ou pause (onglet du ruban)
     SPEEDS = (('×1', 1), ('×4', 4), ('×16', 16), ('×64', 64), ('×256', 256))
 
     def __init__(self, panel):
@@ -2536,6 +2669,7 @@ class Player(QWidget):
         b.setText('⏸' if on else '▶')
         b.setProperty('vd_icon', 'v3d_pause' if on else 'v3d_play')
         b.setIcon(icon(b.property('vd_icon')))
+        self.changed.emit()
 
     def restyle(self) -> None:
         """Icônes à l'encre du thème."""
@@ -2567,6 +2701,7 @@ class Player(QWidget):
         self.setVisible(n > 0)
         self.panel.view.set_playhead(1e12)
         self.label.setText(tr('{0} mouvements — curseur ou lecture pour suivre l\'usinage').format(n) if n else '')
+        self.changed.emit()
 
     @property
     def times(self) -> list:
@@ -2661,6 +2796,7 @@ class Player(QWidget):
                 view.center_on(m.x, m.y, m.z)
         else:
             self.label.setText(tr('Début — {0} mouvements').format(n))
+        self.changed.emit()
         if self.full is not None:
             self.cut.start()
 
@@ -2693,19 +2829,37 @@ class Player(QWidget):
         view.update()
 
 
+class InfoText(QLabel):
+    """Le dernier message du panneau de la vue 3D : pas une rangée de plus, son texte va dans la légende et la barre
+    d'état (`Panel3D.told`)."""
+
+    def __init__(self, panel):
+        super().__init__('', panel)
+        self.setVisible(False)
+
+    def setText(self, text: str) -> None:                # noqa: N802 (API Qt)
+        super().setText(text)
+        self.parentWidget().told(str(text))
+
+
 #: donnée de la prise « toutes » (trajectoires recomposées) dans la liste des prises
 ALL_SETUPS = '*'
 
 
 class Panel3D(QWidget):
-    """Plan de travail en mode 3D : barre (source, vues, relief ×, parcours)
-    et vue OpenGL."""
+    """Plan de travail en mode 3D : la vue OpenGL, sur toute la place du dessin 2D. Ses réglages sont dans l'onglet de
+    ruban « Vue 3D » (`ui.view3d_tab`, 20/12), ses listes « Éléments » et « Usinages » dans des panneaux de colonne.
+    Sans l'onglet (ruban plié, onglet masqué, panneau hors de la fenêtre principale) : une barre compacte d'une rangée,
+    le reste dans son menu « Réglages » (`self.bar`, les boutons et réglages qui gardent l'état de la vue)."""
+    barChanged = Signal()                                # l'onglet du ruban se remet comme la vue
+    lists = None                                         # l'onglet (`View3DTab`) dont les colonnes montrent les listes
     _anim_dlg = None                                     # la fenêtre ouverte par le bouton Animation
 
     def __init__(self, win, parent=None):
         super().__init__(parent)
         self.win = win
-        from .flow import ElideLabel, FlowLayout
+        from .flow import FlowLayout
+        from .view3d_tab import elements
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -2831,26 +2985,7 @@ class Panel3D(QWidget):
         bar.addWidget(self._sep())
         self.elem_buttons: dict = {}                     # élément → son bouton cochable (ELEMENT_FLAGS)
         traj = bool(getattr(getattr(win, 'canvas', None), 'toolpaths_visible', True))
-        for key, name, label, tip in (
-                ('matiere', 'v3d_matter', tr('Pièce'),
-                 tr('La pièce : le modèle 3D, ses volumes, ou la matière usinée (surface du relief)')),
-                ('plaque', 'v3d_stock', tr('Plaque'),
-                 tr('Plaque de travail (bloc de matière, ses arêtes en filaire) : décocher pour ne voir que les '
-                    'trajectoires et la surface usinée')),
-                ('parcours', 'v3d_paths', tr('Trajectoires'),
-                 tr('Les trajectoires : le calque Trajectoires du dessin, en 2D et en 3D ; chaque parcours a sa '
-                    'case dans la liste Éléments (son œil)')),
-                ('rapides', 'v3d_rapids', tr('Rapides'),
-                 tr('Déplacements rapides des parcours (en pointillé gris, comme les approches et les liaisons '
-                    'au-dessus du brut)')),
-                ('outil', 'v3d_tool', tr('Outil'), tr('L’outil à sa place pendant la lecture des parcours')),
-                ('grille', 'grid', tr('Grille'), tr('Grille au sol sous la pièce (pas affiché en haut à gauche)')),
-                ('triedre', 'v3d_triad', tr('Trièdre'), tr('Trièdre des axes X, Y, Z en bas à gauche')),
-                ('origine', 'v3d_origin', tr('Origine'),
-                 tr('L’origine du programme (X0 Y0 Z0) dans la vue : un rond, une croix et ses axes X, Y, Z ; pièce '
-                    '3D : Z0 en haut de la pièce')),
-                ('cotes', 'v3d_dims', tr('Cotes'),
-                 tr('Cotes de la pièce (X × Y × Z) et légende des parcours, en surimpression'))):
+        for key, name, label, tip in elements():
             b = self._ibtn(name, label, '', tip, checkable=True)
             b.setChecked(traj if key == 'parcours' else key != 'rapides')
             b.toggled.connect(lambda on, k=key: self._element_toggled(k, on))
@@ -2924,22 +3059,21 @@ class Panel3D(QWidget):
         self.colors.currentIndexChanged.connect(
             lambda _i: self._set_view_flag('path_colors', self.colors.currentData(), as_bool=False))
         bar2.addWidget(self.colors)
-        self.info = ElideLabel('')
-        self.info.setContentsMargins(6, 0, 6, 2)
-        lay.addWidget(self.bar)
-        lay.addWidget(self.info)
+        self.info = InfoText(self)
+        self.player = Player(self)
+        self.compact = self._compact_bar()
+        lay.addWidget(self.compact)
         from .measure3d_mode import MeasureBar
         self.measure_bar = MeasureBar(self)              # volet de « Mesurer une distance (3D) », masqué hors du mode
         lay.addWidget(self.measure_bar)
         self.parts = self._parts_bar()
         lay.addWidget(self.parts)
-        self.player = Player(self)
-        lay.addWidget(self.player)
         self.view = View3D(self)
         if st is not None:                                 # couleurs choisies une fois pour toutes
             self.view.part_color = rgb_of(st.value(PART_COLOR_KEY, ''))
             self.view.edge_color = rgb_of(st.value(EDGE_COLOR_KEY, ''))
         self.view.path_tops = self._path_tops
+        self.view.band_host = getattr(win, 'canvas', None)     # touche E : le même mode de rectangle qu'en 2D
         self.view.selectionChanged.connect(self._selection_changed)
         from ..core.pick3d import parse as _parse_filters
         self.view.pick_filters = _parse_filters(st.value(FILTER_KEY) if st is not None else None)   # retenues
@@ -2968,6 +3102,67 @@ class Panel3D(QWidget):
         self.stale = True
         self._sync_actions()
         self._init_elements()
+
+    # --- barre compacte : sans l'onglet « Vue 3D » du ruban (20/12) --------------------------
+    def _compact_bar(self) -> QWidget:
+        """Une rangée : les vues et l'affichage en menus, la lecture, et « Réglages » (tout le reste)."""
+        from PySide6.QtWidgets import QMenu, QWidgetAction
+        w = QWidget(self)
+        row = QHBoxLayout(w)
+        row.setContentsMargins(4, 2, 4, 2)
+        row.setSpacing(4)
+        self.compact_menus = {}
+
+        def button(text, tip, fill):
+            b = QToolButton(w)
+            b.setText(text)
+            b.setToolTip(tip)
+            b.setAutoRaise(True)
+            b.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+            m = QMenu(b)
+            m.aboutToShow.connect(lambda: fill(m))
+            b.setMenu(m)
+            row.addWidget(b)
+            return m
+        self.compact_menus['vues'] = button(tr('Vues'), tr('Vues de la pièce, projection'), self._fill_views_menu)
+        self.compact_menus['affichage'] = button(tr('Affichage'), tr('Style de la vue, éléments montrés'),
+                                                 self._fill_display_menu)
+        m = self.compact_menus['reglages'] = button(
+            tr('Réglages'), tr('Relief, coupe, couleurs, listes, image, mesure : tous les réglages de la vue 3D'),
+            lambda _m: self.bar.setFixedHeight(self.bar.layout().heightForWidth(self.bar.width())))
+        a = QWidgetAction(m)
+        self.bar.setFixedWidth(640)
+        a.setDefaultWidget(self.bar)
+        m.addAction(a)
+        row.addWidget(self.player, 1)
+        row.addStretch(0)
+        return w
+
+    def _fill_views_menu(self, m) -> None:
+        self._fill_buttons(m, ('v3d_top', 'v3d_front', 'v3d_side', 'view_engraver', 'view_iso', 'zoom_fit', None,
+                               'v3d_ortho'))
+
+    def _fill_display_menu(self, m) -> None:
+        self._fill_buttons(m, ('v3d_wire', 'v3d_shaded', 'v3d_edges', 'v3d_xray', None)
+                           + tuple(self.elem_buttons.values()))
+
+    def _fill_buttons(self, m, buttons) -> None:
+        """Le menu `m` refait : une entrée par bouton (son nom dans `icon_buttons`, ou lui), None : un trait."""
+        m.clear()
+        for b in buttons:
+            if b is None:
+                m.addSeparator()
+                continue
+            b = self.icon_buttons[b] if isinstance(b, str) else b
+            a = m.addAction(b.icon(), b.text())
+            a.setCheckable(b.isCheckable())
+            a.setChecked(b.isChecked())
+            a.triggered.connect(lambda _=False, b=b: b.click())
+
+    def set_hosted(self, on: bool) -> None:
+        """L'onglet « Vue 3D » du ruban est là (`on`) : pas de barre dans la vue ; sinon la barre compacte."""
+        if self.compact.isHidden() != bool(on):
+            self.compact.setVisible(not on)
 
     # --- barre à icônes, éléments montrés ou masqués (demande du 07/12) -------------------
     def _ibtn(self, name: str, label: str, keys: str = '', tip: str = '', checkable: bool = False) -> QToolButton:
@@ -3030,7 +3225,7 @@ class Panel3D(QWidget):
             self.view.set_shown(k, b.isChecked())
         self.view.orthoChanged.connect(lambda _on: self._sync_ortho())   # touches O, 5 : le bouton suit
         st = getattr(self.win, 'settings', None)
-        on = (st.value(LIST_KEY, True) if st is not None else True) not in (False, 'false', '0', 0)
+        on = st is not None and st.value(LIST_KEY, False) in (True, 'true', '1', 1)   # masquée d'office (20/12)
         self.list_btn.blockSignals(True)
         self.list_btn.setChecked(on)
         self.list_btn.blockSignals(False)
@@ -3049,6 +3244,9 @@ class Panel3D(QWidget):
             a.blockSignals(False)
 
     def _toggle_list(self, on: bool) -> None:
+        if self.lists is not None:                       # dans sa colonne
+            self.lists.toggle_list('elements', on)
+            return
         self.elements.setVisible(bool(on))
         st = getattr(self.win, 'settings', None)
         if st is not None:
@@ -3104,6 +3302,7 @@ class Panel3D(QWidget):
         self._sync_display()
         self._sync_ortho()
         self._sync_origin_action()
+        self.barChanged.emit()
 
     def _sync_ortho(self) -> None:
         """Le bouton Orthogonale comme la vue (sans la toucher)."""
@@ -3111,6 +3310,7 @@ class Panel3D(QWidget):
             self.ortho.blockSignals(True)
             self.ortho.setChecked(bool(self.view.ortho))
             self.ortho.blockSignals(False)
+            self.barChanged.emit()
 
     def _display_clicked(self, key: str) -> None:
         i = self.display.findData(key)
@@ -3270,8 +3470,8 @@ class Panel3D(QWidget):
         on = m.addAction(tr('Clic gauche : sélecteur multiple'))
         on.setCheckable(True)
         on.setChecked(v.select_mode == 'filtre' and v.measure3d is None)
-        on.setToolTip(tr('Clic : choisir ; Ctrl ou Maj : ajouter ou retirer ; glisser depuis le vide : rectangle ; '
-                         'Échap : tout désélectionner'))
+        on.setToolTip(tr('Clic : choisir ; Ctrl ou Maj : ajouter ou retirer ; glisser depuis le vide : rectangle '
+                         '(E, bouton tenu : objets touchés ou entièrement inclus) ; Échap : tout désélectionner'))
         on.toggled.connect(lambda c: self.set_pick('filtre' if c else 'off'))
         m.addSeparator()
         self.filter_boxes = {}
@@ -3364,6 +3564,21 @@ class Panel3D(QWidget):
             return []
         v.shown_model()
         return list(v._analysis_cache[1][3])
+
+    def told(self, text: str) -> None:
+        """Le texte d'`info` a changé (compte rendu d'un calcul, sélection, refus) : dans la légende de la vue et, la
+        vue montrée, dans la barre d'état — un compte rendu de calcul n'y remplace pas un message affiché."""
+        view = getattr(self, 'view', None)
+        if view is None:
+            return
+        view.note = text
+        view.update()
+        sb, mode = getattr(self.win, 'statusBar', None), getattr(self.win, 'view_mode', None)
+        if not text or not callable(sb) or not callable(mode) or mode() != '3d' or getattr(self.win, 'panel3d', None) \
+                is not self:
+            return
+        if not (getattr(self, '_refreshing', False) and sb().currentMessage()):
+            sb().showMessage(text, 8000)
 
     def _say(self, text: str) -> None:
         self.info.setText(text)
@@ -4163,9 +4378,14 @@ class Panel3D(QWidget):
 
     def refresh(self) -> bool:
         """La vue refaite (`_refresh`), puis les yeux des parcours (simulation) et la liste Éléments."""
-        done = self._refresh()
+        self._refreshing = True                          # son compte rendu : jamais par-dessus un autre message
+        try:
+            done = self._refresh()
+        finally:
+            self._refreshing = False
         self._apply_eyes()
         self._sync_elements()
+        self.barChanged.emit()
         return done
 
     def _refresh(self) -> bool:

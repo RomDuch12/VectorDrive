@@ -38,13 +38,23 @@ class ClipboardMixin:
         from ...io import svg
         tmp = Document(layers=[Layer(name='VectorDrive', items=list(self._clipboard))],
                        tools=self.canvas.doc.tools)
-        data = svg.to_string(tmp, include_plate=False).encode('utf-8')
+        data = self._clip_data(lambda: svg.to_string(tmp, include_plate=False).encode('utf-8'))
         md = QMimeData()
-        md.setData('image/svg+xml', data)
-        md.setText(data.decode('utf-8'))
+        if data is not None:                             # (annulé : la copie reste bonne dans VectorDrive)
+            md.setData('image/svg+xml', data)
+            md.setText(data.decode('utf-8'))
         md.setData(self.CLIP_MARK, self._clip_mark())
         self._add_te_formats(md)
         QApplication.clipboard().setMimeData(md)
+
+    #: au-delà de ce nombre de segments, les formats des autres logiciels (SVG, TypeEdit) sont écrits dans le fil de
+    #: calcul (22/12 : Ctrl+C sur 6 000 objets, 1,2 s sans réponse)
+    CLIP_THREAD_SEGMENTS = 20_000
+
+    def _clip_data(self, fn):
+        """`fn()`, dans le fil de calcul si la copie est grosse ; None : annulé."""
+        n = sum(s.path.segment_count() if isinstance(s, Shape) else 50 for s in _leaves(self._clipboard))
+        return self._tracked(tr('Copier'), fn) if n > self.CLIP_THREAD_SEGMENTS else fn()
 
     def cut(self) -> None:
         tool = self.typing_tool()
@@ -67,9 +77,12 @@ class ClipboardMixin:
         doc = self.canvas.doc
         fonts = doc.extra.get('vnd_fonts') if doc.source_format in ('vnd', 'gvt') else None
         try:
-            data = te_clip.build(self._clipboard, fonts=fonts, origin=doc.extra.get('origine'), doc=doc)
+            data = self._clip_data(lambda: te_clip.build(self._clipboard, fonts=fonts, origin=doc.extra.get('origine'),
+                                                         doc=doc))
         except Exception as ex:                          # la copie reste bonne pour le reste
             self.statusBar().showMessage(tr('Copie sans le format de TypeEdit : {0}').format(ex), 8000)
+            return
+        if data is None:                                 # annulé
             return
         md.setData(te_clip.MIME, data)
         md.setData(te_clip.MIME_VERSION, te_clip.VERSION)
@@ -337,6 +350,17 @@ class ClipboardMixin:
         from PySide6.QtCore import QTimer
         QTimer.singleShot(0, self.canvas.setFocus)
 
+    def zoom_view(self, way: int) -> None:
+        """Rapprocher (1), éloigner (-1) ou tout voir (0), dans la vue montrée : en 3D, la 3D (22/12 : c'était le
+        dessin 2D, caché derrière elle)."""
+        if self.view_mode() == '3d':
+            v = self.panel3d.view
+            v.zoom_at(self.zoom_step ** way) if way else v.fit()
+        elif way:
+            self.canvas.zoom_at(self.zoom_step ** way, self._center())
+        else:
+            self.canvas.fit()
+
     def zoom_previous(self) -> None:
         if not self.canvas.previous_view():
             self.statusBar().showMessage(tr('Pas de vue précédente'), 3000)
@@ -398,9 +422,19 @@ class ClipboardMixin:
         if not targets:
             QMessageBox.information(self, title, tr('Aucun contour.'))
             return
+        from ...core import progress as P
+
+        def work():
+            out = []
+            for k, s in enumerate(targets):
+                P.step(k, len(targets))
+                out.append(fn(s.path))
+            return out
+        done = self._tracked(title, work)                # dans le fil de calcul (22/12 : 6 000 formes « en cercles », 6 s
+        if done is None:                                 # sans réponse) ; annulé : rien n'a changé
+            return
         new, total = {}, 0
-        for s in targets:
-            p, n = fn(s.path)
+        for s, (p, n) in zip(targets, done):
             if n:
                 c = copy.copy(s)
                 c.path = p

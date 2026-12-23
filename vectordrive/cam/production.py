@@ -35,6 +35,10 @@ une opération désactivée dans une étape — jamais écrite —, un calque in
 en partie dans la gamme la bloque, 08/12 : une finition sans son ébauche), ceux du plugin sur
 l'ensemble des fichiers (`gamme_check` du post-processeur) ; un problème bloquant, et rien n'est écrit.
 
+Une machine qui n'appelle pas de programme (23/12) : si son post le veut (`post.single_program`), tout va dans le
+programme principal — les opérations des lots à leur place, un lot appelé deux fois écrit deux fois, les niveaux du zéro
+ajoutés aux Z (`joined`), l'outil au plus haut entre deux opérations ; sinon la gamme est refusée.
+
 Le cœur ne sait rien d'une machine : les noms SimPL, NeoDrive, Datron restent dans le plugin."""
 from __future__ import annotations
 
@@ -413,6 +417,89 @@ def main_plan(setup, g: dict, files: dict) -> list:
     return out
 
 
+def joined(setup, g: dict, post_key: str) -> bool:
+    """La gamme va-t-elle tout entière dans un seul programme : des lots ou des niveaux que la machine ne sait pas
+    écrire, et un post qui le veut ?"""
+    from .post import single_program, written_instructions
+    known = written_instructions(post_key)
+    if known is None:
+        return False
+    lots = any(st.get('kind') == 'lot' for st in g.get('steps') or [])
+    return (lots and 'appel_programme' not in known or
+            'decalage_origine' not in known and any(dz for _i, _z, dz in levels(g))) and single_program(post_key)
+
+
+def _raised(m, dz: float):
+    return model.keep_pass(m, model.Move(m.kind, m.x, m.y, m.z + dz, m.cx, m.cy, fin=m.fin))
+
+
+def _soft_rapids(moves: list, top: float) -> list:
+    """À un niveau plus bas, les rapides du parcours seraient dans la matière si rien n'y a été usiné : d'un endroit à
+    l'autre, l'outil passe à `top`, et la descente sous `top` se fait à l'avance de plongée ; en rapide seulement
+    jusqu'où l'outil vient de couper au même endroit (retours d'un perçage)."""
+    out, prev, cut = [], None, top                       # `cut` : le fond déjà coupé sous l'outil
+    for m in moves:
+        same = prev is not None and abs(m.x - prev.x) + abs(m.y - prev.y) < 1e-9
+        if not same and m.kind == 'rapid':
+            if prev is not None and min(m.z, prev.z) < top - EPS:
+                out += [model.Move('rapid', q.x, q.y, top) for q in (prev, m) if q.z < top - EPS]
+            cut = top
+        if m.kind != 'rapid':
+            cut = min(cut, m.z) if same else m.z
+        elif m.z < cut - EPS:
+            if same and prev.z > cut + EPS:
+                out.append(model.Move('rapid', m.x, m.y, cut))
+            m, cut = model.Move('plunge', m.x, m.y, m.z), m.z
+        out.append(m)
+        prev = m
+    return out
+
+
+def joined_plan(setup, g: dict, by_op: dict) -> tuple:
+    """([(opération, None)], {opération : ses parcours}, {copie : opération d'origine}) d'un seul programme : les
+    opérations actives des étapes, dans l'ordre ; à un niveau du zéro, une copie dont le Z de départ et les mouvements
+    sont à ce niveau. Entre deux opérations, l'outil passe au plus haut des dégagements de tout le programme : chaque
+    parcours en part et y revient."""
+    items, paths, origin, lowered = [], {}, {}, []
+    for st in g.get('steps') or []:
+        k = st.get('kind')
+        if k == 'pause':
+            items.append(_instruction('question', tr('Pause'), message=st.get('message', '')))
+            if st.get('warmup'):
+                items.append(_instruction('prechauffage', tr('Préchauffage')))
+            continue
+        z = _num(st.get('z'))
+        for o in lot_ops(setup, g, st.get('lot', '')) if k == 'lot' else step_ops(setup, st):
+            if not o.enabled:
+                continue
+            c = copy.copy(o)
+            if o.kind != 'instruction':                  # sa propre identité : la même opération peut revenir plus bas
+                c.id = model.Operation().id
+                c.z_start = float(o.z_start or 0.0) + z
+                origin[c.id] = o.id
+                if z < -EPS and (getattr(o, 'wrap', 'none') or 'none') == 'none':
+                    lowered.append((c, z))
+                paths[c.id] = []
+                for tp in by_op.get(o.id, []):
+                    t = copy.copy(tp)
+                    t.op_id, t.uid = c.id, model.Operation().id
+                    t.moves = [_raised(m, z) for m in tp.moves]
+                    t.cycles, t.uncut, t.unfaced = [], None, None       # leurs cotes sont celles d'avant
+                    paths[c.id].append(t)
+            items.append(c)
+    low = {c.id: max(0.0, c.z_start - z) + c.clear_z for c, z in lowered}
+    every = [t for tps in paths.values() for t in tps if t.moves]
+    own = [t for x in set(origin.values()) for t in by_op.get(x, [])]     # (les hauteurs d'avant comptent aussi)
+    top = max([0.0, *low.values(), *(m.z for t in every + own for m in t.moves if m.kind == 'rapid')])
+    for t in every:
+        a, b = t.moves[0], t.moves[-1]
+        t.moves = ([model.Move('rapid', a.x, a.y, top)] if a.z < top - EPS else []) + t.moves + \
+            ([model.Move('rapid', b.x, b.y, top)] if b.z < top - EPS else [])
+        if t.op_id in low:
+            t.moves = _soft_rapids(t.moves, low[t.op_id])
+    return [(o, None) for o in items], paths, origin
+
+
 def derived_setup(setup, ops: list, kind: str = 'main') -> model.CamSetup:
     """Le réglage d'un des fichiers : ses opérations `ops` actives, dans cet ordre, puis toutes les autres de la liste,
     désactivées (le post de la machine les sait alors hors de ce fichier) ; un seul fichier. `gamme_file` : 'main'
@@ -578,6 +665,23 @@ def check(doc, setup, g: dict, toolpaths, post_key: str, folder: str, box_mm=Non
         out.append((ATTENTION, tr('{0} opération(s) ou instruction(s) active(s) dans aucune étape, pas écrites : '
                                   '{1}').format(len(loose), ', '.join(o.name or o.kind for o in loose[:8]) +
                                                 (' …' if len(loose) > 8 else ''))))
+    from .post import written_instructions
+    known = written_instructions(post_key)               # une machine qui n'appelle pas de programme : ses lots
+    if joined(setup, g, post_key):
+        out.append((ATTENTION, tr('Cette machine n\'appelle pas un programme depuis un autre : tout est écrit dans un '
+                                  'seul programme, les lots à leur place et les niveaux du zéro ajoutés aux Z. '
+                                  'Faire un premier essai à vide, l\'outil au-dessus de la pièce')))
+        if any(st.get('kind') == 'pause' for st in steps):
+            out.append((ATTENTION, tr('Pauses : dans un seul programme, il n\'y a pas de « Non » pour '
+                                      'sauter la suite')))
+    elif known is not None:                              # manqueraient au programme principal, sans un mot
+        if used and 'appel_programme' not in known:
+            out.append((BLOQUANT, tr('Cette machine n\'appelle pas un programme depuis un autre : les lots ne seraient '
+                                     'pas usinés. Mettre leurs opérations dans des étapes « opérations », ou écrire un '
+                                     'fichier par lot (Grouper les programmes : Par lot)')))
+        if 'decalage_origine' not in known and any(dz for _i, _z, dz in levels(g)):
+            out.append((BLOQUANT, tr('Cette machine n\'écrit pas les niveaux du zéro : les mettre à 0 dans les étapes, '
+                                     'et donner un Z de départ aux opérations')))
     bad = sorted(v for v in outcomes(g) | outcomes(g, skip_rest=True) if abs(v) > EPS)
     if bad:                                              # garde-fou : `levels` l'empêche
         out.append((BLOQUANT, tr('Décalages d\'origine : le cumul en fin de programme n\'est pas nul sur tous les '
@@ -633,8 +737,9 @@ def generate(doc, setup, g: dict, post_key: str, toolpaths, folder: str, *, titl
     for tp in toolpaths or ():
         by_op.setdefault(tp.op_id, []).append(tp)
     used = []
+    single = joined(setup, g, post_key)                  # tout dans le programme principal : aucun fichier de lot
     for st in g.get('steps') or []:
-        if st.get('kind') == 'lot':
+        if st.get('kind') == 'lot' and not single:
             name = lot(g, st['lot'])['name']
             if name not in used:
                 used.append(name)
@@ -660,9 +765,14 @@ def generate(doc, setup, g: dict, post_key: str, toolpaths, folder: str, *, titl
         calls[name] = str(pathlib.Path(plan.folder) / files[0][0])
     if plan.blocking():
         return plan
-    items = main_plan(setup, g, calls)
+    origin_of = {}
+    if single:
+        items, by_op, origin_of = joined_plan(setup, g, by_op)
+    else:
+        items = main_plan(setup, g, calls)
     ops = [o for o, _x in items]
     s = derived_setup(setup, ops, 'main')
+    s.gamme_single = single                              # dit au post : un seul programme, même s'il en fait plusieurs
     paths = _paths_of(doc, s, items, by_op)
     main = safe_name(g.get('main') or 'Main')
     res = run(post_key, paths, s, title=title or main, stem=main, box_mm=box_mm, out_dir=plan.folder,
@@ -676,6 +786,11 @@ def generate(doc, setup, g: dict, post_key: str, toolpaths, folder: str, *, titl
         plan.issues.append((INFO, tr('Programme principal écrit sous le nom donné par la machine : {0}').format(
             files[0][0])))
     plan.extension = plan.extension or res.extension
+    if single and len(files) > 1:
+        plan.issues.append((ATTENTION, tr('La machine demande un programme par parcours : {0} fichiers, à lancer dans '
+                                          'l\'ordre de leurs numéros').format(len(files))))
+    for tp in paths:                                     # (les contrôles qui suivent lisent la liste FAO)
+        tp.op_id = origin_of.get(tp.op_id, tp.op_id)
     for k, (fname, text) in enumerate(files):
         plan.files.append(FileOut(fname, text, 'main', '', res.encoding, list(res.warnings) if k == 0 else [],
                                   [tp for tp in paths if tp.moves] if k == 0 else [], check_ if k == 0 else []))

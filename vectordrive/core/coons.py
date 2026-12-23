@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import geom_native
 from .document import Shape
 from .geom import Contour
 
@@ -234,7 +235,9 @@ def mapping(sides, turn: int, bbox):
 
     def f(p):
         X, Y = patch.point((p[0] - x0) / w, (p[1] - y0) / h)
-        return x0 + w * X, y0 + h * Y
+        return float(x0 + w * X), float(y0 + h * Y)
+    f.warp = geom_native.patch_warp((x0, y0), (w, h), (patch.low, patch.top, patch.left, patch.right),
+                                    (patch.c00, patch.c10, patch.c11, patch.c01))
     return f
 
 

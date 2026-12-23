@@ -20,7 +20,7 @@ import math
 import numpy as np
 
 from . import arcfit_native as _AN
-from .model import Move
+from .model import Move, fin_key
 
 #: un arc remplace au moins ce nombre de segments
 MIN_SEGMENTS = 3
@@ -128,7 +128,7 @@ def _flush(out: list, run: list, start, tol: float) -> None:
         else:
             cx, cy, cw = fit
             out.append(Move('arc_cw' if cw else 'arc_ccw', float(P[j, 0]), float(P[j, 1]), z, cx, cy,
-                            fin=bool(getattr(run[0], 'fin', False))))
+                            fin=run[0].fin))
 
 
 def fit_moves(moves: list, tol: float) -> list:
@@ -139,7 +139,7 @@ def fit_moves(moves: list, tol: float) -> list:
     start = pos = None
     for m in moves:
         if m.kind == 'feed' and pos is not None and abs(m.z - pos[2]) < 1e-9:
-            if run and bool(getattr(m, 'fin', False)) != bool(getattr(run[0], 'fin', False)):
+            if run and fin_key(m) != fin_key(run[0]):
                 _flush(out, run, start, tol)             # une passe de finition : sa propre suite (son avance)
                 run = []
             if not run:

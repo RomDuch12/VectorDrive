@@ -366,6 +366,7 @@ class FormsMixin:
                 'tool_polygon_edge': lambda: self.tool_form_dialog('polygon'),
                 'tool_dline': self.dline_settings,
                 'text_italic': self.text_style_defaults, 'text_underline': self.text_style_defaults,
+                'date_auto': lambda: self.date_settings(),
                 'tool_text': lambda: self.options_dialog(page='Dessin'),
                 'tool_center_line': lambda: self.options_dialog(page='Dessin'),
                 'tool_eraser': self.eraser_settings, 'tool_blob': self.brush_settings,

@@ -596,7 +596,7 @@ class Companion(unittest.TestCase):
             self.assertEqual([L.id for L in back.layers], [second.id, doc.layers[0].id],
                              (case, 'avant : id de calque repris à l’aveugle (opérations FAO redirigées)'))
             ims = [it for L in back.layers for it in companion._walk(L.items) if isinstance(it, Image)]
-            self.assertEqual(len(ims), 1, case)
+            self.assertEqual([it.visible for it in ims], [True, False], case)    # la masquée revient aussi (22/12)
             self.assertNotEqual(ims[0].data, x.data, (case, 'avant : l’image masquée X remplaçait Y'))
             self.assertFalse(near((ims[0].matrix.e, ims[0].matrix.f), (x.matrix.e, x.matrix.f), 1e-3), case)
             q = QImage.fromData(ims[0].data) if ims[0].fmt == 'png' else None
@@ -671,10 +671,9 @@ class Companion(unittest.TestCase):
         back = registry.open_document(p)
         self.assertEqual([L.name for L in back.layers], ['Plan', 'X', 'Plan'])     # écrit [b, X, a]
         said = ' | '.join(companion.apply(back, p))
-        self.assertIn('renommer les calques', said)                         # ordre retrouvé par le repli
+        self.assertNotIn('renommer les calques', said)                      # texte vide compté non écrit (22/12)
         ids = [L.id for L in back.layers]
-        self.assertNotEqual(ids[0], a.id, 'avant : b prenait l’id de a (FAO de a et de b échangées)')
-        self.assertNotEqual(ids[2], b.id, 'avant : a prenait l’id de b')
+        self.assertEqual(ids, [b.id, x.id, a.id], 'avant : b prenait l’id de a (FAO de a et de b échangées)')
         self.assertAlmostEqual(back.layers[0].items[0].bbox()[0], 40.0, places=3)   # b garde son contour
 
     def test_twin_check_wants_the_direct_order_and_the_same_boxes(self):
@@ -869,7 +868,7 @@ class Window(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         self.assertTrue(dlg.edits['client'].placeholderText())              # « choisir dans le carnet »
         modified = self.w.modified
-        self.bat({'material': ''})                                          # validé, cartouche vide
+        self.bat({'reference': ''})                                         # validé, cartouche vide
         self.assertNotIn('bat', self.w.canvas.doc.extra)                    # rien à garder dans le dessin
         self.assertEqual(self.w.modified, modified)
 
@@ -878,8 +877,8 @@ class Window(unittest.TestCase):
         w = self.w
         w.canvas.doc.plate = Plate(material='Laiton')
         modified = w.modified
-        seen, _info = self.bat()                                            # validé tel que proposé
-        self.assertEqual(seen['material'], 'Laiton')                        # reprise de la plaque
+        _seen, got = self.bat()                                             # validé tel que proposé
+        self.assertEqual(got.material, 'Laiton')                            # reprise de la plaque
         self.assertNotIn('bat', w.canvas.doc.extra, 'avant : la matière de la plaque rendait le cartouche rempli')
         self.assertEqual(w.modified, modified)
         self.bat({'client': 'Dupont'})

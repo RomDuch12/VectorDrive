@@ -65,7 +65,7 @@ class Rows(WithWindow):
 
     def test_every_panel_has_left_hidden_right(self):
         t = self.table()
-        names = {d.objectName() for d in self.cols.docks()}
+        names = {d.objectName() for d in self.cols.docks() if self.cols.offered(d)}   # vue 3D : en 3D (20/12)
         self.assertEqual(set(t.choices), names)                              # les panneaux des deux colonnes
         self.assertGreaterEqual(len(names), 4)
         for name, row in t.choices.items():

@@ -35,7 +35,8 @@ CONTRAST = 3.0
 ALERT = '#e06000'
 #: natures dont le haut du brut est connu au calcul : 2D et 2,5D du logiciel, la pièce sous Z 0 (ou sous le brut)
 KNOWN_KINDS = ('gravure', 'contour', 'poche', 'percage', 'vcarve', 'prismatique', 'chanfrein_bord', 'decoupe3d',
-               'reste', 'finition25d', 'taraudage', 'percage_fraise', 'chanfrein', 'surfacage', 'texte_machine')
+               'reste', 'finition25d', 'taraudage', 'percage_fraise', 'chanfrein', 'surfacage', 'texte_machine',
+               'trochoidal')
 
 
 # --- la règle ----------------------------------------------------------------------------------------------------

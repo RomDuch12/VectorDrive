@@ -634,13 +634,11 @@ class ArrangeMixin:
             return                                       # déjà en place, ou pas de référence : rien ne change
         if moves:
             self.push_undo(AlignLabel.of(self._undo_label(), ids, kept))
-            for it, dx, dy in moves:
-                self.canvas.selection = [it]
-                if not self.canvas.transform_selection(Affine.translation(dx, dy), record=False):
-                    self._undo_step_back()               # calcul annulé : les objets déjà alignés reviennent,
-                    self._reselect(ids)                  # et la sélection d'avant
-                    self._align_ref = (kept.id, frozenset(ids)) if kept is not None else None
-                    return
+            if not self.canvas.transform_each([(it, Affine.translation(dx, dy)) for it, dx, dy in moves]):
+                self._undo_step_back()                   # calcul annulé : rien n'a bougé, la sélection d'avant revient
+                self._reselect(ids)
+                self._align_ref = (kept.id, frozenset(ids)) if kept is not None else None
+                return
         self._reselect([s.id for s in sel])
         if keep is None:
             return

@@ -70,6 +70,7 @@ class TextFormat:
         self.fit_mode = QComboBox()
         self.fit_mode.addItem(tr('par l\'interlettrage'), 'spacing')
         self.fit_mode.addItem(tr('par étirement des lettres'), 'ratio')
+        self.fit_mode.addItem(tr('par la hauteur des lettres'), 'size')
         self.fit_mode.setToolTip(tr('Ajustement à la largeur imposée'))
         self.fit_mode.activated.connect(lambda _i: self._changed('fit_mode', self.fit_mode))
         if compact:                                      # disposition TypeEdit 13 : ses boutons viennent de TypeEdit
@@ -77,6 +78,7 @@ class TextFormat:
             for w in (self.font, self.size, self.width, self.italic):
                 g.add_widget(w)
             g.add(A['font_recognize'])                   # disposition TypeEdit 13 aussi : le bouton à part
+            g.add(A['date_auto'])
             g = page.group(tr('Espacement'))
             for w in (self.spacing, self.line_spacing, self.spacing_mode, self.fit_width, self.fit_mode):
                 g.add_widget(w)
@@ -87,6 +89,7 @@ class TextFormat:
         g = page.group(tr('Texte'))
         g.add(A['text_back'])
         g.add(A['tool_text'])
+        g.add(A['date_auto'])
         g = self._form_group(page, tr('Général'))
         self._row(g, self.font, A['char_map'], self.spacing, self.line_spacing)
         self._row(g, self.size, self.width, self.italic, self.spacing_mode)
@@ -99,7 +102,7 @@ class TextFormat:
         g = self._form_group(page, tr('Ligne de base'))
         self._row(g, *(A[k] for k in ('text_on_baseline', 'text_under_baseline', 'line_fixed', 'line_prop',
                                       'line_typo')))
-        self.max_length = self._spin(tr('Longueur max. '), ' mm', 0, 10000, 2,
+        self.max_length = self._spin(tr('Longueur limite '), ' mm', 0, 10000, 2,
                                      tr('Longueur maximale des lignes : un texte plus long est resserré (0 : sans '
                                         'limite)'), 'max_length')
         self._row(g, self.max_length, *(A[k] for k in ('text_compress_line', 'text_compress_para',
@@ -355,7 +358,10 @@ class TextFormat:
         self.win.push_undo(tr('Largeur imposée'))
         for t, w, m, m0 in todo:
             if w > 0:
-                t.extra['fit'] = {'width': w, 'mode': m}
+                keep = {'height': cur['height']} if m == m0 == 'size' and cur.get('height') else {}
+                t.extra['fit'] = {'width': w, 'mode': m, **keep}
+                if m0 == 'size' != m or m == 'size':     # d'un mode à l'autre : la police telle quelle d'abord
+                    t.spacing, t.width_ratio = 0.0, 1.0
             else:                                        # libre : la police telle quelle
                 t.extra.pop('fit', None)
                 if TX.SPRING not in t.text:              # la largeur imposée réglait interlettrage et étirement

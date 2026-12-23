@@ -16,7 +16,7 @@ import copy
 import math
 
 from . import stamp_native as _NS
-from .model import _ARC_KINDS, Move, arc_points, keep_pass, split_moves
+from .model import _ARC_KINDS, Move, Rate, arc_points, keep_pass, split_moves
 
 #: matière enlevée en dessous de laquelle un morceau ne sert à rien (mm)
 TOL_Z = 0.01
@@ -114,6 +114,8 @@ class _Pieces:
     pesait près de 350 octets par morceau (40 gravures liées : 1,56 million de morceaux, 520 Mo gardés tout le tri,
     la pointe du calcul entier) ; ici 49 octets."""
     PLUNGE, FIN = 1, 2
+    #: rang (à partir de 1) d'une avance propre (`model.Rate`) dans `_Cuts.rates`, au-dessus de ces deux bits
+    RATE, RATES = 2, 31
 
     def __init__(self, P, K, more=None):
         self.P, self.K, self.more = P, K, more
@@ -165,6 +167,7 @@ class _Cuts:
 
     def __init__(self, S, K, end):
         self.S, self.K, self.end = S, K, end
+        self.rates: list = []                            # les avances propres (boucles trochoïdales)
 
     def __len__(self) -> int:
         return int(self.end[-1]) if len(self.end) else 0
@@ -260,11 +263,17 @@ def _cuts(tp, tol: float) -> _Cuts:
     seg = array('d')                                     # ax ay az bx by bz de chaque segment
     fins = array('b')                                    # passe de finition (`Move.fin`)
     add, mark = seg.extend, fins.append
+    rates: list = []
     prev = None
     for m in tp.moves:
         x, y, z = m.x, m.y, m.z
         if prev is not None and m.kind != 'rapid' and min(prev[2], z) < 0:
-            fin = _Pieces.FIN if getattr(m, 'fin', False) else 0
+            own = getattr(m, 'fin', False)
+            fin = _Pieces.FIN if own else 0
+            if isinstance(own, Rate):
+                if own not in rates and len(rates) < _Pieces.RATES:
+                    rates.append(own)
+                fin = rates.index(own) + 1 << _Pieces.RATE if own in rates else 0
             if (m.kind in _ARC_KINDS) if type(m) is Move else m.is_arc:
                 pts = [prev] + list(arc_points(prev, m, tol))
                 for a, b in zip(pts, pts[1:]):
@@ -291,7 +300,9 @@ def _cuts(tp, tol: float) -> _Cuts:
     n = n.astype(np.int64)
     code = np.where(L < 1e-9, _Pieces.PLUNGE, 0).astype(np.int8) | \
         (np.frombuffer(fins, dtype=np.int8) if len(fins) else np.empty(0, dtype=np.int8))
-    return _Cuts(S, code, np.cumsum(n))
+    cuts = _Cuts(S, code, np.cumsum(n))
+    cuts.rates = rates
+    return cuts
 
 
 def _surface(H, a, b, tool, r: float, x0: float, y0: float, res: float):
@@ -583,7 +594,9 @@ def remaining_only(tp, previous, setup, op):
                 joined.x, joined.y, joined.z = b
                 joined.cut = (seg, parts, begin, k - first + 1, 0.0)       # (relu en morceaux : `split_moves`)
             elif not down:                                   # (rejointe par le fond : l'outil y est déjà)
-                moves.append(Move('plunge' if plunge else 'feed', *b, fin=bool(kinds[j] & _Pieces.FIN)))
+                own = kinds[j] >> _Pieces.RATE           # (0 : pas d'avance propre)
+                moves.append(Move('plunge' if plunge else 'feed', *b, fin=pieces.rates[own - 1] if own else
+                                  bool(kinds[j] & _Pieces.FIN)))
             pos, last = b, k
             n += 1
         del rows, rcs, kinds, steeps, more

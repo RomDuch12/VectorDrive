@@ -108,6 +108,10 @@ SPEC: list[tuple[str, list[Opt]]] = [
         C('vue/ruban_icones', 'Icônes du ruban', 'normales',
           [('petites', 'Petites'), ('normales', 'Normales'), ('grandes', 'Grandes')]),
         B('vue/ruban_libelles', 'Libellés sous les icônes du ruban', True),
+        B('vue/mots_abreges', 'Mots abrégés', False,
+          tip='Opé, Surép., Z sûr, Prof., Post, Prog… dans les boutons du ruban, les formulaires et les titres des '
+              'listes. Décoché : les mots en toutes lettres. Les menus, les messages et les fichiers écrits ne '
+              'changent pas. Un formulaire déjà ouvert suit à sa prochaine ouverture'),
         C('vue/legendes', 'Légendes des groupes du ruban', 'theme',
           [('theme', 'Selon le thème'), ('bandeau', 'Bandeau coloré (TypeEdit)'), ('texte', 'Texte seul'),
            ('aucune', 'Aucune')]),
@@ -131,7 +135,7 @@ SPEC: list[tuple[str, list[Opt]]] = [
         B('meme_taille/proportions', 'Même taille : garder les proportions', False),
         C('dessin/rectangle_selection', 'Rectangle de sélection', 'touche',
           [('touche', 'Objets touchés'), ('inclus', 'Objets entièrement inclus')],
-          tip='Ce que prend un rectangle tiré dans le dessin, dans n’importe quel sens. La touche E le change pendant '
+          tip='Ce que prend un rectangle tiré, en 2D ou en 3D, dans n’importe quel sens. La touche E le change pendant '
               'le geste, bouton tenu : le choix est gardé. Maj au départ : les objets dont le cadre englobant est '
               'touché'),
         B('dessin/garder_hors_courbe', 'Mode Point : supprimer un point en courbe garde ses points hors courbe voisins, '
@@ -162,7 +166,8 @@ SPEC: list[tuple[str, list[Opt]]] = [
         C('accrochage/marqueurs', 'Marqueurs du repérage (F11)', 'main',
           [('main', 'À la main'), ('auto', 'Automatiques, au survol')],
           tip='À la main : vous posez et retirez les marqueurs sur lesquels le curseur s’aligne (commande « Marqueur '
-              'de repérage », touche W d’office ; Maj+W les efface tous). Automatiques : les quatre derniers points '
+              'de repérage », touche W d’office) ; ils restent d’un outil à l’autre, jusqu’à Échap avec la flèche ; '
+              'Maj+W les efface tous. Automatiques : les quatre derniers points '
               'accrochés survolés. Aussi dans le panneau des accrochages (F3) et au clic droit sur Repérage'),
         Opt('texte/police', 'Police par défaut', 'font', 'Arial'),
         F('texte/hauteur', 'Hauteur de texte par défaut', 5.0, 0.05, 2000, ' mm'),
@@ -422,6 +427,13 @@ SPEC: list[tuple[str, list[Opt]]] = [
                                                  ('imposee', 'Imposée (ci-dessous)')]),
         F('bat/scale', 'Échelle imposée (2 = 2:1, 0,5 = 1:2)', 1.0, 0.01, 100, '', 3),
         B('bat/title_block', 'Cartouche', True),
+        C('bat/cell_text', 'Cartouche : textes longs', 'ajuster',
+          [('ajuster', 'Ajuster à la case'), ('lignes', 'Retour à la ligne'), ('taille', 'Taille de police')],
+          tip='Un texte trop long ne sort jamais de sa case : il rapetisse, ou la case s’allonge, ou ce qui dépasse '
+              'est coupé (et c’est dit)'),
+        F('bat/cell_size', 'Cartouche : taille de police fixée', 3.2, 0.5, 40, '', 1),
+        C('bat/cell_unit', 'Cartouche : unité de cette taille', 'mm',
+          [('mm', 'mm (hauteur des capitales)'), ('pt', 'points')]),
         B('bat/dims', 'Cotes d\'encombrement', True),
         B('bat/legend', 'Légende des outils', True),
         F('bat/enlarge_below', 'Agrandissement proposé sous', 30.0, 0, 1000, ' mm', 1,
@@ -1065,6 +1077,9 @@ class OptionsDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         bb.button(QDialogButtonBox.StandardButton.RestoreDefaults).clicked.connect(self.restore_defaults)
+        from .okcancel import prominent
+        prominent(bb, times=3)                           # demande du 22/12 : en couleur et trois fois plus grands
+        self.ok_box = bb
         bottom = QHBoxLayout()
         bottom.addWidget(QLabel(tr('* au prochain démarrage')))
         bottom.addWidget(bb, 1)

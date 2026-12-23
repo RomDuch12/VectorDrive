@@ -18,9 +18,10 @@ class UpdateMixin:
     """Méthodes de la fenêtre principale : aide, nouveautés, À propos, mises à jour de l’application."""
 
     # --- aide, mises à jour -------------------------------------------------
-    def show_guide(self) -> None:
-        from ..guide import GuideDialog
-        GuideDialog(self).exec()
+    def show_guide(self) -> bool:
+        """F1 : le guide des commandes, dans son panneau de colonne ; de nouveau : caché (`ui/guide.py`)."""
+        from ..guide import toggle_panel
+        return toggle_panel(self)
 
     def search_command(self) -> None:
         """Ctrl+K : chercher une commande par son nom et l'exécuter — dans le champ de la barre des favoris s'il est
@@ -709,7 +710,7 @@ class UpdateMixin:
                              'carnet de clients et les onglets de « {0} » ?').format(name) + '\n'
                           + tr('Dossier : {0}').format(folder),
                           parent=self)
-        box.setInformativeText(tr('Les réglages déjà posés ici restent (dossiers favoris et de la bibli : réunis), '
+        box.setInformativeText(tr('Les réglages déjà posés ici restent (dossiers favoris et de la bibliothèque : réunis), '
                                   'après une copie de secours (….avant_reprise) ; aucun fichier de données ou de '
                                   'bibliothèque déjà là n’est remplacé ; « Mes outils » et le carnet de clients : '
                                   'ceux de l’ancienne sont ajoutés, sans doublon (les clients d’ici gardés tels '

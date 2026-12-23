@@ -8,6 +8,7 @@ dans son emprise."""
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from dataclasses import dataclass, field
 
 from . import stamp_native as NS
@@ -445,10 +446,12 @@ def cut_radius_of(tool: CamTool, r: float, res: float):
     ds = np.linspace(0.0, r, 1025)
     prof = np.maximum.accumulate(tool_profile(tool, ds))
     step = ds[1] - ds[0] if len(ds) > 1 else r
+    steps = prof.tolist()
+    radii = np.minimum(r, ds + step + res).tolist()      # le rayon rendu à chaque cran, d'avance
 
     def at(depth: float) -> float:
-        k = int(np.searchsorted(prof, depth, side='left'))
-        return r if k >= len(ds) else min(r, ds[k] + step + res)
+        k = bisect_left(steps, depth) if depth == depth else len(steps)
+        return r if k >= len(steps) else radii[k]
 
     def many(depths):
         """Le même rayon pour un tableau de profondeurs (mêmes opérations, d'un coup)."""
@@ -489,6 +492,22 @@ def _stamp_longs(H, segs, tool: CamTool, x0: float, y0: float, res: float) -> No
     if NS.NATIVE is None or not NS.stamp_many(H, segs, tool, 0.0, x0, y0, res, NS.SEGMENT):
         for s in segs:
             _stamp_segment(H, s[:3], s[3:6], tool, s[6], x0, y0, res, math.inf)
+
+
+def _stamp_rows(H, rows, tool: CamTool, reach, x0: float, y0: float, res: float, top: float) -> None:
+    """Des segments (n, 6) d'un coup, comme un à un par les lots et `_stamp_long` : chacun au rayon de sa profondeur sous
+    `top` (`reach` : `cut_radius_of`). Moteur natif seulement."""
+    import numpy as np
+    if not len(rows):
+        return
+    rc = reach.many(top - np.minimum(rows[:, 2], rows[:, 5]))
+    span = np.maximum(np.abs(rows[:, 3] - rows[:, 0]), np.abs(rows[:, 4] - rows[:, 1])) + 2 * rc
+    rows = np.column_stack([rows, rc])
+    far = span > MAX_WINDOW * res
+    if not far.all():
+        _stamp_batch(H, rows[~far], tool, 0.0, x0, y0, res)
+    if far.any():
+        _stamp_longs(H, rows[far], tool, x0, y0, res)
 
 
 def _flush(H, batches: dict, tool: CamTool, r: float, x0: float, y0: float, res: float) -> None:

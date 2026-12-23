@@ -82,7 +82,7 @@ class TestList(unittest.TestCase):
         lst, cp = self.lst, self.cp
         made = [o for o in self.ops if o.kind != 'instruction']
         self.assertEqual(len(made), 2)
-        self.assertTrue(lst.isVisibleTo(self.p))
+        self.assertFalse(self.w.docks_3d['ops'].isHidden())              # dans sa colonne (20/12)
         self.assertEqual(names(lst), [o.name for o in made])
         self.assertEqual(lst.current_id(), made[0].id)                   # le premier choisi
         self.assertEqual(cp._current_op()[2].id, made[0].id)             # aussi dans le panneau FAO
@@ -196,10 +196,10 @@ class TestList(unittest.TestCase):
         self.assertEqual(lst.tree.topLevelItem(0).checkState(0), Qt.CheckState.Unchecked)
         self.assertEqual(lst.current_id(), op.id)
         w.A['cam3d_ops_list'].setChecked(False)
-        self.assertFalse(lst.isVisibleTo(self.p))
+        self.assertTrue(w.docks_3d['ops'].isHidden())
         self.assertFalse(lst.wanted())
         w.A['cam3d_ops_list'].setChecked(True)
-        self.assertTrue(lst.isVisibleTo(self.p))
+        self.assertFalse(w.docks_3d['ops'].isHidden())
 
     def test_keys(self):
         from PySide6.QtTest import QTest
@@ -229,8 +229,8 @@ class TestList(unittest.TestCase):
         p.part_tabs.setCurrentIndex(p._tab_keys['part'].index(1))       # le corps 2 : pas ses usinages
         self.assertEqual(p.current_setup(), ('', 1))
         self.assertEqual(names(lst), [])
-        self.assertTrue(lst.empty.isVisibleTo(p))
-        self.assertTrue(lst.isVisibleTo(p))                              # le dessin en a : liste gardée
+        self.assertFalse(lst.empty.isHidden())
+        self.assertFalse(self.w.docks_3d['ops'].isHidden())              # liste gardée
         p.part_tabs.setCurrentIndex(p._tab_keys['part'].index(-1))
         self.assertEqual(len(names(lst)), 2)
 

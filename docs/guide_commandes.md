@@ -1,6 +1,134 @@
-# Guide des commandes — VectorDrive 1.285.0
+# Guide des commandes — VectorDrive 1.316.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
+
+## Se déplacer dans le dessin
+
+### En 2D : la souris
+
+| Geste ou commande | Raccourci | Effet |
+|---|---|---|
+| Molette |  | Zoom, sous le curseur |
+| Glisser du bouton droit, ou molette enfoncée |  | Déplacer la vue, aussi pendant un tracé |
+| Double clic de la molette |  | Tout voir |
+| Clic droit sans glisser |  | Avec un outil : le quitter |
+
+### En 2D : les commandes
+
+| Geste ou commande | Raccourci | Effet |
+|---|---|---|
+| Tout voir | Ctrl+0, Home, Ctrl+À | Tout le dessin et la plaque dans la vue ; en 3D, toute la pièce |
+| Rapprocher | Ctrl+PgUp | Zoom au centre de la vue |
+| Éloigner | Ctrl+PgDown | Zoom arrière au centre de la vue |
+| Zoom fenêtre |  | Glisser un rectangle : il remplit la vue ; un clic rapproche ; Échap pour finir |
+| Sélection |  | Zoom sur la sélection |
+| Zoom plaque |  | Cadrer la plaque |
+| Zoom précédent |  | Revenir à la vue d’avant le dernier zoom |
+| Souris | F5 | Utilisation de la souris (F5) : molette pour zoomer ou faire défiler, rôle du clic droit |
+
+### Passer de 2D à 3D
+
+| Geste ou commande | Raccourci | Effet |
+|---|---|---|
+| 2D | Ctrl+1, Ctrl+& | Plan de travail en 2D (plan XY) : dessiner et modifier |
+| 3D | Ctrl+6, Ctrl+- | Plan de travail en 3D dynamique : la pièce usinée (relief du dessin ou parcours FAO simulés), à faire tourner à la souris |
+
+### En 3D : la souris
+
+| Geste ou commande | Raccourci | Effet |
+|---|---|---|
+| Molette |  | Zoom, sous le curseur |
+| Glisser du bouton droit ou gauche |  | Tourner ; avec Maj, par pas de 15° ; Échap pendant le geste : la vue d’avant. Le sélecteur en marche, glisser à gauche depuis le vide trace un rectangle |
+| Molette enfoncée, ou Ctrl + glisser du bouton droit |  | Déplacer la vue |
+| Clic droit sans glisser |  | Menu de la vue |
+| Double clic |  | Vue isométrique |
+
+### En 3D : le clavier
+
+| Geste ou commande | Raccourci | Effet |
+|---|---|---|
+| Flèches |  | Tourner de 15° ; avec Maj, de 90° |
+| Ctrl + flèches |  | Déplacer la vue |
+| + et -, page haut et page bas |  | Zoom |
+| F, F6 ou Origine (Home) |  | Tout voir |
+| 7, 1, 3, 0 du pavé numérique |  | Vue de dessus, de face, de côté, isométrique |
+| 5 ou O |  | Avec ou sans perspective |
+
+### En 3D : les commandes
+
+| Geste ou commande | Raccourci | Effet |
+|---|---|---|
+| Dessus (3D) |  | La vue 3D, de dessus  (7) |
+| Face (3D) |  | La vue 3D, de face  (1) |
+| Côté (3D) |  | La vue 3D, de côté  (3) |
+| Vue isométrique | Ctrl+5, Ctrl+( | Pièce en 3D en vue isométrique |
+| Vue graveur | Ctrl+4, Ctrl+' | Pièce en 3D vue de devant et d'en haut, comme depuis la machine |
+| Tout voir (3D) |  | Cadrer toute la pièce  (F) |
+| Orthogonale (3D) |  | Projection sans perspective : les cotes se lisent à l'écran  (O, 5) |
+
+## Tutoriel : usinage trochoïdal
+
+### À quoi ça sert
+
+- **Le principe** : Au lieu d’enfoncer tout son diamètre dans la matière, l’outil avance en petites boucles. Chaque boucle n’enlève qu’un mince croissant, puis l’outil revient sans couper.
+- **Ce qu’on y gagne** : L’effort reste faible et régulier, les copeaux sortent, l’outil refroidit pendant le retour. On peut donc descendre profond en une passe, avec toute l’arête.
+- **L’engagement** : C’est la part du tour de l’outil qui touche la matière, en degrés. Une rainure pleine fait 180°. Le trochoïdal la tient sous la valeur choisie, angles compris, dès que l’outil est au fond.
+
+### Quand s’en servir, et quand non
+
+- **Oui** : Rainure profonde (plus d’un diamètre), matière dure ou qui colle, outil long ou fragile, détourage d’une plaque épaisse, poche profonde.
+- **Non** : Gravure ou poche peu profonde (moins d’un demi-diamètre) : une poche ordinaire va plus vite. Rainure de la largeur de l’outil : impossible, il lui faut de la place pour tourner.
+- **La machine** : Elle change de sens sans arrêt : une machine lente à accélérer n’atteindra pas l’avance demandée. Le programme est aussi plus long qu’un détourage ordinaire.
+
+### Trois clics : le mode automatique
+
+- **1. La forme** : Choisir le contour de la poche, avec ses îlots, puis Créer un parcours › Trochoïdal. La poche peut avoir n’importe quelle forme.
+- **2. La fraise et la profondeur** : Une fraise droite, plus petite que les passages à vider. Sa longueur utile, ses dents, sa broche et son avance viennent de sa fiche.
+- **3. OK** : Le reste est calculé : des boucles larges où il y a de la place, étroites dans les bras, les passes, les avances, puis une passe de finition le long du bord.
+- **Ce qui est trop étroit** : L’outil n’y va pas : le calcul le dit, avec la surface et l’endroit, et le montre sur le dessin. À reprendre avec une fraise plus petite.
+
+### Le curseur Agressivité
+
+- **Prudent, courant, poussé** : Un seul curseur règle ensemble l’avance par boucle, la profondeur par passe, l’avance et le ralentissement dans les angles. Au milieu : courant.
+- **Prudent (0 %)** : ae 5 % du diamètre, ap la moitié de la longueur utile, copeau aux 8 dixièmes de celui de la fiche, retour à la vitesse de coupe.
+- **Courant (50 %)** : ae 10 %, ap toute la longueur utile, copeau de la fiche, retour 1,5 fois plus vite.
+- **Poussé (100 %)** : ae 15 %, ap toute la longueur utile, copeau de la fiche, retour 2 fois plus vite, sans ralentir dans les angles.
+- **Ses bornes** : Jamais plus que la longueur utile, le copeau de la fiche, ou 1,5 fois son avance. Avec une fraise longue (plus de 4 fois son diamètre) ou fine (moins de 2 mm), le haut du curseur est tenu, et le formulaire le dit.
+- **Changer ae ou ap** : Écrire la valeur voulue : elle reste, le curseur règle les autres. Le bouton Auto la rend au calcul.
+- **À vérifier** : Ce sont des points de départ, pas une table de coupe. Suivez le fabricant de l’outil, essayez à vide, puis dans une chute.
+
+### Pas à pas, sur l’exemple
+
+- **1. Ouvrir l’exemple** : Une plaque fabriquée de 120 × 80 × 10 mm, une fraise de 6 mm, trois opérations : une poche en automatique, une rainure et un détourage à pontets en manuel.
+- **2. Ouvrir la poche** : Double clic sur l’opération. Bouger le curseur : le dessin et les valeurs suivent.
+- **3. Lire le résultat** : Sous les réglages : l’engagement, les passes, les avances, le copeau, le débit de matière, le temps. Une ligne rouge dit ce qui ne va pas.
+- **4. Calculer et regarder** : OK, puis Simuler : les boucles, l’entrée et la fin se voient dans la matière.
+- **5. Essayer le mode manuel** : Réglage › Manuel ouvre tous les réglages. Ses boutons Prudent, Courant et Poussé remplissent les champs, à retoucher ensuite.
+- **6. Essai à vide** : Toujours un premier passage au-dessus de la pièce, puis un essai dans une chute.
+
+### Chaque réglage
+
+- **Usiner** : Une poche, une rainure le long d’un tracé ouvert ou fermé, ou un détourage autour ou dans un contour.
+- **Largeur de la rainure** : Plus large que l’outil. Une rainure large tourne rond et se vide bien ; une rainure étroite va plus vite. 1,5 fois le diamètre d’office.
+- **Avance par boucle (ae)** : Le pas entre deux boucles, en % du diamètre, en mm ou par l’angle d’engagement. L’un calcule l’autre. Un petit pas ménage l’outil.
+- **Profondeur par passe (ap)** : D’office, toute la longueur utile de l’outil. C’est là que le trochoïdal gagne du temps.
+- **Forme de la boucle** : En D, le retour est tout droit : plus court. En cercle, il finit le tour : plus doux.
+- **Avance et relevage du retour** : Pendant le retour l’outil ne coupe pas : il peut aller plus vite, et se soulever un peu pour ne pas frotter le fond.
+- **Épaisseur de copeau** : Un petit engagement amincit le copeau : l’outil frotte au lieu de couper. Donner le copeau voulu (catalogue du fabricant) : une avance corrigée est proposée. Elle n’est écrite que si vous la prenez.
+- **Entrée** : En hélice ou en rampe si l’outil coupe en bout. Dans un trou déjà percé, ou par l’extérieur de la plaque, sinon. Pendant une hélice ou une rampe l’outil coupe tout autour, sur une faible hauteur : la pente la règle.
+- **Avalant ou opposition** : En avalant, le copeau commence épais et finit mince : le choix courant.
+- **Surépaisseur et finition** : La surépaisseur reste à la fin. Les passes de finition, elles, longent le bord pour l’amener à la cote et effacer les vagues des boucles.
+- **Dans les angles** : Là où une boucle entière n’entre pas, l’outil en fait de plus petites jusqu’au fond du coin. Un pas plus court et une avance plus lente y sont possibles.
+- **Pontets** : Sous leur hauteur, la rainure s’arrête de chaque côté du pontet, et l’outil redescend en hélice de l’autre côté.
+
+### Erreurs courantes
+
+- **« Rainure trop étroite »** : L’outil n’a pas la place de tourner : rainure plus large, outil plus petit, ou moins de surépaisseur.
+- **L’outil siffle ou chauffe** : Copeau trop mince : augmenter l’avance (voir le copeau visé), pas la broche.
+- **L’outil vibre** : Réduire la profondeur par passe, puis le pas. Vérifier la sortie de l’outil.
+- **Des endroits non vidés** : La poche y est plus étroite que l’outil. Reprendre avec un outil plus petit.
+- **La machine saccade** : Boucle en cercle, avance plus basse, ou rainure plus large.
+- **Programme très long** : Un pas plus grand réduit le nombre de boucles : monter le curseur, ou ae.
 
 ## Fichier
 
@@ -158,7 +286,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Sur le contour |  | Accrocher : sur le contour |
 | Grille |  | Accrocher : grille |
 | Repérage | F11 | Repérage d’accrochage (F11) : le curseur s’aligne sur les verticales et les horizontales des marqueurs que vous posez (commande « Marqueur de repérage »), et à leurs croisements ; clic droit : marqueurs à la main ou automatiques |
-| Marqueur de repérage | W | Repérage (F11) : pose un marqueur sur le point accroché sous le curseur, ou le retire, aussi pendant un tracé ou un déplacement, bouton de la souris enfoncé ; posés avec la flèche, les marqueurs passent à l’outil choisi ensuite ; ils s’effacent à la fin de l’outil, ou par Échap avec la flèche |
+| Marqueur de repérage | W | Repérage (F11) : pose un marqueur sur le point accroché sous le curseur, ou le retire, aussi pendant un tracé ou un déplacement, bouton de la souris enfoncé ; les marqueurs restent d’un outil à l’autre, jusqu’à Échap avec la flèche |
 | Effacer les marqueurs de repérage | Shift+W | Repérage (F11) : retire tous les marqueurs posés, aussi pendant un tracé ou un déplacement ; Échap, avec la flèche, les retire aussi |
 | Repérage polaire | Shift+F12 | Repérage polaire (Maj+F12) : depuis le dernier point cliqué, le curseur s'accroche aux angles multiples du pas (15° par défaut ; clic droit sur le bouton : changer le pas) |
 
@@ -215,6 +343,64 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Couleurs pour daltoniens |  | Parcours FAO et repères d'intersection dans des couleurs qui se distinguent sans le rouge et le vert (palette d'Okabe et Ito) |
 | Plein écran | F12, Shift+F11 | VectorDrive sur tout l'écran, sans barre de titre ; F12 une 2e fois : la barre des tâches de Windows reste visible et utilisable ; une 3e fois : la fenêtre ; retenu au lancement suivant |
 | Garder la barre des tâches |  | Plein écran : la barre des tâches de Windows reste visible et utilisable (VectorDrive sans cadre sur le reste de l'écran) |
+
+## Vue 3D
+
+### Vues
+
+| Commande | Raccourci | Rôle |
+|---|---|---|
+| Dessus (3D) |  | La vue 3D, de dessus  (7) |
+| Tout voir (3D) |  | Cadrer toute la pièce  (F) |
+| Face (3D) |  | La vue 3D, de face  (1) |
+| Côté (3D) |  | La vue 3D, de côté  (3) |
+| Orthogonale (3D) |  | Projection sans perspective : les cotes se lisent à l'écran  (O, 5) |
+| Vue graveur | Ctrl+4, Ctrl+' | Pièce en 3D vue de devant et d'en haut, comme depuis la machine |
+| Vue isométrique | Ctrl+5, Ctrl+( | Pièce en 3D en vue isométrique |
+
+### Affichage
+
+| Commande | Raccourci | Rôle |
+|---|---|---|
+| Filaire (3D) |  | Filaire (arêtes, parcours) |
+| Ombré (3D) |  | La pièce et la matière en faces ombrées |
+| Arêtes (3D) |  | Ombré et arêtes |
+| Transparence (3D) |  | Matière et modèle 3D translucides : les parcours (et le dessin) se voient au travers — 0 : opaque |
+| Pièce (3D) |  | La pièce : le modèle 3D, ses volumes, ou la matière usinée (surface du relief) |
+| Plaque (3D) |  | Plaque de travail (bloc de matière, ses arêtes en filaire) : décocher pour ne voir que les trajectoires et la surface usinée |
+| Trajectoires (3D) |  | Les trajectoires : le calque Trajectoires du dessin, en 2D et en 3D ; chaque parcours a sa case dans la liste Éléments (son œil) |
+| Rapides (3D) |  | Déplacements rapides des parcours (en pointillé gris, comme les approches et les liaisons au-dessus du brut) |
+| Outil (3D) |  | L’outil à sa place pendant la lecture des parcours |
+| Grille (3D) |  | Grille au sol sous la pièce (pas affiché en haut à gauche) |
+| Trièdre (3D) |  | Trièdre des axes X, Y, Z en bas à gauche |
+| Origine (3D) |  | Dans la vue 3D : l’origine du programme (X0 Y0 Z0) — un rond, une croix et ses axes X, Y, Z |
+| Cotes (3D) |  | Cotes de la pièce (X × Y × Z) et légende des parcours, en surimpression |
+
+### Listes
+
+| Commande | Raccourci | Rôle |
+|---|---|---|
+| Éléments (3D) |  | La liste des éléments de la vue 3D, dans une colonne : une case par élément, parcours, corps et calque |
+| Liste des usinages |  | Dans une colonne : les usinages de la prise montrée, leur outil, leur parcours — double clic pour modifier, Suppr pour supprimer |
+
+### Lecture
+
+| Commande | Raccourci | Rôle |
+|---|---|---|
+| Début (3D) |  | Lecture des parcours : au début |
+| Mouvement précédent (3D) |  | Lecture des parcours : un mouvement en arrière |
+| Lecture / pause (3D) |  | Lecture des parcours, ou pause  (Espace dans la vue) |
+| Mouvement suivant (3D) |  | Lecture des parcours : un mouvement en avant |
+| Fin (3D) |  | Lecture des parcours : à la fin, tout l’usinage |
+
+### Outils
+
+| Commande | Raccourci | Rôle |
+|---|---|---|
+| Recalculer (3D) |  | La vue 3D refaite d’après le dessin et les parcours |
+| Animation |  | Les corps de la pièce 3D en mouvement ; liaisons, course, sens et collisions dans sa fenêtre |
+| Image… (3D) |  | Enregistrer la vue 3D en image (PNG, JPEG) |
+| Mesurer une distance (3D) |  | Dans la vue 3D : survoler puis cliquer deux éléments (point, ligne, courbe, face) — distance, ΔX, ΔY, ΔZ, angle ou parallélisme ; Échap ou clic droit pour quitter |
 
 ## CAD
 
@@ -289,6 +475,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Sur arcs multiples |  | Lignes de texte sur des arcs de même centre : rayon, angle, sens, déformation simple, radiale ou inclinée |
 | En colonnes |  | Répartir les lignes du texte sélectionné en colonnes côte à côte |
 | Rangées et colonnes |  | Texte en rangées et colonnes : largeur, alignement et marges par colonne, bordures ; le double-clic le rouvre |
+| Date auto |  | Pose la date du jour, remise à jour au calcul des parcours et à l’écriture du programme ; clic droit sur le bouton : format, police, taille |
 | Texte variable |  | Ajoute |Nom| (variable, date ou heure) au texte sélectionné, ou un nouveau texte variable |
 | Variables |  | Tableau des variables (une ligne par état), séries, import de données, état affiché |
 | Produire les états |  | Un exemplaire de la sélection par ligne du tableau des variables, rangé sur la plaque ; les originaux sont masqués |
@@ -572,7 +759,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Réglages du pinceau… |  | Liquéfier : ce que fait le pinceau, sa taille, sa force et le détail qu’il ajoute |
 | Raccordement |  | Relier deux traits ouverts par un arc tangent (ou un coin vif si le rayon est nul), en les prolongeant ou en les coupant |
 | Raccord en courbe |  | Relier les bouts les plus proches de deux traits ouverts (ou les deux bouts d'un trait) par une courbe dans leur prolongement, tangente ou lisse ; les traits restent entiers |
-| Contour du trait |  | Remplacer un trait par le contour de son épaisseur |
+| Contour du trait |  | Remplacer un trait (du filaire) par le contour fermé de son épaisseur |
 | Largeur variable |  | Remplacer un trait par une bande de largeur variable : de la largeur de départ à celle d'arrivée, effilée aux deux bouts ou ondulée (pleins et déliés, feuilles, pointes) |
 | Outil largeur |  | Sur un trait : clic, un point de largeur ; glisser, sa largeur (Alt : un seul côté ; Ctrl : le déplacer le long du trait) ; Suppr : le retirer ; Entrée ou double-clic : valider, le trait devient une bande pleine |
 | Plume calligraphique |  | Les traits choisis, comme tracés par une plume plate : larges en travers de la plume, fins dans son sens |
@@ -849,6 +1036,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 |---|---|---|
 | Retour |  | Fin du texte : l'outil Sélection, et l'onglet d'avant |
 | Texte |  |  |
+| Date auto |  | Pose la date du jour, remise à jour au calcul des parcours et à l’écriture du programme ; clic droit sur le bouton : format, police, taille |
 
 ### Général
 
@@ -998,7 +1186,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 
 | Commande | Raccourci | Rôle |
 |---|---|---|
-| Liste des usinages |  | À droite de la vue 3D : les usinages de la prise montrée, leur outil, leur parcours — double clic pour modifier, Suppr pour supprimer |
+| Liste des usinages |  | Dans une colonne : les usinages de la prise montrée, leur outil, leur parcours — double clic pour modifier, Suppr pour supprimer |
 | Modifier l'usinage… |  | Le formulaire de l'usinage choisi dans la liste : stratégie, outil, passes, surépaisseur, pentes, zone… ; son parcours est recalculé |
 | Outil de l'usinage… |  | Diamètre, longueur utile, avance, vitesse… de l'outil de l'usinage choisi ; les parcours des usinages qui s'en servent sont recalculés |
 | Supprimer l'usinage |  | L'usinage choisi et son parcours supprimés (Annuler le rend) |
@@ -1072,7 +1260,7 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 
 | Commande | Raccourci | Rôle |
 |---|---|---|
-| Commandes | F1 | Guide des commandes et raccourcis |
+| Commandes | F1 | Guide des commandes et raccourcis, dans un panneau de colonne ; de nouveau : le cacher |
 | À propos |  | Version, licences et composants tiers |
 | Mises à jour |  | Rechercher une nouvelle version |
 | Nouveautés |  | Ce qui a changé dans les dernières versions (journal de développement) |

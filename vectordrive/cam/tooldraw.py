@@ -431,8 +431,8 @@ def texte_step(points, nom: str = "outil", z_coupe: float = None,
 
 def ecrire_step(chemin: str, points, nom: str = "outil",
                 z_coupe: float = None, reference: str = "") -> str:
-    with open(chemin, 'w', encoding='ascii', newline='\n') as f:
-        f.write(texte_step(points, nom, z_coupe, reference))
+    from ..io.registry import write_whole
+    write_whole(chemin, texte_step(points, nom, z_coupe, reference).encode('ascii'))
     return chemin
 
 

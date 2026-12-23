@@ -138,6 +138,7 @@ def _program_one(src: str, out: str, tpl: dict | None = None, key: str = '', *, 
         s.post = k
         if dates:                                    # comme le calcul du panneau : la date du jour (en mémoire)
             variables.refresh_dates(doc)
+        dated = [t.text for t in variables.unreadable_dates(doc)] if dates else []
         surface2d.follow(doc)                        # surfaces posées : elles suivent la pièce, comme au calcul
         surface2d.sync(doc, s)
         mill3d.bind_volumes(doc, s)
@@ -149,13 +150,15 @@ def _program_one(src: str, out: str, tpl: dict | None = None, key: str = '', *, 
         origin = origin_of(doc, s, k)
         how = getattr(s, 'output_orient', 'normal')
         if box is not None:                          # orientation de sortie, comme le post-traitement
-            tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box)
+            tps, origin, box = post.oriented(tps, how, (box[0], box[1], box[3], box[4]), origin, box, s)
         results = [(part, post.run(k, part, s, title=src_p.stem,
                                    stem=f'{out_p.name}_{suffix}' if suffix else out_p.name,
                                    box_mm=box, out_dir=str(out_p.parent), origin=origin, **post.attach_kw()))
                    for suffix, part in post.program_groups(tps, s.program_group, plan_of(doc, s))]
         files = [(out_p.parent / name, text, r.encoding) for _p, r in results for name, text in r.files]
         warnings = [w for _p, r in results for w in r.warnings]
+        if dated:
+            warnings.append(f'police illisible, ancienne date gravée : {", ".join(dated[:3])}')
         if not files:                                # export refusé (oscillation trop rapide…)
             return 'erreur', src, ' ; '.join(warnings[:3]) or 'aucun programme écrit', []
         half = preflight.half_notes(doc, s, tps, linked)    # ensemble lié à moitié actif : toujours nommé
@@ -175,7 +178,7 @@ def _program_one(src: str, out: str, tpl: dict | None = None, key: str = '', *, 
         progress.check()                             # Annuler avant d'écrire : rien d'écrit pour ce dessin
         out_p.parent.mkdir(parents=True, exist_ok=True)
         for f, text, enc in files:
-            f.write_text(text, encoding=enc, errors='replace', newline='\r\n')
+            post.write_text(f, text, enc)
             taken[str(f.resolve()).lower()] = src
         joined = []                                  # les fichiers joints (l'image de l'aperçu…), à côté
         for _p, r in results:

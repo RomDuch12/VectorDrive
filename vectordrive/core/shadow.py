@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass
 
-from . import pathops
+from . import pathops, progress
 from .document import Group, Shape
 from .geom import Affine, Conic, Contour, Line, Path
 
@@ -96,6 +96,7 @@ def _ribbon(seg, v) -> Contour | None:
 def _union_tree(paths: list[Path]) -> Path:
     paths = [p for p in paths if p]
     while len(paths) > 1:
+        progress.check()                                 # Annuler
         nxt = [pathops.boolean(paths[i], paths[i + 1], 'union') for i in range(0, len(paths) - 1, 2)]
         if len(paths) % 2:
             nxt.append(paths[-1])
@@ -113,6 +114,7 @@ def sweep(path: Path, v) -> Path:
     pieces = [closed, closed.transformed(Affine.translation(*v))]
     ribbons = []
     for c in closed.contours:
+        progress.check()
         for s in c.segments:
             for piece in _monotone_pieces(s, v):
                 r = _ribbon(piece, v)

@@ -512,7 +512,8 @@ def size_text(p: Pocket) -> str:
 
 
 def reason_text(p: Pocket) -> str:
-    text = tr('derrière un passage trop étroit') if p.reason == 'goulet' else tr('trop petite pour la pointe')
+    text = tr('derrière un passage trop étroit') if p.reason == 'goulet' else \
+        tr('trop étroit pour l’outil') if p.reason == 'passage' else tr('trop petite pour la pointe')
     if p.part is not None:
         text = tr('reprise en partie ({0})').format(part_text(p))
     elif p.left is not None and 0 < float(p.left) < 0.995:

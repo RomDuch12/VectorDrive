@@ -155,6 +155,57 @@ class TextMixin:
         self._on_doc_changed()
         return new
 
+    def add_date(self):
+        """Date auto : la date du jour posée au centre de la vue, en texte variable (`ui.datestamp`), avec les réglages
+        retenus ; rend le texte."""
+        from .. import datestamp as DS
+        from .. import text_presets as TP
+        x, y = self._view_center()
+        font = str(TP.new_text_format(self.settings)['attrs'].get('font') or 'Arial')
+        try:
+            t = DS.build(DS.load(self.settings), font, (x, y), self.canvas.current_tool_index)
+        except Exception as ex:                          # noqa: BLE001 — police illisible (partage muet…)
+            self.statusBar().showMessage(tr('Date non posée, police illisible : {0}').format(ex), 8000)
+            return None
+        b = t.bbox()
+        step = 1.5 * (b[3] - b[1])
+        put = {(round(o.matrix.e, 3), round(o.matrix.f, 3)) for o in self.canvas.doc.iter_leaves() if isinstance(o, Text)}
+        n = 0
+        while (round(t.matrix.e, 3), round(t.matrix.f - n * step, 3)) in put:     # une date déjà posée là : dessous
+            n += 1
+        if n:
+            t = t.transformed(Affine.translation(0.0, -n * step))
+        self.push_undo(tr('Date auto'))
+        self.canvas.doc.add(t)
+        self.canvas.invalidate()
+        self.canvas.select([t])
+        self._on_doc_changed()
+        self.statusBar().showMessage(tr('Date posée : « {0} », remise à jour à chaque calcul des parcours').format(
+            t.text), 6000)
+        return t
+
+    def date_settings(self, params: dict | None = None, exec_dialog: bool = True):
+        """Clic droit sur Date auto : format, police, ajustement et valeurs, retenus. `params` : les réglages donnés, sans
+        fenêtre ; `exec_dialog` faux : la fenêtre rendue sans l'attendre (essais)."""
+        from .. import datestamp as DS
+        from .. import text_presets as TP
+        if params is not None:
+            DS.save(self.settings, {**DS.load(self.settings), **params})
+            return DS.load(self.settings)
+        dlg = DS.DateDialog(self, DS.load(self.settings),
+                            str(TP.new_text_format(self.settings)['attrs'].get('font') or 'Arial'))
+        if not exec_dialog:
+            return dlg
+        ok = dlg.exec()
+        values, place = dlg.values(), dlg.place
+        dlg.deleteLater()
+        if not ok:
+            return None
+        DS.save(self.settings, values)
+        if place:
+            self.add_date()
+        return DS.load(self.settings)
+
     def text_arcs(self, texts: list, center, rows: list) -> list:
         """Textes sur arcs multiples : chaque texte de `texts` posé selon sa
         ligne de `rows` [(rayon, angle, horaire, déformation)] autour de
@@ -458,10 +509,13 @@ class TextMixin:
             QGuiApplication.clipboard().setText(s)
             self.statusBar().showMessage(tr('« {0} » copié : collez-le dans un texte').format(s), 4000)
             return []
-        for t in texts:
-            if 'template' in t.extra:
-                t.extra['template'] = t.extra['template'] + s
-        self._retext([(t, t.text + s) for t in texts])
+        models = [(t, t.extra['template']) for t in texts if 'template' in t.extra]
+        for t, model in models:
+            t.extra['template'] = model + s
+        if not self._retext([(t, t.text + s) for t in texts]):
+            for t, model in models:
+                t.extra['template'] = model
+            return []
         return texts
 
     def move_text_on_path(self, texts: list, value: float, from_start: bool = True) -> list:
@@ -526,20 +580,52 @@ class TextMixin:
         spec = dlg.result_params()
         return self.move_text_on_path(texts, spec.value, spec.mode == 'start')
 
-    def _retext(self, changes: list) -> None:
-        """Applique [(texte, nouvelle chaîne)] : remis en page à la même place."""
+    #: au-delà, les textes sont remis en page dans un fil, avec Annuler
+    RETEXT_THREAD = 200
+
+    def _retext(self, changes: list) -> bool:
+        """Applique [(texte, nouvelle chaîne)] : remis en page à la même place. Faux si c'est annulé (rien n'a changé)."""
+        from ...core import memory, progress
         from ...core import text as TX
-        from ...core.document import drop_source_object
+        from ...core.document import drop_source_object, struct_copy
         if not changes:
-            return
-        self.push_undo()
-        for t, s in changes:
+            return True
+
+        def lay(t, s) -> None:
             t.text = s
             t.outline = TX.outline_for(t)
             drop_source_object(t)
+
+        def lay_copies() -> tuple:                       # hors du dessin : lui n'est touché qu'à la fin
+            out, ready = [], []
+            with memory.bulk():
+                for k, (t, s) in enumerate(changes):
+                    progress.step(k, len(changes))
+                    out.append(struct_copy(t))
+                    lay(out[-1], s)
+                    if out[-1].outline:
+                        ready.append(display_entry(out[-1].outline))
+            return out, ready
+        done, ready = None, []
+        if len(changes) > self.RETEXT_THREAD:
+            from ..canvas import display_entry
+            from ..progress import Cancelled, run
+            try:
+                done, ready = run(self, tr('Mise en page des textes'), lay_copies)
+            except Cancelled:
+                return False
+        self.push_undo()
+        if done is None:
+            for t, s in changes:
+                lay(t, s)
+        else:
+            for (t, _s), c in zip(changes, done):
+                t.__dict__.update(c.__dict__)            # (le même objet, avec son nouveau texte)
+            self.canvas.keep_entries(ready)
         self.canvas.invalidate()
         self._on_selection()
         self._on_doc_changed()
+        return True
 
     def toggle_vertical_text(self) -> int:
         """Texte vertical (lettres les unes sous les autres, centrées) ou
@@ -572,11 +658,18 @@ class TextMixin:
         m = {'upper': 'majuscules', 'lower': 'minuscules', 'words': 'mots'}[mode]
         changes = [(t, change_case(t.text, m)) for t in self._texts()]
         changes = [(t, s) for t, s in changes if s != t.text]
+        before = []
         for t, _s in changes:                            # pour la casse initiale ; retouché depuis, le texte repart de là
             src = t.extra.get('case_source')
             if not (isinstance(src, str) and src.lower() == t.text.lower()):
+                before.append((t, src))
                 t.extra['case_source'] = t.text
-        self._retext(changes)
+        if not self._retext(changes):                    # annulé : rien n'a changé, cette marque non plus
+            for t, src in before:
+                t.extra.pop('case_source', None)
+                if src is not None:
+                    t.extra['case_source'] = src
+            return 0
         self.statusBar().showMessage(tr('{0} texte(s) modifié(s)').format(len(changes)), 5000)
         return len(changes)
 
@@ -642,7 +735,8 @@ class TextMixin:
         from ...core.textops import typographic
         changes = [(t, typographic(t.text)) for t in self._texts()]
         changes = [(t, s) for t, s in changes if s != t.text]
-        self._retext(changes)
+        if not self._retext(changes):
+            return 0
         self.statusBar().showMessage(tr('{0} texte(s) modifié(s)').format(len(changes)), 5000)
         return len(changes)
 
@@ -656,7 +750,8 @@ class TextMixin:
             if n:
                 changes.append((t, s))
                 total += n
-        self._retext(changes)
+        if not self._retext(changes):
+            return 0
         self.statusBar().showMessage(tr('{0} remplacement(s) dans {1} texte(s)').format(total, len(changes)), 6000)
         return total
 

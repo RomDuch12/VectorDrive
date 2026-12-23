@@ -143,8 +143,9 @@ def to_xml(tpl: dict) -> str:
 
 
 def write(tpl: dict, path) -> pathlib.Path:
+    from ..io.registry import write_whole
     p = pathlib.Path(path)
-    p.write_bytes(to_xml(tpl).encode('latin-1', 'replace'))
+    write_whole(p, to_xml(tpl).encode('latin-1', 'replace'))
     return p
 
 

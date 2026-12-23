@@ -167,19 +167,17 @@ class BatFill(unittest.TestCase):
                 st.remove(k)
         put_back(before)
 
-    def bat(self, fill=None, notes=None):
-        """La fenêtre du BAT ouverte par `_proof_info` : rend (coloriage proposé, remarques proposées) ; `fill`
+    def bat(self, fill=None):
+        """La fenêtre du BAT ouverte par `_proof_info` : rend le coloriage proposé ; `fill`
         donné : la case mise ainsi et le BAT validé, sinon abandonné."""
         from vectordrive.ui import batdialog
         seen = []
 
         def fake_exec(dlg):
-            seen.append((dlg.checks['fill'].isChecked(), dlg.notes.toPlainText()))
+            seen.append(dlg.checks['fill'].isChecked())
             if fill is None:
                 return 0
             dlg.checks['fill'].setChecked(fill)
-            if notes is not None:
-                dlg.notes.setPlainText(notes)
             return 1
         with mock.patch.object(batdialog.BatDialog, 'exec', fake_exec):
             info = self.w._proof_info()
@@ -192,18 +190,17 @@ class BatFill(unittest.TestCase):
         screen = bool(w.canvas.show_fill)
         self.addCleanup(setattr, w.canvas, 'show_fill', screen)
         w.canvas.show_fill = True
-        self.assertTrue(self.bat()[0])                                       # aucun BAT validé : comme à l'écran
+        self.assertTrue(self.bat())                                          # aucun BAT validé : comme à l'écran
         w.canvas.show_fill = False
-        self.assertFalse(self.bat()[0])                                      # (abandonné : rien n'est retenu)
-        self.bat(fill=True, notes='à livrer jeudi')                          # validé à l'inverse de l'écran
+        self.assertFalse(self.bat())                                         # (abandonné : rien n'est retenu)
+        self.bat(fill=True)                                                  # validé à l'inverse de l'écran
         got = self.bat()
-        self.assertTrue(got[0], 'avant : la case Coloriage du BAT suivait l’écran à chaque ouverture')
-        self.assertEqual(got[1], '')                                         # les remarques : propres à chaque BAT
+        self.assertTrue(got, 'avant : la case Coloriage du BAT suivait l’écran à chaque ouverture')
         self.assertFalse(w.settings.contains('bat/notes'))
         self.assertFalse(w.settings.contains('bat/date'))
         w.canvas.show_fill = True
         self.bat(fill=False)                                                 # … et dans l'autre sens
-        self.assertFalse(self.bat()[0])
+        self.assertFalse(self.bat())
         self.assertTrue(w.canvas.show_fill)                                  # l'écran, lui, n'a pas bougé
 
 

@@ -1,4 +1,5 @@
-"""Liste « Usinages » à côté de la vue 3D : les opérations de la prise
+"""Liste « Usinages » de la vue 3D, dans un panneau de colonne (20/12 ; avant, à droite de la vue) : les opérations
+de la prise
 montrée (toutes : prise « Toutes », pièce sans prises), leur outil, leur
 parcours — modifier l'opération ou son outil, recalculer, dupliquer,
 monter, descendre, supprimer le parcours seul ou l'opération, sans ouvrir
@@ -15,13 +16,15 @@ from ..i18n import tr
 #: boutons sous la liste : actions du ruban FAO 3D (mêmes commandes)
 BUTTONS = ('cam3d_op_edit', 'cam3d_op_tool', 'cam3d_op_recompute', 'cam3d_op_duplicate', 'cam3d_op_up',
            'cam3d_op_down', 'cam3d_path_remove', 'cam3d_op_remove')
-#: réglage : liste montrée à côté de la vue 3D (s'il y a des usinages)
+#: réglage : liste montrée (dans sa colonne ; d'office : non, 20/12)
 SHOWN_KEY = 'vue3d/usinages'
 #: colonnes
 COLUMNS = ('Usinage', 'Outil', 'Parcours')
 
 
 class Ops3DList(QWidget):
+    docked = False                                       # dans son panneau de colonne : lui seul se montre ou se masque
+
     """`panel` : le panneau de la vue 3D (prise montrée) ; les opérations
     sont celles du panneau FAO de la fenêtre."""
 
@@ -106,8 +109,7 @@ class Ops3DList(QWidget):
 
     def wanted(self) -> bool:
         st = getattr(self.win, 'settings', None)
-        v = st.value(SHOWN_KEY, True) if st is not None else True
-        return v not in (False, 'false', '0', 0)
+        return st is not None and st.value(SHOWN_KEY, False) in (True, 'true', '1', 1)
 
     def ops(self) -> list:
         """Opérations montrées : celles de la prise de l'onglet de la vue 3D
@@ -170,7 +172,8 @@ class Ops3DList(QWidget):
         n = len(shown)
         self.title.setText(tr('Usinages ({0})').format(n))
         self.empty.setVisible(n == 0)
-        self.setVisible(self.wanted() and cp is not None and bool(cp.setup().operations))
+        if not self.docked:
+            self.setVisible(self.wanted() and cp is not None and bool(cp.setup().operations))
 
     def current_id(self) -> str:
         items = self.tree.selectedItems()
@@ -190,6 +193,8 @@ class Ops3DList(QWidget):
         st = getattr(self.win, 'settings', None)
         if st is not None and not self.wanted():
             st.setValue(SHOWN_KEY, True)
+        if self.docked:
+            self.panel.lists.toggle_list('ops', True)
         self._sync_toggle()
         self.fill()
         for o in ops or []:
@@ -206,6 +211,8 @@ class Ops3DList(QWidget):
         st = getattr(self.win, 'settings', None)
         if st is not None:
             st.setValue(SHOWN_KEY, bool(on))
+        if self.docked:
+            self.panel.lists.toggle_list('ops', on)
         self.fill()
         cp = self.cp()
         if on and (cp is None or not cp.setup().operations):

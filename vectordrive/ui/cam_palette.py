@@ -22,7 +22,7 @@ from .flow import PANEL_NATURAL, FlowBox, RowFlow
 #: familles de parcours (clés de cam_panel.PRESETS), dans l'ordre de TypeEdit
 FAMILIES = [
     ('Usinage 2D', ('trace', 'percage', 'percage_fraise', 'taraudage', 'chanfrein')),
-    ('Usinage 2D-3D', ('decoupe', 'gravure', 'surfacage', 'reste')),
+    ('Usinage 2D-3D', ('decoupe', 'trochoidal', 'gravure', 'surfacage', 'reste')),
     ('Usinage 3D', ('gravure3d', 'prismatique', 'decoupe3d', 'relief', 'gamme_relief', 'finition', 'finition25d', 'gamme')),
     ('Laser', ('laser', 'laser_decoupe', 'laser_gravure')),
     ('Machine', ('instruction', 'texte_machine')),

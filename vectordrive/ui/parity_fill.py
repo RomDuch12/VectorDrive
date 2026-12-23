@@ -13,7 +13,7 @@ couleur de son contour."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPolygonF
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPolygonF, QTransform
 
 from ..core.document import Image
 from ..core.geom import Path
@@ -125,9 +125,9 @@ class ParityFill:
                 d.clear()
         return got
 
-    def paint(self, p: QPainter, view, vis_doc: QRectF, groups: list) -> None:
+    def paint(self, p: QPainter, view, vis_doc: QRectF, groups: list, top: int = 0) -> None:
         """Remplit les `groups` (`plan`) sur la scène `p`, d'une seule teinte ; `view` : dessin → écran, `vis_doc` : la
-        partie montrée du dessin."""
+        partie montrée du dessin ; `top` : la ligne de `p` où commence l'écran (`PageFill` : une bande de l'image)."""
         c = self.c
         dpr = c.devicePixelRatioF()
         layer = lp = None
@@ -165,7 +165,7 @@ class ParityFill:
         p.save()
         p.resetTransform()
         p.setOpacity(ALPHA / 255)
-        p.drawImage(0, 0, layer)
+        p.drawImage(0, top, layer)
         p.restore()
 
     def _paint_xor(self, lp: QPainter, view, parts: list, dpr: float) -> None:
@@ -194,3 +194,56 @@ class ParityFill:
         lp.resetTransform()
         lp.drawImage(at.topLeft(), img)
         lp.restore()
+
+
+class PageFill:
+    """La même coloration dans une image écrite (`io.raster.render`, demande du 22/12) : ce que `ParityFill` lit d'un
+    plan de travail, pour une page `w` × `h` px à `scale` px par mm ; peinte par bandes, la mémoire reste petite."""
+    BAND = 2048
+
+    def __init__(self, doc, w: int, h: int, scale: float, view, tool_colors: bool = True):
+        self.doc, self.w, self.h, self.scale, self.view = doc, w, h, scale, view
+        self.tool_colors = tool_colors
+        self._cache: dict = {}
+        self._high = h
+        self.fill = ParityFill(self)
+
+    def _entry(self, it):
+        from .canvas import _cull_rect, item_path, to_qpath
+        src = item_path(it)
+        if not src:
+            return None
+        e = self._cache.get(id(src))
+        if e is None or e[0] is not src:
+            q = to_qpath(src)
+            e = self._cache[id(src)] = (src, q, _cull_rect(q))
+        return e
+
+    def _color(self, leaf):
+        return self.doc.item_color(leaf)
+
+    def _black_ink(self) -> str:
+        return '#000000'
+
+    def width(self) -> int:
+        return self.w
+
+    def height(self) -> int:
+        return self._high
+
+    def rect(self) -> QRectF:
+        return QRectF(0, 0, self.w, self._high)
+
+    def devicePixelRatioF(self) -> float:                # noqa: N802 (comme un widget)
+        return 1.0
+
+    def plan(self, leaves_of, under=()) -> tuple[dict, dict]:
+        """`ParityFill.plan` des calques visibles ; `under` : {id : image} de celles peintes sous les contours."""
+        return self.fill.plan((it for L in self.doc.layers if L.visible for it in L.items),
+                              lambda top: [it for it in leaves_of([top]) if id(it) not in under])
+
+    def paint(self, p: QPainter, groups: list) -> None:
+        for y in range(0, self.h, self.BAND):
+            self._high = min(self.BAND, self.h - y)
+            v = QTransform(self.view) * QTransform.fromTranslate(0, -y)
+            self.fill.paint(p, v, v.inverted()[0].mapRect(self.rect()), groups, top=y)

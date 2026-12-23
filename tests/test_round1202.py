@@ -70,7 +70,7 @@ class InPlace(t1082.Base):
         ed = self.editor(0)
         self.assertIsNotNone(ed, BEFORE)
         self.assertEqual(ed.text(), 'Gravure')                         # le nom seul, sans « (1 obj.) »
-        self.assertIn('(1 obj.)', self.p.ops.item(0, 0).text())
+        self.assertIn('(1 objet)', self.p.ops.item(0, 0).text())
         self.assertEqual(ed.selectedText(), 'Gravure')                 # tout choisi : on tape le nouveau
 
     def test_enter_renames_through_the_usual_path(self):

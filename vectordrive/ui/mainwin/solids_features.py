@@ -386,15 +386,14 @@ class SolidsFeaturesMixin:
                        ('delete', bool, False, tr('Remplacer les traits par les tubes'))], params=params)
         if p is None:
             return []
-        out = []
-        try:
-            for it in lines:
-                for c in it.path.contours:
-                    if c.segments:
-                        s = SO.pipe(c, float(p['diameter']), float(p['wall']),
-                                    None if p['on_plane'] else float(p['z']))
-                        s.name = tr('Tube')
-                        out.append(s)
+        from ..progress import Cancelled, run
+        args = float(p['diameter']), float(p['wall']), None if p['on_plane'] else float(p['z'])
+        jobs = [('tube', c, args, tr('Tube'), self.canvas.current_tool_index)
+                for it in lines for c in it.path.contours if c.segments]
+        try:                                             # (un contour de milliers de points : des dizaines de secondes)
+            out = run(self, tr('Tube'), SO.swept_shapes, jobs)
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []

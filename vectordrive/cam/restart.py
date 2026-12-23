@@ -19,10 +19,18 @@ NOTE = "reprise d'usinage"
 EPS = 1e-9
 
 
-def entries(moves: list) -> list[int]:
-    """Les mouvements qui entrent dans la matière : venus du dessus, ils arrivent à la surface ou plus bas."""
+def raised(op, moves: list) -> float:
+    """De combien le parcours est relevé (mm : Z de départ, brut du dessin plus haut que la plaque) : ses traversées les
+    plus hautes sont au dégagement de l'opération, compté depuis le dessus de cette matière."""
+    high = max((m.z for m in moves if m.kind == 'rapid'), default=0.0) - op.safe_z
+    return high if high > 1e-6 else 0.0
+
+
+def entries(moves: list, top: float = 0.0) -> list[int]:
+    """Les mouvements qui entrent dans la matière : venus du dessus, ils arrivent à la surface (`top`) ou plus bas."""
+    top += EPS
     return [i for i in range(1, len(moves))
-            if moves[i].kind != 'rapid' and moves[i - 1].z > EPS and moves[i].z <= EPS]
+            if moves[i].kind != 'rapid' and moves[i - 1].z > top and moves[i].z <= top]
 
 
 def rows(moves: list) -> list[int]:
@@ -108,9 +116,10 @@ def apply(op, tp) -> bool:
         return False
     start, end = span
     moves = listed(op, tp.moves)
-    all_in = entries(moves)
+    up = raised(op, moves)                              # dégagements au-dessus de la matière relevée
+    all_in = entries(moves, up)
     tp.uncut = (tp.moves, tp.cycles, tp.unfaced)
-    tp.moves = cut(moves, start, end, op.safe_z, op.clear_z)
+    tp.moves = cut(moves, start, end, op.safe_z + up, op.clear_z + up)
     tp.cycles, tp.unfaced = [], None
     kept = sum(1 for i in all_in if start <= i <= end)
     tp.warnings.append(f"{NOTE} : du mouvement {start + 1} au mouvement {end + 1} sur {len(moves)}, "

@@ -335,10 +335,14 @@ class JamaisPlus(Base):
             s.operations.append(model.Operation(name='après', kind='gravure', items=[b.id]))
             self.cam.save(s)
             followed = self.items()
+            self.w.undo()                                # (23/12 : ce travail est un pas à lui, défait d'abord)
+            got = self.cam.setup().operations
+            self.assertEqual([(o.name, o.depth) for o in got], [('à la main', .2)], name)
+            self.assertEqual(got[0].items, followed, name)
             self.w.undo()
             got = self.cam.setup().operations
-            self.assertEqual([(o.name, o.depth) for o in got], [('à la main', .7), ('après', got[1].depth)], name)
-            self.assertEqual(got[0].items, [a.id], name)
+            self.assertEqual([(o.name, o.depth, o.items) for o in got], [('à la main', .2, [a.id])], name)
+            self.w.redo()
             self.w.redo()
             got = self.cam.setup().operations
             self.assertEqual(([o.name for o in got], got[0].depth, got[0].items),

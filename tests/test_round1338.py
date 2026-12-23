@@ -92,11 +92,11 @@ class Ribbons(unittest.TestCase):
 
     def test_origin_in_cao3d_views(self):
         """Avant : « Origine (3D) » dans aucun ruban (seulement le panneau de la vue 3D)."""
-        self.assertEqual(self.where('v3d_origin'), [('CAO 3D', 'Vues 3D')])
-        self.assertTrue(self.w.action_places()['v3d_origin'].startswith('CAO 3D (en 3D) › Vues 3D'))
+        self.assertEqual(self.where('v3d_origin'), [('Vue 3D', 'Affichage'), ('CAO 3D', 'Vues 3D')])   # 20/12
+        self.assertTrue(self.w.action_places()['v3d_origin'].startswith('Vue 3D (en 3D) › Affichage'))
         r = self.w.ribbon
         self.assertTrue(r.page(tab_index(r, 'CAO 3D')).fit(full_hd()))
-        self.assertEqual(self.where('anim_3d'), [('CAO 3D', 'Vues 3D')])   # rien d'autre n'a bougé
+        self.assertEqual(self.where('anim_3d'), [('Vue 3D', 'Outils'), ('CAO 3D', 'Vues 3D')])
 
     def test_short_ribbon_labels_same_commands(self):
         """Libellés courts dans le ruban seulement ; les deux commandes restent dans FAO 3D › Usinage 3D."""

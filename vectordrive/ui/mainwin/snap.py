@@ -393,7 +393,7 @@ class SnapMixin:
             return tr('Repérage : les points accrochés survolés sont marqués tout seuls (les {0} derniers), le curseur '
                       's’aligne dessus ; {1} : tout effacer').format(TRACK_MAX, self._keys_of('snap_marks_clear'))
         return tr('Repérage : {0} pose un marqueur sur le point accroché sous le curseur, ou le retire ; le curseur '
-                  's’aligne sur les marqueurs posés ; {1} : tout effacer').format(
+                  's’aligne sur les marqueurs posés ; {1}, ou Échap avec la flèche : tout effacer').format(
                       self._keys_of('snap_mark'), self._keys_of('snap_marks_clear'))
 
     def _say_snap(self, text: str) -> None:

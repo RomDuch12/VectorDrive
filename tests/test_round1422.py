@@ -145,7 +145,7 @@ class Feeds(unittest.TestCase):
                         _rough, fin = M.pass_feeds(op, tool, [tp])
                         self.assertEqual(fin is not None, len(kinds) == 2 and kind in M.FINISH_PASS)
                         seen = M.cut_setup(setup, [tp]).operations[0]
-                        got = {M.move_feed(m, seen, tool) for m in cut}
+                        got = {M.move_feed(m, seen, tool) for m in cut if not isinstance(m.fin, M.Rate)}
                         if kinds == {False}:
                             none += 1
                             self.assertEqual(got, {M.frame_feed(op, tool)})

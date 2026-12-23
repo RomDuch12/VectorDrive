@@ -15,12 +15,13 @@ from PySide6.QtGui import QFont, QFontMetrics, QPalette
 from PySide6.QtWidgets import QHeaderView, QMenu, QStyle, QStyleOptionHeaderV2
 
 from ..i18n import tr
+from . import words
 
 #: colonnes : (clé, titre) ; la première, le nom, reste toujours montrée
 COLUMNS = (('name', 'Outil'), ('diameter', 'Ø'), ('vendor', 'Fabricant'), ('ref', 'Référence'), ('number', 'T'),
            ('kind', 'Nature'), ('cut_length', 'L coupe'), ('stickout', 'Dépassement'), ('flutes', 'Dents'),
            ('angle', 'Angle'), ('spindle', 'Broche (tr/min)'), ('feed', 'Avance (mm/min)'),
-           ('finish_feed', 'Finition (mm/min)'), ('plunge', 'Plongée (mm/min)'), ('ramp_feed', 'Rampe (mm/min)'), ('step_down', 'Passe Z'),
+           ('finish_feed', 'Finition (mm/min)'), ('plunge', 'Plongée (mm/min)'), ('ramp_feed', 'Rampe (mm/min)'), ('step_down', 'Passe en Z'),
            ('stepover', 'Recouvrement'), ('folder', 'Dossier'), ('machines', 'Machines'), ('drawings', 'Dessins'))
 KEYS = tuple(k for k, _ in COLUMNS)
 #: colonnes montrées d'office
@@ -213,7 +214,7 @@ def install(tree, settings=None, key: str = '', shown=SHOWN) -> None:
     disposition retenue sous `key` (`settings`). D'office : `shown`. Un en-tête neuf (`UnitHeader` : l'unité des
     colonnes de vitesse en très petit sous le libellé) : brancher ses signaux après `install`."""
     tree.setColumnCount(len(COLUMNS))
-    tree.setHeaderLabels([tr(label) for _k, label in COLUMNS])
+    words.follow(tree, lambda t: t.setHeaderLabels([words.label(tr(label)) for _k, label in COLUMNS]))
     h = unit_header(tree, [KEYS.index(k) for k in UNIT_KEYS])
     h.setSectionsMovable(True)
     h.setFirstSectionMovable(False)                     # le nom et l'arborescence restent à gauche

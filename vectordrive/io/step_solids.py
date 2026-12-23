@@ -157,6 +157,6 @@ def step_text(solids, name: str = 'espace', *, title: str = 'VectorDrive - espac
 
 
 def write(path: str, solids, name: str = 'espace') -> str:
-    with open(path, 'w', encoding='ascii', newline='\n') as f:
-        f.write(step_text(solids, name))
+    from .registry import write_whole
+    write_whole(path, step_text(solids, name).encode('ascii'))
     return path

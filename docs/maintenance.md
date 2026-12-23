@@ -174,7 +174,7 @@ la main.
 | `vdpathops.pyd` | 0 |  |  | 7 / 5 |
 | `winpaths.py` | 31 | Volumes Windows indisponibles : lecteur verrouillé par BitLocker, volume non reconnu, lecteur sans support. |  | 3 / 1 |
 
-### `vectordrive/agent/` — 15 modules, 7118 lignes
+### `vectordrive/agent/` — 16 modules, 7118 lignes
 
 | Module | Lignes | Rôle | Dépend de | Importé par (modules / essais) |
 |---|---:|---|---|---:|
@@ -183,6 +183,7 @@ la main.
 | `agent/chat.py` | 1113 | L'assistant IA dans VectorDrive : une discussion avec un modèle qui agit sur le dessin ouvert avec les outils de `agent.tools` — les mêmes … | agent.framing, agent.local_models, agent.protocol | 4 / 12 |
 | `agent/credits.py` | 168 | Les crédits de l'assistant IA : ce que coûtent les demandes, en jetons et en argent. |  | 3 / 2 |
 | `agent/folder_tools.py` | 450 | Les dossiers de l'utilisateur pour l'assistant. | agent.protocol, core.fav_index, core.shape_index, ui.shape_search | 1 / 1 |
+| `agent/forms.py` | 543 | Les fenêtres de réglages, lues et remplies par l'assistant : champs nommés comme à l'écran, valeurs vérifiées, bouton qui valide ; questions, fichiers, clés et chemins laissés à l'utilisateur. | agent.windows | 2 / 1 |
 | `agent/framing.py` | 455 | Le cadrage des demandes à l'assistant IA. | core.document, i18n | 3 / 2 |
 | `agent/keys.py` | 128 | Les clés d'API de l'assistant IA (`agent.chat`) : gardées dans le gestionnaire d'identifiants de Windows (chiffrées pour la session de … | agent.chat | 4 / 7 |
 | `agent/local_models.py` | 622 | Les modèles Mistral en local, par Ollama. |  | 3 / 3 |
@@ -212,6 +213,7 @@ la main.
 | `cam/edit.py` | 50 | Retouches de parcours : inverser, translater. | cam.model | 1 / 5 |
 | `cam/external.py` | 181 | Opérations d'un plugin dans la liste des opérations FAO. | cam.model, cam.post, journal, plugins | 7 / 7 |
 | `cam/fanuc_u01.py` | 944 | Programme U01 d'électroérosion à fil (Fanuc Robocut, format de FANUC TAPE CUT) : lu, retouché, et montré dans un calque du dessin créé … | cam.strategies, cam.wire_edm, core.document, core.geom, i18n | 5 / 3 |
+| `cam/fao_native.py` | 112 | Contrôles d'un programme par le moteur natif (`vdpathops`, Rust, module `fao`) : lecture des lignes ordinaires d'un G-code, segments de coupe comparés, écart entre l'outil et la matière le long d'un rapide. | cam.advanced, vdpathops | 3 / 1 |
 | `cam/finish.py` | 943 | La Finition telle que relevée dans TE13 (cônes, bords et tirés d'angle). | cam.advanced, cam.linkprev, cam.model, cam.strategies, core.progress, core.workers | 2 / 7 |
 | `cam/fixture.py` | 798 | Plaques de reprise : les bruts vissés sur une plaque percée. | cam.model, cam.strategies, core.document, core.holes, plugins | 18 / 10 |
 | `cam/gamme.py` | 486 | Gamme à plusieurs outils (manuel de TE, pages 619 à 621) : une ligne par outil, classées du plus gros au plus fin, qui donnent autant … | cam.advanced, cam.finish, cam.linkprev, cam.model, cam.strategies | 7 / 18 |
@@ -256,6 +258,7 @@ la main.
 | `cam/toolprofile.py` | 233 | Profil d'un outil lu dans un dessin : le demi-profil de révolution — le rayon selon la hauteur au-dessus de la pointe — lu dans un DXF … | core.document, core.shape_index, io.dxf, io.model3d | 1 / 1 |
 | `cam/tpp.py` | 578 | Paramètres de parcours enregistrés dans TypeEdit (`CONFIG/PathParam_*.TPP`, les modèles de la fenêtre « Créer un parcours ») — … | cam.gamme, cam.model, cam.tooldb | 1 / 38 |
 | `cam/travel.py` | 274 | Les déplacements hors matière d'un parcours, et leur trait à l'écran. | cam.rapid_check, core.stock2d, core.stock3d, core.workspace, ui.themes | 7 / 1 |
+| `cam/trochoidal.py` | 1650 | Usinage trochoïdal : rainure, détourage, poche en boucles ; l'engagement tenu sous l'angle demandé, angles et entrée compris. | cam.model, cam.strategies, core.holes, core.stock2d | 3 / 1 |
 | `cam/ttpl.py` | 161 | Modèles de parcours TypeEdit (`.ttpl`, dossier PRESET de TypeEdit) : XML `gangdrill.BdOTool` — l'outil (type, diamètre, troncature, rayon, … | cam.model, cam.tooldb | 2 / 2 |
 | `cam/typeedit.py` | 219 | Parcours d'outil de TypeEdit : fichiers `.000`, `.001`… écrits à côté du VND (un par outil ou par passe), format « VNV ». | cam.model, cam.tooldb, io.mfc | 2 / 4 |
 | `cam/waveforms.py` | 160 | Formes d'onde de la source laser (JPT M7, MOPA à fibre) : les couples F-T. | i18n | 1 / 1 |
@@ -328,6 +331,7 @@ la main.
 | `core/galbe.py` | 302 | Galbe (TypeEdit : TypeArt ▸ Galbe) — relief bombé de formes fermées, en carte de hauteurs que la stratégie Relief usine. | core.document, core.geom, core.safe_image, core.sweep | 17 / 32 |
 | `core/gdt.py` | 428 | Cadres de tolérancement (GD&T, ISO 1101 / ASME Y14.5) : la chaîne d'un cadre comme l'entité TOLERANCE des DXF (lignes séparées par ^J, … | core.document, core.forms, core.geom, core.text | 3 / 1 |
 | `core/geom.py` | 1423 | Géométrie exacte : segments, contours, tracés. | core.text | 171 / 779 |
+| `core/geom_native.py` | 160 | Tracés du dessin par le moteur natif (`vdpathops`, Rust, module `geom`) : transformer, englober, aplatir, déformer un contour, le convertir pour l'affichage et les booléens … | core.progress, vdpathops | 7 / 1 |
 | `core/graduation.py` | 134 | Règles graduées et verniers (comme le générateur de verniers de TypeEdit) : une échelle droite de `divisions` pas, un grand trait tous les … | core.document, core.geom, core.text | 1 / 2 |
 | `core/guarded_process.py` | 274 | Un calcul sur une donnée non fiable (pièce jointe d'un mail) dans un PROCESSUS à part : le verrou de Python y est le sien (l'interface … | core.workers, i18n, plugins | 1 / 1 |
 | `core/guides.py` | 92 | Repères : les côtés droits d'un objet changés en repères, des repères répartis sur un rectangle. | core.document, core.geom | 2 / 1 |
@@ -480,6 +484,9 @@ la main.
 | `io/plate_note.py` | 112 | La plaque d'un dessin, écrite en clair dans les formats qui ont une place pour une note — DXF : propriété personnalisée du dessin ; IGES : … | core.document | 4 / 1 |
 | `io/postscript.py` | 714 | EPS, PostScript et Illustrator ancien (AI ≤ 8) : lecture et écriture. | core.document, core.geom, i18n, io.colors, io.ps_prologue | 2 / 6 |
 | `io/proof.py` | 1754 | BAT (bon à tirer) : épreuve PDF à faire valider par le client. | cam.fixture, core.brut, core.document, core.geom, core.netguard, core.text, i18n, io.blackbox … (+7) | 12 / 39 |
+| `io/proof_cells.py` | 162 | Textes du cartouche du BAT : aucun ne sort de sa case, quel que soit le choix (`ProofInfo.cell_text`). | core.fonts, core.text, i18n, io.proof | 3 / 1 |
+| `io/proof_iso.py` | 203 | Vue isométrique du BAT : la pièce vue d'en haut et de devant, sa gravure en creux ou en relief, en tracés (aucune image). | cam.strategies, core.brut, core.geom, i18n, io.proof, io.proof_cells | 2 / 1 |
+| `io/proof_views.py` | 134 | Mise en page du BAT quand la face n'est pas seule : la face 'F', le dos 'B', la vue isométrique 'I' et l'agrandissement 'E' de la face … |  | 1 / 0 |
 | `io/ps_prologue.py` | 456 | Ce que la lecture des EPS (`postscript`) tire du fichier sans l'interpréter : les abrégés que son prologue définit, et l'endroit où le … |  | 1 / 0 |
 | `io/quote_hold.py` | 405 | Le devis gardé d'un BAT ouvert : sa copie des réglages, rendue par `portable.settings` le temps de ses calculs, tarifs gardés sur demande, affichage retenu d'office. | i18n, portable, io.blackbox, plugins, io.quote_page | 2 / 1 |
 | `io/quote_page.py` | 981 | Page PDF du devis. | core.geom, core.text, i18n, io.blackbox, io.clients, io.proof, plugins, portable | 8 / 7 |
@@ -548,6 +555,7 @@ la main.
 | `ui/coupon_dialog.py` | 185 | Fenêtre du coupon d'essai laser (cam.coupon) : outil de départ, deux axes (paramètre, de, à, nombre), réglages fixes, cases et étiquettes. | cam.coupon, cam.model, i18n, ui.fit | 1 / 1 |
 | `ui/curves_dialog.py` | 252 | Courbe par équation et guilloché : réglages et aperçu. | core.equation, core.geom, i18n | 1 / 1 |
 | `ui/dash_dialog.py` | 222 | Pointillés : choix du type de trait (standard, d'un fichier .lin ou motif à soi), de l'échelle, de l'ajustement aux contours fermés et des … | core.linetypes, i18n, ui.fit | 1 / 2 |
+| `ui/datestamp.py` | 181 | Date automatique (reprise de TauDrive) : un bouton pose la date du jour, son clic droit règle comment. | core.geom, core.text, core.variables, i18n, ui.dialogs | 1 / 1 |
 | `ui/dialogs.py` | 1266 | Boîtes de dialogue : texte, décalage, congés et chanfreins. | core.barcode, core.braille, core.codes, core.fontformats, core.fonts, core.halftone, core.missing_fonts, core.strokegeo … (+9) | 31 / 57 |
 | `ui/dim_dialog.py` | 391 | Options de cotation : d'une cote posée (double-clic, aperçu en direct) ou des prochaines cotes (clic droit sur le bouton Cote, Coter ou … | core.dims, i18n, ui.fit | 2 / 8 |
 | `ui/dline_dialog.py` | 52 | Réglages de l'outil Ligne double : type de coins, espacement de chaque trait à l'axe médian, départ et fin de ligne. | core.doubleline, i18n | 1 / 1 |
@@ -580,6 +588,7 @@ la main.
 | `ui/freeze_probe.py` | 676 | Sonde des gels. | i18n, portable | 2 / 1 |
 | `ui/fullclose.py` | 166 | Toute fenêtre en plein écran a son bouton de fermeture : un « ✕ » en haut à droite, posé dès que la fenêtre passe en plein écran (elle n'a … | i18n | 1 / 1 |
 | `ui/gamme_dialog.py` | 239 | Fenêtre de la gamme à plusieurs outils (manuel de TE, pages 619 à 621) : une ligne par outil, et les réglages de toute la gamme. | cam.gamme, cam.model, cam.toollib, i18n, ui.tool_filters, ui.tool_picker | 1 / 7 |
+| `ui/guide_panel.py` | 506 | Panneau du guide (F1) : recherche, sommaire, retour aux endroits lus, commande montrée dans le ruban. | i18n, ui.guide, ui.ribbon | 1 / 1
 | `ui/guide.py` | 57 | Guide des commandes, tiré du ruban réel (onglets, groupes, commandes, raccourcis, infobulles) : toujours à jour et dans la langue de … | i18n, ui.fit, ui.ribbon | 1 / 0 |
 | `ui/guides_dialog.py` | 114 | Repères… : la liste des repères du dessin, modifiable, et leur répartition sur la plaque. | core.guides, i18n, ui.dialogs, ui.fit | 1 / 2 |
 | `ui/history3d_dialog.py` | 144 | La fenêtre de l'historique d'un volume (core.history3d) : ses étapes dans l'ordre, de quoi reprendre un réglage, une esquisse, ou … | core.history3d, i18n, ui.fit | 1 / 1 |
@@ -696,12 +705,17 @@ la main.
 | `ui/variables_import.py` | 121 | Importer un fichier de variables : réglages de l'extraction, avec l'aperçu de ce qu'elle donne. | core.variables, i18n | 1 / 1 |
 | `ui/vdconvert_window.py` | 210 | La fenêtre de VD-convert (voir `vectordrive.vdconvert`) : l'état du menu de l'explorateur et les autres versions trouvées, Installer (ou … | i18n, shellmenu, vdconvert | 0 / 1 |
 | `ui/view3d.py` | 4883 | Plan de travail en mode 3D : le modèle 3D du fichier ouvert (STEP, STL, 3D XML : toute la pièce ou tout l'assemblage, faces, arêtes, … | cam.auto3d, cam.mill3d, cam.model, cam.ncread, cam.reassemble, cam.relief, cam.simulate, cam.timing … (+37) | 4 / 45 |
+| `ui/view3d_tab.py` | 515 | Onglet de ruban « Vue 3D ». | i18n, ui.flow, ui.icons, ui.view3d | 4 / 0 |
 | `ui/welcome.py` | 314 | Accueil du premier lancement, apporté par un plugin : un point d'extension neutre. | i18n, journal, plugins, ui.options, ui.shortcuts, ui.themes | 1 / 1 |
 | `ui/wheelguard.py` | 43 | La molette ne change pas une liste déroulante au simple survol. |  | 1 / 3 |
 | `ui/winborder.py` | 76 | Windows : un liseré d'un pixel autour d'une fenêtre sans cadre qui couvre tout l'écran. |  | 1 / 1 |
 | `ui/wire_edm_dialog.py` | 119 | Électroérosion à fil : la fenêtre des chutes à risque, après le calcul. | cam.wire_edm, i18n | 1 / 0 |
+| `ui/words.py` | 72 | Mots de l'écran, entiers ou abrégés (F10), une seule table. | i18n | 1 / 1 |
 | `ui/workdirs.py` | 259 | Dossiers de travail. | core.netguard, ui.options, ui.pathmemory | 6 / 2 |
 | `ui/workspace_dialog.py` | 459 | Fenêtre « Espace de travail » : la table de la machine et le matériel de serrage — étaux, mandrins, brides, cales, blocs, modèles STEP / … | cam.auto3d, core.workspace, i18n, ui.fit | 1 / 4 |
+| `ui/write_window.py` | 1157 | La fenêtre d'écriture des programmes machine : une seule, à la taille de la fenêtre principale. | cam.external, cam.post, cam.preflight, cam.timing, core.netguard, core.progress, i18n, ui.okcancel … (+4) | 4 / 1 |
+| `ui/trochoidal_form.py` | 660 | Le formulaire de l'usinage trochoïdal : l'essentiel, le reste replié, la boucle dessinée, engagement, débit, temps, curseur d'agressivité. | cam.trochoidal, i18n, ui.trochoidal_guide | 1 / 1 |
+| `ui/trochoidal_guide.py` | 490 | Le tutoriel de l'usinage trochoïdal (F1 et fenêtre), ses dessins, son exemple (`ressources/exemples/trochoidal.vdz`). | cam.strategies, i18n, io.native, ui.trochoidal_form | 3 / 1 |
 | `ui/zpass.py` | 250 | La passe en Z d'une gravure, mise en valeur à côté de sa profondeur (demande du 19/12 : « Passe en Z de la gravure mis en valeur plus haut … »). | cam.model, cam.strategies, core.document, core.geom, i18n, ui.theme, ui.themes | 1 / 1 |
 
 ### `vectordrive/ui/mainwin/` — 37 modules, 26537 lignes

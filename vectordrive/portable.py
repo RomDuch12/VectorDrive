@@ -759,7 +759,7 @@ def candidate_text(c) -> str:
     return head + '\n' + ' · '.join((used, tr('{0} onglet(s)').format(c.tabs),
                                      tr('{0} fichier(s) de bibliothèque').format(c.library),
                                      tr('{0} dossier(s) favori(s)').format(c.favorites),
-                                     tr('{0} dossier(s) de la bibli').format(c.bibli),
+                                     tr('{0} dossier(s) de la bibliothèque').format(c.bibli),
                                      tr('{0} réglage(s)').format(c.keys)))
 
 

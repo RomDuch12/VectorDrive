@@ -273,7 +273,7 @@ class Companion(unittest.TestCase):
             self.assertEqual(len(ims), 1)
             self.assertEqual(ims[0].data, im.data, 'l’image tournée n’est pas revenue du compagnon')
             self.assertEqual(raster.qimage_of(ims[0]).width(), 6)
-            self.assertEqual(tools(back), [[0, 1, 3]])                      # l'objet masqué n'est pas écrit
+            self.assertEqual(tools(back), [[0, 1, 3, 1]])                   # l'objet masqué revient (22/12)
 
 
 class Review(unittest.TestCase):

@@ -3227,6 +3227,18 @@ def _insert_variable(p):
     _l(p, 49, 8, 56, 8, 56, 56, 49, 56)
 
 
+def _date_auto(p):
+    """Date automatique : l'éphéméride, ses deux anneaux, le jour en grand."""
+    _st(p, 'paper')
+    _r(p, 7, 11, 50, 48, 3)
+    _st(p, 'red_f')
+    _r(p, 7, 11, 50, 14, 3)
+    _plume(p, 'ink', 5)
+    _l(p, 20, 5, 20, 16)
+    _l(p, 44, 5, 44, 16)
+    _lettres(p, '31', 33, (7, 26, 50, 32), 'ink', 4.5)
+
+
 def _variables(p):
     """Variables : le tableau et sa ligne de titres."""
     _st(p, 'paper')
@@ -3281,7 +3293,7 @@ ICONS.update({'text_horizontal': _text_horizontal, 'text_vertical': _text_vertic
               'spell_check': _spell_check, 'replace_font': _replace_font, 'font_recognize': _font_recognize,
               'find_replace': _find_replace, 'text_copy_format': _text_copy_format, 'text_styles': _text_styles,
               'text_preset_save': _text_preset_save, 'char_map': _char_map, 'insert_variable': _insert_variable,
-              'variables': _variables, 'variables_produce': _variables_produce, 'braille': _braille,
+              'date_auto': _date_auto, 'variables': _variables, 'variables_produce': _variables_produce, 'braille': _braille,
               'barcode': _barcode})
 
 
@@ -3580,6 +3592,7 @@ VARIANTES = {
     'cam_new_laser_decoupe': ('cam', 'DL', 'accent', 'r'), 'cam_new_laser_gravure': ('cam', 'GL', 'blue', 'r'),
     'cam_new_percage': ('cam', 'P', 'green', 'r'), 'cam_new_percage_fraise': ('cam', 'Pe', 'ink', 'r'),
     'cam_new_prismatique': ('cam', 'Pr', 'accent', 'l'), 'cam_new_reste': ('cam', 'Re', 'blue', 'l'),
+    'cam_new_trochoidal': ('cam', '@', 'blue', 'b'),
     'cam_new_surfacage': ('cam', 'S', 'green', 'l'), 'cam_new_taraudage': ('cam', 'T', 'ink', 'l'),
     'cam_new_texte_machine': ('cam', 'Te', 'accent', 't'), 'cam_new_trace': ('cam', 'Tr', 'blue', 't'),
     # cam_compute (gardée par cam_compute)
@@ -3691,6 +3704,7 @@ VARIANTES = {
     'solid_round': ('fillet', 'A', 'green', 'br'), 'solid_edges': ('fillet', 'Ch', 'ink', 'br'),
     # grid (gardée par grid)
     'dup_linear': ('grid', 'D', 'accent', 'br'), 'scrap_lines': ('grid', 'Dé', 'blue', 'br'),
+    'v3d_grid': ('grid', '3', 'accent', 'tl'),
     'cam_panels': ('grid', 'P', 'green', 'br'), 'table': ('grid', 'T', 'ink', 'br'),
     'laser_coupon': ('grid', 'C', 'accent', 'tr'),
     # group (gardée par group)
@@ -3933,6 +3947,7 @@ VARIANTES = {
     'cam_project': ('wrap_cylinder', 'Pr', 'blue', 'br'), 'wrap_drawing_cyl': ('wrap_cylinder', 'E', 'green', 'br'),
     # zoom_fit (gardée par zoom_fit)
     'zoom_sel': ('zoom_fit', '↖', 'accent', 'tr'), 'refresh': ('zoom_fit', '↻', 'blue', 'tr'),
+    'v3d_fit': ('zoom_fit', '3', 'green', 'br'), 'v3d_refresh': ('zoom_fit', '↻', 'accent', 'br'),
     'full_screen': ('zoom_fit', 'P', 'green', 'tr'), 'full_screen_taskbar': ('zoom_fit', 'B', 'ink', 'tr'),
     'overlay_paths': ('zoom_fit', 'O', 'accent', 'bl'), 'overlay_palette': ('zoom_fit', 'C', 'blue', 'bl'),
     # zoom_in (gardée par zoom_in)
@@ -3942,6 +3957,8 @@ VARIANTES = {
     # onglets de colonnes (`columns.TAB_ICONS`)
     'tab_program_text': ('tab_program', 'T', 'accent', 'br'),
     'tab_templates': ('tab_paths', 'M', 'blue', 'br'),       # l'onglet « Modèles FAO » (07/12)
+    'tab_elements3d': ('v3d_elements', '3', 'accent', 'br'),   # les listes de la vue 3D, en colonne (20/12)
+    'tab_ops3d': ('news', '3', 'blue', 'br'),
 }
 ICONS.update({k: _variante(*v) for k, v in VARIANTES.items() if k not in ICONS})
 

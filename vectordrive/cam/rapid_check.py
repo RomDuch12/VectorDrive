@@ -56,6 +56,7 @@ import pathlib
 import re
 from dataclasses import dataclass, field
 
+from . import fao_native as _FN
 from .model import CamTool, Move, arc_points
 
 BLOQUANT, ATTENTION = 'bloquant', 'attention'
@@ -353,7 +354,9 @@ class _Map:
         if box is not None:
             xs = x0 + np.arange(nx) * res
             ys = y0 + np.arange(ny) * res
-            if hasattr(box, 'inside'):
+            if hasattr(box, 'heights'):                  # pièce ronde (`wrap.RoundStock`)
+                self.H = np.asarray(box.heights(xs[None, :], ys[:, None]), dtype=float)
+            elif hasattr(box, 'inside'):
                 inside = box.inside(xs[None, :], ys[:, None])
                 self.H = np.where(inside, max(float(top), float(getattr(box, 'top', top) or 0.0)), NO_MATTER)
             else:
@@ -362,6 +365,7 @@ class _Map:
                          (ys[:, None] >= by0 - 1e-9) & (ys[:, None] <= by1 + 1e-9)
                 self.H = np.where(inside, float(top), NO_MATTER)
         self.H0 = self.H.copy()
+        self.peak = float(self.H0.max())                 # le plus haut du brut
 
     def area(self, poly, z: float) -> None:
         """Matière enlevée par un cycle : tout ce qui est dans `poly` descend à `z`."""
@@ -401,12 +405,19 @@ class _Probe:
         self.di, self.dj, self.prof_lo = di[ok][order], dj[ok][order], prof[ok][order]
         tip = tool.tip / 2 if tool.kind == 'conique' else tool.diameter / 2 if tool.kind != 'boule' else 0.0
         self.tip_r = max(tip, res * 0.75)                # sous la pointe (ou le plat) : au moins la cellule voisine
+        from .advanced import _body
+        self.native = _FN.rapid_probe(tool, _body(tool) / 2, self.di, self.dj, self.prof_lo, self.tip_r, res,
+                                      NO_MATTER, CUT_EPS)
 
     def gaps(self, M: _Map, P, need: float):
         """(écart outil-matière, haut de la matière sous la pointe, vierge ?) pour chaque point P (n, 3) ; seules les
         cellules où le profil peut rester sous `need` comptent (au-delà, l'écart y est plus grand de toute façon)."""
         import numpy as np
         from .advanced import tool_profile
+        if self.native is not None and self.res == M.res:    # moteur natif : les mêmes valeurs, au bit près
+            got = _FN.rapid_gaps(self.native, M.H, M.H0, P, M.x0, M.y0, need, M.peak)
+            if got is not None:
+                return got
         m = max(int(np.searchsorted(self.prof_lo, need, side='right')), 1)
         di, dj = self.di[:m], self.dj[:m]
         ny, nx = M.H.shape
@@ -430,7 +441,7 @@ class _Probe:
             out_g.append(g)
             out_u.append(u)
             out_v.append(v)
-        return np.concatenate(out_g), np.concatenate(out_u), np.concatenate(out_v)
+        return np.concatenate(out_g) + 0.0, np.concatenate(out_u) + 0.0, np.concatenate(out_v)     # (jamais −0)
 
 
 def _leaving(g, P, r: float) -> int:
@@ -496,13 +507,15 @@ def check_runs(runs, box=None, top: float = 0.0, max_cells: int = MAX_CELLS) -> 
     mouvements de coupe) ; `box` : brut (x0, y0, z0, x1, y1, z1), ou objet `inside` / `top` (`core.stock2d`,
     `core.stock3d`), None : matière partout à `top`."""
     from ..core import progress
-    from .simulate import BATCH, MAX_WINDOW, WINDOWS, _flush, _stamp_batch, _stamp_long, cut_radius_of
+    from . import stamp_native as NS
+    from .simulate import BATCH, MAX_WINDOW, WINDOWS, _flush, _stamp_batch, _stamp_long, _stamp_rows, cut_radius_of
     runs = [r for r in runs if r.steps]
     if not runs or _extent(runs) is None or all(is_flat(r, None, _top_of(box, top)) for r in runs):
         return []
     M = _Map(runs, box, top, max_cells)
     H, x0, y0, res = M.H, M.x0, M.y0, M.res
-    top_cut = float(M.H0.max())
+    top_cut = M.peak
+    fast = NS.NATIVE is not None and _FN.ready()
     out = []
     prev, prev_kind = None, 'rapid'
     total, done = sum(len(r.steps) for r in runs), 0
@@ -520,13 +533,23 @@ def check_runs(runs, box=None, top: float = 0.0, max_cells: int = MAX_CELLS) -> 
         reach = cut_radius_of(tool, r, res)
         probe = _Probe(tool, res)
         batches: dict = {w: [] for w in WINDOWS}
+        ahead = 0                                        # pas déjà creusés avec les précédents
         for idx, s in enumerate(run.steps):
             done += 1
             if done % PROGRESS_EVERY == 0:                # `step` dit i + 1 : `done` mouvements faits
                 progress.step(done - 1, total, 'Vérification des rapides : mouvement {0} sur {1}')
+            if idx < ahead:
+                continue
             if s[0] == 'area':
                 M.area(s[1], s[2])
                 continue
+            if fast and s[0] != 'rapid' and prev is not None:    # moteur natif : les coupes qui se suivent, d'un coup
+                got = _FN.cut_rows(run.steps, idx, PROGRESS_EVERY, prev, top_cut, res / 2)
+                if got is not None:
+                    ahead, rows = got
+                    _stamp_rows(H, rows, tool, reach, x0, y0, res, top_cut)
+                    prev, prev_kind = run.steps[ahead - 1][1:4], 'feed'
+                    continue
             kind, x, y, z, cx, cy, line = s
             here = (x, y, z)
             if prev is not None and kind != 'rapid' and min(prev[2], z) < top_cut:
@@ -582,8 +605,14 @@ def _top_of(box, top: float) -> float:
 # --- entrée 1 : les parcours de VectorDrive -----------------------------------------------------------------------
 def material_of(doc, setup, toolpaths=()):
     """Le brut des parcours : celui du réglage FAO (`simulate.stock_of`), sinon la plaque du dessin (haut à Z 0),
-    sinon None (matière partout à Z 0)."""
+    sinon None (matière partout à Z 0). Parcours tous enroulés sur la même pièce ronde : elle."""
     from .simulate import stock_of
+    from .wrap import round_stock
+    if toolpaths:
+        ops = {o.id: o for o in getattr(setup, 'operations', None) or ()}
+        got = round_stock([ops.get(tp.op_id) for tp in toolpaths if tp.moves], getattr(doc, 'plate', None))
+        if got is not None:
+            return got, max(0.0, got.top)
     try:
         stock = stock_of(doc, setup, toolpaths)
     except Exception:                                    # brut illisible : la plaque

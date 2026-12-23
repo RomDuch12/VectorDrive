@@ -163,13 +163,14 @@ class ExportMixin:
                 except OSError:
                     pass
             registry.save_document(doc, path)
-            out = companion.sync(doc, path, mode=mode) if not path.lower().endswith('.vdz') else (None, [])
             try:
-                st = os.stat(path)
-                stamps[path] = (st.st_mtime_ns, st.st_size)
-            except OSError:
-                pass
-            return out
+                return companion.sync(doc, path, mode=mode) if not path.lower().endswith('.vdz') else (None, [])
+            finally:                                     # (le fichier, lui, est écrit, même si son .vdz ne l'est pas)
+                try:
+                    st = os.stat(path)
+                    stamps[path] = (st.st_mtime_ns, st.st_size)
+                except OSError:
+                    pass
         from ..progress import Cancelled, run
         self._writing_doc = True                         # l'assistant attend pour noter une dépense (doc.extra)
         try:
@@ -179,7 +180,13 @@ class ExportMixin:
                                             'modifié'), 8000)
             return False
         except Exception as ex:
-            if not self._offer_oda(ex):              # DWG sans ODA File Converter
+            if path in stamps:                           # le dessin est écrit, pas son .vdz : dit, et Ctrl+S ne
+                self._stamp_file(path, stamps[path])     # croira pas à un autre poste
+                QMessageBox.critical(self, tr('Enregistrement incomplet'), tr(
+                    '{0} est écrit, mais pas le fichier .vdz à côté, qui garde le reste du travail (outils, textes, '
+                    'usinages…). Ne fermez pas le dessin : enregistrez-le de nouveau, ou ailleurs.').format(
+                        pathlib.Path(path).name) + f'\n\n{ex}')
+            elif not self._offer_oda(ex):                # DWG sans ODA File Converter
                 QMessageBox.critical(self, tr('Enregistrement impossible'), str(ex))
             return False
         finally:
@@ -195,6 +202,8 @@ class ExportMixin:
                 msg += ' — ' + tr('plaque de reprise non enregistrée : seul un VDZ, ou le compagnon, la garde')
             if any(is_program_layer(L) for L in doc.layers):     # (de même le programme U01 posé)
                 msg += ' — ' + tr('calque du programme U01 non enregistré : seul un VDZ, ou le compagnon, le garde')
+            if any(not it.visible for L in doc.layers for it in L.items):
+                msg += ' — ' + tr('objets masqués non enregistrés : seul un VDZ, ou le compagnon, les garde')
         for r in doc.report[n_report:][-2:]:
             msg += ' — ' + r
         if path.lower().endswith('.vdz'):                # (13/12) le .vdz garde le chemin de sa pièce 3D : dit
@@ -368,6 +377,7 @@ class ExportMixin:
     RASTER_LABELS = {'dpi': 'Résolution (points par pouce)', 'transparent': 'Fond transparent (PNG)',
                      'include_plate': 'Avec la plaque', 'margin': 'Marge autour du dessin (mm)',
                      'line_mm': 'Épaisseur des traits (mm, 0 = 1 pixel)', 'filled': 'Contours fermés remplis',
+                     'parity': 'Coloration pair-impair, comme à l’écran',
                      'tool_widths': 'Traits à la largeur de l\'outil', 'tool_colors': 'Couleurs des outils',
                      'orientation': 'Sens des contours (vert, bleu, noir)'}
 
@@ -380,7 +390,9 @@ class ExportMixin:
                                  include_plate=s.value('image/plaque', 'true') in (True, 'true'),
                                  margin=float(s.value('image/marge', 2.0)),
                                  line_mm=float(s.value('image/trait', 0.1)),
-                                 filled=bool(self.canvas.show_fill),     # comme à l'écran (Ctrl+7, 8, 9)
+                                 filled=bool(self.canvas.show_fill) and self.canvas.fill_mode != 'pair',
+                                 parity=bool(self.canvas.show_fill) and self.canvas.fill_mode == 'pair',
+                                 # (le remplissage, les couleurs et le sens : comme à l'écran, Ctrl+7, 8, 9)
                                  tool_colors=bool(self.canvas.tool_colors),
                                  orientation=bool(self.canvas.show_direction))
         dlg = ParamsDialog(self, tr('Exporter une image'), spec, {k: tr(v) for k, v in self.RASTER_LABELS.items()})
@@ -851,7 +863,7 @@ class ExportMixin:
             self.settings.remove(f'bat/{k}')
         kept = proof.doc_fields(self.canvas.doc)         # … mais ceux du BAT déjà édité de ce dessin
         for f in dataclasses.fields(info):
-            if f.name in ('date', 'back'):              # le dos : du dessin ou du carnet, jamais des réglages
+            if f.name in ('date', 'back', 'iso'):       # le dos : du dessin ou du carnet, jamais des réglages
                 continue
             v = kept.get(f.name) if f.name in proof.DOC_FIELDS else self.settings.value(f'bat/{f.name}')
             if v is None and f'bat/{f.name}' in BY_KEY:      # jamais réglé : le défaut de F10 › BAT (A4 portrait…)
@@ -878,6 +890,7 @@ class ExportMixin:
         if self.settings.value('bat/fill') is None:      # coloriage : comme à l'écran (Remplissage, Ctrl+9) tant
             info.fill = bool(self.canvas.show_fill)      # qu'aucun BAT n'est validé ; ensuite, le dernier choix
         info.back = proof.doc_back(self.canvas.doc)      # le dos de la gravure du dernier BAT de ce dessin
+        info.iso = proof.doc_back(self.canvas.doc, proof.ISO_KEY)       # … et sa vue isométrique (20/12)
         return BatDialog(self, self.canvas.doc, info, items=list(self.canvas.selection))
 
     def _bat_taken(self, dlg):
@@ -895,7 +908,7 @@ class ExportMixin:
         if getattr(dlg, 'logos_pending', None):          # logos d'un partage : copiés hors du fil de l'interface
             self._keep_logos_later(dlg.logos_pending)    # (round 1164)
         for f in dataclasses.fields(info):
-            if f.name not in ('date', 'notes', 'back', 'open_folder') + proof.DOC_FIELDS:
+            if f.name not in ('date', 'notes', 'back', 'iso', 'open_folder') + proof.DOC_FIELDS:
                 self.settings.setValue(f'bat/{f.name}', getattr(info, f.name))
         if proof.keep_doc_fields(self.canvas.doc, info):     # client, référence… : dans le dessin (enregistrés avec
             self.modified = True                         # lui, le compagnon d'un VND compris)

@@ -39,6 +39,8 @@ def _leaves(items):
 #: Variable de contexte : un calcul dans un fil de fond ne restreint pas l'interface.
 import contextvars as _cv
 _ONLY = _cv.ContextVar('vectordrive_cam_only', default=None)
+#: calques déjà lus par le calcul de toutes les opérations (`_Leaves`, le dessin n'y change pas) ; None : lus à chaque fois
+_LEAVES = _cv.ContextVar('vectordrive_cam_leaves', default=None)
 #: tri des contours manuel (TypeEdit) : les chaînes gardent l'ordre du dessin
 _DRAWING_ORDER = _cv.ContextVar('vectordrive_cam_drawing_order', default=False)
 _RAMP_LIMIT = _cv.ContextVar('vectordrive_cam_ramp_limit', default=0.0)    # distance maxi de la rampe (TE, page 653)
@@ -75,6 +77,48 @@ def is_drawn_path(it) -> bool:
     return isinstance(getattr(it, 'extra', None), dict) and bool(it.extra.get(DRAWN_PATH))
 
 
+class _Leaves:
+    """Les objets d'un calque, groupes ouverts, sans les cachés ni les contours de surface posée, dans l'ordre du dessin,
+    et où trouver chacun par son identifiant ou celui d'un de ses groupes : ce que `source_items` relisait en entier pour
+    chaque opération."""
+
+    def __init__(self, items):
+        self.source, self.size = items, len(items)
+        self.items, self.ranks = [], {}
+        for it in items:
+            self._walk(it, ())
+
+    def _walk(self, it, above: tuple) -> None:
+        if not it.visible or _S2.is_outline(it):
+            return
+        above = above + (it.id,)
+        if isinstance(it, Group):
+            for ch in it.children:
+                self._walk(ch, above)
+            return
+        for i in above:
+            self.ranks.setdefault(i, []).append(len(self.items))
+        self.items.append(it)
+
+    def named(self, ids) -> set:
+        return {k for i in ids for k in self.ranks.get(i, ())}
+
+    def pick(self, ids: set, wanted: set, only) -> list:
+        kept = None if only is None else self.named(only)
+        if ids:
+            found = self.named(ids)
+            return [self.items[k] for k in sorted(found if kept is None else found & kept)]
+        among = self.items if kept is None else [self.items[k] for k in sorted(kept)]
+        return [it for it in among if (not wanted or it.tool in wanted) and (kept is not None or not is_drawn_path(it))]
+
+
+def _leaves_of(memo: dict, layer) -> _Leaves:
+    got = memo.get(id(layer))
+    if got is None or got.source is not layer.items or got.size != len(layer.items):
+        got = memo[id(layer)] = _Leaves(layer.items)
+    return got
+
+
 def source_items(doc: Document, op: Operation, only=None) -> list:
     """Objets du dessin usinés par l'opération, calques visibles seulement :
     les objets choisis (`op.items`, un groupe vaut pour son contenu) s'il y
@@ -85,6 +129,7 @@ def source_items(doc: Document, op: Operation, only=None) -> list:
     ids = set(op.items or [])
     wanted = set(op.sources or [])
     only = set(only) if only is not None else _ONLY.get()
+    memo = _LEAVES.get()                                # calcul de toutes les opérations : chaque calque lu une fois
     out = []
 
     def walk(it, in_items: bool, in_only: bool) -> None:
@@ -109,6 +154,9 @@ def source_items(doc: Document, op: Operation, only=None) -> list:
         if not L.visible or (keep is not None and not keep(L)) or (L.extra or {}).get('plaque_reprise'):
             continue                                     # plaque de reprise posée (`cam.fixture`) : un repère
         if (L.extra or {}).get(NOT_COMPUTED):            # programme écrit, montré (`cam.fanuc_u01`) : jamais usiné
+            continue
+        if memo is not None:
+            out += _leaves_of(memo, L).pick(ids, wanted, only)
             continue
         for it in L.items:
             walk(it, False, False)
@@ -1495,6 +1543,57 @@ def faced_zone(tp, setup, tol: float = 0.01, moves=None):
     return union_all([g.buffer(r, quad_segs=8) for g in parts]), floor
 
 
+def _links_up(moves, safe: float) -> list:
+    """Les liaisons qu'`apply_faced` peut baisser : [((x, y) du départ, (x, y) de l'arrivée)] des suites de rapides, ni la
+    première ni la dernière, qui avancent et montent au dégagement `safe`."""
+    out, i, count = [], 0, len(moves)
+    while i < count:
+        if moves[i].kind != 'rapid' or i == 0:
+            i += 1
+            continue
+        j = i
+        while j < count and moves[j].kind == 'rapid':
+            j += 1
+        start, end = moves[i - 1], moves[j - 1]
+        if j < count and (abs(end.x - start.x) > 1e-9 or abs(end.y - start.y) > 1e-9) and \
+                max(m.z for m in moves[i:j]) >= safe - 1e-9:
+            out.append(((start.x, start.y), (end.x, end.y)))
+        i = j
+    return out
+
+
+def _zones_under(got: list, moves, op, r: float) -> list:
+    """Parmi les zones vidées d'une prise (`got`), celles dont dépendent les liaisons du parcours : aucune si pas une
+    liaison n'a ses deux bouts sur une zone (elle ne serait pas couverte), sinon celles que touche l'encombrement de ces
+    liaisons élargi du rayon de l'outil. 300 opérations dont 100 poches (22/12) : l'union des 100 zones refaite pour
+    chaque parcours dépassait la mémoire gardée (`FACED_COORDS`), 4 s de fenêtre sans réponse à chaque recalcul d'une
+    ligne."""
+    import numpy as np
+    import shapely
+    links = _links_up(moves, op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0))
+    if not links:
+        return []
+    ends = np.array(links, dtype=float)                  # (liaison, départ / arrivée, x / y)
+    zones = np.array([z[0] for z in got], dtype=object)
+    box = shapely.bounds(zones)
+    pts, pad = shapely.points(ends.reshape(-1, 2)), 0.01  # (0,01 mm : au-delà de l'arrondi des zones)
+
+    def touched(x0, y0, x1, y1):
+        return (box[:, 0] <= x1) & (box[:, 2] >= x0) & (box[:, 1] <= y1) & (box[:, 3] >= y0)
+    lo, hi = ends.min(axis=(0, 1)) - pad, ends.max(axis=(0, 1)) + pad
+    on = np.zeros(len(pts), dtype=bool)
+    for z in zones[touched(*lo, *hi)]:
+        shapely.prepare(z)
+        on |= shapely.dwithin(z, pts, pad)
+        if on.all():
+            break
+    kept = ends[on.reshape(-1, 2).all(axis=1)]
+    if not len(kept):
+        return []
+    lo, hi = kept.min(axis=(0, 1)) - r - pad, kept.max(axis=(0, 1)) + r + pad
+    return [got[k] for k in np.flatnonzero(touched(*lo, *hi))]
+
+
 def apply_faced(tp, op, setup, zone, floor: float) -> int:
     """Liaisons de `tp` au-dessus de la zone surfacée : au dégagement bas de l'opération au lieu de son dégagement
     (`op.safe_z`, gardé pour tout ce qui traverse une partie non surfacée). Un outil entier doit rester dans la
@@ -1610,8 +1709,11 @@ def apply_faced_all(setup, toolpaths) -> None:
             else None                                    # (d'après ses mouvements d'origine : avant de les abaisser)
         got = zones.get(hold)
         if got:
-            floor = max(f for _z, f, _p in got)
-            n = apply_faced(tp, op, setup, lambda got=got: _faced_union([z for z, _f, _p in got]), floor)
+            floor = max(f for _z, f, _p in got)          # (la cote : celle de toutes les zones)
+            tool = setup.tool(tp.tool_id)
+            near = _zones_under(got, tp.moves, op, tool.diameter / 2) if tool is not None else []
+            n = apply_faced(tp, op, setup, lambda near=near: _faced_union([z for z, _f, _p in near]), floor) \
+                if near else 0
             if n:
                 low = max(0.0, floor) + float(op.safe_z_faced or 0.0)
                 safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
@@ -2741,7 +2843,8 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
                 cut_chain(em, chain, False, [zs[-1]], tabs=tabs, tab_z=tab_z, tab_shape=tab_shape)
         em.fin = False
         return
-    tp.cycles = shape_cycles(doc, op, 'contour', abs(op.depth), op.step_down or tool.step_down, 0)
+    if cycle_faithful(op, tool, 'contour'):
+        tp.cycles = shape_cycles(doc, op, 'contour', abs(op.depth), op.step_down or tool.step_down, 0)
     if getattr(op, 'common_line', False) and op.side == 'exterieur':
         chains, shared = common_line_chains(reg, d, region_right, tol, here)
         if shared > 0:
@@ -5117,8 +5220,8 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
             with progress.span(gi / len(groups), (gi + 1) / len(groups)):
                 mill_rings(em, order, zs, allowed, ramp_angle_of(op) if op.ramp else None, inside=inside,
                            helix=float(getattr(op, 'ramp_helix', 0.0) or 0.0), only=zi, link_angle=link)
-    tp.cycles = [] if limited else shape_cycles(doc, op, 'poche', abs(op.depth), op.step_down or tool.step_down,
-                                                int(round((tool.stepover or 0.4) * 100)))
+    tp.cycles = [] if limited or not cycle_faithful(op, tool, 'poche') else shape_cycles(
+        doc, op, 'poche', abs(op.depth), op.step_down or tool.step_down, int(round((tool.stepover or 0.4) * 100)))
     if op.finish and op.stock > 0:
         finish_pass(em, op, tool, tp, reg, region_right, zs, qs, ramp=True)
 
@@ -5694,12 +5797,10 @@ def _thread(doc, setup, op, tool, tp, em, here) -> None:
         tp.warnings.append(f'taraudage : fraise trop grosse pour {name} (Ø {tool.diameter:g} mm)')
         return
     depth = abs(op.depth)
-    # filet à droite : sens trigonométrique en remontant (avalant), horaire en descendant ;
-    # filetage (dehors) : sens inverse pour le même filet en avalant
-    up = op.climb
+    # filet à droite, dedans comme dehors : sens trigonométrique en remontant, horaire en descendant ; l'avalant
+    # remonte dans un trou et descend autour d'un téton (il y tourne dans l'autre sens)
+    up = op.climb != ext
     ccw = (not op.thread_left) if up else op.thread_left
-    if ext:
-        ccw = not ccw
     a0 = math.radians(float(getattr(op, 'thread_start_angle', 0.0) or 0.0))
     arc = getattr(op, 'thread_lead', 'droit') == 'arc'
     d = max(0.05, float(getattr(op, 'thread_lead_dist', 1.0) or 1.0))
@@ -5734,13 +5835,18 @@ def _thread(doc, setup, op, tool, tp, em, here) -> None:
         else:
             em.feed(cx, cy, em.pos[2])                   # dégagement au centre
         em.retract()
-        tp.cycles.append({'kind': 'taraudage', 'x': cx, 'y': cy, 'depth': depth, 'thread': name,
-                          'pitch': pitch, 'left': op.thread_left, 'climb': op.climb})
+        if not ext and abs(pitch - iso_pitch) < 1e-9:    # le cycle des machines file dedans, au pas ISO : sinon, il
+            tp.cycles.append({'kind': 'taraudage', 'x': cx, 'y': cy, 'depth': depth, 'thread': name,    # plongerait
+                              'pitch': pitch, 'left': op.thread_left, 'climb': op.climb})     # au milieu du téton
 
 
 def _helix_bore(doc, setup, op, tool, tp, em, here) -> None:
     """Perçage à la fraise : hélice descendante au Ø du trou (passe en Z
-    par tour), un tour au fond, retour au centre."""
+    par tour), un tour au fond, retour au centre. Un trou de plus de deux
+    Ø de fraise est vidé : des hélices du centre vers le bord, chacune à
+    toute la profondeur (demande du 23/12). `keep_core` : celle du bord
+    seule, et un avertissement dit le noyau. Le cycle de la machine reste
+    dans les deux cas (il fraise le trou à sa façon)."""
     holes = hole_centers(doc, op)
     if not holes:
         tp.warnings.append('perçage à la fraise : aucun cercle parmi les objets choisis')
@@ -5755,17 +5861,34 @@ def _helix_bore(doc, setup, op, tool, tp, em, here) -> None:
         if r < -1e-6:
             tp.warnings.append(f'perçage à la fraise : trou Ø {2 * rh:.2f} plus petit que la fraise')
             continue
-        em.travel(cx + max(r, 0.0), cy)
-        if r < 0.005:                                    # fraise au Ø du trou : plongée
-            em.plunge(-depth)
+        if bore_core(r, rt):
+            keep = getattr(op, 'keep_core', False)
+            for rr in [r] if keep else bore_rings(r, tool):
+                fine = 10.0 if rr < r else min(10.0, 2 * math.degrees(math.acos(1 - BORE_TOL / r)))
+                em.travel(cx + rr, cy)
+                em.plunge(0.0)
+                _helix(em, cx, cy, rr, 0.0, -depth, step, ccw, fine)
+                _circle_at(em, cx, cy, rr, -depth, ccw, fine)
+                k = 1 - min(0.1, rt / 10) / rr           # à peine décollé, là où l'hélice s'arrête, puis remontée
+                em.feed(cx + (em.pos[0] - cx) * k, cy + (em.pos[1] - cy) * k, -depth)     # dans la saignée
+                em.retract()
+            if keep:
+                note = (f'perçage à la fraise : trou Ø {2 * rh:.2f}, un noyau de Ø {2 * (r - rt):.2f} reste au milieu '
+                        '(« Garder le noyau » est coché) ; dans un trou traversant, il se détache au fond')
+                tp.warnings += [note] if note not in tp.warnings else []
         else:
-            em.plunge(0.0)
-            _helix(em, cx, cy, r, 0.0, -depth, step, ccw)
-            _circle_at(em, cx, cy, r, -depth, ccw)
-            em.feed(cx, cy, -depth)
-        em.retract()
-        tp.cycles.append({'kind': 'percage_fraise', 'x': cx, 'y': cy, 'depth': depth, 'diameter': 2 * rh,
-                          'infeed': step})
+            em.travel(cx + max(r, 0.0), cy)
+            if r < 0.005:                                # fraise au Ø du trou : plongée
+                em.plunge(-depth)
+            else:
+                em.plunge(0.0)
+                _helix(em, cx, cy, r, 0.0, -depth, step, ccw)
+                _circle_at(em, cx, cy, r, -depth, ccw)
+                em.feed(cx, cy, -depth)
+            em.retract()
+        if cycle_faithful(op, tool, 'percage_fraise'):
+            tp.cycles.append({'kind': 'percage_fraise', 'x': cx, 'y': cy, 'depth': depth, 'diameter': 2 * rh,
+                              'infeed': step})
 
 
 def _chamfer(doc, setup, op, tool, tp, em, here) -> None:
@@ -5793,7 +5916,43 @@ def _chamfer(doc, setup, op, tool, tp, em, here) -> None:
         tp.cycles.append({'kind': 'chanfrein', 'x': cx, 'y': cy, 'depth': depth})
 
 
+def bore_core(r: float, rt: float) -> bool:
+    """Un perçage à la fraise de rayon `rt`, son centre sur un cercle de rayon `r`, laisse-t-il un noyau ? (Un reste
+    plus fin que le dixième de la fraise est emporté par le retour au centre.)"""
+    return r - rt > 0.2 * rt
+
+
+#: écart d'un segment au cercle, sur le bord d'un grand trou fraisé (mm)
+BORE_TOL = 0.005
+
+
+def bore_rings(r: float, tool) -> list:
+    """Les rayons des hélices qui vident un grand trou, du centre au bord `r` : la première ne laisse rien au milieu,
+    les autres se recouvrent du recouvrement de l'outil (0,4 Ø d'office, 0,9 au plus)."""
+    first = 0.45 * tool.diameter
+    step = min(max(tool.stepover or 0.4, 0.02), 0.9) * tool.diameter
+    n = max(1, math.ceil((r - first) / step - 1e-9))
+    return [first + (r - first) * k / n for k in range(n)] + [r]
+
+
 # --- formes simples : cycles des machines (cercles, rectangles) --------------------------------
+def cycle_faithful(op, tool, kind: str) -> bool:
+    """Le cycle de la machine (`shape_cycles`) usine-t-il ce que montre le parcours ? Il ne connaît que la forme, la
+    profondeur, une passe égale et le diamètre de l'outil : tout réglage qu'il ne porte pas (surépaisseur laissée,
+    décalage, boucles, trochoïdal, rampe, passes choisies, opposition, cône) demande les mouvements. Il usine
+    toujours à la cote finie : une surépaisseur ne lui convient qu'avec la passe de finition qui l'enlève. Le perçage à
+    la fraise n'y choisit que son sens, un surfaçage rien de cela : passes égales, fraise droite."""
+    if kind == 'percage_fraise':
+        return bool(op.climb)
+    if kind == 'surfacage':
+        return abs(cut_radius(op, tool) - tool.diameter / 2) <= 1e-6 and not str(op.pass_depths or '').strip()
+    if abs(cut_radius(op, tool) - tool.diameter / 2) > 1e-6 or not op.climb or str(op.pass_depths or '').strip():
+        return False
+    if op.stock and not op.finish:
+        return False
+    return kind == 'poche' or not (op.ramp or op.offset_add or op.corner_round or op.corner_loops or op.trochoidal)
+
+
 def shape_cycles(doc, op, kind: str, depth: float, infeed: float, stepover: float) -> list:
     """Cycles équivalents d'une poche (`kind` 'poche') ou d'un détourage
     ('contour') si chaque forme est un cercle ou un rectangle droit, toutes
@@ -5865,6 +6024,8 @@ def _facing(doc, setup, op, tool, tp, em, here) -> None:
     shapes = facing_shapes(items) if op.items and not whole else []
     for box in [s[0] for s in shapes] or [bb]:
         _face_box(box, op, tool, em)
+    if not cycle_faithful(op, tool, 'surfacage'):        # passes choisies, outil conique : les mouvements
+        return
     if getattr(op, 'face_direction', 'aller_retour') in ('avalant', 'opposition'):
         return                                           # les cycles des machines (RectangleFace … BothWays,
     depth = abs(op.depth)                                # CircleFace) vont et viennent : les mouvements, eux,
@@ -5958,7 +6119,14 @@ def _machine_text(doc, setup, op, tool, tp, em, here) -> None:
                        'post-processeurs qui le connaissent l\'écrivent (Datron)')
 
 
+def _trochoidal_op(doc, setup, op, tool, tp, em, here) -> None:
+    """Usinage trochoïdal : `cam.trochoidal`."""
+    from . import trochoidal
+    trochoidal.compute(doc, setup, op, tool, tp, em, here)
+
+
 STRATEGIES = {
+    'trochoidal': _trochoidal_op,
     'vinyle': _vinyl,
     'chanfrein_bord': _edge_chamfer,
     'texte_machine': _machine_text,
@@ -5980,7 +6148,7 @@ STRATEGIES = {
 
 #: natures dont la première passe part du haut du brut du dessin 2D (réponse 20 du 14/11) ; les autres (gravure 2,5D,
 #: chanfreins, taraudage…) gardent Z 0 — leur profondeur se lit sur le dessus de la plaque — dégagements relevés
-RISE_KINDS = ('surfacage', 'gravure', 'contour', 'poche', 'percage', 'percage_fraise', 'reste')
+RISE_KINDS = ('surfacage', 'gravure', 'contour', 'poche', 'percage', 'percage_fraise', 'reste', 'trochoidal')
 #: natures qui peuvent laisser une surépaisseur Z au fond (`Operation.stock_z`, réponse du 15/11 à la question 28),
 #: distincte de celle des flancs : le fond reste à une finition
 STOCK_Z_KINDS = ('contour', 'poche', 'reste')
@@ -6141,8 +6309,9 @@ def _compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> 
     if op.kind.startswith('laser') and tool.kind == 'laser':
         _wobble(op, tool, tp)
     if (getattr(op, 'wrap', 'none') or 'none') != 'none':
-        _wrap(op, setup, tool, tp)
-    _multicopy(doc, op, tp, em.safe)
+        _wrapped_copies(doc, op, setup, tool, tp, em.safe)
+    else:
+        _multicopy(doc, op, tp, em.safe)
     if not getattr(op, 'drill_feed_retract', False):     # sauf remontée demandée en vitesse de travail (alésage)
         rapid_retracts(tp.moves, op.safe_z, op.clear_z)
     z0 = float(getattr(op, 'z_start', 0.0) or 0.0)
@@ -6178,11 +6347,54 @@ def copies_pitch(doc, op) -> tuple[float, float]:
     return (dx or w + gap), (dy or h + gap)
 
 
-def _multicopy(doc, op, tp, safe: float) -> None:
+def copies_of(op) -> tuple[int, int]:
+    """Multicopie : (colonnes, rangées)."""
+    return max(1, int(getattr(op, 'copies_x', 1) or 1)), max(1, int(getattr(op, 'copies_y', 1) or 1))
+
+
+def copies_on_part(op, dx: float, dy: float) -> tuple[bool, bool]:
+    """Les copies en X, en Y d'un parcours enroulé sont-elles sur la même pièce ronde ? En travers de l'axe, un pas de
+    moins d'un diamètre (deux pièces côte à côte se toucheraient) ; le long d'un cône, un pas plus court que lui."""
+    from . import wrap as WR
+    w = WR.Wrap.of(op)
+    across, along = w.split(dx, dy)
+    return w.split(abs(across) < 2 * max(w.radius, w.radius2 if w.cone else 0.0), not w.cone or abs(along) < w.length)
+
+
+def _wrapped_copies(doc, op, setup, tool, tp, safe: float) -> None:
+    """Enroulement (ou projection) et multicopie : les copies sur la même pièce sont enroulées avec elle — décalées
+    après, elles gardaient la hauteur de la première, dans le vide ou trop profond — ; celles d'autres pièces, posées
+    à côté, sont décalées telles quelles."""
+    nx, ny = copies_of(op)
+    if nx * ny > 1 and tp.moves:
+        import copy as _copy
+        dx, dy = copies_pitch(doc, op)
+        if not op.wrap.startswith(('cylindre', 'cone')):     # pièce modelée : ses copies si elles y tiennent
+            whole = _copy.copy(tp)
+            whole.warnings = list(tp.warnings)
+            _multicopy(doc, op, whole, safe)
+            _wrap(op, setup, tool, whole)
+            if whole.moves:
+                tp.moves, tp.cycles, tp.warnings = whole.moves, whole.cycles, whole.warnings
+                return
+            on = (False, False)
+        else:
+            on = copies_on_part(op, dx, dy)
+        same, other = (nx if on[0] else 1, ny if on[1] else 1), (1 if on[0] else nx, 1 if on[1] else ny)
+        _multicopy(doc, op, tp, safe, same)
+        _wrap(op, setup, tool, tp)
+        if tp.moves and other != (1, 1):
+            _multicopy(doc, op, tp, max([safe] + [m.z for m in tp.moves if m.kind == 'rapid']), other)
+            tp.warnings.append('multicopie : copies sur d\'autres pièces pareilles, posées à la même hauteur')
+        return
+    _wrap(op, setup, tool, tp)
+
+
+def _multicopy(doc, op, tp, safe: float, counts=None) -> None:
     """Multicopie du parcours (TypeEdit) : colonnes × rangées, en serpentin,
-    l'outil remontant au dégagement entre deux copies ; cycles décalés aussi."""
+    l'outil remontant au dégagement entre deux copies ; cycles décalés aussi. `counts` : ces nombres-là."""
     import copy as _copy
-    nx, ny = max(1, int(getattr(op, 'copies_x', 1) or 1)), max(1, int(getattr(op, 'copies_y', 1) or 1))
+    nx, ny = counts or copies_of(op)
     if nx * ny <= 1 or not tp.moves:
         return
     dx, dy = copies_pitch(doc, op)
@@ -6235,7 +6447,7 @@ def _wrap(op, setup, tool, tp) -> None:
     elif w.mode == 'locale':
         moves, warnings = _project_local(op, setup, tp)
     else:
-        moves, warnings = WR.apply(tp.moves, w, op.safe_z, setup.tolerance)
+        moves, warnings = WR.apply(tp.moves, w, op.safe_z, setup.tolerance, tool)
     tp.warnings += warnings
     if tp.cycles and moves:
         tp.warnings.append('enroulement : cycles machine remplacés par les mouvements enroulés')
@@ -6252,16 +6464,17 @@ def _project(op, setup, tp) -> tuple[list, list]:
     if not path:
         return [], ['projection : choisir le fichier STEP de la pièce (« Pièce STEP » de l\'enroulement)']
     try:
-        from ..io.neostep import step3d
-        mod = step3d.lire_modele(path)
+        tris = WR.part_triangles(op)
     except Exception as ex:                               # noqa: BLE001 — fichier tiers
         return [], [f'projection : STEP illisible ({ex})']
-    if not len(mod.triangles):
+    if not len(tris):
         return [], ['projection : aucune face maillée dans le STEP']
     xs = [m.x for m in tp.moves]
     ys = [m.y for m in tp.moves]
-    smap = WR.SurfaceMap(mod.triangles, (min(xs), min(ys), max(xs), max(ys)), max(0.02, setup.tolerance * 5))
-    return WR.project(tp.moves, smap, op.safe_z, smap.res)
+    tool = setup.tool(tp.tool_id)
+    smap = WR.SurfaceMap(tris, (min(xs), min(ys), max(xs), max(ys)), max(0.02, setup.tolerance * 5),
+                         tool.diameter / 2 if tool is not None else 0.0)
+    return WR.project(tp.moves, smap, op.safe_z, smap.res, tool)
 
 
 def _project_local(op, setup, tp) -> tuple[list, list]:
@@ -6271,8 +6484,7 @@ def _project_local(op, setup, tp) -> tuple[list, list]:
     if not path:
         return [], ['projection locale : choisir la pièce (STEP, STL)']
     try:
-        from ..io import model3d as M3
-        tris = M3.load(path).triangles
+        tris = WR.part_triangles(op)
     except Exception as ex:                               # noqa: BLE001 — fichier tiers
         return [], [f'projection locale : pièce illisible ({ex})']
     if not len(tris):
@@ -6286,9 +6498,10 @@ def _project_local(op, setup, tp) -> tuple[list, list]:
     span = max(max(m.y for m in low) - min(m.y for m in low), 1.0) + 2.0
     gx = [p[0] for p in guide]
     gy = [p[1] for p in guide]
+    tool = setup.tool(tp.tool_id)
     smap = WR.SurfaceMap(tris, (min(gx) - span, min(gy) - span, max(gx) + span, max(gy) + span),
-                         max(0.02, setup.tolerance * 5))
-    return WR.local_project(tp.moves, smap, guide, op.safe_z, smap.res)
+                         max(0.02, setup.tolerance * 5), tool.diameter / 2 if tool is not None else 0.0)
+    return WR.local_project(tp.moves, smap, guide, op.safe_z, smap.res, tool=tool)
 
 
 def _wobble(op, tool, tp) -> None:
@@ -6319,6 +6532,9 @@ def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here
     if tp.moves:
         from . import linkprev
         rise = stock_rise(doc, setup, op)
+        if (getattr(op, 'wrap', 'none') or 'none').startswith('cone'):       # un cône monte au-dessus de Z 0 : ses
+            from . import restart                        # dégagements, comptés depuis son plus haut, aussi
+            rise = restart.raised(op, tp.moves)
         if rise > 0:                                     # brut du dessin 2D : trié dans le repère de son haut, comme
             import copy                                  # un Z de départ (dégagements compris)
             lifted = copy.copy(op)
@@ -6326,12 +6542,138 @@ def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here
             tp = linkprev.remaining_only(tp, list(previous), setup, lifted)
         else:
             tp = linkprev.remaining_only(tp, list(previous), setup, op)
+        tp.cycles = without_shape_cycles(tp.cycles)
         later = linkprev.later_bigger(setup, op)
         if later:
             tp.warnings.append(f'lier au parcours précédent : « {later} », avec un outil plus gros, '
                                'est usiné après — placer les gros outils avant (gamme du plus gros '
                                'au plus fin)')
     return tp
+
+
+#: cycles qui usinent une forme entière, et ce que `cycle_faithful` en juge
+SHAPE_CYCLES = {'poche_cercle': 'poche', 'poche_rectangle': 'poche', 'decoupe_cercle': 'contour',
+                'decoupe_rectangle': 'contour', 'surfacage_cercle': 'surfacage', 'surfacage_rectangle': 'surfacage'}
+
+
+def without_shape_cycles(cycles) -> list:
+    """Les cycles d'une opération liée à celle d'avant : ceux d'une forme ou d'un trou fraisé n'en sont plus, ils les
+    referaient en entier au lieu de ce qui reste."""
+    return [c for c in cycles or []
+            if not (isinstance(c, dict) and (c.get('kind') in SHAPE_CYCLES or c.get('kind') == 'percage_fraise'))]
+
+
+# --- parcours gardés (session, onglet fermé) calculés avant une correction (22/12) ----------------------------------
+OLD_CYCLE = 'calculé avant une correction : cycles machine remplacés par les mouvements'
+OLD_PATH = 'calculé avant une correction : à recalculer (refait avant l\'écriture du programme)'
+
+
+def _kept_cycle(c, op, tool) -> bool:
+    kind = c.get('kind') if isinstance(c, dict) else None
+    if kind in SHAPE_CYCLES:
+        return not op.link_previous and cycle_faithful(op, tool, SHAPE_CYCLES[kind])
+    if kind == 'percage_fraise':
+        return not op.link_previous and cycle_faithful(op, tool, kind)
+    if kind == 'taraudage':
+        from .model import THREADS
+        name = c.get('thread')
+        return not op.thread_external and name in THREADS and \
+            abs(float(c.get('pitch') or 0.0) - THREADS[name][1]) < 1e-9
+    return True
+
+
+def _old_moves(op, tool, moves) -> bool:
+    """Ces mouvements ont-ils un défaut corrigé depuis ? Lu sur eux-mêmes : un filet extérieur qui tourne à l'envers ;
+    un trou dont la fraise traverse le noyau à toute la profondeur."""
+    if op.kind == 'taraudage' and op.thread_external:
+        hand = 0.0                                       # > 0 : filet à droite (sens trigonométrique en remontant)
+        for a, b, c in zip(moves, moves[1:], moves[2:]):
+            if b.kind == c.kind == 'feed' and abs(b.z - a.z) > 1e-9 and abs(c.z - b.z) > 1e-9:
+                hand += ((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)) * (c.z - b.z)
+        return abs(hand) > 1e-12 and (hand > 0) == bool(op.thread_left)
+    if op.kind == 'percage_fraise':
+        return any(b.kind == 'feed' and c.kind == 'rapid' and abs(b.z - a.z) < 1e-9 and
+                   math.hypot(b.x - a.x, b.y - a.y) > 1.2 * tool.diameter / 2 + 1e-6
+                   for a, b, c in zip(moves, moves[1:], moves[2:]))
+    return False
+
+
+def _old_wrapped(op, tool, moves) -> bool:
+    """Parcours enroulé sur un cylindre ou un cône : les défauts de `_old_moves`, lus à plat ; un rapide d'approche qui
+    touche la pièce par le bord de l'outil ; des copies restées à la hauteur de la première. Projeté sur une pièce
+    modelée : ses rapides seulement."""
+    from . import wrap as WR
+    if WR.low_rapids_hit(moves, op, tool):
+        return True
+    if not WR.is_round(op):
+        return False
+    flat = WR.flat(moves, op) if op.kind in ('taraudage', 'percage_fraise') else None
+    if flat is not None and _old_moves(op, tool, flat):
+        return True
+    n = math.prod(copies_of(op))
+    size, rest = divmod(len(moves) - 2 * (n - 1), n)
+    if n < 2 or rest or size < 1:
+        return False
+    z_at = WR.surface_of(op)
+    parts = [moves[k * (size + 2):k * (size + 2) + size] for k in range(n)]
+    shift = [(p[0].x - moves[0].x, p[0].y - moves[0].y) for p in parts]
+    if any(abs(b.x - a.x - dx) + abs(b.y - a.y - dy) + abs(b.z - a.z) > 1e-6
+           for p, (dx, dy) in zip(parts, shift) for a, b in zip(parts[0], p)):
+        return False                                     # pas de simples copies décalées
+    pitch = [min((abs(q[i]) for q in shift if abs(q[i]) > 1e-9), default=0.0) for i in (0, 1)]
+    on = copies_on_part(op, *pitch)
+    floors = [[m.z - z_at(m.x, m.y) for m in p if m.kind != 'rapid'] for p, q in zip(parts, shift)
+              if all(on[i] or abs(q[i]) < 1e-9 for i in (0, 1))]     # (celles d'une autre pièce : c'est voulu)
+    return any(abs(a - b) > 0.02 for p in floors[1:] for a, b in zip(floors[0], p))
+
+
+def _kept_paths(setup, toolpaths, wrapped: bool = False):
+    ops = {o.id: o for o in setup.operations}
+    for tp in toolpaths:
+        op = ops.get(tp.op_id)
+        tool = setup.tool(tp.tool_id) if op is not None else None
+        if tool is None or tp.source != 'vectordrive':
+            continue
+        how = getattr(op, 'wrap', 'none') or 'none'
+        if (how != 'none') == wrapped:
+            yield tp, op, tool
+
+
+def old_paths(setup, toolpaths) -> set:
+    """Les opérations dont un parcours gardé (calculé par une version d'avant) a un défaut corrigé depuis : à
+    recalculer, elles seules."""
+    from . import restart
+    from .wire_edm import refused_passes                 # fil : refus d'avant le 23/12, un arrêt aujourd'hui
+    known = {o.id for o in setup.operations}
+    return {tp.op_id for tp in toolpaths if tp.op_id in known and refused_passes(tp)} | \
+        {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp))} | \
+        {op.id for tp, op, tool in _kept_paths(setup, toolpaths, wrapped=True)
+         if tool.kind != 'laser' and tp.moves and _old_wrapped(op, tool, restart.full_moves(tp))}
+
+
+def mend_kept(setup, toolpaths) -> bool:
+    """Parcours repris d'une session : les cycles machine qu'on n'écrirait plus aujourd'hui (`cycle_faithful`) retirés —
+    leurs mouvements, eux, sont justes : rien à recalculer — et ceux qui sont à recalculer (`old_paths`) signalés.
+    Rend vrai si un parcours a changé."""
+    changed, old = False, old_paths(setup, toolpaths)
+    for tp, op, tool in _kept_paths(setup, toolpaths):
+        uncut = tp.uncut
+        cycles = tp.cycles if uncut is None else uncut[1]
+        kept = cycles if all(_kept_cycle(c, op, tool) for c in cycles or []) else []
+        said = [n for n, on in ((OLD_CYCLE, kept is not cycles and op.id not in old), (OLD_PATH, op.id in old))
+                if on and n not in tp.warnings]
+        if kept is not cycles:
+            if uncut is None:
+                tp.cycles = kept
+            else:
+                tp.uncut = (uncut[0], kept, uncut[2])
+        tp.warnings += said
+        changed = changed or bool(said) or kept is not cycles
+    for tp, op, _tool in _kept_paths(setup, toolpaths, wrapped=True):     # enroulés : jamais de cycle, signalés pareil
+        if op.id in old and OLD_PATH not in tp.warnings:
+            tp.warnings.append(OLD_PATH)
+            changed = True
+    return changed
 
 
 @_memory.computing()                                     # (rgc) toutes les opérations, liaisons basses comprises
@@ -6341,6 +6683,7 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
     from ..core.text import ensure_outlines
     ensure_outlines(doc)                             # textes jamais affichés : contours à usiner
     token = _ONLY.set(set(only) if only is not None else None)
+    token_leaves = _LEAVES.set({})
     try:
         out = []
         here = (0.0, 0.0)
@@ -6409,6 +6752,7 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
         apply_faced_all(setup, out)
         return out
     finally:
+        _LEAVES.reset(token_leaves)
         _ONLY.reset(token)
 
 
@@ -6553,10 +6897,12 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
             low = max(0.0, max(f for _z, f in got)) + float(op.safe_z_faced or 0.0)
             safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
             if low < safe - 1e-9 and not any(m.kind != 'rapid' and m.z > low - 1e-9 for m in moves):
-                union = _faced_union([z for z, _f in got], make=not dry)
-                if union is None or _faced_inner(union, tool.diameter, make=not dry) is None:
-                    return 1                             # (à sec : il en manque une)
-                n += 1
+                near = _zones_under(got, moves, op, tool.diameter / 2)        # (les mêmes que `apply_faced_all`)
+                if near:
+                    union = _faced_union([z for z, _f in near], make=not dry)
+                    if union is None or _faced_inner(union, tool.diameter, make=not dry) is None:
+                        return 1                         # (à sec : il en manque une)
+                    n += 1
         if op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)):
             mine = _low_zone_kept(tp, moves) if dry else low_zone_of(tp, setup, moves)
             if mine is False:

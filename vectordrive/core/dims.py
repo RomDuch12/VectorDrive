@@ -767,10 +767,27 @@ def drawable(dim: Dim) -> bool:
 def group(dim: Dim, tool: int = 0):
     """La cote en groupe (traits, symboles pleins, texte), définition gardée ; ValueError pour une cote nulle (voir
     `drawable`)."""
-    from .document import Group, Shape
     parts = build(dim)
     if not parts:
         raise ValueError('cote nulle : rien à dessiner')
+    return _grouped(dim, parts, tool)
+
+
+def groups(dims: list, tool: int = 0) -> list:
+    """`group` de chaque cote qui a des traits (`drawable`), construite une seule fois ; avancement, Annuler."""
+    from . import memory, progress
+    out = []
+    with memory.bulk():                                  # un million de segments pour 6 000 objets (23/12)
+        for k, dim in enumerate(dims):
+            progress.step(k, len(dims))
+            parts = build(dim)
+            if parts:
+                out.append(_grouped(dim, parts, tool))
+    return out
+
+
+def _grouped(dim: Dim, parts, tool: int):
+    from .document import Group, Shape
     lines, filled, txt = parts
     g = Group(children=[Shape(path=lines, tool=tool), Shape(path=filled, filled=True, tool=tool),
                         Shape(path=txt, filled=True, tool=tool)], name='Cote')

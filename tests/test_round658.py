@@ -94,7 +94,7 @@ class TestStops(unittest.TestCase):
         r = preflight.inspect(self.doc, s, [ta], all_paths=[ta, tb])
         self.assertTrue(any(lv == preflight.INFO and '« B » : parcours à l\'arrêt' in t for lv, t in r.notes))
         r = preflight.inspect(self.doc, s, [ta, tb])                              # sans la liste : rien
-        self.assertFalse(any('« B »' in t for _lv, t in r.notes))
+        self.assertFalse(any('« B » est active' in t or '« B » : parcours' in t for _lv, t in r.notes))
 
 
 class TestSource(Base):

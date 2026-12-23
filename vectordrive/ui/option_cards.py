@@ -47,8 +47,8 @@ CARDS: dict = {
             'vue/police_ui_perso', 'vue/police_ui', 'vue/taille_police_ui', 'vue/densite', 'vue/arrondi',
             'vue/onglets_panneaux')),
         ('Ruban', 'ribbon', (
-            'vue/ruban_icones', 'vue/ruban_libelles', 'vue/legendes', 'vue/ruban_reduit', 'vue/ruban_mode_point',
-            'vue/disposition')),
+            'vue/ruban_icones', 'vue/ruban_libelles', 'vue/mots_abreges', 'vue/legendes', 'vue/ruban_reduit',
+            'vue/ruban_mode_point', 'vue/disposition')),
         ('Couleurs du plan de travail', 'fill', (
             'vue/c_fond', 'vue/c_page', 'vue/c_plaque', 'vue/c_grille', 'vue/c_selection', 'vue/c_apercu',
             'vue/c_accrochage')),
@@ -118,7 +118,8 @@ CARDS: dict = {
             'bat/enlarge', 'bat/after_pdf')),
         ('Devis', 'quote', ('bat/garde_tarifs',)),
         ('Contenu et cotes', 'measure', (
-            'bat/title_block', 'bat/dims', 'bat/legend', 'bat/show_bruts', 'bat/decimals', 'bat/keep_zeros')),
+            'bat/title_block', 'bat/cell_text', 'bat/cell_size', 'bat/cell_unit',
+            'bat/dims', 'bat/legend', 'bat/show_bruts', 'bat/decimals', 'bat/keep_zeros')),
         ('Couleurs', 'fill', ('bat/mono', 'bat/fill_mode', 'bat/title_color', 'bat/theme_all')),
         ('En-tête et clients', 'frame', ('bat/author', 'bat/company', 'bat/logo', 'bat/clients')),
         ('Demandes par mail', 'news', ('bat/mail_suivi', 'bat/mail_dossier', 'bat/mail_journal')),

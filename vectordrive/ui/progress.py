@@ -114,6 +114,11 @@ _INPUT = {QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.T
           QEvent.Type.ShortcutOverride, QEvent.Type.Shortcut, QEvent.Type.Drop, QEvent.Type.DragEnter}
 
 
+#: la fenêtre qui montre elle-même l'avancement (`ui.write_window`, 22/12), la dernière ouverte à la fin : pas de
+#: fenêtre de progression ; `begin(title, task)`, `progress(task, ms)`, `end(task)`, et `lets(obj, ev)` — vrai : cet
+#: événement passe pendant le calcul (son bouton Annuler)
+HOSTS: list = []
+
 #: pendant un outil de l'assistant (`agent.windows.NoWindow.keep`, 19/12) : `KEEP[-1](obj, ev)` rend vrai s'il garde
 #: l'événement pour le rendre après (l'utilisateur tape dans sa fenêtre pendant un calcul qui n'est pas le sien), faux
 #: s'il doit passer, None s'il n'a pas d'avis
@@ -126,6 +131,8 @@ class _InputGuard(QObject):
 
     def eventFilter(self, obj, ev) -> bool:
         if ev.type() not in _INPUT:
+            return False
+        if HOSTS and HOSTS[-1].lets(obj, ev):
             return False
         kept = KEEP[-1](obj, ev) if KEEP else None
         return not self.inside(obj) if kept is None else kept
@@ -179,6 +186,9 @@ def run(parent, title: str, fn, *args, **kwargs):
         _fast_switch(False)
         raise
     dlg = None
+    host = HOSTS[-1] if HOSTS else None
+    if host is not None:
+        host.begin(title, task)
     loop = QEventLoop()
     t0 = time.monotonic()
     timer = QTimer()
@@ -193,6 +203,9 @@ def run(parent, title: str, fn, *args, **kwargs):
         if AUTO_CANCEL_AFTER_MS is not None and ms >= AUTO_CANCEL_AFTER_MS:
             task.cancel()
             loop.quit()
+            return
+        if host is not None:                         # l'avancement dans sa fenêtre
+            host.progress(task, ms)
             return
         if dlg is None and ms >= SHOW_MS and AUTO_CANCEL_AFTER_MS is None:
             dlg = QProgressDialog(title, tr('Annuler'), 0, 1000, parent)
@@ -223,6 +236,8 @@ def run(parent, title: str, fn, *args, **kwargs):
         RUNNING -= 1
         _fast_switch(False)
         timer.stop()
+        if host is not None:
+            host.end(task)
         if dlg is not None:
             _DIALOGS.remove(dlg)
             dlg.close()

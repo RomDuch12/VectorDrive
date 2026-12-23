@@ -22,10 +22,12 @@ use vectorcraft_pathops as po;
 mod arcfit;
 mod segdist;
 mod stamp;
+mod fao;
 mod mesh3d;
 mod isoline;
 mod simplify;
 mod gil;
+mod geom;
 
 type Op = (u8, Vec<f64>);
 
@@ -157,9 +159,11 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     arcfit::register(m)?;
     segdist::register(m)?;
     stamp::register(m)?;
+    fao::register(m)?;
     mesh3d::register(m)?;
     isoline::register(m)?;
     simplify::register(m)?;
     gil::register(m)?;
+    geom::register(m)?;
     Ok(())
 }

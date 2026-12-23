@@ -60,18 +60,26 @@ def attachment_paths(res, folder) -> list:
     return out
 
 
+def write_text(path, text: str, encoding: str = 'utf-8') -> None:
+    """Un programme (ou son rapport) écrit d'un coup, lignes finies par CR LF : jamais un programme coupé en route à la
+    place de celui d'avant (`io.registry.write_whole`)."""
+    from ...io.registry import write_whole
+    write_whole(path, text.replace('\n', '\r\n').encode(encoding, errors='replace'))
+
+
 def write_attachments(res, folder, skip=()) -> list:
     """Les fichiers joints de `res` écrits dans `folder` ; rend leurs chemins. Un nom avec un dossier est ramené à
     son nom seul (rien n'est écrit ailleurs) ; un contenu qui n'est pas en octets est laissé de côté ; `skip` : chemins
     à ne pas écrire. Un fichier qui ne s'écrit pas (verrouillé…) est noté dans les avertissements de `res`, sans
     arrêter le reste."""
+    from ...io.registry import write_whole
     out = []
     banned = {str(pathlib.Path(x)).lower() for x in skip}
     for f, data in attachment_paths(res, folder):
         if str(f).lower() in banned:
             continue
         try:
-            f.write_bytes(data)
+            write_whole(f, data)
         except OSError as ex:
             res.warnings = list(res.warnings) + [f'fichier joint non écrit : {f.name} ({ex})']
             continue
@@ -85,16 +93,68 @@ def ascii_only(s: str) -> str:
     return ''.join(c for c in s if 32 <= ord(c) < 127)
 
 
-def check(toolpaths, setup) -> list[str]:
-    """Contrôles communs à tous les post-processeurs."""
+#: instructions sans lesquelles la pièce est fausse : elles déplacent le zéro, ou usinent
+MOVING = frozenset({'appel_programme', 'decalage_origine', 'repere_local', 'rotation_repere', 'miroir',
+                    'retablir_miroir',
+                    'mesure_orientation', 'bloc', 'palpage_z', 'palpage_memorise', 'palpage_coin', 'palpage_arete',
+                    'palpage_rectangle', 'palpage_symetrie', 'palpage_u'})
+
+
+def written_instructions(key: str):
+    """Les instructions que le post `key` sait écrire (attribut `instructions` de sa fonction) (None : non dit)."""
+    try:
+        got = getattr(_resolve(key)[0], 'instructions', None)
+        return None if got is None else frozenset(str(x) for x in got)
+    except Exception:                                    # noqa: BLE001 — un plugin en défaut : rien à en dire
+        return None
+
+
+def single_program(key: str) -> bool:
+    """Le post `key` veut-il la gamme de production entière dans un seul programme, lots à leur place et niveaux ajoutés
+    aux Z (attribut `gamme_single` de sa fonction : vrai, ou une fonction de la fiche machine) ? Faux : non dit."""
+    try:
+        fn, machine = _resolve(key)
+        got = getattr(fn, 'gamme_single', False)
+        return bool(got(machine) if callable(got) else got)
+    except Exception:                                    # noqa: BLE001 — un plugin en défaut : rien à en dire
+        return False
+
+
+def unwritten(fn, toolpaths) -> list[str]:
+    """Les instructions du programme que ce post n'écrit pas (s'il dit lesquelles il écrit) : bloquant si la pièce est
+    fausse sans elles."""
+    known = getattr(fn, 'instructions', None)
+    if known is None:
+        return []
+    from .. import instructions as INS
+    out = []
+    for tp in toolpaths:
+        for cy in tp.cycles or ():
+            name = cy.get('name', '') if isinstance(cy, dict) and cy.get('kind') == 'instruction' else ''
+            if not name or name in known or name == 'externe':
+                continue
+            ins = INS.describe(name)
+            text = f'« {tp.name or (ins.label if ins else name)} » : instruction que cette machine n\'écrit pas'
+            out.append(f'BLOQUANT : {text}, la pièce serait fausse sans elle' if name in MOVING else text)
+    return out
+
+
+def check(toolpaths, setup, surfaces=None) -> list[str]:
+    """Contrôles communs à tous les post-processeurs ; `surfaces` : {opération : hauteur de la pièce ronde}
+    (`wrap.surface_of`) des parcours enroulés."""
     out = []
     ops = {o.id: o for o in setup.operations}
+    tol_wrap = 2 * float(getattr(setup, 'tolerance', 0.0) or 0.0) + float(getattr(setup, 'arc_fit', 0.0) or 0.0)
     for tp in toolpaths:
         op = ops.get(tp.op_id)
         tool = setup.tool(tp.tool_id)
         if tp.source == 'vectordrive' and op is not None:
             lowest = min((m.z for m in tp.moves), default=0.0)
-            floor = abs(op.depth)
+            floor = abs(op.depth) - float(getattr(op, 'z_start', 0.0) or 0.0)     # comptée depuis le Z de départ
+            if (getattr(op, 'wrap', 'none') or 'none') != 'none':     # … et depuis la surface de la pièce ronde
+                z_at, floor = (surfaces or {}).get(op.id), abs(op.depth)
+                lowest = 0.0 if z_at is None else min((m.z - z_at(m.x, m.y) for m in tp.moves
+                                                       if z_at(m.x, m.y) > float('-inf')), default=0.0) + tol_wrap
             if str(op.kind).startswith('laser'):         # passages laser descendus : le dernier, −(n − 1) × descente
                 from ..strategies import _passes, pass_z
                 floor = max(floor, -pass_z(op, _passes(op) - 1))
@@ -435,7 +495,12 @@ def _turned_cycle(cy: dict, how: str) -> dict:
     """Cycle machine déjà déplacé (copie), ses cotes tournées avec la plaque : un quart de tour échange la largeur
     et la hauteur d'un rectangle (poche, découpe, surfaçage : `width` selon X, `height` selon Y) — avant, seul le
     centre suivait, et la machine aurait usiné le rectangle dans l'autre sens ; une plaque retournée inverse l'angle
-    des passes d'un surfaçage (`angle`)."""
+    des passes d'un surfaçage (`angle`). Un texte machine tourne avec elle ; retournée, il reste lisible (la police de
+    la machine ne se retourne pas)."""
+    if cy.get('kind') == 'texte_machine':
+        turn = {'r180': 180.0, 'r90h': -90.0, 'r90a': 90.0, 'miroir_r90h': 90.0, 'miroir_r90a': -90.0}.get(how, 0.0)
+        angle = float(cy.get('rotation') or 0.0)
+        cy['rotation'] = (turn + (-angle if how in MIRRORS else angle)) % 360.0
     if how in QUARTERS and 'width' in cy and 'height' in cy:
         cy['width'], cy['height'] = cy['height'], cy['width']
     if how in MIRRORS and cy.get('angle'):
@@ -443,10 +508,56 @@ def _turned_cycle(cy: dict, how: str) -> dict:
     return cy
 
 
-def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
-    """Les parcours quand la plaque `rect` (x0, y0, x1, y1) est orientée par `how` : elle garde son coin inférieur gauche, le
-    zéro du programme garde sa place relative sur elle (centre, coin…). Rend (parcours, origine, boîte) ; les mêmes si
-    l'orientation est normale, inconnue, ou s'il n'y a pas de plaque."""
+def _helix_center(moves):
+    """Axe du filet d'un trou (ses mouvements, entre deux traversées) : le centre du cercle qui porte les points dont
+    la cote change en avance ; None : pas de filet."""
+    import math
+    pts = [((a.x, a.y), (b.x, b.y)) for a, b in zip(moves, moves[1:])
+           if b.kind not in ('rapid', 'plunge') and abs(b.z - a.z) > 1e-9]
+    if len(pts) < 2:
+        return None
+    pts = [pts[0][0]] + [b for _a, b in pts]
+    a = pts[0]
+    b = max(pts, key=lambda q: math.dist(a, q))
+
+    def area(q):
+        return (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+    c = max(pts, key=lambda q: abs(area(q)))
+    d = 2 * area(c)
+    if abs(d) < 1e-9:
+        return None
+    ux, uy, vx, vy = b[0] - a[0], b[1] - a[1], c[0] - a[0], c[1] - a[1]
+    u2, v2 = ux * ux + uy * uy, vx * vx + vy * vy
+    return a[0] + (vy * u2 - uy * v2) / d, a[1] + (ux * v2 - vx * u2) / d
+
+
+def _kept_threads(moves, at):
+    """Mouvements d'un taraudage dans une plaque retournée : chaque filet va à sa nouvelle place sans être retourné —
+    en miroir, un filet à droite serait usiné à gauche. None : filet introuvable."""
+    from ..model import Move, keep_pass
+    parts, prev = [], None
+    for m in moves:                                      # un trou par traversée rapide
+        if prev is None or (m.kind == 'rapid' and (abs(m.x - prev.x) > 1e-9 or abs(m.y - prev.y) > 1e-9)):
+            parts.append([])
+        parts[-1].append(m)
+        prev = m
+    out = []
+    for part in parts:
+        c = _helix_center(part)
+        if c is None:
+            return None
+        nx, ny = at(*c)
+        dx, dy = nx - c[0], ny - c[1]
+        out += [keep_pass(m, Move(m.kind, m.x + dx, m.y + dy, m.z, m.cx + dx, m.cy + dy, fin=m.fin) if m.is_arc
+                          else Move(m.kind, m.x + dx, m.y + dy, m.z, fin=m.fin)) for m in part]
+    return out
+
+
+def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None) -> tuple:
+    """Les parcours quand la plaque `rect` (x0, y0, x1, y1) est orientée par `how` : elle garde son coin inférieur
+    gauche, le zéro du programme garde sa place relative sur elle (centre, coin…). Rend (parcours, origine, boîte) ;
+    les mêmes si l'orientation est normale, inconnue, ou s'il n'y a pas de plaque. `setup` : reconnaît les taraudages, dont le filet
+    garde sa main dans une plaque retournée."""
     fn = ORIENTATIONS.get(how)
     if fn is None or how == 'normal' or rect is None:
         return list(toolpaths), origin, box_mm
@@ -463,17 +574,19 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
         u, v = fn(x - x0, y - y0, W, H)
         return x0 + u, y0 + v
     out = []
+    threads = {o.id for o in setup.operations if o.kind == 'taraudage'} if setup is not None else set()
     for tp in toolpaths:
         c = copy.copy(tp)
         moves = []
-        for m in tp.moves:
+        kept = _kept_threads(tp.moves, at) if swap and tp.op_id in threads else None
+        for m in tp.moves if kept is None else ():
             x, y = at(m.x, m.y)
             if m.is_arc:
                 cx, cy = at(m.cx, m.cy)
                 moves.append(keep_pass(m, Move(swap.get(m.kind, m.kind), x, y, m.z, cx, cy, fin=m.fin)))
             else:
                 moves.append(keep_pass(m, Move(m.kind, x, y, m.z, fin=m.fin)))
-        c.moves = moves
+        c.moves = moves if kept is None else kept
         cycles = []
         for cy in tp.cycles or []:
             if isinstance(cy, dict) and 'x' in cy and 'y' in cy:
@@ -484,6 +597,7 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None) -> tuple:
             else:
                 cycles.append(cy)
         c.cycles = cycles
+        c.turned = True                                  # (la pièce ronde de ses réglages n'est plus sous lui)
         out.append(c)
     ox, oy = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
     new_origin = (x0 + (ox - x0) / W * W2, y0 + (oy - y0) / H * H2)
@@ -617,11 +731,21 @@ def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str 
         extra['preview'] = True
     if attach and not preview and _named(fn, 'attach'):
         extra['attach'] = True
+    from ..wrap import is_round, surface_of             # parcours enroulés ou projetés : la hauteur de la pièce
+    turned = {tp.op_id for tp in toolpaths if getattr(tp, 'turned', False)}
+    written = {tp.op_id for tp in toolpaths}
+    surfaces = {o.id: surface_of(o, origin) for o in setup.operations
+                if o.id not in turned and (is_round(o) or o.id in written)}
+    surfaces = {k: z_at for k, z_at in surfaces.items() if z_at is not None}
+    if surfaces and _named(fn, 'surfaces'):
+        extra['surfaces'] = surfaces
     from ..model import cut_setup                      # une passe de finition demandée mais absente du parcours : pas
     res = fn(toolpaths, cut_setup(setup, toolpaths), title=title, machine=machine, stem=stem, box_mm=box_mm, **extra)
     if not res.files and res.text:                     # texte vide : export refusé ou rien à écrire
         res.files = [(stem + res.extension, res.text)]
-    res.warnings = check(toolpaths, setup) + skipped + res.warnings
+    rounds = {o.id for o in setup.operations if is_round(o)}               # (profondeur : pas sur une pièce modelée,
+    surfaces = {k: z_at for k, z_at in surfaces.items() if k in rounds}    # dont la carte est arrondie vers le bas)
+    res.warnings = unwritten(fn, toolpaths) + check(toolpaths, setup, surfaces) + skipped + res.warnings
     if getattr(fn, 'wire_edm', False):                  # électroérosion : les bloquants en tête (les listes montrées
         res.warnings = sorted(res.warnings, key=lambda w: not str(w).startswith('BLOQUANT'))   # sont tronquées)
     return res

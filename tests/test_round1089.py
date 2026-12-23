@@ -83,7 +83,7 @@ class Tools(unittest.TestCase):
         from vectordrive.agent.tools import ToolSet
         mcp = ToolSet(self.w)                                                # le serveur MCP : pas ces outils
         self.assertNotIn('memory_write', mcp.names())
-        self.assertNotIn('run_command', mcp.names())
+        self.assertIn('run_command', mcp.names())                            # (les commandes, si : demande du 23/12)
 
     def test_scripts(self):
         from vectordrive.agent.protocol import ToolError

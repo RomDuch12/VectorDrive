@@ -878,7 +878,7 @@ class Window(unittest.TestCase):
         self.assertIn('Laiton', dlg.hint.text())                                           # le champ cliqué y mène
         self.assertEqual(dlg.resume.currentItem().text(0), 'Matière')
         dlg._body_clicked(dlg._u16.qt(dlg.req.text.index('PL-1002') + 2))                  # et le passage, au champ
-        self.assertEqual(dlg.resume.currentItem().text(0), 'Réf(s) produit')
+        self.assertEqual(dlg.resume.currentItem().text(0), 'Références produit')
         dlg.quantity.setValue(50)
         self.assertEqual(dlg.state_of('quantity'), 'corrige')
         self.assertIn('corrigé', dlg.rows['quantity'].text(1))

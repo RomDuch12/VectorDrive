@@ -24,6 +24,7 @@ class Mode3dMixin:
             self._restore_light()
             self.panel3d = Panel3D(self)
             self.stage.addWidget(self.panel3d)
+            self.view3d_tab.adopt(self.panel3d)          # l'onglet « Vue 3D », les deux listes en colonne (20/12)
         return self.panel3d
 
     def _cam3d(self, what: str, *args):
@@ -553,10 +554,10 @@ class Mode3dMixin:
         self.A['cam3d_colors'].setMenu(m)
         o = self._ops3d
         a('cam3d_ops_list', tr('Liste des usinages'), lambda on: o('toggle', on), None, 'news', checkable=True,
-          tip=tr('À droite de la vue 3D : les usinages de la prise montrée, leur outil, leur parcours — double clic '
+          tip=tr('Dans une colonne : les usinages de la prise montrée, leur outil, leur parcours — double clic '
                  'pour modifier, Suppr pour supprimer'))
         from ..ops3d_list import SHOWN_KEY
-        shown = self.settings.value(SHOWN_KEY, True) not in (False, 'false', '0', 0)
+        shown = self.settings.value(SHOWN_KEY, False) in (True, 'true', '1', 1)
         self.A['cam3d_ops_list'].blockSignals(True)          # comme retenu, sans rien refaire
         self.A['cam3d_ops_list'].setChecked(shown)
         self.A['cam3d_ops_list'].blockSignals(False)
@@ -578,6 +579,8 @@ class Mode3dMixin:
           tip=tr('Le parcours calculé de l\'usinage choisi retiré ; l\'usinage reste (« Recalculer l\'usinage »)'))
         a('cam3d_op_remove', tr('Supprimer l\'usinage'), lambda: o('remove_op'), None, 'delete',
           tip=tr('L\'usinage choisi et son parcours supprimés (Annuler le rend)'))
+        from ..view3d_tab import actions
+        actions(self, a)                                 # l'onglet « Vue 3D » (20/12)
         for key, fill in (('cam3d_zone', 'fill_zone_menu'), ('cam3d_bodies', 'fill_bodies_list')):
             m = QMenu(self)
             m.aboutToShow.connect(lambda m=m, f=fill: self._cam3d_menu(m, f))
@@ -717,7 +720,12 @@ class Mode3dMixin:
 
     def set_view_mode(self, mode: str) -> None:
         """Plan de travail en 2D (dessin, modification) ou en 3D (la pièce
-        usinée, vue seule ; recalculée quand le dessin change)."""
+        usinée, vue seule ; recalculée quand le dessin change). Passé en 3D : l'onglet de ruban « Vue 3D » ; de retour
+        en 2D : celui d'avant (`ui.view3d_tab`, 20/12)."""
+        was, tab = self.view_mode(), self.view3d_tab
+        chosen = tab.leaving()
+        if mode == '3d' and was != '3d':
+            tab.entering()
         if mode == '3d':
             self._ensure_panel3d()
             self.stage.setCurrentWidget(self.panel3d)
@@ -734,6 +742,10 @@ class Mode3dMixin:
         self.A['view_toggle'].setIcon(icon(f'view_{go}'))
         self.A['view_toggle'].setProperty('vd_icon', f'view_{go}')
         self._fao_tabs(mode)
+        if mode == '3d' and was != '3d':
+            tab.entered()
+        elif mode != '3d' and was == '3d':
+            tab.left(chosen)
 
     def _fao_tabs(self, mode: str | None = None) -> None:
         """La FAO suit le plan de travail : seul l'onglet du mode (FAO 2D ou FAO 3D) paraît, et s'il
@@ -795,7 +807,7 @@ class Mode3dMixin:
                     continue
                 side = '3d'
             in_te = bool(r.widget(i).property('te_layout'))
-            ok = in_te if te else (not in_te and r.tabText(i) not in hid)
+            ok = in_te if te and not r.widget(i).property('ribbon_both') else (not in_te and r.tabText(i) not in hid)
             (show if ok and side == mode else hide).append(i)
         for i in show:
             r.setTabVisible(i, True)
@@ -803,6 +815,7 @@ class Mode3dMixin:
             r.setCurrentIndex(next((i for i in show if r.page(i).property('vd_cad')), show[0]))
         for i in hide:
             r.setTabVisible(i, False)
+        self.view3d_tab.follow_ribbon()
 
     def tab_for_mode(self, i: int) -> str | None:
         """'3d' (ou '2d') si l'onglet `i` n'est caché que par le plan de travail (CAO 3D, FAO 3D, Design 3D, Design
@@ -811,7 +824,8 @@ class Mode3dMixin:
         r = getattr(self, 'ribbon', None)
         pg = r.page(i) if r is not None and 0 <= i < r.count() else None
         if pg is None or r.isTabVisible(i) or r.tabText(i) in set(hidden(self.settings)) or \
-                bool(r.widget(i).property('te_layout')) != bool(getattr(self, 'layout_active', False)):
+                (bool(r.widget(i).property('te_layout')) != bool(getattr(self, 'layout_active', False))
+                 and not r.widget(i).property('ribbon_both')):
             return None
         side = pg.property('vd_cad') or ('3d' if pg.property('vd_3d') else None) or \
             {tr('FAO 3D'): '3d', tr('FAO 2D'): '2d'}.get(r.tabText(i))

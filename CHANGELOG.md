@@ -9215,3 +9215,192 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - **Simulation, porte-outil** : le contact avec la matière n'était cherché qu'au bout de chaque mouvement. Un long trait, un arc ou un déplacement rapide, libre à ses deux bouts mais dans la matière au milieu, n'était pas signalé. Tout le trait est maintenant contrôlé, et l'avis donne l'endroit du contact.
 - **Prise proposée (étau, mandrin)** : la coupe la plus basse près des mors est cherchée tout le long des traits et des arcs. Avant, une longue passe qui longeait un mors sans s'y arrêter ne comptait pas, et la prise proposée pouvait être trop haute. Le contrôle des collisions avec l'étau, le mandrin et les brides, lui, suivait déjà tout le trajet.
 - **« Sort de la plaque »** : un arc dont seul le ventre dépasse est vu.
+### v1.286.0 — BAT : textes dans leur case, dos à côté du logo, vue isométrique
+
+- Cartouche : plus aucun texte ne déborde sur la case d'à côté (Désignation, Client, Matière, Référence, « Bon pour accord »…), sur tous les formats. Nouveau réglage « Textes longs » : « Ajuster à la case » (d'office), « Retour à la ligne » (la case s'allonge) ou « Taille de police » fixe, en mm ou en points. À taille fixe, ce qui est coupé est dit dans la fenêtre et après l'écriture du PDF. Aussi dans F10 › BAT.
+- Dos de la gravure : à côté du logo à l'échelle 1:1, à la même échelle ; dessous si le logo est trop large. Le dos est réduit avant le logo quand la place manque, et il n'est jamais agrandi avec lui. La place gagnée va à un agrandissement du logo.
+- Nouveau module « Vue isométrique », décoché d'office : la pièce en volume, gravure en creux ou en relief, avec l'épaisseur totale et la profondeur de gravure saisies et écrites dessous. Ces valeurs sont gardées dans le dessin.
+- En-tête du BAT : un nom d'entreprise très long ne passe plus sur le second logo.
+### v1.287.0 — La vue 3D sur toute la place, ses réglages dans un onglet « Vue 3D »
+
+- En 3D, la vue occupe toute la place du dessin 2D. Ses boutons, ses réglages et la lecture sont dans un nouvel onglet de ruban « Vue 3D », montré et choisi au passage en 3D. Au retour en 2D, l'onglet d'avant revient.
+- Les listes « Éléments » et « Usinages » sont des panneaux de colonne, masqués d'office. Deux boutons de l'onglet les montrent ; elles restent comme vous les laissez et ne paraissent jamais en 2D.
+- La légende de l'image tient sur une ligne (cotes, temps total). Un clic dessus la déplie ou la replie ; c'est retenu. Les messages de la vue vont dans la barre d'état.
+- Ruban plié, ou onglet « Vue 3D » masqué : une barre d'une seule rangée paraît au-dessus de la vue, le reste dans ses menus.
+- Vues, affichage, éléments et lecture sont maintenant des commandes : favoris, recherche de commandes, touches au choix.
+### v1.288.0 — Export DXF, session rouverte, assistant avec Claude
+
+- Export DXF et DWG : un calque dont le nom contient un signe refusé par ce format (« Fraise 1/4" », « recto/verso ») n'empêche plus l'export. Le signe devient « _ » dans le fichier, le nom ne change pas dans le dessin.
+- Dessin non enregistré retrouvé à la réouverture : si son fichier a été modifié entre-temps par un autre poste, Ctrl+S le dit avant de l'écraser.
+- Assistant : un bouton IA qui poursuit une discussion avec Claude garde les consignes du début, même si la mémoire a changé.
+### v1.289.0 — BAT : cartouche plus simple, vue isométrique par gravure
+
+- Dos de la gravure : la plaque du dessin n'y change plus rien. Ses dimensions sont les siennes et restent dans le fichier, même décochées ; choisir un client du carnet ne les remplace pas. Nouveau : rayon des coins.
+- Vue isométrique : la gravure est en relief et la matière évidée tout autour (« En creux » reste au choix) ; le brut a ses coins rayonnés. Le contour du brut peut être pris dans le dessin : dans la liste « Brut », ou d'un clic sur l'aperçu.
+- Plusieurs groupes dans le dessin : une vue isométrique par gravure, numérotée (« Une vue par gravure », cochée d'office).
+- Cartouche : plus de cases Remarques, Matière, Dimensions ni Échelle ; « Établi par » a sa case, la signature a plus de place. L'échelle est toujours écrite au-dessus du dessin.
+- Logos et mention « BAT — à valider avant fabrication » 60 % plus grands.
+### v1.290.0 — Devis : délais en jours ouvrés, frais de port
+
+- Page du devis : les délais d'office sont en jours ouvrés, avec un astérisque qui renvoie au pied de page. Ils ne sont plus donnés en semaines. Un délai que vous avez écrit vous-même ne change pas.
+- Page du devis : une ligne « Frais de port », avec le logo du transporteur, quand le devis en donne. Le montant s'ajoute après la remise ; il compte dans la TVA, le total TTC et le prix de chaque délai.
+### v1.291.0 — Cases visibles en thème sombre, marqueurs gardés, F1 dans un panneau
+
+- Thèmes sombres : les cases et les ronds décochés se voient.
+- Repérage (F11) : les marqueurs posés à la main restent d'un outil à l'autre, jusqu'à Échap avec la flèche. Échap avec un outil finit d'abord l'outil.
+- Export d'une image : case « Coloration pair-impair, comme à l'écran ».
+- Vue 3D : pendant le rectangle de sélection, la touche E passe des objets touchés aux objets entièrement inclus. C'est le même choix qu'en 2D.
+- F10 : boutons OK (vert) et Annuler (rouge) trois fois plus grands.
+- F1 : le guide des commandes s'ouvre dans un panneau de colonne ; F1 de nouveau le cache.
+### v1.292.0 — Écrire un programme : une seule fenêtre
+- « Post-traitement » ouvre une fenêtre à la taille de la fenêtre principale, à la place des questions l'une après l'autre : les opérations et leur état, le contrôle, le chemin, les fichiers, l'avancement (calcul, contrôle, écriture), puis le compte rendu et « Ouvrir le dossier ».
+- Une opération inactive s'y active d'un clic, ou toutes avec « Tout activer » ; « Recalculer » refait le calcul et le contrôle.
+- Le chemin est un champ, avec « Parcourir… ». Un fichier qui existe déjà est nommé avant d'écrire, et n'est remplacé qu'après la réponse.
+- Annuler, Échap ou fermer n'écrivent rien ; une vérification longue s'arrête sans fermer la fenêtre.
+- La même fenêtre sert à la fenêtre Programme, aux réglages U01, à la parcellisation, à la gamme de production et aux programmes de taraudage.
+- Les programmes écrits sont les mêmes qu'avant, et un contrôle qui bloquait bloque toujours.
+### v1.293.0 — BAT : vue isométrique en miroir
+
+- Vue isométrique du BAT : case « Miroir (frappe) », cochée d'office. La pièce est montrée comme l'outil de frappe, à l'envers de l'empreinte. Le logo 1:1 et le dos ne changent pas.
+- Un BAT déjà enregistré avec sa vue isométrique reste comme il était. Un dessin dont les textes sont déjà en miroir n'est pas retourné une seconde fois ; la fenêtre le dit.
+### v1.294.0 — Date automatique
+
+- Nouveau bouton « Date auto » (CAD › Texte, et Mise en forme) : il pose la date du jour. Elle se remet à jour au calcul des parcours et à l'écriture du programme : une plaque préparée lundi et gravée mercredi porte la date de mercredi.
+- Clic droit sur le bouton : format (huit proposés, avec l'exemple du jour, ou le vôtre), police, taille. Hauteur imposée, largeur imposée ou dans une boîte : la taille se recalcule à chaque date. Tout est retenu.
+- La fenêtre « Écrire le programme » dit quand une date vient de changer (l'ancienne et la nouvelle), et avertit si une ancienne date reste gravée : mise à jour coupée, ou police illisible.
+- Largeur imposée d'un texte : nouvel ajustement « par la hauteur des lettres », proportions gardées.
+### v1.295.0 — F1 : chercher, se repérer, retrouver un bouton
+
+- Guide des commandes (F1) : recherche sans accents ni majuscules, avec le nombre de résultats (Entrée : suivant, Maj + Entrée : précédent, Échap : effacer).
+- Sommaire repliable, retour à l'endroit lu avant, retour en haut, texte plus grand ou plus petit (retenu).
+- Un clic sur une commande du guide ouvre son onglet du ruban et entoure son bouton, sans la lancer.
+- Nouvelle partie « Se déplacer dans le dessin » : souris, touches et commandes de la vue, en 2D et en 3D, selon vos réglages.
+- En 3D, les touches O et 0 changent la vue. Elles lançaient « Point de départ » et « Points doubles » sur le dessin 2D caché.
+- En 3D, Origine, Ctrl+0, Ctrl+Page haut et Ctrl+Page bas agissent sur la vue 3D, plus sur le dessin 2D caché.
+### v1.296.0 — Importer un fichier usiné : ce qui reste dehors est dit
+
+- Un fichier importé ou glissé dans un dessin n'y apporte que ses calques. S'il avait des outils et des opérations d'usinage, la barre d'état le dit : ouvrir le fichier pour les avoir.
+### v1.297.0 — Programmes machine : ce qui est usiné est ce qui est montré
+
+- Filetage extérieur (vis) : le filet demandé à droite sortait à gauche, et l'inverse. Corrigé.
+- Orientation de sortie en miroir : un taraudage garde le sens de son filet ; un texte machine tourne avec la plaque.
+- Un cycle de la machine (détourage, poche, taraudage) n'est écrit que s'il fait la même chose que le parcours. Sinon les mouvements sont écrits : filetage extérieur, pas spécial, surépaisseur laissée, décalage, rampe, boucles, trochoïdal, passes choisies, opposition, outil conique.
+- Panneaux : une forme à cheval sur deux panneaux est coupée au bord ; le cycle l'usinait en entier, hors du panneau.
+### v1.298.0 — Rien ne se perd à l'enregistrement
+
+- **Objets masqués** : enregistrés en VND, ils étaient perdus à la réouverture, sans avertissement. Le VND ne les reçoit toujours pas (TypeEdit ne doit pas les graver), le .vdz à côté les garde, à leur place. Les objets verrouillés restent verrouillés.
+- **Textes d'un VND** : un seul objet masqué, ou un texte vide, faisait revenir en courbes les textes du même calque, et les objets perdaient leur outil et leur opération FAO. Corrigé.
+- **Texte sur courbe** : sa courbe est enregistrée. Avant, le texte rouvert redevenait droit à la première retouche. Un fichier d'avant le dit à l'ouverture.
+- **Pontets, entrées et sorties posés à la main** : Défaire les rend et les retire un par un.
+- **Session** : un arrêt brutal ou un disque plein pendant la sauvegarde ne mélange plus les dessins de deux onglets.
+### v1.299.0 — Programmes machine : reprise d'usinage, opérations liées, grands trous
+
+- Reprise d'usinage avec un Z de départ ou un brut plus haut que la plaque : l'outil arrivait en rapide sous le dessus de la matière. Il arrive maintenant au-dessus.
+- Opération liée à la précédente (Datron) : le programme refaisait la poche entière au lieu de ce qui reste. Corrigé.
+- Perçage à la fraise d'un trou de plus de deux fois le diamètre de l'outil : la fraise ne traverse plus le noyau à toute la profondeur, et un avertissement dit qu'il reste (hors cycle Datron, inchangé).
+- Surfaçage (Datron) : les profondeurs de passes choisies sont respectées.
+- Électroérosion à fil : plusieurs passes autour d'une pièce sans attache sont refusées, la première passe la libère.
+- Session rouverte : un parcours calculé avant une de ces corrections est signalé, et lui seul est refait avant l'écriture.
+### v1.300.0 — Mots en toutes lettres, onglets de panneaux à renommer
+
+- L'écran écrit les mots entiers : Profondeur, Quantité, Références, Bibliothèque, maximal, « (3 objets) »… au lieu de Prof., Qté, Réf(s), Bibli, max., « (3 obj.) ».
+- F10 › Apparence › Ruban : « Mots abrégés », décoché d'office. Coché, les boutons du ruban, les formulaires et les titres de listes passent aux mots courts : Opé, Surép., Z sûr, Prof., Post, Prog… Sans redémarrer.
+- Clic droit sur l'onglet d'un panneau : « Renommer l'onglet… » (vide : son nom d'office) et « Noms d'office » pour tous. C'est retenu, et cela vaut aussi pour les panneaux des plugins.
+- Liste des opérations dans une colonne étroite : les titres « Opération » et « Outil » ne sont plus coupés.
+### v1.301.0 — Gros dessins et longues listes d'opérations : la fenêtre répond
+
+- Contour du trait, Plume, Largeur variable, Courber, Enveloppe, Ombrage, Perforer, Texture, Englobants, conversions en cercles et en courbes, cotes automatiques, cotation rapide : le calcul montre son avancement et s'annule. La fenêtre restait figée, parfois plus de 45 secondes.
+- Aligner des milliers d'objets : environ une seconde, au lieu de plus de 45. Copier les propriétés et Dupliquer vont aussi plus vite.
+- Copier une grosse sélection : la fenêtre répond. Annuler garde la copie dans VectorDrive ; les autres logiciels ne la reçoivent pas.
+- Des centaines d'opérations : montrer ou masquer tous les parcours, recalculer une opération, Refaire et Calculer sont plus rapides.
+- Esquisse d'un très long contour : le refus « Trop de morceaux » vient vite.
+### v1.302.0 — Page du devis : textes longs et montants en entier
+
+- Le nom du client, la référence, le titre ou l'entreprise passent à la ligne quand ils sont longs ; ils ne se superposent plus.
+- Un montant n'est plus jamais coupé dans le tableau : il est écrit plus petit.
+- Des conditions trop longues sont écrites plus petites, puis coupées, au lieu de sortir de la page. Ce qui manque (lignes, conditions) est dit dans la fenêtre et après l'écriture du BAT.
+- Avec une remise, le prix du délai à cocher est au centime près celui du total.
+- Un prix à la pièce très petit garde ses décimales : 0,047 € au lieu de 0,05 €.
+### v1.303.0 — Programmes machine jamais écrits à moitié
+
+- **Programme machine, BAT, devis** : si le disque est plein ou si le partage est coupé pendant l'écriture, le fichier d'avant reste entier. Avant, un programme coupé en route restait sous son nom.
+- **VND et son .vdz** : quand le VND est écrit mais pas le .vdz à côté, c'est dit clairement, et Ctrl+S ne parle plus d'un fichier modifié par un autre poste.
+- **Opération créée deux fois** : le contrôle avant l'écriture le dit (même outil, même coupe). Avant, il répondait « Rien de particulier à signaler » et la pièce était usinée deux fois.
+- **Petit écran** (1366 × 768, ou 1920 × 1080 à 150 %) : dans le formulaire d'une gravure, la profondeur et la passe étaient hors de vue, à droite. Les libellés longs passent à la ligne et tout se voit sans défiler de côté.
+### v1.304.0 — Gamme de production et pièces rondes
+
+- Gamme de production sur une machine qui n'appelle pas d'autre programme : les lots n'étaient jamais usinés et les niveaux du zéro étaient oubliés, sans un mot. L'écriture est maintenant refusée, avec la marche à suivre.
+- Pièce ronde (cylindre, cône) : l'approche en rapide touchait la pièce par le bord de l'outil. Elle passe maintenant au-dessus sur toute la largeur de l'outil.
+- Pièce ronde, copies : elles suivent la pièce au lieu de rester à la hauteur de la première.
+- Cône, opération liée à la précédente : les déplacements rapides ne traversent plus la pièce.
+- La vérification des rapides connaît la pièce ronde : les faux blocages disparaissent, une vraie descente dans la matière bloque toujours.
+- Session rouverte : un parcours de pièce ronde calculé avant ces corrections est signalé, et refait avant l'écriture.
+### v1.305.0 — Projections contrôlées, exports sûrs, attentes et mémoire
+
+- Parcours projeté sur une pièce (STEP, STL) : la vérification des rapides connaît maintenant la forme de la pièce. Les faux blocages disparaissent, une vraie descente dans la matière bloque toujours.
+- Parcours projeté sur une pente : l'approche en rapide pouvait toucher la pièce par le bord de l'outil, au bord du parcours. Corrigé ; une session d'avant est signalée et refaite.
+- Bibliothèques d'outils, réglages, raccourcis, thèmes, modèles, fiches et rapports exportés : si le disque est plein, le fichier d'avant reste entier.
+- Tube et Balayage 3D : la fenêtre répond pendant le calcul et Annuler marche.
+- Décomposer un gros dessin et changer la casse de centaines de textes : avec Annuler, la fenêtre se fige moins longtemps.
+- Tangentes : réponse immédiate quand trop de formes sont choisies.
+- Défaire : beaucoup moins de mémoire prise par les déplacements répétés d'un gros dessin.
+### v1.306.0 — Devis long sur plusieurs pages, bouton « Devis… » dans le BAT
+
+- Un devis trop long pour une page continue sur des pages de suite : toutes les lignes y sont, l'en-tête et les titres des colonnes sont repris, les pages sont numérotées. Les totaux, les délais à cocher, les remarques et les conditions sont sur la dernière page.
+- Un devis qui tient sur une page ne change pas.
+- La fenêtre « Mise en page du devis » montre chaque page (flèches sous l'aperçu).
+- BAT, module « Devis et prix » : un bouton « Devis… » ouvre le devis par-dessus le BAT. Une fois le devis fermé, le BAT est refait avec les nouveaux prix ; le dessin reste protégé.
+### v1.307.0 — Séries à la date du jour de gravure
+
+- « Produire les états » et la multicopie : chaque exemplaire garde son numéro et son nom, mais sa date est celle du jour de gravure, comme pour une plaque seule. Une série produite avant cette version garde sa date.
+- Fenêtre d'écriture du programme : elle dit toujours la date écrite.
+- Un document TauDrive glissé dans un dessin ouvert apporte ses outils et ses opérations laser (plugin Tau à jour), si le dessin n'a aucune opération ou n'en a que de laser. Sinon les formes seules, et c'est dit. La quantité et les numéros du dessin ne changent pas.
+### v1.308.0 — Page du devis : une option par ligne
+
+- Une ligne du devis peut proposer une option, avec son prix et sa case à cocher (remplissable dans le PDF). Elle ne compte jamais dans les totaux.
+### v1.309.0 — Grand trou vidé, fil sans attache, gamme en un seul programme
+
+- Perçage à la fraise d'un grand trou : le milieu est vidé d'office, du centre vers le bord. La case « Garder le noyau » coupe le bord seul, et dit que le noyau se détache.
+- Perçage à la fraise : la fin de l'hélice ne traverse plus le trou à pleine profondeur quand la profondeur n'est pas un nombre entier de passes.
+- Fil, plusieurs passes sans attache : le programme est écrit. Un avertissement le dit, et la machine s'arrête (M00) avant la 2e passe, le temps de tenir la pièce libérée.
+- Gamme de production avec des lots sur une machine qui n'appelle pas d'autre programme : tout va dans un seul programme, les lots à leur place et les niveaux du zéro ajoutés aux Z. Un avertissement demande un premier essai à vide.
+- À un niveau du zéro plus bas, l'outil passe d'un endroit à l'autre au-dessus de la pièce, et descend à l'avance de plongée.
+### v1.310.0 — L’assistant remplit les fenêtres de réglages
+
+- L’assistant IA peut utiliser les commandes qui ouvrent une fenêtre : il lit ses réglages, met ses valeurs, valide. Par exemple : « transforme ce filaire en contour fermé de 2 mm d’épaisseur », mais aussi décaler, congé, texture, largeur variable, perforer, dupliquer, multicopie…
+- La discussion dit la commande et les valeurs employées ; un seul Ctrl+Z défait la commande.
+- Une valeur impossible est refusée et rien n’est fait. Les confirmations (supprimer, écraser), les fichiers, les clés et les chemins restent à vous.
+- Les mêmes commandes sont proposées aux assistants branchés par le serveur MCP.
+### v1.311.0 — Défaire annule aussi les opérations
+
+- **Ctrl+Z et Ctrl+Y** : créer une opération, valider son formulaire, la dupliquer, la déplacer, la lier, changer un outil du document ou la machine : chacun est un pas, nommé dans la liste des modifications. Un OK sans rien changer n'en fait pas.
+- **Rien ne disparaît par ricochet** : défaire le renommage d'une opération retirait aussi une opération créée après.
+- **Parcours calculés** : ils reviennent avec leur opération, sans nouveau calcul. Un parcours trop ancien, ou qui ne correspond plus, est refait avant l'écriture du programme.
+### v1.312.0 — Contrôles d'un programme plus rapides
+
+- Vérification des rapides, avant l'écriture et dans la fenêtre Programme : jusqu'à cinq fois plus rapide sur un long programme G-code.
+- Relecture du programme écrit et ouverture d'un G-code : environ deux fois plus rapides.
+- Calcul d'un travail de mille opérations : environ un cinquième de temps en moins.
+- Les parcours, les programmes et les avertissements ne changent pas.
+### v1.313.0 — Défaire immédiat, grandes déformations de tracés bien plus rapides
+
+- Ctrl+Z et Ctrl+Y sur un très gros dessin : la réponse est presque immédiate. Le rangement de la mémoire se fait ensuite, par petites tranches, sans bloquer la fenêtre.
+- Courber, Enveloppe et Enveloppe par courbes sur un long tracé : moins d'une seconde au lieu de plusieurs secondes.
+- Contour du trait, Plume et Cotes automatiques : nettement plus rapides sur les longs tracés et les gros dessins.
+- Les résultats sont exactement les mêmes qu'avant.
+### v1.314.0 — Défaire une opération : deux fois plus rapide sur les gros programmes
+
+- Ctrl+Z et Ctrl+Y sur la création ou le réglage d'une opération : avec 300 opérations, la réponse vient en deux fois moins de temps. Les parcours, les listes et l'historique sont exactement les mêmes.
+### v1.315.0 — L’assistant contrôle un programme sans l’écrire
+
+- « Dis-moi ce que dit le contrôle, n’écris rien » : l’assistant IA lit les mêmes avis que la fenêtre d’écriture, et relit le programme, sans créer de fichier. Cela marche aussi quand ses copies sont coupées dans F10.
+- Modèles Claude Opus 5.6 et Sonnet 5.6 proposés dans l’assistant, avec leur prix. Le modèle d’office ne change pas. Si vous avez vos propres prix dans F10, « Prix d’office » y ajoute les nouveaux.
+### v1.316.0 — FAO : usinage trochoïdal
+
+- Nouvelle opération « Trochoïdal » (Créer un parcours, menu FAO, modèles, favoris, recherche, assistant IA) : l'outil avance en petites boucles, l'effort reste faible et régulier. Poche de toute forme avec ses îlots, rainure le long d'un tracé ouvert ou fermé, détourage extérieur ou intérieur, pontets compris.
+- Mode Automatique d'office : choisir la fraise et la profondeur, le reste est calculé (largeur des boucles d'après la place, avance par boucle ae, profondeur par passe ap, avances, entrée en hélice, finition). ae et ap se changent à la main ; le bouton « Auto » les rend au calcul.
+- Curseur « Agressivité », de Prudent à Poussé : l'engagement, le copeau, le débit et le temps suivent. Il ne dépasse ni la longueur utile de l'outil ni le copeau de sa fiche ; une fraise longue ou fine le retient, et le formulaire le dit.
+- Mode Manuel : largeur, pas (%, mm ou angle), forme de la boucle, avance et relevage du retour, copeau visé, entrée, sortie, angles, finition, sens.
+- Ce qui est trop étroit pour l'outil est dit après le calcul et montré sur le dessin.
+- Tutoriel dans F1 et par le bouton « Tutoriel » du formulaire, avec un exemple à ouvrir.
+- Les réglages sont des points de départ : faire un essai à vide, puis dans une chute.

@@ -262,8 +262,7 @@ class Window(unittest.TestCase):
         self.assertEqual([round(v, 6) for v in self.c.tool_obj.points()[-1]], [60, 50])
         self.assertEqual(len(self.marks()), 1)                               # d'un clic à l'autre, il reste
         self.w.set_tool('select')
-        self.assertEqual(self.marks(), [])
-        self.assertNotIn('1 marqueur', self.w.lbl_snap.text())               # aussitôt, sans bouger la souris
+        self.assertEqual(len(self.marks()), 1)                               # 22/12 : gardé à la fin de l'outil
 
     def test_marks_of_the_arrow_pass_to_the_tool(self):
         w = self.w
@@ -281,16 +280,18 @@ class Window(unittest.TestCase):
         self.assertEqual(self.marks(), [(10, 10)])
         self.assertIn('1 marqueur', w.lbl_snap.text())
         self.c.toolFinished.emit()                                           # fini : la flèche revient
-        self.assertEqual((self.c.tool, self.marks()), ('select', []))
-        self.assertNotIn('1 marqueur', w.lbl_snap.text())
+        self.assertEqual((self.c.tool, self.marks()), ('select', [(10, 10)]))    # 22/12 : gardé
+        self.assertIn('1 marqueur', w.lbl_snap.text())
 
-    def test_escape_ends_the_tool_and_its_marks(self):
+    def test_escape_ends_the_tool_then_its_marks(self):
         self.hover(10, 10)
         self.w.snap_mark()
         self.w.set_tool('polyline')
         self.c.setFocus()
         QTest.keyClick(self.c, Qt.Key.Key_Escape)
-        self.assertEqual((self.c.tool, self.marks()), ('select', []))
+        self.assertEqual((self.c.tool, self.marks()), ('select', [(10, 10)]))    # 22/12 : l'outil d'abord
+        QTest.keyClick(self.c, Qt.Key.Key_Escape)
+        self.assertEqual(self.marks(), [])
 
     def test_escape_with_the_arrow(self):
         self.hover(10, 10)

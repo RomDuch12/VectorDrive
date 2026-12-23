@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .model import Move, arc_length, arc_points, cut_op, move_feed
+from .model import Move, arc_length, arc_points, cut_op, fin_key, move_feed
 
 
 @dataclass
@@ -75,7 +75,7 @@ def path_seconds(tp, setup, spec: TimingSpec | None = None) -> float:
             speed = rapid
         else:
             plunge = kind == 'plunge' or (z < pz - 1e-9 and hypot(x - px, y - py) < 1e-6)
-            key = (bool(getattr(m, 'fin', False)), plunge)
+            key = (fin_key(m), plunge)
             speed = speeds.get(key)
             if speed is None:
                 speed = speeds[key] = _speeds(m, (px, py, pz), op, tool, spec) / 60.0

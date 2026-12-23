@@ -18,6 +18,7 @@ from __future__ import annotations
 import math
 from dataclasses import asdict, dataclass
 
+from . import geom_native, progress
 from .document import Group, Shape, Text
 from .geom import Conic, Contour, Cubic, Line, Path, bbox_union, dist
 
@@ -102,6 +103,7 @@ def mapping(spec: EnvelopeSpec, bbox):
             ca, sa = math.cos(a), math.sin(a)
             return cx + (x - cx) * ca - (y - cy) * sa, cy + (x - cx) * sa + (y - cy) * ca
         return x, y
+    f.warp = geom_native.shape_warp(kind, (x0, y0, x1, y1), (w, h), k)        # la même, par le moteur natif
     return f
 
 
@@ -168,8 +170,14 @@ def map_segment(f, seg, tol: float, depth: int = 0) -> list:
 def map_path(path: Path, f, tol: float) -> Path:
     out = []
     for c in path.contours:
+        got = geom_native.warped(c.segments, f, tol)
+        if got is not None:
+            out.append(Contour(got, c.closed))
+            continue
         segs = []
-        for s in c.segments:
+        for k, s in enumerate(c.segments):
+            if not k % 64:
+                progress.check()                         # Annuler
             segs += map_segment(f, s, tol)
         out.append(Contour(segs, c.closed))
     return Path(out)
@@ -210,7 +218,8 @@ def build(items, spec: EnvelopeSpec) -> Group | None:
         s.visible = False
         s.extra['envelope_source'] = True
         children.append(s)
-    for s in src:
+    for k, s in enumerate(src):
+        progress.step(k, len(src))
         children.append(Shape(path=map_path(s.path, f, tol), tool=s.tool, name=s.name))
     g = Group(children=children, tool=src[0].tool, name='Enveloppe')
     g.extra['envelope'] = spec.to_dict()

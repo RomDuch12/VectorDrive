@@ -239,11 +239,14 @@ def check_summary(rows) -> str:
 def write_csv(rows, path) -> pathlib.Path:
     """Rapport CSV (séparateur ; pour Excel en français)."""
     import csv
+    import io
+    from .registry import write_whole
     path = pathlib.Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, 'w', newline='', encoding='utf-8-sig') as fh:
-        w = csv.DictWriter(fh, fieldnames=list(CHECK_FIELDS), delimiter=';')
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: ('oui' if v is True else 'non' if v is False else v) for k, v in r.items()})
+    fh = io.StringIO(newline='')
+    w = csv.DictWriter(fh, fieldnames=list(CHECK_FIELDS), delimiter=';')
+    w.writeheader()
+    for r in rows:
+        w.writerow({k: ('oui' if v is True else 'non' if v is False else v) for k, v in r.items()})
+    write_whole(path, fh.getvalue().encode('utf-8-sig'))
     return path

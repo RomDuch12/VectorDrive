@@ -6,7 +6,8 @@ Deux côtés :
   qui passe dans le sien le temps d'un outil (`MainWindow.agent_visit`) ; sur son propre dessin, elle ne retient que les
   outils qui le changent (lire reste permis), et le refus dit quelle fenêtre. Un calcul suivi en cours, un glisser, un
   menu ouvert : l'outil attend, il s'exécuterait au milieu de la commande ;
-- les fenêtres ouvertes par une commande de l'ASSISTANT (`no_window`) : aucune ne l'attend. Une fenêtre modale, un menu
+- les fenêtres ouvertes par une commande de l'ASSISTANT (`no_window`) : aucune ne l'attend. Une fenêtre de réglages est
+  lue, puis remplie avec les valeurs qu'il donne et validée (`agent.forms`, 23/12). Toute autre fenêtre modale, un menu
   est refermé aussitôt SANS réponse — Annuler, Échap, Non : jamais Oui, jamais OK à une question — et ce qu'elle
   demandait lui est dit (`NoWindow.asked`) : une confirmation qui protège des données reste à l'utilisateur. Une boîte
   modale qui n'a qu'un bouton est acquittée, son texte rendu avec le résultat (`NoWindow.notes`). Un avis NON modal (« à
@@ -24,6 +25,7 @@ import html
 import math
 import re
 import sys
+from time import monotonic
 
 from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QThread, QTimer
 
@@ -31,6 +33,8 @@ from .protocol import ToolError
 
 #: les fenêtres qui ne touchent pas au dessin affiché : elles ne retiennent rien, même sur le dessin de l'assistant
 NEUTRAL = frozenset(('OptionsDialog', 'NewsDialog', 'ThemeEditor', 'FileBrowser'))
+#: des fenêtres non modales qui restent à l'écran pour s'en servir à la souris : l'assistant n'en laisse pas
+TOOL_WINDOWS = frozenset(('SelectionModesDialog', 'SelectionFilterDialog', 'LibraryWindow', 'CharMapDialog'))
 #: les outils qui changent autre chose que le dessin : une fenêtre ouverte dessus ne les retient pas
 NOT_THE_DRAWING = frozenset(('memory_write', 'save_script', 'save_copy'))
 #: les outils qui peuvent calculer longtemps : ils attendent une pause dans la frappe de l'utilisateur
@@ -41,6 +45,9 @@ COMPUTES = frozenset(('run_command', 'run_script', 'boolean', 'smooth_curve', 'p
 #: sans touche ni clic depuis autant de secondes, l'utilisateur ne tape plus
 TYPING_S = 3.0
 MAX_SAID = 400
+#: une commande remplit au plus tant de fenêtres à la suite, attend tant de secondes l'aperçu d'une fenêtre remplie
+MAX_FORMS = 3
+SETTLE_S = 5.0
 MAX_LEFT = 2000                  # un avis laissé à l'utilisateur : son texte entier ou presque
 
 
@@ -193,18 +200,19 @@ def _safe_button(box):
 def _describe(w, most: int = MAX_SAID) -> dict:
     """Titre, texte et boutons d'une fenêtre, pour l'assistant ; `notice` : un avis (un seul bouton)."""
     from PySide6.QtWidgets import QAbstractButton, QDialogButtonBox, QLabel, QMenu, QMessageBox
+    from .forms import scrub
     if isinstance(w, QMenu):
         return {'title': plain(w.title()) or 'menu', 'text': '', 'notice': False,
                 'buttons': [plain(a.text()) for a in w.actions() if a.text()][:20]}
     if isinstance(w, QMessageBox):
-        text = ' '.join(x for x in (plain(w.text(), most), plain(w.informativeText(), most)) if x)
+        text = ' '.join(x for x in (plain(scrub(w.text()), most), plain(scrub(w.informativeText()), most)) if x)
         buttons = [plain(b.text()) for b in w.buttons()]
-        return {'title': plain(w.windowTitle()), 'text': text, 'buttons': buttons, 'notice': len(buttons) == 1}
-    texts = [plain(x.text(), most) for x in w.findChildren(QLabel) if x.text()]
+        return {'title': scrub(plain(w.windowTitle())), 'text': text, 'buttons': buttons, 'notice': len(buttons) == 1}
+    texts = [plain(scrub(x.text()), most) for x in w.findChildren(QLabel) if x.text()]
     box = w.findChild(QDialogButtonBox)
     buttons = [plain(b.text()) for b in (box.buttons() if box is not None else ()) if isinstance(b, QAbstractButton)]
-    return {'title': plain(w.windowTitle()), 'text': plain(' / '.join(t for t in texts if t), most), 'buttons': buttons,
-            'notice': False}
+    return {'title': scrub(plain(w.windowTitle())), 'text': plain(' / '.join(t for t in texts if t), most),
+            'buttons': buttons, 'notice': False}
 
 
 def said(d: dict) -> str:
@@ -331,6 +339,11 @@ class NoWindow(QObject):
         self._stopped: list = []                         # minuteurs courts de l'application, à relancer
         self._moved = self._clicked = False              # une fenêtre a pu prendre le clavier ; « Annuler » cliqué
         self._native = None
+        #: les valeurs données par l'assistant (23/12), une réponse par fenêtre de réglages, dans l'ordre ; None : il
+        #: n'en donne pas. Les fenêtres validées ; pourquoi une valeur a été refusée (la fenêtre refermée, Annuler)
+        self.answers: list | None = None
+        self.done: list = []
+        self.refused: list = []
 
     def __enter__(self):
         from PySide6.QtWidgets import QApplication
@@ -467,7 +480,7 @@ class NoWindow(QObject):
         w.setWindowOpacity(0.0)                          # refermée (ou montrée après) avant d'avoir été vue
         w.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)      # le clavier reste à l'utilisateur
         self._moved = True
-        if not isinstance(w, QMenu) and not w.isModal():               # un avis non modal : jamais fermé
+        if not isinstance(w, QMenu) and not w.isModal() and type(w).__name__ not in TOOL_WINDOWS:      # un avis : jamais fermé
             self._left.append((w, without))
             self.notes.append({**_describe(w, MAX_LEFT), 'left': True})
             return
@@ -475,11 +488,74 @@ class NoWindow(QObject):
         (self.notes if d['notice'] else self.asked).append(d)
         self._opened.append((w, without))
         self._unblock(w)
-        self._shut_soon(w, 0)
+        self._shut_soon(w, 0, d)
 
-    def _shut_soon(self, w, turn: int) -> None:
+    # --- une fenêtre de réglages (23/12) : lue, ou remplie avec les valeurs de l'assistant puis validée -------------
+    def _form(self, w, d) -> bool:
+        """Lit la fenêtre `w` (dans `d['form']`) ; la remplit et la valide si l'assistant a donné ses valeurs. Rend
+        faux : elle est à refermer sans réponse."""
+        from shiboken6 import isValid
+        from . import forms
+        if d is None or not isValid(w) or not w.isVisible():
+            return False
+        given = None
+        self._levels.append(QThread.currentThread().loopLevel())       # ce que le remplissage ouvre est à l'outil
+        try:
+            d['why'] = forms.why_not(w)
+            if d['why']:
+                return False
+            d['form'] = forms.read(w)
+            if not self.answers or self.refused or len(self.done) >= MAX_FORMS:
+                return False
+            given = self.answers.pop(0)
+            bad, kept = forms.fill(w, given)
+            if bad:
+                self.refused = bad
+                return False
+        except Exception as ex:                          # noqa: BLE001 — une fenêtre hors du commun : refermée, dite
+            if given is not None:
+                self.refused = [f'the window could not be filled ({type(ex).__name__})']
+            return False
+        finally:
+            self._levels.pop()
+        self._accept_soon(w, d, kept, monotonic() + SETTLE_S)
+        return True
+
+    def _accept_soon(self, w, d, kept: dict, until: float) -> None:
+        """OK, une fois l'aperçu différé de la fenêtre passé ; refermée sans réponse si elle ne se valide pas."""
+        def accept():
+            from shiboken6 import isValid
+            from . import forms
+            if self._native is None or not isValid(w) or not w.isVisible():
+                return
+            if forms.pending(w) and monotonic() < until:
+                QTimer.singleShot(20, lambda: _Later.do(accept))
+                return
+            button, notes, asked = forms.ok_button(w), len(self.notes), len(self.asked)
+            if button is None or not button.isEnabled():
+                self.refused = ['the window cannot be validated with these values: '
+                                + (_describe(w)['text'] or 'its button is inactive')]
+                self._shut_soon(w, 1)
+                return
+            self._levels.append(QThread.currentThread().loopLevel())
+            try:
+                button.click()
+            finally:
+                self._levels.pop()
+            if isValid(w) and w.isVisible():             # elle refuse ces valeurs, ou demande autre chose
+                told = ' ; '.join(map(said, self.notes[notes:] + self.asked[asked:])) or forms.pointed(w)
+                self.refused = ['the window did not accept these values' + (': ' + told if told else '')]
+                self._shut_soon(w, 1)
+                return
+            self.asked[:] = [x for x in self.asked if x is not d]
+            self.done.append({'window': d['title'], 'values': kept})
+        _Later.do(accept)
+
+    def _shut_soon(self, w, turn: int, d: dict | None = None) -> None:
         def shut():
             if self._native is None:                     # l'outil est fini : la fenêtre est à qui l'a rouverte
+                return
+            if turn == 0 and self._form(w, d):           # des réglages, et l'assistant a donné ses valeurs
                 return
             if self._shut(w, turn) and turn < 3:
                 self._shut_soon(w, turn + 1)

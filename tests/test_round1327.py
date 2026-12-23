@@ -1154,7 +1154,7 @@ class Command(Window):
         r = w.ribbon
         where = [r.tabText(t) for t in range(r.count()) if r.page(t) is not None
                  for g in r.page(t).groups() for b in g.buttons() if b.defaultAction() is a]
-        self.assertEqual(where, ['FAO 3D'])
+        self.assertEqual(where, ['Vue 3D', 'FAO 3D'])                              # 20/12
         import inspect
         self.assertIn("tr('Mesurer une distance (3D)')", inspect.getsource(MainWindow._cam3d_actions))
         self.assertEqual(self.p.measure_btn.property('vd_icon'), 'cam3d_measure')

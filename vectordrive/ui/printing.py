@@ -325,17 +325,17 @@ def print_proof(doc, info, printer: QPrinter, items=None, quote=ASK_QUOTE, refus
         why: list = []
         quote = proof.quote_page_of(doc, info, items, why)
         refused = bool(why)
-    if quote is not None:
+    for quote_page in proof.quote_pages(quote):                  # 23/12 : un long devis a des pages de suite
         qid = {(round(w), round(h)): v for v, (w, h) in
                (('A4', (210, 297)), ('A3', (297, 420)), ('A5', (148, 210)), ('Letter', (216, 279)))}
-        key = (round(min(quote.width, quote.height)), round(max(quote.width, quote.height)))
+        key = (round(min(quote_page.width, quote_page.height)), round(max(quote_page.width, quote_page.height)))
         printer.setPageSize(QPageSize(ids[qid[key]]) if key in qid
                             else QPageSize(QSizeF(key[0], key[1]), QPageSize.Unit.Millimeter))
-        printer.setPageOrientation(QPageLayout.Orientation.Landscape if quote.width > quote.height
+        printer.setPageOrientation(QPageLayout.Orientation.Landscape if quote_page.width > quote_page.height
                                    else QPageLayout.Orientation.Portrait)
         printer.newPage()
-        paint_prims(p, list(quote.prims) + proof.checked_prims(getattr(quote, 'fields', None)),   # 17/12
-                    _mm_transform(printer, quote.width, quote.height))
+        paint_prims(p, list(quote_page.prims) + proof.checked_prims(getattr(quote_page, 'fields', None)),   # 17/12
+                    _mm_transform(printer, quote_page.width, quote_page.height))
     for title, lines in ([] if quote is not None or refused
                          else proof.price_pages(doc, info, items)):   # question 29
         for page in proof.price_page_prims(info, title, lines, PW, PH):

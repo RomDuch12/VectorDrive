@@ -522,6 +522,31 @@ def fit_width(text: str, font: str, height: float, width: float, mode: str = 'sp
     return {'spacing': (width - base[i]) / (n - 1), 'width_ratio': 1.0}
 
 
+def fit_size(t) -> float:
+    """Hauteur des capitales pour que le texte dessiné tienne dans extra['fit'] (mode 'size') : 'width' mm de large et, s'il
+    est donné, 'height' mm de haut au plus, proportions gardées. Mesuré sur les contours : une date n'a pas la même largeur
+    qu'une autre."""
+    import copy
+    from .geom import IDENTITY
+    fit = t.extra['fit']
+    c = copy.copy(t)
+    c.extra = {k: v for k, v in t.extra.items() if k != 'fit'}
+    c.matrix, c.width_ratio = IDENTITY, 1.0
+    c.size = t.size if t.size > 0 else 10.0
+    for _ in range(6):                                   # l'interlettrage est en mm : la largeur n'est pas tout à fait
+        p = outline_for(c)                               # proportionnelle
+        b = p.bbox() if p else None
+        if not b or b[2] - b[0] <= 1e-9:
+            return t.size
+        k = fit['width'] / (b[2] - b[0])
+        if fit.get('height', 0) and b[3] - b[1] > 1e-9:
+            k = min(k, fit['height'] / (b[3] - b[1]))
+        c.size *= k
+        if abs(k - 1.0) < 1e-9:
+            break
+    return c.size
+
+
 #: texte en arc : angle du milieu du texte, lu en sens horaire, haut des lettres vers l'extérieur.
 #: 'under' est le bas renversé de TypeEdit ; 'bottom', le bas qui se lit de gauche à droite, n'en fait pas partie
 ARC_ANGLES = {'top': 90.0, 'right': 0.0, 'under': 270.0, 'left': 180.0}
@@ -658,7 +683,7 @@ def line_ratio(t) -> float | None:
 
 def outline_for(t) -> 'Path':
     """Contour d'un `Text` selon ses réglages : largeur imposée
-    (extra['fit']), arc (extra['arc']), courbe (extra['on_path']) ou ligne
+    (extra['fit'] ; mode 'size' : la hauteur suit, `fit_size`), arc (extra['arc']), courbe (extra['on_path']) ou ligne
     droite (matrix)."""
     from .geom import Path as _P
     ratio = line_ratio(t)
@@ -676,7 +701,15 @@ def outline_for(t) -> 'Path':
                 t.matrix = Affine.translation(0.0, ((box['y0'] - box['y1']) + f['used']) / 2.0) @ t.matrix
     fit = t.extra.get('fit') or {}
     springs = SPRING in t.text                           # ressorts : la largeur imposée est celle des lignes
-    if fit.get('width', 0) > 0 and t.extra.get('on_path') is None and not box and not springs:
+    if fit.get('mode') == 'size' and fit.get('width', 0) > 0 and t.extra.get('on_path') is None and not box:
+        if fit.get('size') and abs(t.size - fit['size']) > 1e-6:      # hauteur changée à la main : elle l'emporte
+            t.extra = {k: v for k, v in t.extra.items() if k != 'fit'}
+            fit = {}
+        elif not springs:
+            t.spacing, t.width_ratio = 0.0, 1.0
+            t.size = fit_size(t)
+            t.extra = dict(t.extra, fit=dict(fit, size=t.size))
+    elif fit.get('width', 0) > 0 and t.extra.get('on_path') is None and not box and not springs:
         f = fit_width(shown_text(t), t.font, t.size, fit['width'], fit.get('mode', 'spacing'))
         t.spacing, t.width_ratio = f['spacing'], f['width_ratio']
     fx = {} if t.extra.get('rtl') else char_fx(t)                # par lettre : les lettres ne sont plus dans le même ordre

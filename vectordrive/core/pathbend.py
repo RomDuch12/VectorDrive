@@ -21,6 +21,7 @@ import bisect
 import math
 from dataclasses import asdict, dataclass
 
+from . import geom_native, progress
 from .document import Group, Shape, Text
 from .envelope import _deriv, map_segment
 from .geom import Conic, Contour, Cubic, Line, Path, bbox_union, dist
@@ -293,6 +294,7 @@ def mapping(guide: Guide, spec: BendSpec, box: tuple, copy: int, sx: float):
         px, py = point(s)
         nx, ny = normal(s)
         return px + h * nx, py + h * ny
+    f.warp = geom_native.bend_warp(guide, (base, x0, sx, ref, hs, off))       # la même, par le moteur natif
     return f
 
 
@@ -341,8 +343,14 @@ def _merge_lines(segs: list, tol: float) -> list:
 def bend_path(path: Path, f, step: float, tol: float) -> Path:
     out = []
     for c in path.contours:
+        got = geom_native.warped(c.segments, f, tol, step)
+        if got is not None:
+            out.append(Contour(_merge_lines(got, tol), c.closed))
+            continue
         segs = []
-        for s in c.segments:
+        for k, s in enumerate(c.segments):
+            if not k % 64:
+                progress.check()                         # Annuler
             for piece in _presplit(s, step):
                 segs += map_segment(f, piece, tol)
         out.append(Contour(_merge_lines(segs, tol), c.closed))
@@ -417,7 +425,8 @@ def build(items, guide_item: Shape, spec: BendSpec) -> Group | None:
     children.append(hidden)
     for k in range(count):
         f = mapping(guide, spec, box, k, sx)
-        for s in src:
+        for i, s in enumerate(src):
+            progress.step(k * len(src) + i, count * len(src))
             children.append(Shape(path=bend_path(s.path, f, step, tol), tool=s.tool, name=s.name, filled=s.filled))
     g = Group(children=children, tool=src[0].tool, name='Courbé le long du tracé')
     g.extra['path_bend'] = spec.to_dict()

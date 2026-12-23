@@ -203,7 +203,8 @@ def empty_folders() -> list[str]:
 def _save_empty(folders) -> None:
     f = _empty_file()
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(sorted(set(folders), key=str.lower), ensure_ascii=False), encoding='utf-8')
+    from ..io.registry import write_whole_text
+    write_whole_text(f, json.dumps(sorted(set(folders), key=str.lower), ensure_ascii=False))
 
 
 def add_folder(folder: str) -> str:

@@ -119,6 +119,7 @@ class TextDialog(QDialog):
         self.fit_mode = QComboBox()
         self.fit_mode.addItem(tr('par l\'interlettrage'), 'spacing')
         self.fit_mode.addItem(tr('par étirement des lettres'), 'ratio')
+        self.fit_mode.addItem(tr('par la hauteur des lettres'), 'size')
         self.fit_mode.setCurrentIndex(max(0, self.fit_mode.findData(fit_mode)))
         form.addRow(tr('Largeur imposée'), self.fit_w)
         form.addRow(tr('Ajustement'), self.fit_mode)
@@ -203,6 +204,7 @@ class TextsDialog(QDialog):
         self.fit_mode = QComboBox()
         self.fit_mode.addItem(tr('par l\'interlettrage'), 'spacing')
         self.fit_mode.addItem(tr('par étirement des lettres'), 'ratio')
+        self.fit_mode.addItem(tr('par la hauteur des lettres'), 'size')
         self.fit_mode.setCurrentIndex(max(0, self.fit_mode.findData(first.get('fit_mode', 'spacing'))))
         self.widgets = {'font': self.font_box, 'size': self.size_box, 'width': self.width_box, 'italic': self.italic,
                         'spacing': self.spacing, 'line_spacing': self.line, 'spacing_mode': self.spacing_mode,

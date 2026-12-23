@@ -40,7 +40,7 @@ class TestExport(unittest.TestCase):
         self.assertFalse(dlg.no_option.isHidden())
         png = next(k for k, f in dlg._formats.items() if ED.kind_of(f) == 'image')
         dlg.format.setCurrentIndex(dlg.format.findData(png))
-        self.assertEqual(self.visible(dlg), {'dpi', 'transparent', 'plaque', 'marge', 'trait', 'rempli'})
+        self.assertEqual(self.visible(dlg), {'dpi', 'transparent', 'plaque', 'marge', 'trait', 'rempli', 'pair'})
         self.assertTrue(dlg.no_option.isHidden())
         dlg.format.setCurrentIndex(dlg.format.findData('vnd'))
         self.assertEqual(self.visible(dlg), {'vnd_textes_vivants'})

@@ -30,6 +30,7 @@ PARTAGES_ADMIS = {
     'view_2d': {'view_2d', 'view_toggle'},              # le va-et-vient 2D / 3D montre la vue où il mène (852)
     'view_3d': {'view_3d', 'view_toggle'},
     'command_search': {'command_search', 'onglet:formes'},  # l'onglet Formes garde la loupe (1190), à part du ruban
+    'guide': {'guide', 'onglet:guide'},                  # F1 et l'onglet de son panneau : la même chose (1434)
     'contour_color': {'contour_color', 'onglet:couleur'},  # le panneau Couleur et « Couleur… » : la même chose
 }
 #: paires de dessins semblables admises : le même dessin sous deux noms pour la même chose

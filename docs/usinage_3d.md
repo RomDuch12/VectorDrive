@@ -62,14 +62,14 @@ Une suite d'étapes appliquée d'un coup, sur la sélection ou toute la pièce :
   vitesse…) ; la copie modifiée (nommée « … (modifié) ») devient l'outil de l'étape et entre dans le dessin
   avec les usinages — l'outil d'origine, du dessin ou de Mes outils, ne change pas ;
 - « Créer les usinages » : outils et opérations ajoutés au panneau FAO, en une seule annulation ; la liste
-  « Usinages » s'ouvre à droite de la vue 3D, le premier usinage créé choisi.
+  « Usinages » s'ouvre dans la colonne de droite, le premier usinage créé choisi.
 
 ### Modifier ou supprimer les usinages créés
 
-Liste **« Usinages »** à droite de la vue 3D (séparateur réglable) : les usinages de la prise montrée —
+Liste **« Usinages »**, un panneau de colonne montré en 3D seulement : les usinages de la prise montrée —
 tous avec la prise « Toutes » —, leur outil et l'état de leur parcours (calculé, à calculer, désactivé).
-Elle se montre dès que le dessin a des usinages ; ruban FAO 3D, groupe **« Usinages »** : « Liste des
-usinages » la montre ou la cache (retenu).
+Masquée d'office ; « Liste des usinages » (ruban Vue 3D, groupe **« Listes »**, ou ruban FAO 3D, groupe
+**« Usinages »**) la montre ou la cache (retenu). Elle s'ouvre aussi après « Automatisme 3D ».
 
 | Commande | Ce qu'elle fait |
 |---|---|

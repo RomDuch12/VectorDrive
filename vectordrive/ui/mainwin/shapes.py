@@ -180,8 +180,11 @@ class ShapesMixin:
         if p is None:
             return []
         try:
-            path, n, ratio = PF.perforate(Path(closed), float(p['diameter']), float(p['pitch']),
-                                          float(p['margin']) or None, p['pattern'] == 'carre', lines, p['align'])
+            got = self._tracked(tr('Perforer'), PF.perforate, Path(closed), float(p['diameter']), float(p['pitch']),
+                                float(p['margin']) or None, p['pattern'] == 'carre', lines, p['align'])
+            if got is None:                              # annulé
+                return []
+            path, n, ratio = got
         except ValueError as ex:
             self.statusBar().showMessage(tr('Perforation impossible : {0}').format(ex), 6000)
             return []
@@ -224,14 +227,25 @@ class ShapesMixin:
         """Texture (TypeEdit) sur chaque objet sélectionné à contours fermés ;
         rend les nouvelles formes (une par objet, couleur de l'objet)."""
         from ...core.texture import texture
-        new = []
+        jobs = []
         for it in self.canvas.selection:
             leaves = [x for x in _leaves([it]) if isinstance(x, (Shape, Text))]
             contours = [c for x in leaves for c in ((x.path if isinstance(x, Shape) else x.outline).contours
                                                      if (x.path if isinstance(x, Shape) else x.outline) else [])]
-            p = texture(geom.Path(contours), kind, iterations, border)
-            if p.contours:
-                new.append(Shape(path=p, tool=it.tool, name=tr('Texture')))
+            jobs.append((it.tool, geom.Path(contours)))
+        from ...core import progress as P
+
+        def work():
+            out = []
+            for k, (tool, path) in enumerate(jobs):
+                P.step(k, len(jobs))
+                p = texture(path, kind, iterations, border)
+                if p.contours:
+                    out.append(Shape(path=p, tool=tool, name=tr('Texture')))
+            return out
+        new = self._tracked(tr('Texture'), work)
+        if new is None:                                  # annulé
+            return []
         if not new:
             QMessageBox.information(self, tr('Texture'), tr('Sélectionnez des contours fermés ou des textes.'))
             return []
@@ -347,14 +361,8 @@ class ShapesMixin:
 
     def tangents(self, kind: str = 'externes') -> list:
         """Tangentes (ou enveloppe) aux deux cercles de la sélection."""
-        from ...core.shapes import belt, circle_tangents, fit_circle
-        circles = []
-        for s in _leaves(self.canvas.selection):
-            if isinstance(s, Shape):
-                for c in s.path.contours:
-                    f = fit_circle(c, 0.02)
-                    if f:
-                        circles.append((f[0], f[1]))
+        from ...core.shapes import belt, circle_tangents
+        circles = self._two_circles()
         if len(circles) != 2:
             QMessageBox.information(self, tr('Tangentes'), tr('Sélectionnez exactement deux cercles.'))
             return []
@@ -373,6 +381,8 @@ class ShapesMixin:
         return new
 
     def _two_circles(self) -> list:
+        """Les cercles de la sélection ; trois au plus : au-delà de deux, le compte ne sert plus (toute une plaque
+        choisie : 2,5 s à en chercher d'autres)."""
         from ...core.shapes import fit_circle
         circles = []
         for s in _leaves(self.canvas.selection):
@@ -381,6 +391,8 @@ class ShapesMixin:
                     f = fit_circle(c, 0.02)
                     if f:
                         circles.append((f[0], f[1]))
+                        if len(circles) > 2:
+                            return circles
         return circles
 
     def tangent_arc(self, radius: float, enclosing: bool = False) -> list:
@@ -790,7 +802,10 @@ class ShapesMixin:
         sel = self._top_selection()
         if not sel:
             return
-        got, made = C.nested(sel)
+        nested = self._tracked(tr('Englobants'), C.nested, sel)
+        if nested is None:                               # annulé
+            return
+        got, made = nested
         shapes = [sh for sh, _src in got]
         if not shapes:
             return
@@ -897,11 +912,13 @@ class ShapesMixin:
         if ref is None and len(sel) < 2:
             QMessageBox.information(self, tr('Même taille'), tr('Sélectionnez au moins deux objets, la référence en premier.'))
             return
+        from ...core import memory
         ratio = self.settings.value('meme_taille/proportions', False) in (True, 'true')
-        if ref is None:
-            self._apply_moved(sel, C.same_size(sel, which, 0, keep_ratio=ratio))
-            return
-        self._apply_moved(sel, C.same_size([ref, *sel], which, 0, keep_ratio=ratio)[1:])
+        with memory.bulk():                              # (des milliers de formes neuves d'un coup)
+            if ref is None:
+                self._apply_moved(sel, C.same_size(sel, which, 0, keep_ratio=ratio))
+                return
+            self._apply_moved(sel, C.same_size([ref, *sel], which, 0, keep_ratio=ratio)[1:])
         self._say_kept(tr('{0} objet(s) à la taille de la dernière référence, qui ne change pas').format(len(sel)))
 
     def _apply_moved(self, sel, moved) -> None:

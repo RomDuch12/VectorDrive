@@ -42,18 +42,21 @@ class CadMixin:
         if p is None:
             return None
         self.push_undo()
+        marks = list(leaf.extra.get('lead_xy') or [])    # liste neuve : le pas d'annulation garde l'ancienne
         if p['remove']:
             if i is not None:
-                del leaf.extra['lead_xy'][i]
-                if not leaf.extra['lead_xy']:
-                    leaf.extra.pop('lead_xy', None)
+                del marks[i]
             mark = None
         else:
             mark = [q[0], q[1], max(0.0, float(p['lead_in'])), max(0.0, float(p['lead_out']))]
             if i is not None:
-                leaf.extra['lead_xy'][i] = mark
+                marks[i] = mark
             else:
-                leaf.extra.setdefault('lead_xy', []).append(mark)
+                marks.append(mark)
+        if marks:
+            leaf.extra['lead_xy'] = marks
+        else:
+            leaf.extra.pop('lead_xy', None)
         self.canvas.documentChanged.emit()
         return mark
 

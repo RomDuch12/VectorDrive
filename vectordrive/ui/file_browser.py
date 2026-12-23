@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QDial
                                QToolButton, QVBoxLayout, QWidget)
 
 from ..i18n import tr
+from . import words
 from .nc_preview import NC_EXT
 from .symbols import FAVORITES, RECENTS, ROLE_KIND, SymbolPanel, known_stat, walk_files
 
@@ -374,7 +375,7 @@ class FileBrowserPanel(SymbolPanel):
         self.b_bibli = next((b for b in self.findChildren(QPushButton) if b.text() == '+'), None)
         if self.b_bibli is not None:
             self.b_bibli.setIcon(icon('library'))
-            self.b_bibli.setToolTip(tr('Ajouter un dossier à la bibli (sous Récents et Favoris)'))
+            self.b_bibli.setToolTip(tr('Ajouter un dossier à la bibliothèque (sous Récents et Favoris)'))
             self.b_bibli.setFixedWidth(52)
         self._apply_view()
         self._sort_indicator()
@@ -637,10 +638,11 @@ class FileBrowserPanel(SymbolPanel):
             if _key(self.tree.topLevelItem(i).data(0, Qt.ItemDataRole.UserRole) or '') in keys:
                 self.tree.takeTopLevelItem(i)
         from .icons import icon
-        b = QTreeWidgetItem([tr('Bibli')])
+        b = QTreeWidgetItem([words.label(tr('Bibliothèque'))])
         b.setIcon(0, icon('library'))
         b.setData(0, Qt.ItemDataRole.UserRole, BIBLI)
-        b.setToolTip(0, tr('Les dossiers ajoutés à la bibli (bouton + ou clic droit sur un dossier › Ajouter à la bibli)'))
+        b.setToolTip(0, tr('Les dossiers ajoutés à la bibliothèque (bouton + ou clic droit sur un dossier › Ajouter à la '
+                             'bibliothèque)'))
         self.tree.insertTopLevelItem(2, b)
         for p in bibli:
             ch = QTreeWidgetItem([p.name or str(p)])
@@ -783,7 +785,7 @@ class FileBrowserPanel(SymbolPanel):
         """Bouton « + » : un dossier choisi, ajouté à la bibli."""
         from PySide6.QtWidgets import QFileDialog
         start = getattr(self, '_folder', None)
-        d = QFileDialog.getExistingDirectory(self, tr('Ajouter un dossier à la bibli'), str(start or ''))
+        d = QFileDialog.getExistingDirectory(self, tr('Ajouter un dossier à la bibliothèque'), str(start or ''))
         if d:
             self.add_to_bibli([pathlib.Path(d)])
 
@@ -800,7 +802,7 @@ class FileBrowserPanel(SymbolPanel):
             self.tree.blockSignals(True)
             self.tree.setCurrentItem(node)
             self.tree.blockSignals(False)
-        self.where.setText(tr('Bibli') + f' ({len(folders)})')
+        self.where.setText(words.label(tr('Bibliothèque')) + f' ({len(folders)})')
         self._visit(BIBLI)
 
     def _quick_item(self):
@@ -1242,7 +1244,8 @@ class FileBrowserPanel(SymbolPanel):
         if not paths or any(_key(p) in sys_keys for p in paths) or not all(self._is_dir(p) for p in paths):
             return                                       # (Bureau, Documents, lecteurs : déjà montrés d'office)
         inside = all(self.in_bibli(p) for p in paths)
-        a = QAction(icon('library'), tr('Retirer de la bibli') if inside else tr('Ajouter à la bibli'), m)
+        a = QAction(icon('library'), tr('Retirer de la bibliothèque') if inside
+                    else tr('Ajouter à la bibliothèque'), m)
         a.triggered.connect(lambda: self.remove_from_bibli(paths) if inside else self.add_to_bibli(paths))
         acts = m.actions()
         fav = next((i for i, x in enumerate(acts) if x.text().endswith((tr('Ajouter aux favoris'),

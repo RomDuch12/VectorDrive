@@ -10,6 +10,7 @@ import math
 from bisect import bisect_right
 from dataclasses import dataclass, field
 
+from . import progress
 from .geom import Path
 
 PROFILES = (('lineaire', "De la largeur de départ à celle d'arrivée"), ('effile', 'Effilé aux deux bouts'),
@@ -94,6 +95,7 @@ def sides_at(spec: VarStrokeSpec, t: float) -> tuple[float, float]:
 
 def band(points, spec: VarStrokeSpec, closed: bool = False):
     """Polygone (shapely) de la bande autour de la polyligne `points`."""
+    import numpy as np
     import shapely
     from shapely.geometry import Polygon
     pts = [tuple(p[:2]) for p in points]
@@ -147,8 +149,9 @@ def band(points, spec: VarStrokeSpec, closed: bool = False):
         if whole.is_valid:
             return whole
     # un virage plus serré que la largeur, ou un trait qui se croise : tranche par tranche, rien ne se perd
-    slices = [Polygon([left[i], left[i + 1], right[i + 1], right[i]]).buffer(0) for i in range(n - 1)]
-    return shapely.union_all([s for s in slices if not s.is_empty])
+    a, b = np.array(left), np.array(right)
+    slices = shapely.buffer(shapely.polygons(np.stack((a[:-1], a[1:], b[1:], b[:-1]), axis=1)), 0, quad_segs=16)
+    return shapely.union_all(slices[~shapely.is_empty(slices)])
 
 
 def nib(width: float, angle: float, ratio: float = 0.1, sides: int = 24):
@@ -166,10 +169,10 @@ def nib(width: float, angle: float, ratio: float = 0.1, sides: int = 24):
 def nib_stroke(path: Path, width: float, angle: float = 30.0, ratio: float = 0.1, tolerance: float = 0.02) -> Path:
     """Le trait tel que le trace une plume qui ne tourne pas : large en travers de la plume, fin dans son sens. Chaque
     morceau du trait balaie l'enveloppe convexe de la plume à ses deux bouts ; la réunion est exacte pour une plume convexe."""
+    import numpy as np
     import shapely
-    from shapely.geometry import MultiPoint
     from .pathops import _from_shapely
-    pen = nib(width, angle, ratio)
+    pen = np.array(nib(width, angle, ratio))
     parts = []
     for c in path.contours:
         if not c.segments:
@@ -177,10 +180,11 @@ def nib_stroke(path: Path, width: float, angle: float = 30.0, ratio: float = 0.1
         pts = [tuple(p[:2]) for p in c.flatten(tolerance)]
         if c.closed and pts and math.dist(pts[0], pts[-1]) > 1e-9:
             pts.append(pts[0])
-        for a, b in zip(pts, pts[1:]):
-            hull = MultiPoint([(a[0] + x, a[1] + y) for x, y in pen] + [(b[0] + x, b[1] + y) for x, y in pen]).convex_hull
-            if hull.geom_type == 'Polygon' and hull.area > 0:
-                parts.append(hull)
+        at = np.array(pts)[:, None, :] + pen             # la plume à chaque point du trait
+        for k in range(0, len(at) - 1, 2048):            # par paquets, sans un objet Python par point (23/12)
+            progress.check()                             # Annuler
+            hulls = shapely.convex_hull(shapely.multipoints(np.concatenate((at[k:k + 2049][:-1], at[k + 1:k + 2049]), axis=1)))
+            parts += hulls[(shapely.get_type_id(hulls) == shapely.GeometryType.POLYGON) & (shapely.area(hulls) > 0)].tolist()
     if not parts:
         return Path()
     return _from_shapely(shapely.union_all(parts))
@@ -192,6 +196,7 @@ def var_stroke(path: Path, spec: VarStrokeSpec) -> Path:
     from .pathops import _from_shapely
     polys = []
     for c in path.contours:
+        progress.check()
         if c.segments:
             g = band(c.flatten(spec.tolerance), spec, c.closed)
             if not g.is_empty:

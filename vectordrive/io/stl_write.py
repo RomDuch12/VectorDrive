@@ -24,10 +24,8 @@ def write_stl(path, tris, name: str = 'VectorDrive') -> int:
     rec = np.zeros(len(T), dtype=[('n', '<f4', 3), ('v', '<f4', (3, 3)), ('a', '<u2')])
     rec['n'] = n
     rec['v'] = T
-    with open(path, 'wb') as f:
-        f.write(name.encode('ascii', 'replace')[:80].ljust(80, b' '))
-        f.write(struct.pack('<I', len(T)))
-        f.write(rec.tobytes())
+    from .registry import write_whole
+    write_whole(path, name.encode('ascii', 'replace')[:80].ljust(80, b' ') + struct.pack('<I', len(T)) + rec.tobytes())
     return len(T)
 
 

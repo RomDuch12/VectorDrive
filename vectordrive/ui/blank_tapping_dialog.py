@@ -309,6 +309,10 @@ class BlankTappingDialog(QDialog):
         fn = next((f for k, _lab, f in BT.writers() if k == key), None)
         if fn is None:
             return []
+        from . import write_window as WW
+        cam = getattr(self.win, 'cam_panel', None)
+        if folder is None and cam is not None and WW.wanted():       # dossier et remplacement dans la même fenêtre
+            return WW.write_tapping(cam, self, key)
         if folder is None:
             from PySide6.QtWidgets import QFileDialog
             folder = QFileDialog.getExistingDirectory(self, tr('Dossier des programmes de taraudage'),
@@ -358,8 +362,9 @@ class BlankTappingDialog(QDialog):
                 return ''
         target = pathlib.Path(path)
         text = BT.sheet_text(p, mm) if target.suffix.lower() == '.txt' else BT.sheet_html(p, mm)
+        from ..io.registry import write_whole_text
         try:
-            target.write_text(text, encoding='utf-8')
+            write_whole_text(target, text)
         except OSError as ex:                            # dossier en lecture seule, fichier ouvert ailleurs…
             self.info.setText(tr('Fiche non enregistrée : {0}').format(ex))
             return ''

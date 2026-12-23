@@ -490,8 +490,8 @@ class WindowsOfTheAssistant(Base):
         for name, slot in cases.items():
             with self.subTest(name):
                 self.command('essai_' + name, slot)
-                _out, err = self.run_command('essai_' + name)
-                self.assertIn('closed without', err)
+                out, err = self.run_command('essai_' + name)
+                self.assertIn('closed without', err or ' '.join(out))       # une saisie : ses champs rendus (23/12)
                 self.assertIn(name, got)
                 self.assertFalse(got[name])
         self.assertIn('Distance (mm)', self.run_command('essai_form')[1])
@@ -526,7 +526,7 @@ class WindowsOfTheAssistant(Base):
         app.processEvents()
         self.assertEqual((self.forced, shown()), ([], []))
         told = [m['content'] for m in self.bodies[-1]['messages'] if m.get('role') == 'tool']
-        self.assertIn('needs the user', told[0])
+        self.assertIn('Nothing is done yet', told[0])                       # ses champs, pour la relancer (23/12)
         self.assertIn('Anneau', told[0])
         self.assertNotIn('Error', told[1])
         self.assertIn('Fait autrement.', p._target().toPlainText() + self.said())

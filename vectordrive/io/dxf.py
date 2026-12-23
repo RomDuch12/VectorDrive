@@ -756,6 +756,28 @@ def _bulge_of(s: Conic) -> float | None:
     return math.tan(math.radians(sweep) / 4)
 
 
+#: signes qu'un nom de calque DXF n'admet pas (AutoCAD refuse le fichier, ezdxf refuse de l'écrire)
+_LAYER_BAD = str.maketrans({**{c: '_' for c in '<>/\\":;?*|=`'}, **{chr(i): '_' for i in range(32)}, '\x7f': '_'})
+
+
+def layer_names(names) -> dict:
+    """Nom de calque du dessin → nom écrit dans le DXF : tel quel s'il est admis, sinon ses signes refusés
+    (« Fraise 1/4" ») remplacés par « _ » ; jamais deux calques réunis pour autant (« a/b » et « a_b » : « a_b 2 »)."""
+    names = list(dict.fromkeys(names))
+    out = {n: n for n in names if n.strip() and len(n) <= 255 and n.translate(_LAYER_BAD) == n}
+    taken = {n.lower() for n in out}
+    for n in names:
+        if n in out:
+            continue
+        base = n.translate(_LAYER_BAD).strip()[:240] or 'Calque'
+        new, k = base, 2
+        while new.lower() in taken:
+            new, k = f'{base} {k}', k + 1
+        out[n] = new
+        taken.add(new.lower())
+    return out
+
+
 def write(doc: Document, path) -> None:
     out = ezdxf.new('R2010', setup=True)
     out.header['$INSUNITS'] = 4          # mm
@@ -770,9 +792,10 @@ def write(doc: Document, path) -> None:
     from .colors import nearest_aci, rgb_of
     aci: dict = {}
     per_tool = isinstance(doc.extra, dict) and bool(doc.extra.get('dxf_calques_outils'))
+    named = layer_names(L.name for L in doc.layers)
     for L in doc.layers:
-        if L.name not in out.layers and not per_tool:
-            out.layers.add(L.name)
+        if named[L.name] not in out.layers and not per_tool:
+            out.layers.add(named[L.name])
         for it in _leaves(L.items):
             p = getattr(it, 'path', None) or getattr(it, 'outline', None)
             if not p or not it.visible:
@@ -782,7 +805,7 @@ def write(doc: Document, path) -> None:
                 col = doc.item_color(it).lower()             # sa couleur propre, si l'objet en a une
             if col not in aci:
                 aci[col] = nearest_aci(col)
-            layer = L.name
+            layer = named[L.name]
             if per_tool:                                 # un calque par outil, de sa couleur (FAO par calque)
                 layer = f'Outil {int(it.tool) + 1}'
                 if layer not in out.layers:

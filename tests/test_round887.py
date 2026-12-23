@@ -170,7 +170,7 @@ class TestFao(Base):
         r = self.win.ribbon
         r.setCurrentIndex(self.index('FAO 2D'))
         self.win.set_view_mode('3d')
-        self.assertEqual(r.tabText(r.currentIndex()), 'FAO 3D')
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue 3D')        # l'onglet de la vue (20/12)
         self.win.set_view_mode('2d')
         self.assertEqual(r.tabText(r.currentIndex()), 'FAO 2D')
 
@@ -178,8 +178,10 @@ class TestFao(Base):
         r = self.win.ribbon
         r.setCurrentIndex(self.index('Vue'))
         self.win.set_view_mode('3d')
-        self.assertEqual(r.tabText(r.currentIndex()), 'Vue')
         self.assertEqual(self.visible(), ['FAO 3D'])
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue 3D')        # l'onglet de la vue (20/12)
+        self.win.set_view_mode('2d')
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue')           # celui d'avant revient
 
     def test_a_command_of_the_3d_tab_brings_its_tab(self):
         self.win._cam3d('with_part', 'auto3d')                         # commande du ruban FAO 3D

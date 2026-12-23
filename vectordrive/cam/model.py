@@ -12,6 +12,7 @@ dans la matière.
 from __future__ import annotations
 
 import copy
+import functools
 import math
 import uuid
 from dataclasses import asdict, dataclass, field, fields
@@ -131,6 +132,7 @@ OP_KINDS = {
     'gravure': 'Gravure sur le trait',
     'contour': 'Détourage (contour décalé)',
     'poche': 'Poche (vidage)',
+    'trochoidal': 'Usinage trochoïdal (rainure, détourage, poche)',     # `cam.trochoidal`
     'percage': 'Perçage (centres des cercles)',
     'vcarve': 'Gravure 2,5D à l\'outil conique',
     'prismatique': 'Lettres prismatiques (relief en V, outil conique)',
@@ -172,8 +174,13 @@ def new_id() -> str:
     return uuid.uuid4().hex[:12]
 
 
+@functools.cache
+def _names(cls) -> frozenset:
+    return frozenset(f.name for f in fields(cls))
+
+
 def _from_dict(cls, d: dict):
-    names = {f.name for f in fields(cls)}
+    names = _names(cls)
     return cls(**{k: v for k, v in (d or {}).items() if k in names})
 
 
@@ -456,6 +463,30 @@ class Operation:
     trochoidal: bool = False        # détourage trochoïdal : l'outil avance en boucles (engagement réduit)
     troch_width: float = 0.0        # … largeur de la rainure (mm, 0 : 1,5 × diamètre de l'outil)
     troch_step: float = 0.0         # … avance par boucle (mm, 0 : 10 % du diamètre)
+    # usinage trochoïdal (`cam.trochoidal`, nature 'trochoidal'), à part de l'ancienne case du détourage ci-dessus
+    troch_mode: str = 'auto'        # 'auto' : pas, passes, avances, entrée, finition d'office ; 'manuel' : au choix
+    troch_push: int = 50            # mode automatique, curseur d'agressivité : 0 prudent, 50 courant, 100 poussé
+    troch_geom: str = 'rainure'     # 'rainure' (le long du tracé), 'detourage' (`side`), 'poche' (îlots gardés)
+    troch_side: str = 'axe'         # rainure : 'axe' (sur le tracé), 'gauche' ou 'droite' de son sens
+    troch_slot: float = 0.0         # largeur de la rainure (mm, 0 : 1,5 × Ø)
+    troch_by: str = 'pct'           # pas réglé en 'pct' (% du Ø), 'mm' ou par l''angle' d'engagement
+    troch_pct: float = 0.0          # pas par boucle (% du Ø, 0 : 10)
+    troch_pitch: float = 0.0        # pas par boucle (mm, 0 : 10 % du Ø)
+    troch_angle: float = 0.0        # angle d'engagement au plus (°)
+    troch_loop: str = 'd'           # forme : 'd' (retour droit, sans matière) ou 'cercle'
+    troch_return: float = 0.0       # avance du retour (mm/min, 0 : celle de coupe)
+    troch_lift: float = 0.0         # relevage au retour (mm, 0 : aucun)
+    troch_chip: float = 0.0         # épaisseur de copeau visée (mm, 0 : non) : une avance est proposée
+    troch_down: float = 0.0         # profondeur par passe (mm, 0 : longueur utile de l'outil)
+    troch_entry: str = 'helice'     # entrée : 'helice', 'rampe', 'trou' (déjà percé), 'dehors'
+    troch_entry_angle: float = 3.0  # pente de l'hélice ou de la rampe (°)
+    troch_entry_d: float = 0.0      # Ø du trou d'entrée (mm, 0 : d'office ; trou percé : celui du dessin)
+    troch_exit: str = 'centre'      # sortie : 'centre' (décollé de la paroi) ou 'place'
+    troch_fin_n: int = 0            # passes de finition le long du bord
+    troch_fin_e: float = 0.0        # … leur épaisseur (mm, 0 : 2 % du Ø)
+    troch_corner_step: float = 100.0  # pas dans les angles (% du pas)
+    troch_corner_feed: float = 100.0  # avance dans les angles (% de l'avance)
+    troch_reverse: bool = False     # parcourir le tracé dans l'autre sens
     loop_angle_min: float = 5.0     # découpe à boucles : pas de boucle pour un virage plus faible (°)
     loop_angle_max: float = 165.0   # découpe à boucles : ni pour un virage plus fort (°)
     corner_round: float = 0.0       # découpe : arrondi supplémentaire des angles de la pièce (mm)
@@ -598,6 +629,7 @@ class Operation:
     thread_lead_dist: float = 1.0   # filetage : distance d'entrée / sortie (mm)
     pitch: float = 0.0              # taraudage : pas (mm, 0 = pas ISO du filetage)
     hole_diameter: float = 0.0      # perçage à la fraise : Ø du trou (0 = celui du cercle dessiné)
+    keep_core: bool = False         # perçage à la fraise : grand trou, l'hélice du bord seule (le noyau reste)
     extension: float = 0.0          # surfaçage : débordement autour de la zone (mm)
     face_angle: float = 0.0         # surfaçage : angle des passes (°)
     face_direction: str = 'aller_retour'  # surfaçage : 'aller_retour', 'avalant' (toutes), 'opposition' (toutes)
@@ -626,6 +658,21 @@ class Operation:
         if 'link_rule' not in d and d.get('ramp') and d.get('kind') in ('contour', 'gravure'):
             d = dict(d, link_passes=True)                               # d'avant : en rampe, l'outil restait dans la matière
         return _from_dict(cls, d)
+
+
+class Rate(float):
+    """Avance propre d'un mouvement (mm/min), portée par `Move.fin` : jamais « vraie », le mouvement n'est pas une passe
+    de finition ; qui ne la connaît pas prend l'avance d'ébauche (`move_feed` la rend)."""
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+
+def fin_key(m) -> tuple:
+    """L'avance d'un mouvement, pour la comparer à une autre : (finition, avance propre ou 0)."""
+    fin = getattr(m, 'fin', False)
+    return bool(fin), float(fin) if isinstance(fin, Rate) else 0.0
 
 
 @dataclass
@@ -1000,9 +1047,57 @@ def tool_changes(ops: list) -> int:
     return n
 
 
+def copy_raw(v):
+    """`copy.deepcopy` d'un réglage écrit (dictionnaires, listes, textes, nombres), en bien moins de temps ; toute autre
+    valeur passe par `deepcopy`."""
+    t = type(v)
+    if t in _PLAIN:
+        return v
+    if t is dict:
+        return {k: x if type(x) in _PLAIN else copy_raw(x) for k, x in v.items()}
+    if t is list:
+        return [x if type(x) in _PLAIN else copy_raw(x) for x in v]
+    return copy.deepcopy(v)
+
+
+_PLAIN = frozenset((str, float, int, bool, type(None)))
+
+
 def setup_of(doc) -> CamSetup:
     """Réglage FAO du document (vide s'il n'y en a pas)."""
     return CamSetup.from_dict(doc.extra.get('fao') if isinstance(doc.extra, dict) else None)
+
+
+class Reading:
+    """Le réglage FAO `raw` lu une fois pour plusieurs lecteurs : `setup()` rend chaque fois un réglage égal à
+    `CamSetup.from_dict(raw)`, et tout à soi : le changer, listes comprises, ne touche ni `raw` ni les autres. `raw`
+    ne doit pas changer entre-temps."""
+
+    def __init__(self, raw: dict):
+        self.raw = raw
+        self._head = {k: v for k, v in raw.items() if k not in ('tools', 'operations')}
+        s = CamSetup.from_dict(raw)
+        self._tools, self._ops = [self._kept(t) for t in s.tools], [self._kept(o) for o in s.operations]
+
+    @staticmethod
+    def _kept(o) -> tuple:
+        """(classe, valeurs, noms de celles qui se changent sur place)."""
+        return type(o), o.__dict__, [k for k, v in o.__dict__.items() if type(v) not in _PLAIN]
+
+    @staticmethod
+    def _new(kept: tuple):
+        cls, values, own = kept
+        o = cls.__new__(cls)
+        o.__dict__.update(values)
+        for k in own:
+            o.__dict__[k] = copy_raw(values[k])
+        return o
+
+    def setup(self) -> CamSetup:
+        s = CamSetup.from_dict(copy_raw(self._head))
+        s.tools = [self._new(k) for k in self._tools]
+        s.operations = [self._new(k) for k in self._ops]
+        return s
 
 
 #: vitesses d'un outil dont les changements entrent dans son historique
@@ -1010,7 +1105,13 @@ FEED_KEYS = ('spindle', 'feed', 'finish_feed', 'plunge', 'ramp_feed')
 
 
 #: parcours qui finissent par une passe de finition (`Move.fin`) → la case qui la demande, avec une surépaisseur
-FINISH_PASS = {'contour': 'finish', 'poche': 'finish', 'vcarve': 'vcarve_finish', 'prismatique': 'vcarve_finish'}
+FINISH_PASS = {'contour': 'finish', 'poche': 'finish', 'vcarve': 'vcarve_finish', 'prismatique': 'vcarve_finish',
+               'trochoidal': 'troch_fin_n'}
+
+
+def troch_auto(op) -> bool:
+    """Un usinage trochoïdal en mode automatique (`cam.trochoidal.resolved`) ?"""
+    return getattr(op, 'kind', '') == 'trochoidal' and getattr(op, 'troch_mode', 'auto') != 'manuel'
 
 
 def has_finish_pass(op, tool=None) -> bool:
@@ -1020,6 +1121,9 @@ def has_finish_pass(op, tool=None) -> bool:
     n'en a une qu'en « seulement le reste » ou le long d'un relief)."""
     kind = getattr(op, 'kind', '')
     box = FINISH_PASS.get(kind)
+    if kind == 'trochoidal':                             # ses passes de finition ont leur propre épaisseur
+        n = getattr(op, box, 0)                          # (False : `cut_op`, un parcours sans finition)
+        return (n is not False and troch_auto(op) or int(n or 0) > 0) and getattr(tool, 'kind', '') != 'laser'
     if not (box and getattr(op, box, False)) or float(getattr(op, 'stock', 0.0) or 0.0) <= 1e-9 \
             or getattr(tool, 'kind', '') == 'laser':
         return False
@@ -1087,6 +1191,10 @@ def op_feed(op, tool) -> float:
     d'ébauche. Avec une passe de finition (`has_finish_pass`) : l'avance d'ébauche dans les deux cadres, la finition ne
     vaut que pour sa passe (`move_feed` ; demande du 19/12)."""
     rough = float(getattr(op, 'feed', 0.0) or 0.0) or float(getattr(tool, 'feed', 0.0) or 0.0)
+    if troch_auto(op) and not float(getattr(op, 'feed', 0.0) or 0.0) > 0:
+        from .trochoidal import thinning                 # avance de la fiche, l'amincissement du copeau compensé
+        rough *= thinning(op, tool)
+        rough = float(int(rough)) if rough >= 10 else rough    # arrondie en dessous : jamais plus que le copeau de la fiche
     return rough if rough > 0 and has_finish_pass(op, tool) else frame_feed(op, tool)
 
 
@@ -1105,7 +1213,10 @@ def finish_feed_of(op, tool) -> float:
 def move_feed(m, op, tool) -> float:
     """Avance (mm/min) d'un mouvement de coupe : une passe de finition (`Move.fin`) à l'avance de finition de
     l'opération ou de l'outil s'il y en a une (demande du 14/11, 19 h 45) ; le reste à l'avance du cadre actif."""
-    if getattr(m, 'fin', False):
+    fin = getattr(m, 'fin', False)
+    if isinstance(fin, Rate):                            # avance propre (retour d'une boucle, angle…)
+        return float(fin)
+    if fin:
         f = finish_feed_of(op, tool)
         if f > 0:
             return f
@@ -1141,11 +1252,14 @@ def may_cycle(op, paths=None) -> bool:
 
 #: champs communs qu'une stratégie ne lit pas : masqués, leur valeur gardée (19/12 : 0,25 saisi dans « Passe en Z »,
 #: gravure descendue en une fois à 0,5 — ses paliers sont « Passe en Z de la gravure »)
-UNREAD_FIELDS = {'vcarve': frozenset({'step_down', 'pass_depths'})}
+UNREAD_FIELDS = {'vcarve': frozenset({'step_down', 'pass_depths'}),
+                 'trochoidal': frozenset({'step_down', 'pass_depths'})}
 
 
 def step_field(kind: str) -> str:
     """Le champ de la passe en Z que lit ce parcours."""
+    if kind == 'trochoidal':
+        return 'troch_down'
     return 'vcarve_step' if 'step_down' in UNREAD_FIELDS.get(kind, ()) else 'step_down'
 
 

@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QLabel, QLineEdit, QPu
 from ..core.document import Group
 from ..i18n import tr
 from ..io import mail_log as MLG
+from . import words
 
 #: façons de prendre l'import : (clé, libellé) ; la première d'office
 ARTICLES = (('un', 'Tout l’import = un article (groupe)'), ('fichier', 'Un article par pièce jointe'),
@@ -152,7 +153,7 @@ def retry_later(win) -> None:
 
 #: colonnes du journal montré : (clé, titre)
 COLUMNS = (('traite', 'Traitée le'), ('technicien', 'Technicien'), ('client', 'Client'), ('objet', 'Objet'),
-           ('references', 'Réf(s) produit'), ('reference', 'Référence'), ('quantite', 'Qté'), ('origine', 'Origine'),
+           ('references', 'Références produit'), ('reference', 'Référence'), ('quantite', 'Quantité'), ('origine', 'Origine'),
            ('fichier', 'Message'))
 
 
@@ -201,7 +202,7 @@ class MailLogDialog(QDialog):
         self.filter.textChanged.connect(lambda _t='': self.refill())
         lay.addWidget(self.filter)
         self.table = QTableWidget(0, len(COLUMNS))
-        self.table.setHorizontalHeaderLabels([tr(t) for _k, t in COLUMNS])
+        self.table.setHorizontalHeaderLabels([words.label(tr(t)) for _k, t in COLUMNS])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSortingEnabled(False)
         lay.addWidget(self.table, 1)

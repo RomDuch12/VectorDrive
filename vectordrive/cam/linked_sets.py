@@ -136,6 +136,8 @@ def _overhang(op, diameter: float) -> float:
         out.append(_num(op, 'loop_length') + 2 * _num(op, 'loop_radius'))
     if getattr(op, 'trochoidal', False):
         out.append(_num(op, 'troch_width') or 1.5 * diameter)
+    if getattr(op, 'kind', '') == 'trochoidal':
+        out.append(_num(op, 'troch_slot') or 1.5 * diameter)
     return max(out)
 
 
@@ -292,8 +294,9 @@ def used(setup, k: int, doc=None, zones=None, *, margin=None, anywhere: bool = F
     zones = zones if zones is not None else _Zones(doc, setup, margin, anywhere)
     found: dict = {}
     from . import gamme
-    at = {x.id: i for i, x in enumerate(ops)}
-    for e in gamme.earlier_ops(setup, o):               # ses lignes de gamme d'avant : l'outil qu'elle reprend
+    chain = gamme.earlier_ops(setup, o)
+    at = {x.id: i for i, x in enumerate(ops)} if chain else {}
+    for e in chain:                                   # ses lignes de gamme d'avant : l'outil qu'elle reprend
         if e.id in at and not _apart(e):
             found.setdefault(at[e.id], set()).add('gamme')
     prism = o.kind == 'prismatique' and bool(getattr(o, 'prism_rest', False))

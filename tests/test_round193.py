@@ -44,14 +44,14 @@ class TestRefresh(unittest.TestCase):
         self.assertEqual((plain.text, fixed.text), ('Réf. A12', 'Atelier'))
         self.assertTrue(V.has_clock('|Heure HH:mm|'))
 
-    def test_produced_states_keep_their_date(self):
+    def test_produced_states_follow_the_date(self):
         d, dated, _plain, _fixed = doc_with_texts()
         groups, _lay = V.produce([dated], V.table_of(d), now=MONDAY)
         d.add(groups[0])
         V.refresh_dates(d, WEDNESDAY)
         copy = groups[0].children[0]
-        self.assertEqual(copy.text, 'Lot A12 du 12/10/26')                        # figé à la production
-        self.assertNotIn('template', copy.extra)
+        self.assertEqual(copy.text, 'Lot A12 du 14/10/26')                        # la date du jour de gravure (23/12)
+        self.assertEqual(copy.extra['template'], 'Lot A12 du |Date dd/MM/yy|')    # le lot, lui, est figé
 
 
 class TestPanel(unittest.TestCase):

@@ -123,6 +123,7 @@ class FormatSpec:
     export: Callable | None = None          # export(fenêtre, chemin) : réglages demandés puis écriture
     machine: bool = False                   # programme machine : le dessin est vérifié avant l'écriture
     plugin: str = ''
+    adopt: Callable | None = None           # adopt(dessin, lu) → ce qui est dit (`Api.add_format`)
 
 
 @dataclass
@@ -197,6 +198,9 @@ class Registry:
     quotes: list = field(default_factory=list)
     #: sondes de ces devis : {fonction : ready() → vrai si un devis est réglé}, sans le calculer
     quote_ready: dict = field(default_factory=dict)
+    #: leurs fenêtres, ouvertes depuis le BAT (23/12) : fonction(fenêtre principale, fenêtre du BAT, gravures,
+    #: exec_dialog)
+    quote_windows: list = field(default_factory=list)
     #: page 2 du BAT donnée par un plugin (16/12) : fonction(dessin, gravures, réglage du BAT, devis) → page ou None
     quote_pages: list = field(default_factory=list)
     #: {fonction de `quote_pages` : 'name', 'chosen', 'choose', 'layout', 'prepare', 'note'}
@@ -414,7 +418,7 @@ class Api:
         qui commence par des espaces est décalée d'autant."""
         self._r.bat_pages.append(fn)
 
-    def add_quote(self, fn: Callable, ready: Callable | None = None) -> None:
+    def add_quote(self, fn: Callable, ready: Callable | None = None, window: Callable | None = None) -> None:
         """Devis du dessin pour sa page PDF (demande du 28/11 : « Devis propose aussi sa page PDF totalement
         paramétrable, BaT peut l'imprimer en page 2 ») : `fn(dessin, gravures, réglage du BAT ou None)` → dict du
         devis (`io.quote_page` : 'numero', 'date', 'client', 'reference', 'notes' (plusieurs lignes), 'devise',
@@ -422,8 +426,15 @@ class Api:
         'unite', 'remise'}]) ou None (pas de devis réglé). `ready()` : sonde légère, vrai si un devis est réglé, sans
         le calculer (la fenêtre du BAT le dit sous sa case). « Joindre le devis en page 2 » coché, le BAT met cette page
         après la page technique, à la place de la page des prix (`add_bat_page`) : ce qu'un module y disait va dans
-        les lignes et les remarques de son devis."""
+        les lignes et les remarques de son devis.
+
+        `window(fenêtre principale, fenêtre du BAT, gravures, exec_dialog)` (23/12) ouvre la fenêtre du devis de ces
+        gravures par-dessus le BAT et attend sa fermeture, ou la rend sans l'attendre si `exec_dialog` est faux : le BAT
+        montre alors un bouton « Devis… ». Elle ne change pas le dessin, seulement ce qu'il garde du devis
+        (`Document.extra`), et règle le devis par `portable.settings()`."""
         self._r.quotes.append(fn)
+        if window is not None:
+            self._r.quote_windows.append(window)
         if ready is not None:
             self._r.quote_ready[fn] = ready
 
@@ -522,11 +533,17 @@ class Api:
         self._r.post_providers.append(provider)
 
     def add_format(self, key: str, label: str, extensions, read: Callable | None = None,
-                   write: Callable | None = None, *, export: Callable | None = None, machine: bool = False) -> None:
+                   write: Callable | None = None, *, export: Callable | None = None, machine: bool = False,
+                   adopt: Callable | None = None) -> None:
         """Format de fichier (lecture, écriture ; `export(fenêtre, chemin)` :
-        réglages demandés puis écriture ; `machine` : programme machine)."""
+        réglages demandés puis écriture ; `machine` : programme machine).
+        `adopt(dessin, lu)` : le fichier est importé dans un dessin (ses calques
+        y sont déjà) ; ajoute à `dessin.extra` ses outils et opérations s'ils y
+        ont leur place — valeurs remplacées, jamais modifiées sur place, pour
+        que Défaire les rende — et rend la phrase à dire."""
         exts = tuple(e.lower() if e.startswith('.') else '.' + e.lower() for e in extensions)
-        self._r.formats.append(FormatSpec(key, label, exts, read, write, export, machine, self.info.name))
+        self._r.formats.append(FormatSpec(key, label, exts, read, write, export, machine, self.info.name,
+                                          adopt))
 
     def add_strategy(self, kind: str, label: str, fn: Callable) -> None:
         """Stratégie : fn(doc, setup, op, tool, toolpath, emitter, here)."""

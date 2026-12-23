@@ -38,9 +38,9 @@ class TestHeader(unittest.TestCase):
         self.assertEqual(len(imgs), 1)
         corners = [imgs[0].matrix.apply(c) for c in ((0, 0), (1, 1))]
         (x0, y0), (x1, y1) = corners
-        self.assertAlmostEqual(y0 - y1, proof.LOGO_H, places=6)                 # 10 mm de haut
+        self.assertAlmostEqual(y0 - y1, proof.LOGO_H, places=6)                 # 16 mm de haut (22/12)
         self.assertAlmostEqual(x1 - x0, 2 * proof.LOGO_H, places=6)             # proportions 2:1
-        self.assertGreaterEqual(y1, PH - info.margin - 14)                       # bande d'en-tête, hors du dessin
+        self.assertGreaterEqual(y1, PH - info.margin - proof.head_height(info))   # bande d'en-tête, hors du dessin
         f = pathlib.Path(tempfile.mkdtemp()) / 'bat.pdf'
         proof.write(self.doc, f, info)
         self.assertGreater(f.stat().st_size, 1000)

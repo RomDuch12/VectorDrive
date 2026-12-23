@@ -167,7 +167,8 @@ def save_user(seq: Sequence) -> pathlib.Path:
         raise ValueError('automatisme sans nom')
     f = _file(seq.name)
     f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(seq.to_dict(), ensure_ascii=False, indent=1), encoding='utf-8')
+    from ..io.registry import write_whole_text
+    write_whole_text(f, json.dumps(seq.to_dict(), ensure_ascii=False, indent=1))
     return f
 
 

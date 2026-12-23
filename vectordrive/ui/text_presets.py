@@ -431,10 +431,10 @@ class PresetsDialog(QDialog):
                                                    'prereglages_texte.json', 'JSON (*.json)')
             if not path:
                 return 0
+        from ..io.registry import write_whole_text
         try:
-            with open(path, 'w', encoding='utf-8') as f:
-                json.dump({'format': 'VectorDrive préréglages de texte', 'version': 1, 'prereglages': self.presets},
-                          f, ensure_ascii=False, indent=1)
+            write_whole_text(path, json.dumps({'format': 'VectorDrive préréglages de texte', 'version': 1,
+                                               'prereglages': self.presets}, ensure_ascii=False, indent=1))
         except OSError as ex:
             QMessageBox.warning(self, tr('Préréglages de texte'), tr('Enregistrement impossible : {0}').format(ex))
             return 0

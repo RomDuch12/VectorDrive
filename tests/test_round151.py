@@ -48,7 +48,8 @@ class TestRectOf(unittest.TestCase):
 
 class TestCycles(unittest.TestCase):
     def test_pocket_circle_and_rect(self):
-        tp = run(doc_of(geom.circle((10, 10), 4), geom.rect(30, 0, 20, 10, 2)), 'poche', depth=1.0, stock=0.1)
+        tp = run(doc_of(geom.circle((10, 10), 4), geom.rect(30, 0, 20, 10, 2)), 'poche', depth=1.0, stock=0.1,
+                 finish=True)
         kinds = [c['kind'] for c in tp.cycles]
         self.assertEqual(sorted(kinds), ['poche_cercle', 'poche_rectangle'])
         circ = next(c for c in tp.cycles if c['kind'] == 'poche_cercle')

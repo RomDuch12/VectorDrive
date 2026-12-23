@@ -483,6 +483,18 @@ class ContoursMixin:
         restent dans le dessin."""
         return {id(leaf) for leaf, s in zip(self._selected_leaves(), new) if s.path.contours}
 
+    def _each_path(self, title: str, fn, shapes: list) -> list | None:
+        """Une forme par forme de `shapes`, son tracé passé par `fn`, dans le fil de calcul ; None : annulé."""
+        from ...core import progress as P
+
+        def work():
+            out = []
+            for k, s in enumerate(shapes):
+                P.step(k, len(shapes))
+                out.append(Shape(path=fn(s.path), tool=s.tool))
+            return out
+        return self._tracked(title, work)
+
     def var_stroke(self, params: dict | None = None) -> list:
         """Traits choisis remplacés par des bandes de largeur variable."""
         from ...core import varstroke as VS
@@ -503,7 +515,9 @@ class ContoursMixin:
             return []
         spec = VS.VarStrokeSpec(profile=p['profile'], w_start=float(p['w_start']), w_end=float(p['w_end']),
                                 waves=int(p['waves']))
-        new = [Shape(path=VS.var_stroke(s.path, spec), tool=s.tool) for s in shapes]
+        new = self._each_path(tr('Largeur variable'), lambda q: VS.var_stroke(q, spec), shapes)
+        if new is None:
+            return []
         used = self._with_result(new)
         new = [s for s in new if s.path.contours]
         if new:
@@ -523,7 +537,10 @@ class ContoursMixin:
                        ('ratio', float, 0.1, tr('Épaisseur de la plume (part de sa largeur, 0 : plate, 1 : ronde)'))], params=params)
         if p is None:
             return []
-        new = [Shape(path=VS.nib_stroke(s.path, float(p['width']), float(p['angle']), float(p['ratio'])), tool=s.tool) for s in shapes]
+        new = self._each_path(tr('Plume calligraphique'), lambda q: VS.nib_stroke(
+            q, float(p['width']), float(p['angle']), float(p['ratio'])), shapes)
+        if new is None:
+            return []
         used = self._with_result(new)
         new = [s for s in new if s.path.contours]
         if new:
@@ -556,7 +573,10 @@ class ContoursMixin:
         if abs(float(p['radius'])) < 1e-9:
             self.statusBar().showMessage(tr('Rayon nul : rien à faire.'), 5000)
             return []
-        new = [Shape(path=EN.stroke(s.path, float(p['radius']), p['corner'], p['end']), tool=s.tool) for s in shapes]
+        new = self._each_path(tr('Contour du trait'), lambda q: EN.stroke(q, float(p['radius']), p['corner'], p['end']),
+                              shapes)
+        if new is None:
+            return []
         used = self._with_result(new)
         new = [s for s in new if s.path.contours]
         if not new:
@@ -1275,17 +1295,38 @@ class ContoursMixin:
         if not shapes:
             QMessageBox.information(self, tr('Décomposer'), tr('Sélectionnez au moins un objet.'))
             return
-        rep = {}
-        for s in shapes:
-            parts = []
-            for p in C.explode(s.path):
-                c = copy.copy(s)
-                c.path = p
-                c.filled = False
-                parts.append(c)
-            rep[id(s)] = parts
+        from ...core import memory, progress
+
+        def split(entry=None) -> tuple:
+            """Les traits de chaque forme et, avec `entry`, leurs chemins d'affichage (et leurs cadres) d'avance."""
+            rep, ready = {}, []
+            with memory.bulk():                          # (des dizaines de milliers de traits neufs)
+                for s in shapes:
+                    progress.check()
+                    parts = []
+                    for p in C.explode(s.path):
+                        c = copy.copy(s)
+                        c.path = p
+                        c.filled = False
+                        parts.append(c)
+                        if entry is not None:
+                            p.bbox()
+                            ready.append(entry(p))
+                    rep[id(s)] = parts
+            return rep, ready
+        ready = []
+        if sum(s.path.segment_count() for s in shapes) > 5000:       # un gros dessin : dans un fil, avec Annuler
+            from ..canvas import display_entry
+            from ..progress import Cancelled, run
+            try:
+                rep, ready = run(self, tr('Décomposer'), split, display_entry)
+            except Cancelled:
+                return
+        else:
+            rep = split()[0]
         self.push_undo()
         out = self._replace_in_layers(shapes, rep)
+        self.canvas.keep_entries(ready)
         self.canvas.invalidate()
         self.canvas.select(out)
         self._on_doc_changed()

@@ -16,7 +16,7 @@ from tests.test_round672 import full_hd, tab_index  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
 BEFORE = 'avant : les onglets 3D restaient en 2D, sous le titre CAD'
-THREE_D = ('CAO 3D', 'Design 3D', 'Design STEP', 'FAO 3D')        # les rubans de la 3D
+THREE_D = ('Vue 3D', 'CAO 3D', 'Design 3D', 'Design STEP', 'FAO 3D')        # les rubans de la 3D
 MOVED = {'anim_3d': 'CAO 3D', 'cam_project': 'FAO 3D'}
 
 
@@ -80,7 +80,7 @@ class Tabs(Base):
         w.set_view_mode('2d')
         self.assertEqual(r.tabText(r.currentIndex()), 'CAD', BEFORE)     # caché : CAD le remplace
         w.set_view_mode('3d')
-        self.assertEqual(r.tabText(r.currentIndex()), 'CAO 3D')          # CAD choisi : CAO 3D en 3D
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue 3D')          # l'onglet de la vue (20/12)
         r.setCurrentIndex(tab_index(r, 'Vue'))
         w.set_view_mode('2d')
         self.assertEqual(r.tabText(r.currentIndex()), 'Vue')             # un onglet commun : il reste
@@ -191,7 +191,7 @@ class Commands(Base):
         places = w.action_places()
         self.assertTrue(places['solid_extrude'].startswith('Design 3D (en 3D) › '), (places['solid_extrude'], BEFORE))
         self.assertTrue(places['galbe'].startswith('CAO 3D (en 3D) › '), places['galbe'])
-        self.assertTrue(places['anim_3d'].startswith('CAO 3D (en 3D) › Vues 3D'), places['anim_3d'])
+        self.assertTrue(places['anim_3d'].startswith('Vue 3D (en 3D) › Outils'), places['anim_3d'])   # 20/12
         where = [p for p, _b in FS.places(w, 'cam_project')]
         self.assertTrue(any(p.startswith('FAO 3D (en 3D)') for p in where), where)   # recherche de commande
         w.set_view_mode('3d')

@@ -574,7 +574,8 @@ def save_user(t: Theme) -> pathlib.Path:
     d = user_dir()
     d.mkdir(parents=True, exist_ok=True)
     f = d / f'{t.key}.json'
-    f.write_text(json.dumps(t.to_json(), ensure_ascii=False, indent=1), encoding='utf-8')
+    from ..io.registry import write_whole_text
+    write_whole_text(f, json.dumps(t.to_json(), ensure_ascii=False, indent=1))
     return f
 
 
@@ -653,6 +654,45 @@ def _bg(v: str) -> str:
     return v
 
 
+def box_edge(t: Theme) -> str:
+    """Le contour d'une case décochée : du fond vers le texte, jusqu'à se voir (contraste de 3 au moins) sur tous les
+    fonds où il y en a."""
+    c = t.colors
+    bg, text = _first(c['window']), _first(c['window_text'])
+    backs = [_first(c[k]) for k in ('window', 'base', 'alt_base', 'button', 'ribbon', 'main') if c.get(k)]
+    backs.append(mix(bg, W, 0.05))                       # la carte des options (`option_cards.colors`)
+    for i in range(6, 20):
+        edge = mix(bg, text, i / 20)
+        if min(contrast(edge, b) for b in backs) >= 3.3:
+            return edge
+    return text
+
+
+def _first(v: str) -> str:
+    return v.split(';')[0]
+
+
+def box_sheet(t: Theme) -> str:
+    """Cases et ronds décochés d'un thème sombre (22/12) : Fusion tire leur contour du fond, assombri ; sur un fond
+    sombre il ne se voyait pas. Dans la feuille de la fenêtre, refaite de toute façon à chaque bascule, jamais dans un
+    style ni une feuille de l'application (tout y serait repoli deux fois). Cochés, ou en thème clair : ceux de
+    Fusion."""
+    if not t.dark:
+        return ''
+    edge, base = box_edge(t), _first(t.colors['base'])
+    off, dim = '::indicator:unchecked', mix(edge, _first(t.colors['window']), 0.45)
+    boxes = [w + off for w in ('QCheckBox', 'QGroupBox', 'QAbstractItemView')]
+    return '\n'.join((
+        f'{", ".join(boxes + ["QRadioButton" + off])} '
+        f'{{ width: 12px; height: 12px; border: 1px solid {edge}; background: {base}; }}',
+        f'{", ".join(boxes)} {{ border-radius: 2px; }}',
+        f'QRadioButton{off} {{ border-radius: 7px; }}',
+        f'{", ".join(w + ":hover" for w in boxes[:1] + ["QRadioButton" + off])} '
+        f'{{ border-color: {_first(t.colors["window_text"])}; }}',
+        f'{", ".join(w + ":disabled" for w in boxes + ["QRadioButton" + off])} {{ border-color: {dim}; }}',
+    ))
+
+
 def stylesheet(t: Theme, *, density: str = 'normale', radius: int = 3, captions: str = 'theme') -> str:
     """Feuille de style de la fenêtre principale (ruban, panneaux, état)."""
     c = t.colors
@@ -687,6 +727,7 @@ def stylesheet(t: Theme, *, density: str = 'normale', radius: int = 3, captions:
         lines.append(f'QWidget#dockBar {{ background: {c["panel_title"]}; }}')
         lines.append(f'QWidget#dockBar QLabel, QWidget#dockBar QToolButton '
                      f'{{ color: {c.get("panel_title_text") or W}; }}')
+    lines.append(box_sheet(t))
     return '\n'.join(lines) + '\n'
 
 

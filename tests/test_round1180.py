@@ -1050,7 +1050,7 @@ class Library(Base):
         text = MainWindow.adoption_text(None, P.LAST)
         self.assertIn(str(old), text)                                       # le dossier source
         self.assertIn('2 dossier(s) favori(s)', text)
-        self.assertIn('1 dossier(s) de la bibli', text)
+        self.assertIn('1 dossier(s) de la bibliothèque', text)
 
     def test_favorites_are_not_local_keys(self):
         from vectordrive.ui.main_window import MainWindow

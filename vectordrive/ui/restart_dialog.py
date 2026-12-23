@@ -60,7 +60,7 @@ class RestartDialog(QDialog):
         self.resize(560, 560)
         self.moves = moves
         self.all_rows = restart.rows(moves)
-        self.entries = restart.entries(moves)
+        self.entries = restart.entries(moves, restart.raised(op, moves) if op is not None else 0.0)
         self.entry_set = set(self.entries)
         span = restart.current(op, moves) if op is not None else None
         self.start, self.end = span if span else (self.all_rows[0], self.all_rows[-1])

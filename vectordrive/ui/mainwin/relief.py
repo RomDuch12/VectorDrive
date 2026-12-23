@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from ...core.document import Shape, Text
+from .. import words
 from ..canvas import _leaves
 from ...i18n import tr
 
@@ -43,7 +44,7 @@ class ReliefMixin:
             last = self.settings.value('galbe/dernier', None)
             spec = GB.GalbeSpec.from_dict(last) if isinstance(last, dict) else GB.GalbeSpec()
             labels = {
-                'z_max': tr('Z max. (mm)'), 'z_min': tr('Z min. (mm)'), 'distance': tr('Distance max. (mm)'),
+                'z_max': words.label(tr('Z maximal (mm)')), 'z_min': words.label(tr('Z minimal (mm)')), 'distance': words.label(tr('Distance maximale (mm)')),
                 'start_angle': tr('Angle de départ (°, 90 : vertical)'),
                 'end_angle': tr('Angle d\'arrivée (°, 0 : sommet plat)'),
                 'resolution': tr('Pas de la carte (mm)'), 'margin': tr('Fond autour (mm)'),
@@ -535,10 +536,10 @@ class ReliefMixin:
         fields_ = {
             'relief_z_align': [('ref', str, 'bas', tr('Point de référence')), ('target', float, 0.0,
                                 tr('Déplacer vers Z (mm)')), ('value', float, 0.0, tr('Cote de référence (mm)'))],
-            'relief_dynamic': [('z_max', float, round(float(H.max()), 3), tr('Z max. (mm)')),
+            'relief_dynamic': [('z_max', float, round(float(H.max()), 3), words.label(tr('Z maximal (mm)'))),
                                ('gamma', float, 1.0, tr('Courbure (1 : linéaire)'))],
-            'relief_volume': [('z_min', float, 0.0, tr('Z min. (mm)')),
-                              ('z_max', float, round(float(H.max()), 3), tr('Z max. (mm)'))],
+            'relief_volume': [('z_min', float, 0.0, words.label(tr('Z minimal (mm)'))),
+                              ('z_max', float, round(float(H.max()), 3), words.label(tr('Z maximal (mm)')))],
             'relief_slice': [('z_low', float, 0.0, tr('Cote basse (mm)')),
                              ('z_high', float, round(float(H.max()), 3), tr('Cote haute (mm)')),
                              ('rebase', bool, True, tr('Poser la tranche sur le fond'))],

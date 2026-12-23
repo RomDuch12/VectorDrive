@@ -466,7 +466,8 @@ class TextLayoutMixin:
             t.extra.pop('line_mode', None)               # la valeur donnée remplace le mode d'interligne
         t.align, t.line_spacing = v['align'], v['line_spacing']
         if v['fit']['width'] > 0:
-            t.extra['fit'] = v['fit']
+            keep = fit if fit.get('mode') == v['fit']['mode'] == 'size' else {}     # sa hauteur de boîte, sa taille
+            t.extra['fit'] = {**keep, **v['fit']}
         else:
             t.extra.pop('fit', None)
             t.spacing, t.width_ratio = v['spacing'], 1.0

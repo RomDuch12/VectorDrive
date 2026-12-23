@@ -383,6 +383,30 @@ def rough_faster(setup, toolpaths) -> list:
     return out
 
 
+def same_twice(setup, toolpaths) -> list:
+    """Opérations différentes qui font exactement la même coupe (même outil, mêmes mouvements en matière) : un texte par
+    paire. Un parcours créé deux fois doublait la durée sans un mot. Pas pour un laser ni un fil : on y repasse exprès."""
+    ops = {o.id: o for o in setup.operations}
+    kept: dict = {}
+    out = []
+    for tp in toolpaths:
+        op, tool = ops.get(tp.op_id), setup.tool(tp.tool_id)
+        if op is None or tool is None or tool.kind == 'laser' or str(op.kind).startswith(('laser', 'fil')):
+            continue
+        cut = [m for m in tp.moves if m.kind != 'rapid']
+        cycles = list(tp.cycles or ())
+        if not cut and not cycles:
+            continue
+        near = kept.setdefault((tp.tool_id, len(cut), len(cycles)), [])
+        twin = next((o for o, c, y in near if o is not op and c == cut and y == cycles), None)
+        if twin is None:
+            near.append((op, cut, cycles))
+        else:
+            out.append(f'« {op.name or op.kind} » (n° {setup.operations.index(op) + 1}) refait exactement la même coupe '
+                       f'que « {twin.name or twin.kind} » (n° {setup.operations.index(twin) + 1}) : en double ?')
+    return out
+
+
 def unread_steps(setup, toolpaths) -> list:
     """Gravures 2,5D de ces parcours dont « Passe en Z » est réglée, plus petite que la profondeur, ou « Profondeurs des
     passes » remplie, et « Passe en Z de la gravure » à 0 : un texte chacune. La gravure ne lit que la dernière : l'outil
@@ -437,7 +461,7 @@ def lost_text(op) -> str:
 def _left_full(setup, op, toolpaths) -> str:
     """La suite d'un avis « ne produit aucun parcours » : la première gravure au cône d'après, qui trouvera la matière que cette
     opération (détourage, poche) devait enlever ; '' sinon."""
-    if op is None or op.kind not in ('contour', 'poche') or op not in setup.operations:
+    if op is None or op.kind not in ('contour', 'poche', 'trochoidal') or op not in setup.operations:
         return ''
     paths = {tp.op_id: tp for tp in toolpaths if tp.moves}
     for o in setup.operations[setup.operations.index(op) + 1:]:
@@ -599,6 +623,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
     for text in laser_entries(setup, toolpaths):                   # deux durées pour une entrée
         add((BLOQUANT, text))
     for text in rough_faster(setup, toolpaths):                    # ébauche plus vive que la finition
+        add((ATTENTION, text))
+    for text in same_twice(setup, live):                           # créée deux fois
         add((ATTENTION, text))
     for text in unread_steps(setup, toolpaths):                    # gravure : passe en Z réglée au mauvais endroit
         add((ATTENTION, text))

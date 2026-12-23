@@ -52,6 +52,7 @@ DEFAULTS: dict[str, dict] = {
     'gravure': {'rules': _n('conique', 'fraise', 'boule', 'profil')},
     'contour': {'rules': _n('fraise', 'boule')},
     'poche': {'rules': _n('fraise', 'boule')},
+    'trochoidal': {'rules': _n('fraise')},
     'percage': {'rules': _n('foret', 'fraise')},
     'vcarve': {'rules': _n('conique')},
     'prismatique': {'rules': _n('conique')},

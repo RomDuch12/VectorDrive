@@ -293,8 +293,10 @@ class TestPage(unittest.TestCase):
         s = square()
         BR.make(s, 100, 80, thickness=3)
         seen, _p = spoken(doc_of(s), proof.ProofInfo(legend=False, prices=False))
-        self.assertTrue(any('100 × 80 mm' in t for t in seen))
-        self.assertTrue(any(t.endswith('ép. 3') or 'ép. 3' in t for t in seen))
+        self.assertFalse(any('100 × 80 mm' in t for t in seen))                    # plus au cartouche (22/12) :
+        self.assertIn('100', seen)                                                # le dessin le dit
+        self.assertIn('80', seen)
+        self.assertTrue(any('ép. 3' in t for t in seen))
 
     def test_theme(self):
         s = square()

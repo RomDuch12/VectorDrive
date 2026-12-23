@@ -145,7 +145,8 @@ def write_bytes(tp: Toolpath, comment: str = '', tool_number: int = 0, tool_diam
 
 
 def write(tp: Toolpath, path, **kw) -> None:
-    pathlib.Path(path).write_bytes(write_bytes(tp, **kw))
+    from ..io.registry import write_whole
+    write_whole(path, write_bytes(tp, **kw))
 
 
 _NUM = re.compile(r'\.\d{3}$')

@@ -5,17 +5,29 @@ Méthodes de `MainWindow` rangées ici par sujet (outil `split_mw.py`, texte inc
 from __future__ import annotations
 
 import copy
+import sys
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QMenu
 
-from ...core.document import Layer
+from ...cam.model import copy_raw
+from ...core.document import Layer, prepare_steps
 from ...i18n import tr
 
 
 #: dernier élément d'un pas : {opération : ses objets d'avant}, et rien d'autre de la FAO — annuler une commande du
 #: dessin n'efface pas le travail fait après dans les opérations (`ShapesMixin._ops_follow`, 19/12)
 OPS_ITEMS = 'fao_objets'
+
+#: dernier élément d'un pas qui porte le réglage FAO : les parcours calculés d'alors (`CamPanel.paths_kept`), qui
+#: reviennent avec leur opération sans recalcul ; None : lâchés (trop vieux), à recalculer
+PATHS = 'fao_parcours'
+#: mouvements de parcours gardés pour cela, au plus, dans une pile ; les pas les plus anciens les lâchent d'abord
+PATHS_MOVES = 500_000
+
+
+#: marque du pas posé, laissée dans la fonction qui l'a posé : elle disparaît avec elle, quand la commande est finie
+MARK = '__pas_de_defaire__'
 
 
 class UndoMixin:
@@ -40,9 +52,13 @@ class UndoMixin:
         LK.prime(self.canvas.doc, self._links_state())    # l'état des originaux avant la modification
         snap = self._snapshot() + (label or self._undo_label(),)
         keys = tuple(keys) + (('fao',) if with_cam else ())
-        snap += ({k: copy.deepcopy(self.canvas.doc.extra.get(k)) for k in keys},)      # (`_ops_follow` y ajoute)
+        snap += ({k: copy_raw(self.canvas.doc.extra.get(k)) for k in keys},)      # (`_ops_follow` y ajoute)
+        if 'fao' in keys:
+            snap[7][PATHS] = self._paths_kept()
         self._undo.append(snap)
+        self._fold_steps(self._undo)
         self._undo_pushes = getattr(self, '_undo_pushes', 0) + 1          # pile pleine : la longueur ne bouge plus
+        self.step_opened(sys._getframe(1))
         held = getattr(self, '_agent_ref', None)
         if held is not None and not getattr(self, '_agent_visit', 0) and (
                 not self.docs or not (0 <= self.doc_index < len(self.docs))
@@ -57,6 +73,91 @@ class UndoMixin:
         guard = getattr(self, 'fao_guard', None)
         if guard is not None:                            # les formes des parcours avant la modification
             guard.before_change()
+
+    def _fold_steps(self, stack: list) -> None:
+        """Les pas gardés ne tiennent pas chacun une copie des tracés simplement déplacés (`document.fold_steps`)."""
+        from ...core.document import fold_steps
+        self._settle_now()
+        fold_steps(stack, self.canvas.doc.layers)
+        self._cap_paths(stack)
+
+    _settling = None            # après Ctrl+Z : (pile à replier, dessin, pile à préparer), puis (None, None, travail)
+
+    def _settle_later(self, stack: list, ahead: list) -> None:
+        """Ctrl+Z et Ctrl+Y rendent la main avant de ranger (23/12, très gros dessin : jusqu'à 1,5 s d'attente) :
+        `stack` est repliée une fois le dessin affiché, puis les deux prochains pas de `ahead` sont refaits d'avance,
+        par petits bouts, pour revenir aussitôt eux aussi."""
+        self._settling = (stack, self.canvas.doc, ahead)
+        QTimer.singleShot(0, self, self._settle)
+
+    def _settle_now(self) -> None:
+        """Le repli qui attendait encore (touches tenues enfoncées, script) : fait avant un autre pas."""
+        job, self._settling = self._settling, None
+        if job is not None and job[0] is not None:
+            from ...core.document import fold_steps
+            fold_steps(job[0], job[1].layers)
+
+    def _settle(self) -> None:
+        job = self._settling
+        if job is None:
+            return
+        if job[0] is not None:
+            self._settle_now()
+            self._settling = (None, None, prepare_steps(job[2][-2:]))
+        elif next(job[2], self) is self:                 # plus rien à refaire
+            self._settling = None
+            return
+        QTimer.singleShot(0, self, self._settle)
+
+    def _cap_paths(self, stack: list) -> None:
+        """Les parcours gardés dans `stack` : `PATHS_MOVES` mouvements au plus ; tout de suite, jamais remis à plus
+        tard (un autre dessin peut être montré entre-temps)."""
+        left = PATHS_MOVES                               # les parcours gardés : les plus récents seulement
+        seen = {id(tp) for tp in getattr(getattr(self, 'cam_panel', None), 'toolpaths', None) or ()}
+        for snap in reversed(stack):
+            kept = snap[7].get(PATHS) if len(snap) > 7 else None
+            for tp in kept['parcours'] if kept else ():
+                if id(tp) not in seen:
+                    seen.add(id(tp))
+                    left -= sum(len(m) for m in (tp.moves, tp.unfaced or (), tp.uncut[0] if tp.uncut else ()))
+            if kept and left < 0:
+                snap[7][PATHS] = None
+
+    def _paths_kept(self) -> dict | None:
+        fn = getattr(getattr(self, 'cam_panel', None), 'paths_kept', None)
+        return fn() if fn is not None else None
+
+    def step_opened(self, frame) -> None:
+        """Le dernier pas est celui de la commande `frame` (cette fonction et celles du même fichier qui l'ont appelée),
+        tant qu'elle n'a pas rendu la main : ce qu'elle change ensuite dans le réglage FAO en fait partie
+        (`fao_covered`). La marque vit dans les variables de la fonction (Python 3.13 et plus : `f_locals` s'écrit)."""
+        mark, name = (self._undo_pushes, id(self._undo[-1])), frame.f_code.co_filename
+        while frame is not None and frame.f_code.co_filename == name:
+            frame.f_locals[MARK] = mark
+            frame = frame.f_back
+
+    def fao_covered(self) -> bool:
+        """Le réglage FAO va changer : le pas de la commande en cours le rend-il déjà ? Un pas posé pour le dessin seul
+        retient alors aussi le réglage d'avant. Faux : ce changement est un pas à lui (`CamPanel.save`)."""
+        if self._replaying:
+            return True
+        if not getattr(self, '_undo_held', False):
+            if not self._undo:
+                return False
+            mark, f = (getattr(self, '_undo_pushes', 0), id(self._undo[-1])), sys._getframe(1)
+            while f is not None and f.f_locals.get(MARK) != mark:
+                f = f.f_back
+            if f is None:
+                return False
+        top = self._undo[-1] if self._undo else ()
+        if len(top) > 7 and 'fao' not in top[7]:
+            fao = copy_raw(self.canvas.doc.extra.get('fao'))
+            items = top[7].pop(OPS_ITEMS, {})            # (objets déjà suivis par la commande : ceux d'avant)
+            for op in (fao or {}).get('operations') or ():
+                if op.get('id') in items:
+                    op['items'] = list(items[op['id']])
+            top[7].update({'fao': fao, PATHS: self._paths_kept()})
+        return True
 
     def one_undo(self, label: str | None = None, **kw):
         """Un seul pas d'annulation pour plusieurs modifications qui en poseraient chacune un (formulaire commun des
@@ -191,7 +292,20 @@ class UndoMixin:
         m.deleteLater()
 
     def _restore(self, snap) -> None:
+        try:
+            self._put_back(snap)
+        finally:
+            self._read_once(False)
+
+    def _read_once(self, on: bool) -> None:
+        fn = getattr(getattr(self, 'cam_panel', None), 'read_once', None)
+        if fn is not None:
+            fn(on)
+
+    def _put_back(self, snap) -> None:
+        from ...core.document import unfold_step
         self._forget_lost()
+        unfold_step(snap)
         d = self.canvas.doc
         d.layers, d.plate, d.tools, d.active = snap[:4]
         if len(snap) > 4:
@@ -204,7 +318,11 @@ class UndoMixin:
         if len(snap) > 7:                                # pas qui porte aussi des réglages du document
             cam = getattr(self, 'cam_panel', None) if 'fao' in snap[7] or OPS_ITEMS in snap[7] else None
             before = [o.id for o in cam.setup().operations] if cam is not None else None
+            was = {op.get('id'): op for op in self._raw_ops()}
+            tools = list((d.extra.get('fao') or {}).get('tools') or ())
             for k, v in snap[7].items():
+                if k == PATHS:
+                    continue
                 if k == OPS_ITEMS:
                     for op in self._raw_ops():
                         if op.get('id') in v:
@@ -212,9 +330,13 @@ class UndoMixin:
                 elif v is None:
                     d.extra.pop(k, None)
                 else:
-                    d.extra[k] = copy.deepcopy(v)
+                    d.extra[k] = copy_raw(v)
+        self._read_once(True)                            # réglage remis : plus rien ne le change sur place d'ici la fin
+        if len(snap) > 7:
             if cam is not None:
                 cam.refresh()
+                if 'fao' in snap[7] and hasattr(cam, 'paths_back'):
+                    cam.paths_back(snap[7].get(PATHS), was, tools)       # les parcours de ces opérations, sans calcul
                 cam.follow_order(before)                 # parcours dans l'ordre des opérations remises
                 cam.stock_changed()                      # brut remis : les déplacements gris le suivent (2D, 3D)
         self.canvas.selection = []
@@ -230,7 +352,8 @@ class UndoMixin:
         out = self._snapshot() + (self._label_of(s),)
         if len(s) > 7:
             out += ({k: {op['id']: list(op.get('items') or []) for op in self._raw_ops() if op.get('id') in s[7][k]}
-                     if k == OPS_ITEMS else copy.deepcopy(self.canvas.doc.extra.get(k)) for k in s[7]},)
+                     if k == OPS_ITEMS else self._paths_kept() if k == PATHS
+                     else copy_raw(self.canvas.doc.extra.get(k)) for k in s[7]},)
         return out
 
     def _raw_ops(self) -> list:
@@ -255,10 +378,13 @@ class UndoMixin:
             guard = getattr(self, 'fao_guard', None)
             if guard is not None:                        # formes à la base d'un parcours : comparées après (20/11)
                 guard.history_before()
+            self._settle_now()
             s = self._undo.pop()
             self._redo.append(self._counter_snapshot(s))
             self._links_cache = {}                        # le dessin revient en arrière, copies comprises
             self._restore(s)
+            self._cap_paths(self._redo)
+            self._settle_later(self._redo, self._undo)
             back = getattr(self, '_import_view', None)    # un import qui avait porté la vue : rendue (17/12),
             if back is not None and back[0] is s:         # sauf si l'utilisateur l'a changée depuis
                 import math
@@ -278,10 +404,13 @@ class UndoMixin:
             guard = getattr(self, 'fao_guard', None)
             if guard is not None:
                 guard.history_before()
+            self._settle_now()
             s = self._redo.pop()
             self._undo.append(self._counter_snapshot(s))
             self._links_cache = {}
             self._restore(s)
+            self._cap_paths(self._undo)
+            self._settle_later(self._undo, self._redo)
             self._history_changed()
             if guard is not None:
                 guard.history_after()

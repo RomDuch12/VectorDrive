@@ -410,6 +410,17 @@ class StatusMixin:
             layer = next((x for same in (lambda x: x is was, lambda x: x.id == was.id, lambda x: x.name == was.name)
                           for x in layers if same(x)), None)
 
+        home, top = {}, set()                            # objet → son calque ; ceux du premier niveau : le dessin
+        if layer is not None:                            # parcouru une fois, pas une fois par objet (22/12)
+            def walk(items, L):
+                for x in items:
+                    home.setdefault(id(x), L)
+                    if isinstance(x, Group):
+                        walk(x.children, L)
+            for L in self.canvas.doc.layers:
+                top.update(id(x) for x in L.items)
+                walk(L.items, L)
+
         def todo(t):
             leaves = list(_leaves([t]))
             return ((on['outil'] and any(x.tool != props['outil'] for x in leaves))
@@ -417,13 +428,13 @@ class StatusMixin:
                         and any(isinstance(x, Shape) and bool(x.filled) != props['plein'] for x in leaves))
                     or (on['texte'] and props['texte'] is not None
                         and any(isinstance(x, Text) and TX.text_format(x) != props['texte'] for x in leaves))
-                    or (layer is not None and self._layer_of(t) is not layer
-                        and any(x is t for L in self.canvas.doc.layers for x in L.items)))
+                    or (layer is not None and home.get(id(t)) is not layer and id(t) in top))
         work = [t for t in targets if todo(t)]
         if not work:
             self.statusBar().showMessage(tr('Ces objets ont déjà ces propriétés.'), 5000)
             return 0
         self.push_undo(tr('Reproduire les propriétés'))
+        moved = []                                       # objets du premier niveau qui changent de calque
         for t in work:
             if on['outil']:
                 t.tool = props['outil']
@@ -434,10 +445,13 @@ class StatusMixin:
                     x.filled = props['plein']
                 if on['texte'] and props['texte'] is not None and isinstance(x, Text) and TX.apply_format(x, props['texte']):
                     drop_source_object(x)
-            src = self._layer_of(t)
-            if layer is not None and src is not layer and any(x is t for x in src.items):
-                src.items = [x for x in src.items if x is not t]          # objet du premier niveau : il change de calque
-                layer.items.append(t)
+            if layer is not None and home.get(id(t)) is not layer and id(t) in top:
+                moved.append(t)
+        if moved:
+            gone = {id(t) for t in moved}
+            for L in {id(home[k]): home[k] for k in gone}.values():
+                L.items = [x for x in L.items if id(x) not in gone]
+            layer.items.extend(moved)
         self.canvas.invalidate()
         self._on_selection()
         self._on_doc_changed()
@@ -599,7 +613,7 @@ class StatusMixin:
             self.statusBar().showMessage(tr('Sélectionnez un ou plusieurs objets.'), 4000)
             return []
         self.push_undo(tr('Copie liée'))
-        homes = [doc.layer_of(it) for it in sel]
+        homes = doc.layers_of(sel)
         out = []
         for it, home in zip(sel, homes):
             c = LK.make(it, LK.OFFSET if dx is None else dx, -LK.OFFSET if dy is None else dy)

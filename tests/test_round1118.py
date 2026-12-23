@@ -156,30 +156,30 @@ class Bibli(unittest.TestCase):
         self.p.show_folder(self.tmp)
         self.select_in_list(self.b)
         texts, m = self.menu_texts(self.p.list)
-        self.assertIn('Ajouter à la bibli', texts)
-        i = texts.index('Ajouter à la bibli')
+        self.assertIn('Ajouter à la bibliothèque', texts)
+        i = texts.index('Ajouter à la bibliothèque')
         self.assertTrue(texts[i - 1].endswith('Ajouter aux favoris'), 'juste après les favoris')
         m.actions()[i].trigger()
         self.assertEqual(self.children(), [str(self.a), str(self.b)])
         self.p.show_folder(self.tmp)
         self.select_in_list(self.b)
         texts, m = self.menu_texts(self.p.list)
-        self.assertIn('Retirer de la bibli', texts)
-        m.actions()[texts.index('Retirer de la bibli')].trigger()
+        self.assertIn('Retirer de la bibliothèque', texts)
+        m.actions()[texts.index('Retirer de la bibliothèque')].trigger()
         self.assertEqual(self.children(), [str(self.a)])
 
     def test_right_click_file_has_no_bibli(self):
         self.p.show_folder(self.a)
         self.select_in_list(self.a / 'logo.svg')
         texts, _m = self.menu_texts(self.p.list)
-        self.assertNotIn('Ajouter à la bibli', texts)
+        self.assertNotIn('Ajouter à la bibliothèque', texts)
 
     def test_right_click_in_tree(self):
         it = self.node().child(0)
         self.p.tree.setCurrentItem(it)
         texts, m = self.menu_texts(self.p.tree)
-        self.assertIn('Retirer de la bibli', texts)
-        m.actions()[texts.index('Retirer de la bibli')].trigger()
+        self.assertIn('Retirer de la bibliothèque', texts)
+        m.actions()[texts.index('Retirer de la bibliothèque')].trigger()
         self.assertEqual(self.children(), [])
         self.assertIn(FB.BIBLI, self.top(), 'la Bibli reste, vide')
 
@@ -218,7 +218,7 @@ class Bibli(unittest.TestCase):
                   if self.p.tree.topLevelItem(i).data(0, UR) == str(sysr))
         self.p.tree.setCurrentItem(it)
         texts, _m = self.menu_texts(self.p.tree)
-        self.assertNotIn('Ajouter à la bibli', texts, 'déjà montré d\'office : sans effet')
+        self.assertNotIn('Ajouter à la bibliothèque', texts, 'déjà montré d\'office : sans effet')
 
     def test_drop_folder_on_bibli(self):
         self.assertEqual(self.p.place_files([str(self.b), str(self.a / 'logo.svg')], FB.BIBLI), 1)

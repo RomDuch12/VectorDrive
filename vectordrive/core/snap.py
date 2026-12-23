@@ -658,7 +658,7 @@ class Snap:
         return n
 
     def clear_tracking(self) -> None:
-        """Un outil commence : le repérage repart de rien, sauf les marqueurs posés à la main, que l'outil reprend (ils
-        s'oublient à sa fin : `Canvas.forget_marks`)."""
+        """Un outil commence ou finit : le repérage repart de rien, sauf les marqueurs posés à la main, gardés d'un
+        outil à l'autre (jusqu'à Échap avec la flèche : `Canvas.forget_marks`)."""
         marks = [] if self.auto_marks else self.tracked
         self.tracked, self.track_lines, self.anchor, self.ext_ends, self.par_dir = marks, [], None, [], None

@@ -20,8 +20,12 @@ réécrire le fichier à l'identique. On n'aplatit qu'au moment de dessiner
 from __future__ import annotations
 
 import math
+import threading
+import weakref
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator, Sequence
+
+from . import geom_native as _GN
 
 Point = tuple[float, float]
 
@@ -371,6 +375,9 @@ def _cubic_length(s: 'Cubic') -> float:
     return _integrate_speed(speed)
 
 
+_GL_NODES: list = []                                     # points et poids de `batch_lengths`, faits une fois
+
+
 def batch_lengths(segs) -> list[float]:
     """Longueurs exactes d'une liste de segments, calculées ensemble :
     même Gauss-Legendre composite que `length()`, vectorisé (numpy). Sur un
@@ -395,9 +402,11 @@ def batch_lengths(segs) -> list[float]:
             out[i] = sg.length()
     if not cub and not con:
         return out
-    pieces = 16
-    T = np.array([(k + x) / pieces for k in range(pieces) for x in _GL_X])
-    W = np.array([w / pieces for _k in range(pieces) for w in _GL_W])
+    if not _GL_NODES:
+        pieces = 16
+        _GL_NODES.append((np.array([(k + x) / pieces for k in range(pieces) for x in _GL_X]),
+                          np.array([w / pieces for _k in range(pieces) for w in _GL_W])))
+    T, W = _GL_NODES[0]
     U = 1 - T
     if cub:
         C = np.array(cub)
@@ -440,6 +449,7 @@ def _state_without_memo(obj) -> dict:
     clés du cache (identités d'objets) n'auraient pas de sens ailleurs."""
     d = dict(obj.__dict__)
     d.pop('_memo', None)
+    d.pop('_from', None)                                 # (d'où il vient, `Path.transformed` : propre à ce processus)
     return d
 
 
@@ -735,6 +745,7 @@ def arc_conics(center: Point, rx: float, ry: float, start_deg: float,
 _NEW = object.__new__
 _SET = (Line.p0.__set__, Line.p1.__set__, Cubic.p0.__set__, Cubic.p1.__set__, Cubic.p2.__set__, Cubic.p3.__set__,
         Conic.p0.__set__, Conic.p1.__set__, Conic.p2.__set__, Conic.w.__set__)
+_GN.install(Line, Cubic, Conic)                          # (23/12 : transformer, englober, aplatir par le moteur natif)
 
 
 @dataclass
@@ -773,8 +784,12 @@ class Contour:
         if not self.segments:
             return []
         pts = [self.segments[0].start]
-        for s in self.segments:
-            pts.extend(s.flatten(tol))
+        got = _GN.KIT.flatten(self.segments, tol) if _GN.KIT is not None and type(self.segments) is list else None
+        if got is not None:
+            pts += got
+        else:
+            for s in self.segments:
+                pts.extend(s.flatten(tol))
         if self.closed and dist(pts[0], pts[-1]) > 1e-9:
             pts.append(pts[0])
         return pts
@@ -810,6 +825,9 @@ class Contour:
         """Encombrement exact, mis en cache (comme la longueur : les contours
         ne sont jamais modifiés en place)."""
         def compute():
+            got = _GN.KIT.bbox(self.segments) if _GN.KIT is not None and type(self.segments) is list else None
+            if got is not None:
+                return got
             x0s, y0s, x1s, y1s = zip(*[s.bbox() for s in self.segments])
             return min(x0s), min(y0s), max(x1s), max(y1s)
         if not self.segments:
@@ -822,6 +840,10 @@ class Contour:
         # posés champ par champ (`_SET`), sans le __init__ des dataclasses
         # figées (un tiers du temps de Déplacer sur 20 000 objets)
         a, b, c, d, e, f = m.a, m.b, m.c, m.d, m.e, m.f
+        if _GN.KIT is not None and type(self.segments) is list:
+            got = _GN.KIT.transform(self.segments, a, b, c, d, e, f)
+            if got is not None:
+                return Contour(got, self.closed)
         out = []
         add = out.append
         new = _NEW
@@ -928,6 +950,7 @@ class Path:
             new['bbox'] = (key, (min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)))
         if new:
             out.__dict__['_memo'] = new
+        out.__dict__['_from'] = (weakref.ref(self), m, False)     # d'où il vient : `folded`
         return out
 
     def _segment_lengths(self) -> list:
@@ -966,6 +989,102 @@ class Path:
 
     def flatten(self, tol: float = TOLERANCE) -> list[list[Point]]:
         return [c.flatten(tol) for c in self.contours if c]
+
+
+# --- tracés d'avant une transformation, gardés par Défaire (23/12) ---------------------------------------------------
+# Un très gros dessin déplacé vingt fois : vingt jeux de tracés complets (0,4 à 0,6 Go). Un tracé qui n'est plus dans
+# le dessin et dont on sait qu'il est « celui-là, transformé ainsi » se replie : il ne garde que ces deux choses, et se
+# refait, le même au dernier chiffre (le même calcul sur les mêmes nombres), dès qu'on lit ses contours. L'objet reste
+# le même : ceux qui le tiennent n'en voient rien.
+_FOLD_LOCK = threading.RLock()
+#: transformations à refaire d'affilée, au plus, pour retrouver un tracé replié (au-delà, il reste entier)
+FOLD_DEPTH = 4
+#: mesures gardées avec un tracé replié
+_FACTS = ('bbox', 'length', 'lengths')
+
+
+class _Folded(Path):
+    """Un tracé replié (`folded`) ; ses contours lus, il redevient un `Path` ordinaire."""
+
+    @property
+    def contours(self):
+        got = self.__dict__.get('contours')
+        return _unfold(self) if got is None else got
+
+    __hash__ = None
+
+    def __eq__(self, other):
+        _unfold(self)
+        return self == other
+
+    def __reduce_ex__(self, protocol):
+        _unfold(self)
+        return self.__reduce_ex__(protocol)
+
+
+def _unfold(path) -> list:
+    """Les contours de `path`, refait s'il est replié ; ceux dont il vient, refaits en route, le restent."""
+    with _FOLD_LOCK:
+        chain, q = [], path
+        while type(q) is _Folded:
+            chain.append(q)
+            q = q.__dict__['_base']
+        for p in reversed(chain):
+            d = p.__dict__
+            m = d['_from'][1]
+            d['contours'] = [c.transformed(m) for c in d['_base'].contours]     # (ce que fait `Path.transformed`)
+            del d['_base']
+            key = (id(d['contours']), len(d['contours']))
+            d['_memo'] = {k: (key, v) for k, v in zip(_FACTS, d.pop('_facts')) if v is not None}
+            p.__class__ = Path
+        return path.__dict__['contours']
+
+
+def trace_origin(path) -> bool:
+    """`path` est-il bien le tracé dont il dit venir (`_from`), transformé ? Vérifié une fois, tant que les deux sont
+    entiers : même nombre de contours et de segments, et un segment de chacun (deux pour un long)."""
+    d = path.__dict__
+    how = d.get('_from')
+    if how is None or type(path) is not Path:
+        return False
+    if how[2]:
+        return True
+    base, m = how[0](), how[1]
+    if base is None or type(base) is not Path or len(base.contours) != len(path.contours):
+        return False
+    for a, b in zip(base.contours, path.contours):
+        n = len(a.segments)
+        if n != len(b.segments) or a.closed != b.closed:
+            return False
+        for k in ((n - 1, n // 2) if n > 16 else (n - 1,) if n else ()):
+            if a.segments[k].transformed(m) != b.segments[k]:
+                return False
+    d['_from'] = (how[0], m, True)
+    return True
+
+
+def fold(path) -> bool:
+    """Replie `path` si son origine est vérifiée (`trace_origin`) et encore là ; rend vrai si c'est fait. À l'appelant de
+    savoir que le dessin ne s'en sert plus (sinon il se referait aussitôt)."""
+    d = path.__dict__
+    how = d.get('_from')
+    if how is None or not how[2] or type(path) is not Path:
+        return False
+    with _FOLD_LOCK:
+        base = how[0]()
+        if base is None:
+            return False
+        deep, q = 1, base
+        while type(q) is _Folded:
+            deep, q = deep + 1, q.__dict__['_base']
+        if deep > FOLD_DEPTH or q is path or type(path) is not Path:
+            return False
+        key, memo = path._key(), d.pop('_memo', None) or {}
+        d['_facts'] = tuple(memo[k][1] if k in memo and memo[k][0] == key else None for k in _FACTS)
+        d['_base'] = base
+        path.__class__ = _Folded                         # (dans cet ordre : un autre fil qui lit ne voit jamais un
+        del d['contours']                                # tracé sans contours)
+        return True
 
 
 def bbox_union(boxes: Iterable[tuple[float, float, float, float] | None]):

@@ -22,7 +22,7 @@ from vectordrive.ui import cam_panel as CP  # noqa: E402
 
 BEFORE = 'avant : la palette n’a que ses 22 parcours, rangés en cinq dossiers'
 KEYS = ('fao/palette/unifiee', 'fao/palette/famille_dernier')
-NINE = ['Tracé', 'Trous', 'Découpe', 'Gravure', 'Reprise', 'Relief 3D', 'Gamme', 'Surfaçage', 'Machine']
+NINE = ['Tracé', 'Trous', 'Découpe', 'Gravure', 'Trochoïdal', 'Reprise', 'Relief 3D', 'Gamme', 'Surfaçage', 'Machine']
 
 
 class Table(unittest.TestCase):
@@ -92,7 +92,7 @@ class Palette(WithWindow):
         self.assertFalse(trous.isExpanded())                                 # ses parcours : dessous, repliés
         self.assertEqual([trous.child(i).data(0, ROLE_KIND) for i in range(trous.childCount())],
                          ['percage', 'percage_fraise', 'taraudage', 'chanfrein'])
-        self.assertEqual((rows[4].data(0, ROLE_KIND), rows[4].data(0, ROLE_FAMILY)), ('reste', None))   # seul : lui-même
+        self.assertEqual((rows[5].data(0, ROLE_KIND), rows[5].data(0, ROLE_FAMILY)), ('reste', None))  # seul : lui-même
         for key in CP.PRESETS:                                               # les 22 restent là, chacun sa ligne
             self.assertIn(f'cam_new_{key}', self.pal.items)
 

@@ -21,17 +21,18 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFram
                                QLineEdit, QMenu, QPushButton, QSizeGrip, QTreeWidget, QTreeWidgetItem, QVBoxLayout)
 
 from ..i18n import tr
+from . import words
 
 #: colonnes : clé, titre, nombre (aligné à droite, trié comme un nombre)
 COLUMNS = (('name', 'Modèle', False), ('folder', 'Dossier', False), ('tool', 'Outil', False),
-           ('diameter', 'Ø (mm)', True), ('depth', 'Prof. (mm)', True), ('step_down', 'Passe Z (mm)', True),
+           ('diameter', 'Ø (mm)', True), ('depth', 'Profondeur (mm)', True), ('step_down', 'Passe en Z (mm)', True),
            ('feed', 'Avance (mm/min)', True), ('power', 'Puissance (%)', True), ('origin', 'Origine', False),
            ('description', 'Description', False))
 KEYS = [k for k, _t, _n in COLUMNS]
 #: colonnes cachées d'office (« Colonnes par défaut »)
 HIDDEN = ('power',)
 #: largeurs d'office (px) ; la dernière colonne prend le reste
-WIDTHS = {'name': 200, 'folder': 110, 'tool': 140, 'diameter': 60, 'depth': 75, 'step_down': 85, 'feed': 100,
+WIDTHS = {'name': 200, 'folder': 110, 'tool': 140, 'diameter': 60, 'depth': 105, 'step_down': 105, 'feed': 100,
           'power': 85, 'origin': 70}
 #: taille d'office de la liste déroulée
 SIZE = (900, 380)
@@ -188,7 +189,7 @@ class TemplatePopup(QFrame):
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setAlternatingRowColors(True)
-        self.tree.setHeaderLabels([tr(t) for _k, t, _n in COLUMNS])
+        self.tree.setHeaderLabels([words.label(tr(t)) for _k, t, _n in COLUMNS])
         h = self.tree.header()
         h.setSectionsMovable(True)
         h.setFirstSectionMovable(False)                    # le nom reste en tête

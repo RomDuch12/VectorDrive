@@ -74,6 +74,7 @@ class BuildMixin:
     def dock_actions_follow(self) -> None:
         """Après une colonne cachée ou montrée, des panneaux rangés par l'onglet CAD : « Panneau FAO » dit si la FAO
         est ouverte (ce qui est retenu), « Bibliothèque » si son panneau est montré — sans rien déclencher."""
+        self.view3d_tab.sync_lists()
         fao = self.settings.value('vue/panneau_fao', 'false') in (True, 'true')
         for key, on in (('cam_panel', fao), ('symbols', not self.dock_symbols.isHidden())):
             a = self.A.get(key)
@@ -216,6 +217,9 @@ class BuildMixin:
         for k in ('theme_dark', 'theme_editor', 'ribbon_editor', 'ribbon_collapse', 'colour_blind', 'full_screen',
                   'full_screen_taskbar'):
             g.add(A[k], big=False)
+        from ..view3d_tab import View3DTab
+        self.view3d_tab = View3DTab(self)                # en 3D seulement (20/12)
+        self.view3d_tab.build(r)
         t = r.add_tab(tr('FAO 2D'))
         t.setProperty('vd_fao', True)                    # un clic sur cet onglet rétablit les panneaux FAO rangés
         self._machine_group(t, 'fraiseuse')
@@ -382,6 +386,7 @@ class BuildMixin:
         g.add(A['text_arcs'], big=False)
         g.add(A['text_columns'], big=False)
         g.add(A['text_table'], big=False)
+        g.add(A['date_auto'], big=False)
         g.add(A['insert_variable'], big=False)
         g.add(A['variables'], big=False)
         g.add(A['variables_produce'], big=False)

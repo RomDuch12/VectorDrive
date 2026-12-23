@@ -397,7 +397,9 @@ class DimsMixin:
         if not dims:
             self.statusBar().showMessage(tr('Rien à coter.'), 5000)
             return []
-        groups = [D.group(d, tool=self.canvas.current_tool_index) for d in dims if D.drawable(d)]
+        groups = self._tracked(tr('Cotes automatiques'), D.groups, dims, self.canvas.current_tool_index)     # (22/12 :
+        if groups is None:                               # 1 500 cercles, 21 s sans réponse) ; annulé
+            return []
         if not groups:
             self.statusBar().showMessage(tr('Rien à coter.'), 5000)
             return []
@@ -438,7 +440,9 @@ class DimsMixin:
         if not dims:
             self.statusBar().showMessage(tr('Rien à coter.'), 5000)
             return []
-        groups = [D.group(d, tool=self.canvas.current_tool_index) for d in dims if D.drawable(d)]
+        groups = self._tracked(tr('Cotation rapide'), D.groups, dims, self.canvas.current_tool_index)     # (22/12 :
+        if groups is None:                               # 1 500 cercles, 21 s sans réponse) ; annulé
+            return []
         if not groups:
             self.statusBar().showMessage(tr('Rien à coter.'), 5000)
             return []

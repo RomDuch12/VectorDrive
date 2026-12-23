@@ -966,7 +966,7 @@ class Delays(Base):
         p = self.dir / 'devis.pdf'
         page = Q.write(p, with_delays(), Q.QuoteLayout())
         self.assertIn('Délai : cochez votre choix', page.texts)
-        self.assertIn('Standard (moins d’une semaine)', page.texts)
+        self.assertIn('Standard (5 jours ouvrés au plus*)', page.texts)
         self.assertIn('100,00 € HT · 120,00 € TTC', page.texts)
         r = PdfReader(str(p), strict=True)
         fields = r.get_fields()

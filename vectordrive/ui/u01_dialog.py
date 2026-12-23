@@ -172,6 +172,9 @@ def run_command(win, key: str, choice: str | None = None, path: str | None = Non
     if key == 'ecrire':
         if cp is None:
             return None
+        from . import write_window as WW
+        if choice is None and path is None and WW.wanted():      # la fenêtre d'écriture pose elle-même la question
+            return cp.post_process()
         found = fanuc_u01.main_layers(win.canvas.doc)
         if found and fanuc_u01.retouched(found[-1]):
             if choice is None:
@@ -190,13 +193,18 @@ def run_command(win, key: str, choice: str | None = None, path: str | None = Non
     return act
 
 
+def ask_write_text() -> str:
+    """La question sur un calque retouché."""
+    return tr('Le programme du calque a été retouché (texte ou points déplacés). Écrire ce texte tel quel, ou refaire '
+              'le programme d’après les parcours (les retouches du texte sont perdues ; les U V forcés des réglages '
+              'sont gardés) ?')
+
+
 def _ask_write(win) -> str:
     """Le calque retouché : écrire son texte, ou refaire le programme ? ('calque', 'refaire' ou '')."""
     from PySide6.QtWidgets import QMessageBox
-    box = QMessageBox(QMessageBox.Icon.Question, tr('Écrire le fichier…'), tr(
-        'Le programme du calque a été retouché (texte ou points déplacés). Écrire ce texte tel quel, ou refaire le '
-        'programme d’après les parcours (les retouches du texte sont perdues ; les U V forcés des réglages sont '
-        'gardés) ?'), QMessageBox.StandardButton.Cancel, win)
+    box = QMessageBox(QMessageBox.Icon.Question, tr('Écrire le fichier…'), ask_write_text(),
+                      QMessageBox.StandardButton.Cancel, win)
     layer = box.addButton(tr('Écrire le texte du calque'), QMessageBox.ButtonRole.AcceptRole)
     again = box.addButton(tr('Refaire le programme'), QMessageBox.ButtonRole.DestructiveRole)
     box.exec()

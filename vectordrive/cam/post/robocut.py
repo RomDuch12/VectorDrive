@@ -451,7 +451,7 @@ def _blocks(w: _Writer, blocks: list, first: list, regs: dict) -> None:
             w.want_cone = (side, float(b.get('angle') or 0.0)) if side and float(b.get('angle') or 0) > 0 \
                 else ('', 0.0)
         elif op == 'arret':
-            w.emit(f'{o["arret"]} ' + _comment(b.get('texte', '')))
+            w.emit(f'{"M00" if b.get("ferme") else o["arret"]} ' + _comment(b.get('texte', '')))   # (jamais M01)
         elif op == 'coupe':
             w.cut(b.get('pts') or [])
 

@@ -83,13 +83,20 @@ class TestMainRibbon(unittest.TestCase):
             if p is not None and r.tabText(i) != self.w.text_tab_title:
                 yield r.tabText(i), p
 
+    @staticmethod
+    def only_in_3d(title):
+        """L'onglet « Vue 3D », montré en 3D seulement, réunit des commandes qui ont aussi leur place ailleurs."""
+        from vectordrive.i18n import tr
+        return title == tr('Vue 3D')
+
     def test_no_duplicates(self):
         seen = Counter()
         for title, p in self.tabs():
             acts = [b.defaultAction() for g in p.groups() for b in g.buttons()]
             texts = Counter(a.text().replace('&', '') for a in acts)
             self.assertEqual([t for t, n in texts.items() if n > 1], [], title)  # pas d'homonymes dans un onglet
-            seen.update(id(a) for a in acts)
+            if not self.only_in_3d(title):
+                seen.update(id(a) for a in acts)
         A = self.w.A
         both = ('tool_select', 'cam_compute', 'cam3d_pick_faces', 'cam3d_clear')
         twice = [k for k, a in A.items() if seen[id(a)] > 1 and k not in both]

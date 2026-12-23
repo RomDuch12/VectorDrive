@@ -560,17 +560,29 @@ Pour la machine `key`, « Post-traitement » appelle `fn(panneau_fao, parcours, 
 « Enregistrer » ordinaire ; `fn` rend vrai si elle a écrit (ou annulé), faux pour laisser faire l’export
 ordinaire.
 
+Elle est appelée depuis la fenêtre d’écriture (`vectordrive.ui.write_window`), sur « Écrire le programme » :
+
+- l’attribut `fn.dossier_ecriture`, facultatif, met son dossier dans le champ de la fenêtre :
+  `dossier_ecriture(panneau_fao)` le rend, `dossier_ecriture(panneau_fao, dossier)` le change ;
+- `vectordrive.ui.reveal.done_message(...)` montre le compte rendu dans la fenêtre (et rend None) ;
+- `vectordrive.ui.write_window.told(titre, texte)` y montre un refus ; faux : aucune fenêtre d’écriture ouverte ;
+- `vectordrive.ui.progress.run(...)` avance dans sa barre « Écriture ».
+
 #### `api.on_post_changed(fn)`
 
 `fn(window, clé)` quand la machine du dessin change (choix dans le ruban ou les options, autre dessin, modèle
 d’usinage). `clé` est la clé du **post-processeur** (sa famille, `vectordrive.cam.post.family` : pour une fiche
 machine, le post qu’elle désigne), pas la clé donnée à `add_machine`.
 
-#### `api.add_format(key, label, extensions, read=None, write=None, *, export=None, machine=False)`
+#### `api.add_format(key, label, extensions, read=None, write=None, *, export=None, machine=False, adopt=None)`
 
 Un format de fichier : `read(chemin)` → `vectordrive.core.document.Document` ; `write(document, chemin)` ;
 `export(window, chemin)` : demande ses réglages puis écrit ; `machine=True` : programme machine (le dessin est
 vérifié avant l’écriture). Les formats servent aussi dans les processus de calcul et de vignettes.
+`adopt(dessin, lu)` : appelé quand le fichier est importé ou glissé dans un dessin ouvert et qu’il a des opérations
+d’usinage. Ses calques sont déjà dans `dessin` ; la fonction y ajoute ses outils et opérations s’ils y ont leur place
+(`dessin.extra`, valeurs remplacées et jamais modifiées sur place) et rend la phrase dite dans la barre d’état. Sans
+`adopt`, seules les formes sont prises, et c’est dit.
 
 #### `api.add_nc_reader(label, extensions, read, sniff=None)`
 
@@ -662,12 +674,15 @@ Un thème de l’interface (`{'key', 'name', 'dark', 'colors', 'canvas'}` ; les 
 - `api.add_bat_price(fn)` : `fn(objets)` → texte du prix d’une gravure (`'72,00 € HT'`) ou `None`.
 - `api.add_bat_page(fn)` : `fn(dessin, gravures, reglage_bat)` → `(titre, [lignes])` ou `None` : une page des prix
   à part, le BAT passe à deux pages.
-- `api.add_quote(fn, ready=None)` : `fn(dessin, gravures, reglage_bat_ou_None)` → dict du devis (`numero`, `date`,
+- `api.add_quote(fn, ready=None, window=None)` : `fn(dessin, gravures, reglage_bat_ou_None)` → dict du devis (`numero`, `date`,
   `client`, `reference`, `notes`, `devise`, `lignes` : `[{designation, quantite, prix_unitaire, total, …}]`) ou
   `None` ; `ready()` : sonde légère, vrai si un devis est réglé. Le dict peut donner `delais` :
   `[{cle, total, majoration, libelle, duree}]` (clés `standard`, `eco`, `garanti` ; seule la clé est obligatoire) :
   la page les montre en cases à cocher, remplissables dans le PDF (devis à choix multiple) ; libellé et durée vides :
   ceux de la mise en page (onglet « Délais »).
+  `window(fenetre, fenetre_bat, gravures, exec_dialog)` (23/12) : ouvre la fenêtre du devis de ces gravures par-dessus
+  le BAT, qui montre alors un bouton « Devis… » et se refait à sa fermeture ; le dessin reste protégé, sauf
+  `Document.extra`.
   Réglages du devis (19/12) : un BAT reste ouvert pendant qu’on travaille dans un autre onglet ; il garde jusqu’au
   bout les réglages du devis de son ouverture (`vectordrive.io.quote_hold`). Gardez les vôtres sous `devis/…`, lisez-les
   et écrivez-les à chaque appel par `vectordrive.portable.settings()` (ou les réglages reçus) : depuis un BAT, ce sont

@@ -232,8 +232,9 @@ def read_dbt(path) -> tuple[list[CamTool], list[str]]:
 
 
 def write_dbt(tools: list[CamTool], path, folder: str = 'VectorDrive') -> list[str]:
+    from ..io.registry import write_whole
     from . import tooldb
-    pathlib.Path(path).write_bytes(tooldb.write_bytes(list(tools), folder))
+    write_whole(path, tooldb.write_bytes(list(tools), folder))
     return compat_report(tools)
 
 
@@ -408,6 +409,7 @@ def folder_name(path) -> str:
 
 def export_file(tools: list[CamTool], path) -> list[str]:
     """Écrit les outils (format d'après le nom) ; rend les remarques (pertes)."""
+    from ..io.registry import write_whole_text
     p = pathlib.Path(path)
     name = p.name.lower()
     if name.endswith('.neodrive.json'):
@@ -418,14 +420,12 @@ def export_file(tools: list[CamTool], path) -> list[str]:
             while k in fiches:                       # deux outils de même nom : clés distinctes
                 k, n = f'{key}_{n}', n + 1
             fiches[k] = fiche
-        p.write_text(json.dumps({'version': '3.1', 'tools': fiches},
-                                ensure_ascii=False, indent=1),
-                     encoding='utf-8')
+        write_whole_text(p, json.dumps({'version': '3.1', 'tools': fiches}, ensure_ascii=False, indent=1))
         return []
     if name.endswith('.dbt'):
         return write_dbt(tools, p)
     if name.endswith('.csv'):
-        p.write_text(to_csv(tools), encoding='utf-8-sig')
+        write_whole_text(p, to_csv(tools), 'utf-8-sig')
         return []
     from . import tauprocess
     if name.endswith(tauprocess.SUFFIX):                 # outils laser, pour TauDrive (15/12)

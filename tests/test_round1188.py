@@ -183,7 +183,7 @@ class Render(unittest.TestCase):
         self.assertEqual(len(said(x=0.0)), 1)                                # cote manquante
         self.assertEqual(len(said(filetage='vis')), 1)                       # filetage illisible : des croix
         self.assertEqual(len(said(w=0.0)), 1)                                # brut à renseigner
-        self.assertEqual(len(proof.back_warnings(info(back=dict(BACK)), doc_of(60.0, 30.0))), 1)  # autre brut
+        self.assertEqual(len(proof.back_warnings(info(back=dict(BACK)), doc_of(60.0, 30.0))), 0)  # la plaque : rien
 
     def test_vertical_and_edge_dimensions(self):
         got = view(spec(trous='2v', pos='bords', x=0.0, y=12.0))
@@ -317,11 +317,11 @@ class Form(unittest.TestCase):
             self.fail(BEFORE)
         return dlg
 
-    def test_group_unchecked_with_the_plate_dimensions(self):
+    def test_group_unchecked_without_the_plate_dimensions(self):
         dlg = self.dialog()
         self.assertTrue(dlg.back_box.isCheckable())
         self.assertFalse(dlg.back_box.isChecked())
-        self.assertEqual((dlg.back_w.value(), dlg.back_h.value(), dlg.back_ep.value()), (100.0, 50.0, 3.0))
+        self.assertEqual((dlg.back_w.value(), dlg.back_h.value(), dlg.back_ep.value()), (0.0, 0.0, 0.0))    # 22/12
         i = dlg.result_info()
         self.assertFalse(i.back['on'])
         self.assertFalse(brass(proof.build(dlg.doc, i)[0]))
@@ -329,7 +329,7 @@ class Form(unittest.TestCase):
 
     def test_checked_back_is_drawn(self):
         dlg = self.dialog()
-        dlg.load_back({'on': True, 'trous': '2h', 'filetage': 'M4', 'x': 80.0})
+        dlg.load_back({'on': True, 'w': 100.0, 'h': 50.0, 'trous': '2h', 'filetage': 'M4', 'x': 80.0})
         dlg.refresh()
         self.assertTrue(dlg.back_x.isEnabled())
         self.assertFalse(dlg.back_y.isEnabled())                             # deux trous sur l'axe : pas d'entraxe Y
@@ -341,7 +341,7 @@ class Form(unittest.TestCase):
         from vectordrive.io import clients as CL
         dlg = self.dialog()
         dlg.edits['client'].setText('Dupont')
-        dlg.load_back({'on': True, 'trous': '2h', 'filetage': 'M4', 'x': 80.0})
+        dlg.load_back({'on': True, 'w': 100.0, 'h': 50.0, 'trous': '2h', 'filetage': 'M4', 'x': 80.0})
         self.assertEqual(dlg.save_client(), 'Dupont')
         dlg.edits['client'].setText('Martin')
         dlg.load_back({'on': False})
@@ -354,20 +354,20 @@ class Form(unittest.TestCase):
         self.assertEqual(book['Dupont']['dos']['x'], 80.0)
         self.assertTrue(book['Dupont']['dos']['on'])
         self.assertNotIn('dos', book['Martin'])                              # jamais représenté : rien gardé
-        other = self.dialog(doc_of(60.0, 30.0, 0.0))
+        other = self.dialog(doc_of(), back={'on': False, 'w': 60.0, 'h': 30.0, 'ep': 3.0})
         self.assertFalse(other.back_box.isChecked())
         self.assertEqual(other.back_w.value(), 60.0)
         other._client_chosen(other.client_book.findData('Dupont'))
         self.assertTrue(other.back_box.isChecked())
-        self.assertEqual((other.back_w.value(), other.back_h.value()), (60.0, 30.0))     # le brut du dessin prime
-        self.assertEqual(other.back_ep.value(), 3.0)                         # (le dessin ne dit pas l'épaisseur)
+        self.assertEqual((other.back_w.value(), other.back_h.value()), (60.0, 30.0))     # celles du fichier priment
+        self.assertEqual(other.back_ep.value(), 3.0)
         self.assertEqual(other.back_holes.currentData(), '2h')
         self.assertEqual(other.back_thread.currentText(), 'M4')
         self.assertEqual(other.back_x.value(), 80.0)
         other._client_chosen(other.client_book.findData('Martin'))           # sans dos : celui de Dupont ne reste pas
         self.assertFalse(other.back_box.isChecked())
         self.assertEqual(other.back_holes.currentData(), '')
-        self.assertEqual(other.back_w.value(), 60.0)                         # (le brut du dessin, lui, reste)
+        self.assertEqual(other.back_w.value(), 60.0)                         # (celle du fichier, elle, reste)
         other._client_chosen(other.client_book.findData('Dupont'))
         other.back_box.setChecked(False)                                     # décoché puis gardé : retenu décoché
         other.save_client()
@@ -421,26 +421,26 @@ class Form(unittest.TestCase):
         self.assertFalse(dlg.back_box.isChecked())
         self.assertFalse(dlg.back_x.isEnabled(), BEFORE)                     # décoché : rien ne se réactive
         self.assertEqual(dlg.back_note.text(), '')
-        dlg.load_back({'on': True, 'trous': '2h', 'filetage': 'M4', 'x': 120.0})
+        dlg.load_back({'on': True, 'w': 100.0, 'h': 50.0, 'trous': '2h', 'filetage': 'M4', 'x': 120.0})
         dlg.refresh()
         self.assertTrue(dlg.back_x.isEnabled())
         self.assertIn('2', dlg.back_note.text())                             # deux taraudages hors du brut : dit
         self.assertFalse([p for p in proof.build(dlg.doc, dlg.result_info())[0] if p.color == BLACK
                           and p.width == 0.3])                               # … et pas dessinés
-        dlg.load_back({'x': 80.0, 'w': 120.0})                               # un autre brut que celui du dessin
+        dlg.load_back({'x': 80.0, 'w': 120.0})                               # la plaque du dessin n'a rien à y dire
         dlg.refresh()
-        self.assertIn('100', dlg.back_note.text())
+        self.assertEqual(dlg.back_note.text(), '')
         bare = self.dialog(Document())                                       # rien de connu, coché sans brut
         bare.load_back({'on': True})
         bare.refresh()
         self.assertTrue(bare.back_note.text())
 
-    def test_drawing_brut_wins_over_the_saved_one(self):
-        dlg = self.dialog(doc_of(60.0, 30.0, 0.0), back=dict(BACK))         # BAT d'avant : brut 100 × 50
-        self.assertEqual((dlg.back_w.value(), dlg.back_h.value()), (60.0, 30.0), BEFORE)
+    def test_saved_dimensions_win_over_the_plate(self):
+        dlg = self.dialog(doc_of(60.0, 30.0, 0.0), back=dict(BACK))         # dos gardé dans le fichier : 100 × 50
+        self.assertEqual((dlg.back_w.value(), dlg.back_h.value()), (100.0, 50.0))
         self.assertEqual(dlg.back_x.value(), 80.0)
         dlg.refresh()
-        self.assertTrue(dlg.back_note.text())                                # entraxe 80 sur 60 : dit
+        self.assertEqual(dlg.back_note.text(), '')
 
 
 class Window(unittest.TestCase):

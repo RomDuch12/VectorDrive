@@ -164,7 +164,8 @@ TAB_ICONS = {'dims': 'tab_dims', 'layers': 'tab_layers', 'symbols': 'tab_library
              'fao_liste': 'tab_ops', 'programme': 'tab_program', 'polices': 'tab_fonts',
              'assistant': 'tab_assistant', 'couleur': 'contour_color', 'programme_texte': 'tab_program_text',
              'formes': 'command_search', 'modeles_fao': 'tab_templates', 'accrochages': 'tab_snap',
-             'historique': 'tab_history'}
+             'historique': 'tab_history', 'guide': 'guide',
+             'vue3d_elements': 'tab_elements3d', 'vue3d_usinages': 'tab_ops3d'}
 #: mots de liaison jamais laissés au bout d'un libellé court tiré d'un titre
 LINK_WORDS = frozenset(('et', 'de', 'du', 'des', 'la', 'le', 'les', 'à', 'au', 'aux', 'en', 'pour', 'sur', 'ou',
                         '—', '-', '&', 'and', 'of', 'the', 'or', 'for'))
@@ -176,9 +177,17 @@ def full_title(dock) -> str:
     return str(dock.property('vd_titre') or dock.windowTitle())
 
 
+def own_title(dock) -> str:
+    """Le nom d'onglet écrit par l'utilisateur ; '' : le nom d'office."""
+    return str(dock.property('vd_nom') or '')
+
+
 def short_title(dock) -> str:
     """Le libellé court du panneau, pour son onglet : celui des panneaux du cœur ; celui qu'un plugin a donné
-    (propriété `vd_court`) ; sinon le début de son titre (ses premiers mots, 14 caractères au plus)."""
+    (propriété `vd_court`) ; sinon le début de son titre (ses premiers mots, 14 caractères au plus). Avant tout, celui
+    que l'utilisateur a écrit (« Renommer l'onglet… », propriété `vd_nom`)."""
+    if own_title(dock):
+        return own_title(dock)
     known = {'dims': 'F2', 'layers': tr('Calques'), 'symbols': tr('Biblio'), 'fao': tr('Parcours'),
              'fao_liste': tr('Opérations'), 'programme': tr('Programme'), 'polices': tr('Police'),
              'assistant': tr('Assistant'), 'programme_texte': tr('Texte')}
@@ -234,7 +243,8 @@ def tab_marks(docks) -> dict:
 AREAS = {'gauche': Qt.DockWidgetArea.LeftDockWidgetArea, 'droite': Qt.DockWidgetArea.RightDockWidgetArea}
 #: panneaux montrés seulement à la demande (F3, le tableau des panneaux, leur commande) : une colonne rouverte sans
 #: rien de retenu pour elle ne les fait pas paraître ; montrés puis cachés avec leur colonne, ils reviennent avec elle
-ON_DEMAND = ('polices', 'accrochages', 'historique', 'assistant', 'couleur', 'formes', 'modeles_fao')
+ON_DEMAND = ('polices', 'accrochages', 'historique', 'assistant', 'couleur', 'formes', 'modeles_fao', 'vue3d_elements',
+             'vue3d_usinages', 'guide')
 KEY = 'panneaux_colonnes'
 #: réglage : le rangement d'office de Dimensions (F2) et Calques, décidé une fois par poste - 'dessus' (poste neuf,
 #: depuis 0.928.0 : Dimensions au-dessus de Calques, réponse du 17/11 à la question 36) ou 'onglet' (poste déjà servi :
@@ -272,6 +282,8 @@ PROGRAM_LAST_KEY = f'{KEY}/programme_derniere'
 #: bas, séparés par des virgules ; le groupe est un panneau de plus, nommé `groupe_1`, `groupe_2`…
 GROUPS_KEY = f'{KEY}/groupes'
 GROUP_PREFIX = 'groupe_'
+#: réglages : les noms d'onglets écrits par l'utilisateur (« Renommer l'onglet… », 22/12), par nom de panneau
+NAMES_KEY = f'{KEY}/noms'
 #: la largeur laissée au dessin, au moins, quand le texte du programme rouvert élargit sa colonne (px)
 DRAWING_MIN = 320
 #: la largeur gardée au dessin à côté de la colonne Datron, sa colonne d'onglets à côté d'elle (29/11) (px)
@@ -380,6 +392,7 @@ class Columns(QObject):
         self._docks.append(dock)
         if not dock.property('vd_titre'):
             dock.setProperty('vd_titre', dock.windowTitle())     # son titre entier, avant le libellé court
+        dock.setProperty('vd_nom', str(self._st().value(f'{NAMES_KEY}/{dock.objectName()}', '') or ''))
         dock.windowTitleChanged.connect(lambda t, d=dock: self._retitled(d, t))
         dock._vd_bar = DockBar(self, dock)
         self._dress(dock)
@@ -408,10 +421,44 @@ class Columns(QObject):
             self._dress(d)
         self.dress_tabs()
 
+    def rename_tab(self, dock, name=None) -> bool:
+        """« Renommer l'onglet… » : le nom écrit sur l'onglet du panneau, retenu ; vide : le nom d'office. Son titre
+        (sa barre, les menus) ne change pas. `name` : sans la question (essais)."""
+        if name is None:
+            from PySide6.QtWidgets import QInputDialog, QLineEdit
+            name, ok = QInputDialog.getText(self.win, tr('Renommer l’onglet'),
+                                            tr('Nom de l’onglet « {0} » (vide : le nom d’office)').format(
+                                                full_title(dock)), QLineEdit.EchoMode.Normal, short_title(dock))
+            if not ok or name.strip() == short_title(dock):
+                return False
+        name = ' '.join(str(name).split())[:40]
+        key = f'{NAMES_KEY}/{dock.objectName()}'
+        if name:
+            self._st().setValue(key, name)
+        else:
+            self._st().remove(key)
+        dock.setProperty('vd_nom', name)
+        self._renamed()
+        return True
+
+    def reset_tab_names(self) -> None:
+        """« Noms d'office » : tous les onglets reprennent leur nom, les panneaux absents aussi (plugin retiré)."""
+        self._st().remove(NAMES_KEY)
+        for d in self.docks():
+            d.setProperty('vd_nom', '')
+        self._renamed()
+
+    def _renamed(self) -> None:
+        for d in self.docks():
+            if self.is_group(d):
+                self._group_titles(d)                    # « Calques+Biblio » : les noms de ses panneaux
+            self._dress(d)
+        self.dress_tabs()
+
     def _dress(self, dock) -> None:
         """Le titre de la fenêtre du panneau : son libellé court, ou son titre entier — c'est lui que Qt écrit sur
         l'onglet (et y remet, si on change le texte de l'onglet). La barre du panneau garde le titre entier."""
-        want = short_title(dock) if self.tab_mode() == 'court' else full_title(dock)
+        want = short_title(dock) if self.tab_mode() == 'court' else own_title(dock) or full_title(dock)
         if dock.windowTitle() != want:
             self._titling = True
             try:
@@ -2573,6 +2620,7 @@ class Columns(QObject):
             while f'{GROUP_PREFIX}{i}' in used:
                 i += 1
             name = f'{GROUP_PREFIX}{i}'
+            self._st().remove(f'{NAMES_KEY}/{name}')     # (le nom écrit pour un groupe défait depuis)
         g = QDockWidget(self.win)
         g.setObjectName(name)
         body = QSplitter(Qt.Orientation.Vertical)
@@ -2999,7 +3047,7 @@ class Columns(QObject):
             return act is None or act.isChecked()
         if dock.objectName().startswith('plugin_'):
             return self._plugin_ok(dock)
-        return True
+        return self.offered(dock)
 
     def _member_on(self, dock) -> bool:
         """Montré avec son groupe : ni caché d'ailleurs (`_vd_away`), ni à garder caché (`_member_allowed`)."""
@@ -3387,10 +3435,21 @@ class Columns(QObject):
     def shown(self, side: str) -> bool:
         return any(not d.isHidden() for d in self.column(side))
 
+    def offered(self, dock) -> bool:
+        """Le panneau est-il proposé (tableau des panneaux) ? Ceux de la vue 3D (`vd_3d`) : en 3D seulement (20/12)."""
+        return not dock.property('vd_3d') or self.win.view_mode() == '3d'
+
+    def kept_hidden(self, dock) -> bool:
+        """Caché avec sa colonne par l'utilisateur (il reviendra avec elle) ?"""
+        side = self.side(dock)
+        return side is not None and dock.isHidden() and dock.objectName() in self._memory(side)[0]
+
     def _gated(self, dock) -> bool:
         """Panneau qui ne se montre pas d'office avec sa colonne : les panneaux FAO quand la FAO est fermée, le
-        programme machine, ceux d'un plugin (réservés à une machine)."""
+        programme machine, ceux d'un plugin (réservés à une machine), ceux de la vue 3D en 2D."""
         w = self.win
+        if not self.offered(dock):
+            return True
         if dock in (getattr(w, 'dock_cam', None), getattr(w, 'dock_paths', None)):
             act = getattr(w, 'A', {}).get('cam_panel')
             return not (act is not None and act.isChecked())
@@ -3643,6 +3702,12 @@ class Columns(QObject):
         a.triggered.connect(lambda _=False: self.toggle_overlay(dock))
         a = m.addAction(tr('Ancrer') if dock.isFloating() else tr('Détacher seul'))   # lui seul quitte la colonne
         a.triggered.connect(lambda _=False: self.toggle_floating(dock))
+        a = m.addAction(tr('Renommer l’onglet…'))
+        a.triggered.connect(lambda _=False: self.rename_tab(dock))
+        a = m.addAction(tr('Noms d’office'))
+        a.setToolTip(tr('Tous les onglets des panneaux reprennent leur nom d’office'))
+        a.setEnabled(any(own_title(d) for d in self.docks()))
+        a.triggered.connect(lambda _=False: self.reset_tab_names())
         a = m.addAction(tr('Titres entiers dans les onglets'))    # sinon : une icône et un libellé court
         a.setCheckable(True)
         a.setChecked(self.tab_mode() == 'entier')
@@ -4354,7 +4419,7 @@ class PanelRows(QWidget):
         ne bouge, 29/11) ; sinon ceux de la colonne d'où le tableau est ouvert d'abord, puis les autres, chacun à son
         rang choisi par les flèches, sinon dans l'ordre où on les voit (`Columns.ordered`). Un panneau né depuis : à la
         fin. Une ligne par panneau (deux panneaux de plugin du même nom : deux lignes)."""
-        docks = self.columns.ordered(self.side)
+        docks = [d for d in self.columns.ordered(self.side) if self.columns.offered(d)]
         live = {id(d) for d in docks}
         kept = [d for d in self.order if id(d) in live]
         had = {id(d) for d in kept}

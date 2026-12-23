@@ -731,7 +731,8 @@ class RibbonCustomMixin:
     #: noms internes des onglets de VectorDrive (titre d'origine → nom ; les deux CAD : « cad2d », « cad3d ») :
     #: l'identifiant de leur bouton dans l'onglet « VectorDrive » de TypeEdit 13, d'une langue, d'un rangement et
     #: d'un lancement à l'autre (round 1164)
-    VD_TAB_NAMES = (('Fichier', 'fichier'), ('Edition', 'edition'), ('Vue', 'vue'), ('FAO 2D', 'fao2d'),
+    VD_TAB_NAMES = (('Fichier', 'fichier'), ('Edition', 'edition'), ('Vue', 'vue'), ('Vue 3D', 'vue3d'),
+                    ('FAO 2D', 'fao2d'),
                     ('FAO 3D', 'fao3d'), ('FAO laser', 'faolaser'), ('Options', 'options'),
                     ('Opérations', 'operations'), ('Design 3D', 'design3d'), ('Design STEP', 'designstep'),
                     ('Aide', 'aide'))

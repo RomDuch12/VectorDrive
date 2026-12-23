@@ -699,14 +699,21 @@ def from_path(path: Path, tol: float = 1e-4) -> tuple[Sketch, int]:
     morceaux qu'elle ne sait pas reprendre (courbes de Bézier, arcs d'ellipse)."""
     sk = Sketch()
     ignored = 0
-    pts: list = []
+    cells: dict = {}                                     # (case de côté tol) → [(rang, point, coordonnées)]
+    n = 0
 
     def point(q) -> int:
-        for k, r in pts:
-            if abs(r[0] - q[0]) < tol and abs(r[1] - q[1]) < tol:
-                return k
+        """Le premier point déjà posé à moins de `tol` en X et en Y, sinon un neuf ; cherché dans les cases voisines
+        seulement (22/12 : 50 000 points, chacun comparé à tous les autres, plus de 45 s avant de dire « trop »)."""
+        nonlocal n
+        i, j = math.floor(q[0] / tol), math.floor(q[1] / tol)
+        near = [e for a in (i - 1, i, i + 1) for b in (j - 1, j, j + 1) for e in cells.get((a, b), ())
+                if abs(e[2][0] - q[0]) < tol and abs(e[2][1] - q[1]) < tol]
+        if near:
+            return min(near)[1]
         k = sk.add_point(q[0], q[1])
-        pts.append((k, (q[0], q[1])))
+        cells.setdefault((i, j), []).append((n, k, (q[0], q[1])))
+        n += 1
         return k
 
     for contour in path.contours:

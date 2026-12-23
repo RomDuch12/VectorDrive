@@ -13,6 +13,7 @@ import math
 
 import numpy as np
 
+from . import fao_native as _FN
 from . import segdist_native as _SN
 from .model import arc_points
 
@@ -26,6 +27,10 @@ MAX_POINTS = 300_000
 
 def cut_segments(toolpaths) -> tuple[np.ndarray, np.ndarray]:
     """(départs, arrivées) des segments de coupe (avances, plongées, arcs aplatis)."""
+    toolpaths = list(toolpaths)
+    got = _FN.cut_segments([tp.moves for tp in toolpaths], 0.005)
+    if got is not None:                                  # moteur natif : les mêmes segments, au bit près
+        return got
     a, b = [], []
     for tp in toolpaths:
         prev = None

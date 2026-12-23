@@ -20,6 +20,8 @@ from PySide6.QtGui import QAction, QFont, QFontMetrics, QPainter, QPainterPath, 
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
+from . import words
+
 SMALL_ROWS = 3          # petits boutons empilés par colonnes de trois, comme dans TypeEdit
 #: taille des icônes (grands et petits boutons) ; voir Ribbon.configure
 BIG_ICON = 28
@@ -62,11 +64,11 @@ _GUARD: list = []
 
 
 def _guard_wheel(root: QWidget) -> None:
-    """Les champs (nombres, listes) sous `root` : la molette sans le focus fait défiler l'onglet."""
-    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox
+    """Les champs (nombres, listes, curseurs) sous `root` : la molette sans le focus fait défiler l'onglet."""
+    from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QSlider
     if not _GUARD:
         _GUARD.append(_WheelGuard())
-    for w in root.findChildren(QAbstractSpinBox) + root.findChildren(QComboBox):
+    for w in root.findChildren(QAbstractSpinBox) + root.findChildren(QComboBox) + root.findChildren(QSlider):
         if not w.property('ribbon_wheel'):
             w.setProperty('ribbon_wheel', True)
             w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)  # la molette seule ne lui donne plus le focus
@@ -546,7 +548,7 @@ def style_button(b: QToolButton, big: bool, labels: bool) -> None:
     """Taille d'icône et libellé d'un bouton du ruban."""
     a = b.defaultAction()
     # libellé court donné à l'action pour ses boutons du ruban (propriété « ribbon_text »), sinon son nom
-    text = (a.property('ribbon_text') or a.text()) if a is not None else b.text().replace('\n', ' ')
+    text = words.label(a.property('ribbon_text') or a.text()) if a is not None else b.text().replace('\n', ' ')
     if big:
         b.setIconSize(QSize(BIG_ICON, BIG_ICON))
         b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon if labels
@@ -568,6 +570,7 @@ def style_button(b: QToolButton, big: bool, labels: bool) -> None:
 class Ribbon(QTabWidget):
     #: le ruban vient d'être réduit (True) ou déplié (False) par l'utilisateur
     collapsedChanged = Signal(bool)
+    folded = Signal()                                    # plié ou déplié, d'où que ce soit (Ctrl+F1, son bouton, F10)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -963,6 +966,7 @@ class Ribbon(QTabWidget):
             b.setToolTip(tr('Déplier le ruban (Ctrl+F1)') if self.collapsed else tr('Plier le ruban (Ctrl+F1)'))
             b.setAutoRaise(not self.collapsed)           # plié : un vrai bouton, qu'on voit (seul moyen de déplier)
         self._apply_height()
+        self.folded.emit()
 
     def toggle_collapsed(self) -> None:
         self.set_collapsed(not self.collapsed)
@@ -972,6 +976,12 @@ class Ribbon(QTabWidget):
         """Un clic sur un onglet : sa page (le ruban plié le reste — seul son bouton le déplie ; il ne s'ouvrait le temps
         d'une commande que pour se refermer seul)."""
         return None
+
+    def peek(self, on: bool) -> None:
+        """Ruban plié : ouvert un moment pour y montrer un bouton (F1), puis replié ; déplié : rien."""
+        if self.collapsed and self._peek != bool(on):
+            self._peek = bool(on)
+            self._apply_height()
 
     def _command_done(self) -> None:
         if self.collapsed and self._peek:

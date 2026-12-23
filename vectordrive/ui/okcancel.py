@@ -19,19 +19,21 @@ STYLE = ('QPushButton {{ background: {0}; color: white; border: 2px solid {0}; b
          'QPushButton:disabled {{ background: #e0e0e0; border-color: #bdbdbd; color: #616161; }}')
 
 
-def prominent(box: QDialogButtonBox) -> None:
+def prominent(box: QDialogButtonBox, times: int = 1) -> None:
     """Les boutons OK et Annuler de `box` grands et colorés, `box` centrée (les autres boutons, s'il y en a, restent
-    comme ils sont)."""
+    comme ils sont). `times` : autant de fois la taille d'un bouton ordinaire, texte deux fois plus grand (F10, demande
+    du 22/12 : « 300% plus grand »)."""
     box.setCenterButtons(True)
     for which, colors in ((QDialogButtonBox.StandardButton.Ok, GREEN),
                           (QDialogButtonBox.StandardButton.Cancel, RED)):
         b = box.button(which)
         if b is None:
             continue
-        b.setMinimumSize(MIN_WIDTH, MIN_HEIGHT)
+        usual = b.sizeHint() * times if times > 1 else b.minimumSize()
+        b.setMinimumSize(max(MIN_WIDTH, usual.width()), max(MIN_HEIGHT, usual.height()))
         f = b.font()
         if f.pointSizeF() > 0:
-            f.setPointSizeF(f.pointSizeF() * 1.15)
+            f.setPointSizeF(f.pointSizeF() * (2.0 if times > 1 else 1.15))
         b.setFont(f)
         b.setStyleSheet(STYLE.format(*colors))
         b.setProperty(PROP, True)

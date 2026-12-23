@@ -90,12 +90,13 @@ class TestRibbons(unittest.TestCase):
         w, r = self.w, self.w.ribbon
         r.setCurrentIndex(tab_index(r, 'FAO 2D'))
         w.set_view_mode('3d')
-        self.assertEqual(r.tabText(r.currentIndex()), 'FAO 3D')
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue 3D')         # l'onglet de la vue (20/12)
         w.set_view_mode('2d')
         self.assertEqual(r.tabText(r.currentIndex()), 'FAO 2D')
         r.setCurrentIndex(tab_index(r, 'Vue'))
         w.set_view_mode('3d')
-        self.assertEqual(r.tabText(r.currentIndex()), 'Vue')            # un autre onglet : il reste
+        w.set_view_mode('2d')
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue')            # un autre onglet : il revient
 
     def test_without_part(self):
         w = self.w

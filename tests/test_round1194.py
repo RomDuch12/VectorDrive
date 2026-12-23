@@ -151,18 +151,17 @@ class QuotePdf(Base):
         self.assertEqual(len(rows), Q.CELL_LINES)                          # coupé à trois lignes…
         self.assertTrue(rows[-1].endswith('…'))                             # … et dit
 
-    def test_long_quote_stays_on_one_page_totals_complete(self):
+    def test_long_quote_goes_on_totals_complete(self):       # 23/12 : pages de suite, plus de lignes tues
         Q = qp()
         data = dict(DATA, lignes=[{'designation': f'Ligne {k}', 'quantite': 1, 'prix_unitaire': 1.0}
                                   for k in range(200)])
         p = self.folder / 'long.pdf'
         page = Q.write(p, data, Q.QuoteLayout(show_tva=False, show_ttc=False))
-        self.assertEqual(len(read(p)), 1)
-        self.assertGreater(page.hidden, 0)
-        self.assertEqual(page.shown + page.hidden, 200)
-        self.assertIn('200,00 €', page.texts)                               # toutes les lignes comptées
-        self.assertTrue(any(s.startswith('… ') for s in page.texts))
-        for pr in page.prims:                                               # rien sous la marge du bas
+        pages = [page, *page.suite]
+        self.assertEqual(len(read(p)), len(pages))
+        self.assertEqual((sum(x.shown for x in pages), sum(x.hidden for x in pages)), (200, 0))
+        self.assertIn('200,00 €', pages[-1].texts)                          # toutes les lignes comptées
+        for pr in [pr for x in pages for pr in x.prims]:                    # rien sous la marge du bas
             b = pr.path.bbox() if pr.path is not None and pr.path.contours else None
             if b:
                 self.assertGreaterEqual(b[1], 15.0 - 1.0)

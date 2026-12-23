@@ -536,8 +536,8 @@ class CamMixin:
             path, _ = QFileDialog.getSaveFileName(self, tr('Fiche de réglage'), start, tr('Page web (*.html)'))
             if not path:
                 return None
-        with open(path, 'w', encoding='utf-8') as f:
-            f.write(SS.build(self.canvas.doc, setup, tps, timing, title))
+        from ...io.registry import write_whole_text
+        write_whole_text(path, SS.build(self.canvas.doc, setup, tps, timing, title))
         if open_it:
             from PySide6.QtCore import QUrl
             from PySide6.QtGui import QDesktopServices

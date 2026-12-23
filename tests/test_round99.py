@@ -263,7 +263,7 @@ class TestProof(unittest.TestCase):
         d, a, b, im = self.doc()
         info = proof.ProofInfo()
         self.assertAlmostEqual(proof.page_scale(d, info), 0.2)              # tout : 1:5
-        self.assertAlmostEqual(proof.page_scale(d, proof.ProofInfo(fit_selection=True), [a, im]), 6.0)  # ajustée
+        self.assertAlmostEqual(proof.page_scale(d, proof.ProofInfo(fit_selection=True), [a, im]), 6.525)  # ajustée (cartouche allégé)
         self.assertAlmostEqual(proof.page_scale(d, proof.ProofInfo(content='tout'), [a]), 0.2)
         self.assertAlmostEqual(proof.page_scale(d, proof.ProofInfo(fit_selection=False), [a, im]), 1.0)
         prims, _w, _h = proof.build(d, info, [a])

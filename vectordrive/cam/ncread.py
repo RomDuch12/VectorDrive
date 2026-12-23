@@ -27,6 +27,7 @@ from __future__ import annotations
 import math
 import re
 
+from . import fao_native as FN
 from .model import Move, Toolpath
 
 _WORD = re.compile(r'([A-Z])\s*([-+]?(?:\d+\.?\d*|\.\d+))')
@@ -569,9 +570,24 @@ def read_iso(text: str, name: str = 'Programme ISO', ij_abs=None) -> Toolpath:
     feed = 0.0
     label = ''
     tp.lines = []                                         # ligne du programme de chaque mouvement (1 : la première)
-    for no, raw in enumerate(text.splitlines(), 1):
+    rows, done, fast = text.splitlines(), 0, FN.iso_reader()
+    wait = missed = 0                                     # lignes peu courantes : le moteur essayé moins souvent
+    for no, raw in enumerate(rows, 1):
+        if no <= done:                                    # lue avec les précédentes par le moteur natif
+            continue
         tp.feeds.extend([feed] * (len(tp.moves) - len(tp.feeds)))
         tp.lines.extend([no - 1] * (len(tp.moves) - len(tp.lines)))
+        if fast is not None and no > wait and absolute and plane == 17 and cycle is None:    # lignes ordinaires d'affilée
+            done, x, y, z, motion, feed, ij_mode, ij_seen_abs, gaps = fast(
+                rows, no - 1, FN.ROWS, Move, tp.moves, tp.feeds, tp.lines, x, y, z, motion, feed, scale, ij_abs,
+                ij_mode, ij_seen_abs, (gap_abs, gap_rel) if undecided else None)
+            if gaps is not None:
+                undecided, (gap_abs, gap_rel) = True, gaps
+            if no <= done:
+                missed = 0
+                continue
+            missed = min(2 * missed + 1, 63)
+            wait = no + missed
         line = _clean(raw)
         if not line.strip() or line.strip().startswith('%'):
             continue

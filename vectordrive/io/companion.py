@@ -132,6 +132,21 @@ def rich(it, native: tuple = NATIVE) -> bool:
     return isinstance(it, Group) and any(rich(c, native) for c in it.children)
 
 
+def held_back(it) -> bool:
+    """Objet masqué (le VND ne l'écrit pas) ou verrouillé (le VND ne le dit pas), ou groupe simple qui en contient
+    (22/12). Pas les originaux masqués d'un objet paramétrique : il est repris en entier (`rich`)."""
+    if not getattr(it, 'visible', True) or getattr(it, 'locked', False):
+        return True
+    return isinstance(it, Group) and not rich(it) and any(held_back(c) for c in it.children)
+
+
+def _inside(it) -> bool:
+    """Groupe à reprendre du compagnon pour ses enfants masqués ; pas s'il a des objets TypeEdit d'origine, que le
+    compagnon ne garde pas."""
+    return isinstance(it, Group) and any(not getattr(x, 'visible', True) for x in _walk(it.children)) and not any(
+        'vnd_obj' in (x.extra or {}) for x in _walk([it]))
+
+
 def image_rich(it) -> bool:
     """Image que le VND ne rend pas telle quelle (round 1160) : tournée ou inclinée (TypeEdit la pose droite), ou
     transparente (le VND l'écrit en DIB sur fond blanc). Seulement retournée : le VND garde le signe de sa largeur et
@@ -203,6 +218,9 @@ def reasons(doc: Document) -> list[str]:
                    + (' ou images' if grouped else ''))
     if any(not L.visible or L.locked for L in doc.layers):
         out.append('calques masqués ou verrouillés')
+    held = sum(1 for L in doc.layers for it in L.items if held_back(it))
+    if held:                                             # (22/12) sans compagnon, un objet masqué était perdu
+        out.append(f'{held} objet(s) masqué(s) ou verrouillé(s)')
     from ..core import surface2d
     if any(surface2d.of_layer(L) is not None for L in doc.layers):
         out.append('surfaces posées en 2D')
@@ -405,7 +423,7 @@ def sync(doc: Document, vnd_path, mode: str = 'besoin') -> tuple[pathlib.Path | 
         written = MF.for_vnd(written)[0]
     link = {'version': 1, 'fichier': pathlib.Path(vnd_path).name, 'format': key, 'sha256': _sha(vnd_path),
             'compteurs': [len(L.items) for L in written], 'raisons': why,
-            'objets': [[i for i, it in enumerate(L.items) if rich(it)] for L in written],
+            'objets': [[i for i, it in enumerate(L.items) if rich(it) or _inside(it)] for L in written],
             'plaques': plates, 'date': dt.datetime.now().isoformat(timespec='seconds')}
     if te_native(vnd_path):                              # calques écrits avec toutes leurs couleurs (round 1174)
         link[MULTI] = 1
@@ -416,11 +434,20 @@ def sync(doc: Document, vnd_path, mode: str = 'besoin') -> tuple[pathlib.Path | 
     data = native.dumps(whole)                           # même texte, encodé objet par objet (GIL rendu, 15/12)
     native.release(whole)
     tmp = cp.with_suffix('.vdz.tmp')
-    with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
-        z.writestr('document.json', data)
-        z.writestr('mimetype', 'application/x-vectordrive')
-        z.writestr(LINK, json.dumps(link, ensure_ascii=False, indent=1))
-    tmp.replace(cp)
+    try:
+        with zipfile.ZipFile(tmp, 'w', zipfile.ZIP_DEFLATED) as z:
+            z.writestr('document.json', data)
+            z.writestr('mimetype', 'application/x-vectordrive')
+            z.writestr(LINK, json.dumps(link, ensure_ascii=False, indent=1))
+        tmp.replace(cp)
+    except OSError as ex:                                # disque plein, partage parti : dit en clair, rien ne traîne
+        from .registry import _explain
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        _explain(ex, cp, tmp)
+        raise
     return cp, why
 
 
@@ -487,6 +514,8 @@ def apply(doc: Document, vnd_path, plates: bool = True) -> list[str]:
             L.id = C.id
             L.extra = {**R.extra, **L.extra}
             _outlines(L, C)
+            if not same and id(C) not in info:           # retouché dans TypeEdit : il n'a jamais eu les objets
+                L.items += [cit for cit in C.items if not cit.visible]       # masqués, ils reviennent (22/12)
     back, hid = {}, {}
     if same and len(written) == len(doc.layers):
         counts = link.get('compteurs') or []
@@ -500,16 +529,24 @@ def apply(doc: Document, vnd_path, plates: bool = True) -> list[str]:
                 continue
             if p is not None and p['sorte'] == 'cachee' and L.name == C.name:
                 hid[id(L)] = (p['copie'], C)             # sa copie cachée, pas écrite : elle revient aussi
-            if L.name != C.name or len(L.items) != len(C.items) or (k < len(counts) and counts[k] != len(C.items)):
+            if L.name != C.name or (k < len(counts) and counts[k] != len(C.items)) or L.name in twins:
                 continue                                 # jamais les objets d'un calque dans un autre
-            if L.name in twins or not all(_written(it) for it in C.items):
-                continue                                 # nom en double, objet masqué (pas écrit) : rangs douteux
-            for it, cit in zip(L.items, C.items):
-                _copy_ids(it, cit)                       # les opérations FAO désignent les objets par leur id
+            sent = [i for i, cit in enumerate(C.items) if _written(cit)]     # les autres : masqués, texte vide… (22/12)
+            if len(sent) != len(L.items) or (len(sent) != len(C.items) and not _same_boxes(L, C)):
+                if any('vnd_obj' in (x.extra or {}) for x in _walk(C.items)):    # rangs douteux : le VND, et les
+                    L.items += [cit for cit in C.items if not cit.visible]       # objets masqués
+                else:                                    # ce VND est l'écriture de ce calque : il revient entier
+                    L.items = list(C.items)
+                    n += len(C.items)
+                continue
+            back_at = dict(zip(sent, L.items))
+            for i, it in back_at.items():
+                _copy_ids(it, C.items[i])                # les opérations FAO désignent les objets par leur id
             for i in (wanted[k] if k < len(wanted) else []):
-                if 0 <= i < len(C.items):                # même VND, même rang : sa version en courbes
-                    L.items[i] = C.items[i]
+                if i in back_at:                         # même VND, même rang : sa version en courbes
+                    back_at[i] = C.items[i]
                     n += 1
+            L.items = [back_at.get(i, cit) for i, cit in enumerate(C.items)]     # chacun à son rang
         if back or hid:                                  # la copie et son original, dans l'ordre du compagnon
             rank = {id(C): i for i, C in enumerate(comp.layers)}
             out = []
@@ -668,7 +705,12 @@ def _written(it) -> bool:
         return True
     if isinstance(it, Group):
         return any(_written(c) for c in it.children) or bool((it.extra.get('vnd') or {}).get('empty_zone'))
-    return not isinstance(it, Image) or bool(it.data)
+    if isinstance(it, Image):
+        return bool(it.data)
+    if isinstance(it, Text):                             # texte vide (champ non rempli) : rien à écrire (22/12)
+        return bool(it.outline)
+    path = getattr(it, 'path', None)
+    return path is None or bool(path) or bool((it.extra.get('vnd') or {}).get('empty_contours')) or 'trou' in it.extra
 
 
 def _walk_written(items):
@@ -903,9 +945,12 @@ def _originals(L, W, orig) -> None:
 def _copy_ids(it, cit) -> None:
     """Identifiants du compagnon reportés sur l'objet relu du VND (même
     structure)."""
+    it.locked = cit.locked
     if type(it) is not type(cit):
         return
     it.id = cit.id
+    if hasattr(cit, 'filled'):                           # la gravure par balayage remplit ces formes (22/12)
+        it.filled = cit.filled
     a, b = getattr(it, 'children', None), getattr(cit, 'children', None)
     if a is not None and b is not None and len(a) == len(b):
         for x, y in zip(a, b):

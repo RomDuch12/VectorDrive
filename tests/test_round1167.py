@@ -301,7 +301,7 @@ class MoreCases(unittest.TestCase):
         said = ' | '.join(said)
         self.assertNotIn('renommer', said)                              # ordre refait vérifié par les contenus
         self.assertEqual([L.id for L in back.layers], [second.id, doc.layers[0].id])
-        self.assertEqual([(i.data, i.matrix) for i in images(back)], [(y.data, y.matrix)],
+        self.assertEqual([(i.data, i.matrix) for i in images(back) if i.visible], [(y.data, y.matrix)],
                          'avant : avec une origine, l’image du compagnon n’était pas reprise')
         self.assertAlmostEqual(shapes(back)[0].bbox()[0], 70.0, places=6)
         # la vérification compare les boîtes, origine posée ou non : un contour qui n'est pas à sa place (ordre

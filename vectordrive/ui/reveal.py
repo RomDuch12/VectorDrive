@@ -93,9 +93,14 @@ def after_pdf(path, settings=None, mode: str = '') -> str:
         return 'echec'
 
 
-def done_message(parent: QWidget | None, title: str, text: str, path) -> QMessageBox:
+def done_message(parent: QWidget | None, title: str, text: str, path) -> QMessageBox | None:
     """Message de fin (non bloquant) avec un bouton « Ouvrir le dossier »
-    qui montre `path`. Rend la boîte (déjà affichée)."""
+    qui montre `path`. Rend la boîte (déjà affichée) ; None : la fenêtre d'écriture ouverte le montre elle-même
+    (`ui.write_window`)."""
+    from .progress import HOSTS
+    if HOSTS:
+        HOSTS[-1].report(title, text, path)
+        return None
     box = QMessageBox(QMessageBox.Icon.Information, title, text, QMessageBox.StandardButton.Ok, parent)
     b = box.addButton(tr('Ouvrir le dossier'), QMessageBox.ButtonRole.ActionRole)
     b.setToolTip(str(path))

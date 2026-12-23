@@ -60,7 +60,7 @@ class NestingMixin:
             return None
         box = (pl.x, pl.y, pl.x + pl.width, pl.y + pl.height)
         table = V.table_of(doc)
-        rows = len(table.rows) if table.rows and V.uses_variables(items) else 0
+        rows = len(table.rows) if table.rows and V.uses_variables(items, clock=False) else 0
         if spec is None:
             from ..multicopy_dialog import MulticopyDialog
             tools = [(i, f'{i + 1} — {t.name}') for i, t in enumerate(doc.tools)]

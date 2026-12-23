@@ -113,7 +113,7 @@ class Cad(Base):
         self.w.set_view_mode('3d')
         self.assertFalse(r.isTabVisible(c['2d']))
         self.assertTrue(r.isTabVisible(c['3d']))
-        self.assertEqual(r.currentIndex(), c['3d'])                      # CAD choisi : il le reste
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue 3D')          # l'onglet de la vue (20/12)
         self.w.set_view_mode('2d')
         self.assertEqual(r.currentIndex(), c['2d'])
         self.assertFalse(r.isTabVisible(c['3d']))
@@ -123,7 +123,7 @@ class Cad(Base):
         vue = next(i for i in range(r.count()) if r.tabText(i) == 'Vue')
         r.setCurrentIndex(vue)
         self.w.set_view_mode('3d')
-        self.assertEqual(r.currentIndex(), vue)
+        self.assertEqual(r.tabText(r.currentIndex()), 'Vue 3D')          # l'onglet de la vue (20/12)
         self.assertTrue(r.isTabVisible(self.cad()['3d']))                # le CAD a changé de contenu sans être choisi
         self.w.set_view_mode('2d')
         self.assertEqual(r.currentIndex(), vue)

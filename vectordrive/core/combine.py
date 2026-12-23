@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import progress
 from .document import OWN_COLOR, Group, Item, Shape, Text, own_color, struct_copy
 from .geom import Affine, Contour, Path
 
@@ -220,35 +221,37 @@ def _nest_ranks(contours: list[Contour]) -> list[tuple[Contour, list[Contour], l
     closed = [contours[i] for i in at]
     opened = [(i, c) for i, c in enumerate(contours) if not c.closed and c.segments]
     polys = [_polygon(c) for c in closed]
-    areas = [abs(c.signed_area()) for c in closed]
+    signed = [c.signed_area() for c in closed]       # (l'aire d'un contour courbe se paie : une seule fois)
+    areas = [abs(a) for a in signed]
     boxes = [c.bbox() for c in closed]
     order = sorted(range(len(closed)), key=lambda i: -areas[i])
-    parent = {}
     depth = {}
+    kids: dict = {}
+    frames = np.array([boxes[i] for i in order], dtype=float).reshape(-1, 4)     # du plus grand au plus petit
     for rank, i in enumerate(order):
+        progress.step(rank, len(order))
         pt = _probe(closed[i], polys[i])
         best = None
-        for j in order[:rank]:                       # plus grands d'abord
-            b = boxes[j]
-            bi = boxes[i]
-            if not (b[0] <= bi[0] + 1e-9 and b[1] <= bi[1] + 1e-9 and bi[2] <= b[2] + 1e-9 and bi[3] <= b[3] + 1e-9):
-                continue
+        b, bi = frames[:rank], boxes[i]              # (22/12 : 6 000 formes, 18 millions de cadres comparés un à un)
+        around = (b[:, 0] <= bi[0] + 1e-9) & (b[:, 1] <= bi[1] + 1e-9) & (bi[2] <= b[:, 2] + 1e-9) & \
+            (bi[3] <= b[:, 3] + 1e-9)
+        for k in np.flatnonzero(around):             # plus grands d'abord
+            j = order[k]
             if _inside(pt, polys[j]) and (best is None or areas[j] < areas[best]):
                 best = j
-        parent[i] = best
+        kids.setdefault(best, []).append(i)          # (dans l'ordre de `order`)
         depth[i] = 0 if best is None else depth[best] + 1
     groups = []
     for i in order:
         if depth[i] % 2 == 0:
             outer = closed[i]
-            if outer.signed_area() < 0:
+            if signed[i] < 0:
                 outer = outer.reversed()
             holes, ranks = [], [at[i]]
-            for k in order:
-                if parent.get(k) == i:
-                    h = closed[k]
-                    holes.append(h.reversed() if h.signed_area() > 0 else h)
-                    ranks.append(at[k])
+            for k in kids.get(i, ()):
+                h = closed[k]
+                holes.append(h.reversed() if signed[k] > 0 else h)
+                ranks.append(at[k])
             groups.append((outer, holes, ranks))
     groups += [(c, [], [i]) for i, c in opened]
     return groups

@@ -30,11 +30,12 @@ OPTIONS = [
     ('marge', 'Image : marge (mm)', 2.0),
     ('trait', 'Image : épaisseur de trait (mm)', 0.1),
     ('rempli', 'Image : formes remplies', False),
+    ('pair', 'Image : coloration pair-impair, comme à l’écran', False),
 ]
 RASTER_EXT = ('.png', '.jpg', '.jpeg', '.bmp', '.tif', '.tiff', '.gif')
 #: réglage → nature des formats qui s'en servent ('vnd', 'image')
 OPTION_KIND = {'vnd_textes_vivants': 'vnd', 'dxf_calques_outils': 'dxf', 'dpi': 'image', 'transparent': 'image', 'plaque': 'image',
-               'marge': 'image', 'trait': 'image', 'rempli': 'image'}
+               'marge': 'image', 'trait': 'image', 'rempli': 'image', 'pair': 'image'}
 #: réglage : dernier fichier exporté
 LAST_KEY = 'export/dernier'
 #: réglage : format et réglages du dernier export (proposés la fois suivante)
@@ -161,6 +162,9 @@ class ExportDialog(QDialog):
             right.addRow(tr(label), w)
         self.format.currentIndexChanged.connect(self._format_changed)
         self.only_sel.toggled.connect(self._format_changed)
+        self.fields['pair'].toggled.connect(lambda on: self.fields['rempli'].setEnabled(not on))    # l'un ou l'autre
+        self.fields['pair'].setToolTip(tr('Teintes de Remplissage (Ctrl+9) en pair-impair : dans un groupe, un contour '
+                                          'dans un autre y fait un trou'))
         last = load_last_choice(win.settings)            # le dernier export : son format, ses réglages
         if last.get('format'):
             self.apply_template(last)
@@ -329,6 +333,7 @@ def export_items(win, items: list, path: str, options: dict | None = None, selec
         spec = raster.RasterSpec(dpi=float(options.get('dpi', 300.0)), transparent=bool(options.get('transparent', False)),
                                  include_plate=bool(options.get('plaque', True)), margin=float(options.get('marge', 2.0)),
                                  line_mm=float(options.get('trait', 0.1)), filled=bool(options.get('rempli', False)),
+                                 parity=bool(options.get('pair', False)),
                                  tool_colors=bool(getattr(win.canvas, 'tool_colors', True)),   # comme à l'écran
                                  orientation=bool(getattr(win.canvas, 'show_direction', False)))
         raster.write(doc, path, spec)

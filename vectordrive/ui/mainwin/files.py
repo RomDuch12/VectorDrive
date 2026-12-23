@@ -1219,12 +1219,18 @@ class FilesMixin:
                 # (pas, vue d'avant, vue posée) : Ctrl+Z ne rend la vue d'avant que si celle-ci n'a pas bougé depuis
                 self._import_view = (snap, was, (c.scale, c.ox, c.oy)) if snap is not None else None
                 more.append(tr('la vue est portée sur le dessin importé'))
+        if any((o.extra.get('fao') or {}).get('operations') and not getattr(o, 'cam_note', '') for o in others):
+            more.append(tr('ses outils et ses opérations d’usinage ne sont pas importés : ouvrir le '
+                           'fichier pour les avoir'))
         said = [r for o in others for r in o.report]
         if said:
             more.append(tr('{0} remarque(s) : {1}').format(len(said), said[0]))
-        if more:
+        cam = list(dict.fromkeys(n for o in others if (n := getattr(o, 'cam_note', ''))))
+        if cam:                                          # en tête : la fin d'un long message est coupée
+            self.cam_panel.info.setText('\n'.join(cam))
+        if more or cam:
             told = self.statusBar().currentMessage() or tr('{0} objet(s) importé(s)').format(len(added))
-            self.statusBar().showMessage(' ; '.join([told] + more), 15000)
+            self.statusBar().showMessage(' ; '.join(cam + [told] + more), 15000)
 
     def _file_by_hand(self, path: str, x: float, y: float) -> None:
         """Un fichier lâché sur le plan de travail. Un AI ou un PDF, qui peut demander ses versions : après le dépôt —
@@ -1369,6 +1375,29 @@ class FilesMixin:
             if drawings:
                 self.open_received(drawings, ask=len(paths) == 1)      # lâché avec d'autres : pas de question
 
+    def _adopt_cam(self, other, path: str) -> None:
+        """Les opérations d'usinage du fichier importé, ajoutées à celles du dessin quand son format sait le faire
+        (`registry.Format.adopt`, 23/12) ; ce qu'il en dit est gardé dans `other.cam_note` (`_show_import`). Dans le pas
+        d'annulation de l'import."""
+        f, doc = registry.by_extension(path), self.canvas.doc
+        if f is None or f.adopt is None or not (other.extra.get('fao') or {}).get('operations'):
+            return
+        before = dict(doc.extra)
+        try:
+            other.cam_note = f.adopt(doc, other)
+        except Exception as ex:                          # noqa: BLE001 — un plugin en défaut : les formes seules, et dit
+            doc.extra.clear()
+            doc.extra.update(before)
+            other.cam_note = tr('Formes seules : ses opérations d’usinage n’ont pas pu être ajoutées ({0})').format(ex)
+        changed = [k for k in {**before, **doc.extra} if doc.extra.get(k) is not before.get(k)]
+        top = self._undo[-1] if self._undo else ()
+        if len(top) > 7:
+            for k in changed:
+                top[7].setdefault(k, copy.deepcopy(before.get(k)))
+        if 'fao' in changed:
+            self.cam_panel.refresh()
+            self.cam_panel._program_changed()
+
     def _import_articles(self, added: list, other, path: str) -> list:
         """Le fichier importé (Ctrl+I, glisser-déposer) pris en articles, comme l'import d'un mail (12/12, « Ctrl+I =
         un seul article ») : d'office, les objets de chaque calque normal du fichier (visible, non verrouillé, pas
@@ -1383,6 +1412,7 @@ class FilesMixin:
         from ..doctabs import same_file
         from ..mail_import import group_articles
         from ..options import value
+        self._adopt_cam(other, path)
         if value(self.settings, 'import/articles') == 'objet' or len(added) < 2:   # un ancien « calque » : « un »
             return list(added)
         doc = self.canvas.doc

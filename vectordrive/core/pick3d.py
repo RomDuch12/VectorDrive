@@ -16,7 +16,8 @@ cache n'est pas visé). Quand deux cases se recouvrent, le plus fin l'emporte : 
 contient, une face plutôt que son bord ; la boucle se choisit donc case « Arêtes » (ou « Surfaces ») décochée.
 
 Le glissé trace un rectangle : tout ce qui est ENTIÈREMENT dedans, et vu (pas caché par une face, sauf en filaire),
-est choisi. `apply` combine un choix à la sélection : remplacer, ajouter, ou ajouter/retirer (Ctrl, Maj).
+est choisi ; en mode « objets touchés » (touche E, 22/12), aussi ce qui y entre ou le traverse. `apply` combine un choix
+à la sélection : remplacer, ajouter, ou ajouter/retirer (Ctrl, Maj).
 """
 from __future__ import annotations
 
@@ -43,6 +44,8 @@ TIPS = {'points': 'Sommets, milieux des arêtes droites, centres des arêtes ron
 TOL_PX = 10.0
 #: rectangle : au plus tant de faces dont on cherche les boucles (contours fermés 3D)
 MAX_RECT_LOOPS = 400
+#: rectangle « objets touchés » : points éprouvés au plus par élément pour savoir s'il est vu dans le rectangle
+TOUCH_SAMPLES = 48
 #: « vu ? » d'un bloc : au plus tant de couples (point, triangle) éprouvés à la fois (mémoire bornée)
 PAIRS_CHUNK = 300_000
 #: « vu ? » : au plus tant de couples (triangle, case de la grille de l'écran) ; au-delà, grille plus grossière
@@ -419,8 +422,10 @@ def _occludes(tri, o, d, tmax) -> np.ndarray:
         return ok & (u >= -eps) & (v >= -eps) & (u + v <= 1 + eps) & (t > 0) & (t < tmax)
 
 
-def visible(scene: M.Scene, mvp, width: int, height: int, pts, through: bool = False) -> np.ndarray:
-    """Chacun des points (n, 3) est-il vu (aucune face de la scène devant lui sur son rayon, à une marge près) ?
+def visible(scene: M.Scene, mvp, width: int, height: int, pts, through: bool = False,
+            margin: float = 1e-3) -> np.ndarray:
+    """Chacun des points (n, 3) est-il vu (aucune face de la scène devant lui sur son rayon, à une marge près :
+    `margin`, part de la taille de la scène) ?
     D'un bloc, jamais tous les triangles par point : les triangles sont rangés dans une grille de l'écran (par leur
     boîte, sur l'étendue des points), chaque point n'est éprouvé (rayon, Möller-Trumbore vectorisé) que contre les
     triangles de sa case dont la boîte le contient, par paquets de `PAIRS_CHUNK` couples."""
@@ -436,7 +441,7 @@ def visible(scene: M.Scene, mvp, width: int, height: int, pts, through: bool = F
         return out
     sxy = xy[sid]
     o, d = screen_rays(mvp, width, height, sxy)
-    slack = max(float(np.ptp(tris[fin].reshape(-1, 3), axis=0).max()) * 1e-3, 1e-6)
+    slack = max(float(np.ptp(tris[fin].reshape(-1, 3), axis=0).max()) * margin, 1e-6)
     tmax = ((p[sid] - o) * d).sum(axis=1) - slack
     org = sxy.min(axis=0) - 1.0
     top = sxy.max(axis=0) + 1.0
@@ -486,11 +491,152 @@ def visible(scene: M.Scene, mvp, width: int, height: int, pts, through: bool = F
     return out
 
 
+def _clip(a, b, box):
+    """La part de chaque segment a[i] → b[i] (n, 2) qui est dans `box` (x0, y0, x1, y1) : (début, fin entre 0 et 1, y
+    en a-t-il une)."""
+    d = b - a
+    t0, t1, ok = np.zeros(len(a)), np.ones(len(a)), np.ones(len(a), dtype=bool)
+    with np.errstate(all='ignore'):
+        for p, q in ((-d[:, 0], a[:, 0] - box[0]), (d[:, 0], box[2] - a[:, 0]),
+                     (-d[:, 1], a[:, 1] - box[1]), (d[:, 1], box[3] - a[:, 1])):
+            r = np.where(p != 0, q / np.where(p != 0, p, 1.0), 0.0)
+            t0 = np.where(p < 0, np.maximum(t0, r), t0)
+            t1 = np.where(p > 0, np.minimum(t1, r), t1)
+            ok &= (p != 0) | (q >= 0)
+    return t0, t1, ok & (t0 <= t1)
+
+
+def _depth(mvp, P) -> np.ndarray:
+    """Le diviseur de la perspective de chaque point (n, 3)."""
+    m = np.asarray(mvp, dtype=np.float64).reshape(4, 4)
+    return np.c_[P, np.ones(len(P))] @ m[:, 3]
+
+
+def _some(owner, count: int) -> np.ndarray:
+    """Au plus `count` rangs par valeur de `owner`, répartis."""
+    order = np.argsort(owner, kind='stable')
+    o = owner[order]
+    if not len(o):
+        return order
+    first = np.flatnonzero(np.r_[True, o[1:] != o[:-1]])
+    n = np.diff(np.r_[first, len(o)])
+    size, rank = np.repeat(n, n), np.arange(len(o)) - np.repeat(first, n)
+    return order[(size <= count) | (rank * count // size != (rank - 1) * count // size)]
+
+
+def _touched_lines(polys, mvp, width: int, height: int, box):
+    """Les polylignes dont un segment entre dans le rectangle : (leur rang, un point (3,) de la part qui y est), un par
+    segment ; un segment qui passe derrière l'œil ne compte pas."""
+    polys = [np.asarray(q, dtype=np.float64).reshape(-1, 3) for q in polys]
+    n = np.array([len(q) for q in polys], dtype=np.int64)
+    if not n.sum():
+        return np.zeros(0, dtype=np.int64), np.zeros((0, 3))
+    P, own = np.concatenate(polys), np.repeat(np.arange(len(n)), n)
+    ia = np.flatnonzero(own[1:] == own[:-1])
+    xy, ok = project(mvp, width, height, P)
+    ia = ia[ok[ia] & ok[ia + 1]]
+    t0, t1, hit = _clip(xy[ia], xy[ia + 1], box)
+    ia, s = ia[hit], ((t0 + t1) / 2)[hit]
+    w = _depth(mvp, P)
+    wa, wb = w[ia], w[ia + 1]
+    t = (s * wa / (wb + s * (wa - wb)))[:, None]         # le milieu à l'écran, remis dans l'espace
+    return own[ia], P[ia] * (1 - t) + P[ia + 1] * t
+
+
+def _overlaps(T, box):
+    """Les triangles T (n, 3, 2) et le rectangle : (les 13 sommets possibles de leur partie commune (n, 13, 2), lesquels
+    en sont)."""
+    x0, y0, x1, y1 = box
+    n = len(T)
+    corners = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], dtype=np.float64)
+    side = []
+    ends, cut = [], []
+    for i in range(3):
+        a, b = T[:, i], T[:, (i + 1) % 3]
+        d = b - a
+        side.append(d[:, None, 0] * (corners[None, :, 1] - a[:, None, 1])
+                    - d[:, None, 1] * (corners[None, :, 0] - a[:, None, 0]))
+        t0, t1, hit = _clip(a, b, box)
+        ends += [a + d * t0[:, None], a + d * t1[:, None]]
+        cut += [hit, hit]
+    side = np.stack(side)
+    flat = np.abs(side).max(axis=(0, 2)) <= 1e-9         # vu par la tranche : ses arêtes suffisent
+    within = ((side >= 0).all(axis=0) | (side <= 0).all(axis=0)) & ~flat[:, None]
+    inside = (T[:, :, 0] >= x0) & (T[:, :, 0] <= x1) & (T[:, :, 1] >= y0) & (T[:, :, 1] <= y1)
+    C = np.concatenate([T, np.broadcast_to(corners, (n, 4, 2)), np.stack(ends, axis=1)], axis=1)
+    return C, np.concatenate([inside, within, np.stack(cut, axis=1)], axis=1)
+
+
+def _touched_faces(scene, mvp, width: int, height: int, box, through: bool) -> np.ndarray:
+    """Les faces dont une part est dans le rectangle, et vue là (sauf `through`)."""
+    tris = np.asarray(scene.tris, dtype=np.float64).reshape(-1, 3, 3)
+    fo = np.asarray(scene.face_of)
+    xy, ok = project(mvp, width, height, tris.reshape(-1, 3))
+    xy, ok = xy.reshape(-1, 3, 2), ok.reshape(-1, 3).all(axis=1)
+    lo, hi = np.array(box[:2]), np.array(box[2:])
+    idx = np.flatnonzero(ok & (xy.max(axis=1) >= lo).all(axis=1) & (xy.min(axis=1) <= hi).all(axis=1))
+    got = [idx[i:i + 100_000][_overlaps(xy[idx[i:i + 100_000]], box)[1].any(axis=1)]
+           for i in range(0, len(idx), 100_000)]
+    idx = np.concatenate(got) if got else idx
+    if through or not len(idx):
+        return np.unique(fo[idx])
+    idx = idx[_some(fo[idx], TOUCH_SAMPLES)]             # quelques triangles par face, et des points de leur part vue
+    C, on = _overlaps(xy[idx], box)
+    mid = (C * on[:, :, None]).sum(axis=1) / on.sum(axis=1)[:, None]
+    S = np.concatenate([mid[:, None], 0.1 * mid[:, None] + 0.9 * C], axis=1)
+    k, j = np.nonzero(np.c_[np.ones(len(idx), dtype=bool), on])
+    q, T = S[k, j], xy[idx][k]
+
+    def area(a, b, c):
+        return (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    full = area(T[:, 0], T[:, 1], T[:, 2])
+    fine = np.abs(full) > 1e-9
+    k, q, T, full = k[fine], q[fine], T[fine], full[fine]
+    u = np.stack([area(q, T[:, 1], T[:, 2]), area(T[:, 0], q, T[:, 2]), area(T[:, 0], T[:, 1], q)], axis=1)
+    u = u / full[:, None] / _depth(mvp, tris[idx].reshape(-1, 3)).reshape(-1, 3)[k]     # la perspective défaite
+    P = (tris[idx][k] * (u / u.sum(axis=1)[:, None])[:, :, None]).sum(axis=1)
+    own = fo[idx][k]
+    keep = _some(own, TOUCH_SAMPLES)
+    # (marge fine : ces points sont sur leur face ; près d'une arête, la face de derrière n'est pas vue pour autant)
+    return np.unique(own[keep][visible(scene, mvp, width, height, P[keep], margin=1e-5)])
+
+
+def _touched_items(sub, f, mvp, width: int, height: int, box, through: bool, closed2d) -> list:
+    """Ce que le rectangle touche : arêtes et contours dont un trait y entre, faces dont une part y est."""
+    def lines(polys, always: bool = False) -> list:
+        own, P = _touched_lines(polys, mvp, width, height, box)
+        if not (through or always):
+            keep = _some(own, TOUCH_SAMPLES)
+            own = own[keep][visible(sub, mvp, width, height, P[keep])]
+        return np.unique(own).tolist()
+    out: list = []
+    if 'contours2d' in f:
+        loops2d = closed2d if isinstance(closed2d, dict) else contours2d(sub, closed2d)
+        ns = sorted(n for n, q in loops2d.items() if len(q) >= 3)
+        out += [contour2d_item(sub, ns[i], loops2d) for i in lines([loops2d[n] for n in ns], always=True)]
+    edges = [e for e in sub.curve_els if _drawing_n(e) is None and len(e.pts)]
+    loops = []
+    for i in lines([e.pts for e in edges]):
+        e = edges[i]
+        if 'aretes' in f:
+            out.append(edge_item(e))
+        if 'contours3d' in f and len(e.pts) > 3 and np.allclose(e.pts[0], e.pts[-1], rtol=0.0, atol=1e-9):
+            loops.append(e.pts)
+    if f & {'surfaces', 'contours3d'} and len(sub.tris):
+        faces = _touched_faces(sub, mvp, width, height, box, through).tolist()
+        if 'surfaces' in f:
+            out += [face_item(k) for k in faces]
+        if 'contours3d' in f:
+            around = [L for k in faces[:MAX_RECT_LOOPS] for L in face_loops(sub, k)]
+            loops += [around[i] for i in lines(around)]
+    return out + [loop_item(L) for L in loops]
+
+
 def rect_items(scene: M.Scene, filters, mvp, width: int, height: int, rect, through: bool = False,
-               closed2d=()) -> list:
+               closed2d=(), touch: bool = False) -> list:
     """Les éléments ENTIÈREMENT dans le rectangle `rect` (x0, y0, x1, y1, pixels de l'écran), selon les cases, et vus
     (sauf `through`) : points, arêtes, faces (tous leurs sommets dedans), contours fermés du dessin, boucles fermées
-    (arêtes rondes fermées, bords des faces dedans)."""
+    (arêtes rondes fermées, bords des faces dedans). `touch` : aussi ceux que le rectangle touche, comme en 2D."""
     f = set(filters or ()) & set(FILTERS)
     x0, y0, x1, y1 = rect
     x0, x1 = min(x0, x1), max(x0, x1)
@@ -555,6 +701,12 @@ def rect_items(scene: M.Scene, filters, mvp, width: int, height: int, rect, thro
         if it.key not in seen3d:
             seen3d.add(it.key)
             out.append(it)
+    if touch:
+        have = {it.key for it in out}
+        for it in _touched_items(sub, f, mvp, width, height, (x0, y0, x1, y1), through, closed2d):
+            if it is not None and it.key not in have:
+                have.add(it.key)
+                out.append(it)
     return out
 
 

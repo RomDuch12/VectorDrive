@@ -346,8 +346,8 @@ class Elements(Base):
         titles = [p.elements.tree.topLevelItem(i).text(0) for i in range(p.elements.tree.topLevelItemCount())]
         self.assertEqual(titles[:2], ['Vue 3D', 'Parcours'])
         self.assertIn('Calques du dessin', titles)
-        self.assertIs(p.split.widget(0), p.elements)                          # à gauche de la vue
-        self.assertIs(p.split.widget(1), p.view)
+        self.assertIs(self.w.docks_3d['elements'].widget(), p.elements)       # dans sa colonne (20/12)
+        self.assertIs(p.split.widget(0), p.view)
 
     def test_path_row_is_its_eye_both_ways(self):
         cp = self.w.cam_panel

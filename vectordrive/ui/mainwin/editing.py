@@ -395,7 +395,7 @@ class EditingMixin:
             self._on_doc_changed()
             self.statusBar().showMessage(tr('{0} copie(s) créée(s)').format(len(new_all)), 3000)
             return new_all
-        homes = [doc.layer_of(it) for it in sel]
+        homes = doc.layers_of(sel)
         new_all = []
         self.push_undo()
         for it, home in zip(sel, homes):
@@ -714,9 +714,8 @@ class EditingMixin:
             self.canvas.tool_obj.cancel()
         prev = self.canvas.tool
         self.canvas.tool = key
-        self.canvas.snap.clear_tracking()               # nouveau mode : points repérés oubliés (pas les marqueurs
-        if key == 'select' and prev != 'select':        # posés à la main : ils passent à l'outil, jusqu'à sa fin)
-            self.canvas.forget_marks()
+        self.canvas.snap.clear_tracking()               # nouveau mode : points repérés oubliés, pas les marqueurs
+        #                                                 posés à la main (22/12 : gardés jusqu'à Échap avec la flèche)
         self.A[f'tool_{key}'].setChecked(True)
         self._point_ribbon(prev, key)
         makers = {'polygon': lambda: T.RadialTool(self.canvas, 'polygon'),

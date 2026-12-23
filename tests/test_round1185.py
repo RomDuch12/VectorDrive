@@ -145,6 +145,7 @@ class Menu(Base):
         self.assertEqual([a.text() for a in m.actions()],
                          [tr('Seul à gauche'), tr('Seul à droite'), tr('Au-dessus de'), tr('Au-dessous de'),
                           tr('Masquer'), '', tr('Plein écran translucide'), tr('Détacher seul'),
+                          tr('Renommer l’onglet…'), tr('Noms d’office'),                  # 1443
                           tr('Titres entiers dans les onglets'), tr('Tous les panneaux')], BEFORE_MENU)
         self.assertIsNone(m.findChild(QMenu, 'en_onglet_avec'))
         right, left = self.act(m, 'seul_droite'), self.act(m, 'seul_gauche')

@@ -1023,16 +1023,22 @@ def _ring_mesh(rings: list, closed_path: bool):
     bouts bouchés si le chemin est ouvert. L'orientation est corrigée
     ensuite (_closed_solid)."""
     M = _m()
+    from . import progress
     k = len(rings[0])
     V = np.vstack(rings)
-    tris = []
     m = len(rings)
-    for i in range(m if closed_path else m - 1):
+    n = m if closed_path else m - 1
+    progress.check()                                     # (Annuler, avant un très grand tableau)
+    side = np.empty((n * 2 * k, 3), dtype=np.int64)      # deux triangles par côté, anneau après anneau
+    j = np.arange(k)
+    j1 = (j + 1) % k
+    for i in range(n):
+        progress.check()
         a0, b0 = i * k, ((i + 1) % m) * k
-        for j in range(k):
-            j1 = (j + 1) % k
-            tris.append((a0 + j, b0 + j, b0 + j1))
-            tris.append((a0 + j, b0 + j1, a0 + j1))
+        part = side[2 * k * i:2 * k * (i + 1)]
+        part[0::2, 0], part[0::2, 1], part[0::2, 2] = a0 + j, b0 + j, b0 + j1
+        part[1::2, 0], part[1::2, 1], part[1::2, 2] = a0 + j, b0 + j1, a0 + j1
+    tris = [side]
     if not closed_path:
         # bouchons : leurs arêtes en sens inverse de celles du tube (j → j+1 au départ,
         # j+1 → j à l'arrivée) ; triangulate garde le sens des points donnés
@@ -1040,17 +1046,21 @@ def _ring_mesh(rings: list, closed_path: bool):
             cap = np.asarray(M.triangulate([_plane2d(rings[idx])]), dtype=np.int64)
             if rev:
                 cap = cap[:, ::-1]
-            tris += [tuple(x + idx * k) for x in cap]
-    return V, np.asarray(tris, dtype=np.int64)
+            if len(cap):
+                tris.append(cap + idx * k)
+    progress.check()
+    return V, np.concatenate(tris)
 
 
 def _closed_solid(V, T, name: str) -> Solid:
+    from . import progress
     s = Solid(np.asarray(V, dtype=np.float64), np.asarray(T, dtype=np.int64), name)
     try:
         man = s.manifold()
     except SolidError:
         s.tris = s.tris[:, ::-1].copy()
         man = s.manifold()
+    progress.check()
     if man.volume() < 0:
         s.tris = s.tris[:, ::-1].copy()
         man = s.manifold()
@@ -1075,6 +1085,7 @@ def sweep(path_contour, profile, z: float = 0.0, twist: float = 0.0, scale_end: 
     son encombrement) suit le chemin à la hauteur `z`. X du profil → à
     gauche du chemin, Y du profil → Z. Torsion (°) et échelle d'arrivée en
     option ; les coins sont pris en onglet."""
+    from . import progress
     P, closed = _stations(path_contour, tol)
     if len(P) < 2:
         raise SolidError('chemin trop court')
@@ -1118,6 +1129,7 @@ def sweep(path_contour, profile, z: float = 0.0, twist: float = 0.0, scale_end: 
         q = poly - (bx, by)
         rings = []
         for i, (left, miter) in enumerate(frames):
+            progress.check()
             f = L[i] / total if total > 0 else 0.0
             a = math.radians(twist * f)
             k = 1.0 + (scale_end - 1.0) * f
@@ -1555,6 +1567,36 @@ def pipe(path_contour, diameter: float, wall: float = 0.0, z: float | None = Non
     s = sweep(path_contour, Path(prof), z=rad if z is None else float(z), base=(0.0, 0.0), tol=tol)
     s.name = 'Tube'
     return s
+
+
+#: triangles au-delà desquels tubes et balayages se calculent dans des processus à part : Manifold garde le verrou de
+#: Python, la fenêtre se figeait même avec le calcul dans un fil (23/12 : 17 s d'affilée)
+HEAVY_SWEEP = 200_000
+
+
+def swept_shape(kind: str, path_contour, args: tuple, name: str, tool: int):
+    """La forme du dessin d'un tube (`pipe`) ou d'un balayage (`sweep`) le long de `path_contour`."""
+    s = (pipe if kind == 'tube' else sweep)(path_contour, *args)
+    s.name = name
+    return make_shape(s, tool)
+
+
+def swept_shapes(jobs: list) -> list:
+    """[swept_shape(*job)], dans l'ordre : à la suite, ou dans des processus si c'est gros. Avancement, Annuler."""
+    from . import progress, workers
+
+    def triangles(kind, path_contour, args, *_more) -> int:
+        around = 2 * 48 if kind == 'tube' else sum(len(c.flatten(0.05)) for c in args[0].contours)
+        return 2 * len(path_contour.flatten(0.05)) * around
+    sizes = [triangles(*job) for job in jobs]
+    if sum(sizes) > HEAVY_SWEEP:
+        room = workers.budget() / (1000.0 * max(sizes))              # environ 1 ko par triangle en cours de calcul
+        return workers.run_pool(swept_shape, jobs, limit=max(1, int(min(room, workers.PROCESS_MAX))))
+    out = []
+    for i, job in enumerate(jobs):
+        progress.step(i, len(jobs))
+        out.append(swept_shape(*job))
+    return out
 
 
 def bounding(solids: list, margin: float = 0.0, shape: str = 'pave') -> Solid:

@@ -182,6 +182,7 @@ class RasterSpec:
     margin: float = 2.0              # mm autour du dessin
     line_mm: float = 0.1             # épaisseur des traits (mm)
     filled: bool = False             # contours fermés remplis (pair-impair)
+    parity: bool = False             # coloration pair-impair, comme à l'écran (`ui.parity_fill`) ; passe avant `filled`
     tool_widths: bool = True         # largeur de l'outil quand elle est connue
     tool_colors: bool = True         # traits à la couleur de leur outil (sinon noirs)
     orientation: bool = False        # sens des contours : vert horaire, bleu anti-horaire, noir ouvert
@@ -241,26 +242,41 @@ def render(doc: Document, spec: RasterSpec):
         p.setBrush(QColor('#e8e2d0'))
         p.drawPath(qpath(Path([geom.rect(pl.x, pl.y, pl.width, pl.height, pl.corner_radius)])))
     def filled(leaf) -> bool:
-        return bool(spec.filled or getattr(leaf, 'filled', False))
+        return not spec.parity and bool(spec.filled or getattr(leaf, 'filled', False))
 
     def look(leaf) -> tuple:                             # pour `underlay.sink`
         if isinstance(leaf, Image):
             return leaf, leaf.matrix
         return None, (getattr(leaf, 'path', None) or getattr(leaf, 'outline', None)) if filled(leaf) else None
     leaves = [leaf for L in doc.layers if L.visible for leaf in _leaves(L.items)]
+
+    def picture(leaf) -> None:
+        q = qimage_of(leaf)
+        if q is None:
+            return
+        mm = leaf.matrix
+        t = QTransform(mm.a / q.width(), mm.b / q.width(), mm.c / q.height(), mm.d / q.height(), mm.e, mm.f)
+        p.setTransform(t * view)
+        p.setOpacity(underlay.view_of(leaf)['opacite'])
+        p.drawImage(0, 0, q)
+        p.setOpacity(1.0)
+    page, fills, early, drawn = None, {}, {}, set()
+    if spec.parity:                                      # 22/12 : les teintes de l'écran, au même rang que là
+        from ..ui.parity_fill import PageFill
+        page = PageFill(doc, W, H, k, view, spec.tool_colors)
+        under = {id(leaf) for leaf in leaves
+                 if isinstance(leaf, Image) and underlay.rule() and underlay.goes_under(leaf)}
+        fills, early = page.plan(_leaves, under)
     for leaf in underlay.sink(leaves, look):             # 19/12 : les images sous les contours, comme à l'écran
+        if fills and id(leaf) in fills:
+            for im in early.get(id(leaf), ()):
+                picture(im)
+                drawn.add(id(im))
+            page.paint(p, fills.pop(id(leaf)))
         p.setTransform(view)
         if isinstance(leaf, Image):
-            from ..ui.canvas import dib_to_qimage
-            q = dib_to_qimage(leaf.data) if leaf.fmt == 'dib' else safe_image.decode(leaf.data)
-            if q is None or q.isNull():
-                continue
-            mm = leaf.matrix
-            t = QTransform(mm.a / q.width(), mm.b / q.width(), mm.c / q.height(), mm.d / q.height(), mm.e, mm.f)
-            p.setTransform(t * view)
-            p.setOpacity(underlay.view_of(leaf)['opacite'])
-            p.drawImage(0, 0, q)
-            p.setOpacity(1.0)
+            if id(leaf) not in drawn:
+                picture(leaf)
             continue
         path = leaf.path if isinstance(leaf, Shape) else (leaf.outline if isinstance(leaf, Text) else None)
         if not path:
@@ -289,6 +305,8 @@ def render(doc: Document, spec: RasterSpec):
                 p.drawPath(qpath(part))
             continue
         p.drawPath(qpath(path))
+    if None in fills:                                    # groupe fini par une image : ses teintes, par-dessus
+        page.paint(p, fills.pop(None))
     p.end()
     return img
 

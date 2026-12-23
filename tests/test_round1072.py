@@ -186,7 +186,7 @@ class Panel(unittest.TestCase):
 
     def labels(self):
         t = self.p.ops
-        return [t.item(r, 0).text().replace(' (1 obj.)', '') for r in range(t.rowCount())]
+        return [t.item(r, 0).text().replace(' (1 objet)', '') for r in range(t.rowCount())]
 
     def test_a_row_after_the_operations(self):
         self.assertEqual(self.labels(), ['Gravure', 'Op A'], BEFORE)

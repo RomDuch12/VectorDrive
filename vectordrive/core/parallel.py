@@ -24,6 +24,7 @@ import math
 
 import numpy as np
 
+from . import geom_native, progress
 from .geom import Conic, Contour, Cubic, Line, Path, arc_conics, dist
 from .trim import piece, segment_crossings, self_crossings, split_at
 
@@ -391,21 +392,43 @@ def _polyline(c: Contour, tol: float = 1e-4):
     return q
 
 
-def _line_of(orig: Contour):
-    import shapely
+class _Track:
+    """La polyligne d'un tracé, ses segments rangés dans un index : la distance d'un point est celle, exacte, du segment
+    le plus proche, trouvé sans parcourir les autres (23/12 : Contour du trait passait les deux tiers de son temps à
+    mesurer un point à la fois contre des milliers de segments)."""
+
+    def __init__(self, q):
+        self.q = q
+        self.native = geom_native.track(q)
+        self.line = self.tree = None
+
+    def distances(self, P):
+        got = self.native.distances(P[:, 0].tolist(), P[:, 1].tolist()) if self.native is not None else None
+        if got is not None:
+            return np.array(got)
+        import shapely
+        if self.tree is None:
+            q = self.q
+            self.line = shapely.LineString(q)
+            self.tree = shapely.STRtree(shapely.linestrings(np.stack([q[:-1], q[1:]], axis=1)))
+        pts = shapely.points(P[:, 0], P[:, 1])
+        _i, d = self.tree.query_nearest(pts, return_distance=True, all_matches=False)
+        return d if len(d) == len(pts) else shapely.distance(self.line, pts)     # (un point non fini n'a pas de voisin)
+
+
+def _line_of(orig: Contour) -> _Track:
     q = _polyline(orig)
     if len(q) < 2:
         q = np.vstack([q, q]) if len(q) else np.zeros((2, 2))
-    return shapely.LineString(q)
+    return _Track(q)
 
 
 def _distances(orig: Contour, pts, line=None):
     """Distances de points au tracé d'origine (polyligne à 10⁻⁴ mm, bien en
-    deçà de la marge de validité de 10⁻³ ; shapely)."""
-    import shapely
+    deçà de la marge de validité de 10⁻³)."""
     line = line if line is not None else _line_of(orig)
     P = np.asarray(pts, float)
-    return shapely.distance(line, shapely.points(P[:, 0], P[:, 1]))
+    return line.distances(P)
 
 
 def _far_runs(raw: Contour, orig: Contour, g0: float, g1: float, r: float, lim: float, line,
@@ -718,7 +741,14 @@ def stroke_checked(path: Path, width: float, tol: float = TOL) -> tuple[Path, bo
     if r < 1e-12 or path.segment_count() > EXACT_LIMIT:
         return ref, False
     try:
-        new = _union_tree([band(c, r, tol) for c in path.contours if c.segments])
+        bands = []
+        for c in path.contours:
+            progress.check()                             # Annuler
+            if c.segments:
+                bands.append(band(c, r, tol))
+        new = _union_tree(bands)
+    except progress.Cancelled:                           # annulé : jamais pris pour un calcul raté
+        raise
     except Exception:
         return ref, False
     per = path.length()

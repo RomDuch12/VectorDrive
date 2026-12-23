@@ -73,9 +73,11 @@ class WindowMixin:
                            + CT.sheet(current(), CT.percent(st), value(st, 'vue/densite'), CT.base_points()))
 
     def _apply_ribbon_options(self) -> None:
+        from .. import words
         from ..options import value
         from ..ribbon import ICON_SIZES
         st = self.settings
+        words.set_short(value(st, words.KEY))              # avant le ruban : ses boutons les écrivent
         big, small = ICON_SIZES.get(value(st, 'vue/ruban_icones'), ICON_SIZES['normales'])
         self.ribbon.configure(big=big, small=small, labels=value(st, 'vue/ruban_libelles'),
                               captions=value(st, 'vue/legendes') != 'aucune')

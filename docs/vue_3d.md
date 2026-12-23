@@ -26,22 +26,35 @@
 | double-clic | perspective |
 | Échap | effacer les points mesurés |
 
-## Barre à icônes
+## Rectangle de sélection
 
-Au-dessus de la vue, des boutons à icônes groupés (bulle : nom, touche, explication ; libellés sous les
-icônes et taille selon les options du ruban, F10) :
+Clic gauche glissé depuis le vide : un rectangle. La touche **E**, bouton tenu, change ce qu'il prend : objets touchés
+(vert) ou entièrement inclus. C'est le même mode qu'en 2D, gardé de l'un à l'autre (F10 › Dessin).
 
-- **vues** : dessus, face, côté, graveur, perspective, tout voir, orthogonale (O et 5 cochent le bouton) ;
-- **affichage** : filaire, ombré, ombré et arêtes ; transparence (le bouton et son curseur) ;
-- **éléments** montrés ou masqués : pièce, plaque, trajectoires, rapides, outil, grille, trièdre, cotes ;
-  liste des éléments ;
-- **actions** : recalculer, animation, image.
+## Onglet de ruban « Vue 3D »
 
-La lecture des parcours a aussi ses icônes (début, pas arrière, lecture / pause, pas avant, fin).
+En 3D, la vue occupe toute la place du dessin 2D. Ses réglages sont dans l'onglet de ruban **Vue 3D**, montré
+et choisi au passage en 3D ; au retour en 2D, l'onglet d'avant revient. Groupes :
+
+- **Vues** : dessus, tout voir, face, côté, orthogonale (O et 5 cochent le bouton), graveur, isométrique ;
+- **Affichage** : filaire, ombré, ombré et arêtes ; transparence (le bouton et son curseur) ; couleurs des
+  parcours ; éléments montrés ou masqués : pièce, plaque, trajectoires, rapides, outil, grille, trièdre,
+  origine, cotes ;
+- **Listes** : Éléments et Usinages, deux panneaux de colonne, masqués d'office, jamais montrés en 2D ;
+- **Relief et coupe** : source, relief ×, contours évidés, coupe, finesse ;
+- **Lecture** : début, pas arrière, lecture / pause, pas avant, fin, vitesse, curseur, suivre l'outil ;
+- **Outils** : recalculer, animation, image, mesurer.
+
+Ruban plié, ou onglet masqué dans l'éditeur de ruban : une barre d'une rangée paraît au-dessus de la vue
+(Vues, Affichage, Réglages en menus, et la lecture).
+
+**Légende** : une ligne en haut à gauche de la vue (cotes, temps total). Un clic dessus la déplie (chaque
+parcours, sa couleur, son temps, sa longueur) ou la replie ; retenu. Les messages de la vue vont dans la barre
+d'état.
 
 ## Liste « Éléments »
 
-À gauche de la vue (bouton Éléments : montrée ou non, retenu), une case par élément : ceux de la vue 3D,
+Dans une colonne (bouton Éléments : montrée ou non, retenu), une case par élément : ceux de la vue 3D,
 chaque parcours, chaque corps de la pièce 3D, chaque calque du dessin. Clic droit : **Tout montrer**,
 **Tout masquer**, **Seulement celui-ci**.
 
@@ -61,15 +74,13 @@ chaque parcours, chaque corps de la pièce 3D, chaque calque du dessin. Clic dro
   total), **par profondeur** (échelle surface → fond) ou **unie**.
 - **Clic sur une trajectoire** : coordonnées du point le plus proche (profondeur vraie, même relief
   exagéré) ; second clic : distance et ΔX, ΔY, ΔZ.
-- **Lecture** pas à pas sous la vue : curseur, vitesse, outil dessiné à sa taille, temps écoulé sur le temps
+- **Lecture** pas à pas (ruban Vue 3D) : curseur, vitesse, outil dessiné à sa taille, temps écoulé sur le temps
   total, « Suivre l'outil » pour garder la vue centrée sur lui.
 - **Image…** : la vue enregistrée en PNG ou JPEG.
 - Filaire : les trajectoires et les arêtes de la plaque ; bouton **Plaque** relâché : la plaque est masquée.
 - **Finesse** (normale, fine, très fine) : la simulation et le relief sont calculés sur 1, 4 ou 16 millions
   de points et la surface affichée est plus détaillée — pour les gravures fines d'une grande pièce. Sur un
   programme de 900 000 mouvements (pièce de 520 × 200 mm) : 7,6 s, 9 s, 10,8 s.
-- La barre passe à la ligne quand la fenêtre est étroite ; le texte d'information est tronqué (en entier
-  dans sa bulle).
 
 ## Programme lu : brut et durée de la machine
 

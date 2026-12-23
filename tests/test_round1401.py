@@ -236,11 +236,14 @@ class Computing(GcCase):
                 if phase == 'stop':
                     seen[info['generation']] += 1
             gc.collect()
+            gc.freeze()                                     # peu importe ce que les essais d'avant gardent en vie
+            gc.collect()
             gc.callbacks.append(cb)
             try:
                 make()
             finally:
                 gc.callbacks.remove(cb)
+                gc.unfreeze()
             return seen
 
         def grow():

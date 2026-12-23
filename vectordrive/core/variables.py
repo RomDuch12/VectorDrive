@@ -296,15 +296,12 @@ def has_clock(template: str) -> bool:
     return any(n.partition(' ')[0].lower() in ('date', 'heure') for n in tokens(template))
 
 
-def refresh_dates(doc, now=None, *, dry: bool = False) -> list:
-    """Textes datés remis à la date du moment, avec les valeurs de l'état
-    affiché (TauDrive : la date est réévaluée à chaque export) ; rend ceux
-    qui changent — `dry` : sans rien toucher. Les états produits, devenus
-    de simples textes, gardent la leur."""
+def _late(doc, now=None):
+    """(texte, son double à la date du moment) des textes datés d'avant ; double None : sa police ne se lit pas."""
+    import copy
     from . import text as TX
     from .document import drop_source_object
     values = table_of(doc).row()
-    out = []
     for t in variable_texts(doc):
         tpl = t.extra.get('template', t.text)
         if not has_clock(tpl):
@@ -312,17 +309,70 @@ def refresh_dates(doc, now=None, *, dry: bool = False) -> list:
         new = render(tpl, values, now)
         if new == t.text:
             continue
-        out.append(t)
-        if dry:
-            continue
-        t.extra.setdefault('template', tpl)
-        t.text = new
-        drop_source_object(t)
+        c = copy.copy(t)
+        c.extra = dict(t.extra, template=tpl)
+        c.text = new
+        drop_source_object(c)
         try:
-            t.outline = TX.outline_for(t)
-        except Exception:                                # police absente : contour gardé
-            pass
+            c.outline = TX.outline_for(c)
+        except Exception:                                # noqa: BLE001 — le dessin garderait l'ancienne date
+            c = None
+        yield t, c
+
+
+def refresh_dates(doc, now=None, *, dry: bool = False) -> list:
+    """Textes datés remis à la date du moment, avec les valeurs de l'état
+    affiché (TauDrive : la date est réévaluée à chaque export) ; rend ceux
+    qui changent — `dry` : sans rien toucher. Un texte dont la police ne se
+    lit pas reste entier à son ancienne date (`unreadable_dates`). Les
+    exemplaires produits (états, multicopie) suivent aussi (23/12)."""
+    out = []
+    for t, c in list(_late(doc, now)):
+        if c is None:
+            continue
+        out.append(t)
+        if not dry:
+            vars(t).update(vars(c))
     return out
+
+
+def dates_late(doc, now=None) -> bool:
+    """Un texte daté est-il à remettre au jour ? (S'arrête au premier : une série en a des centaines.)"""
+    return any(c is not None for _t, c in _late(doc, now))
+
+
+def unreadable_dates(doc, now=None) -> list:
+    """Textes restés à une ancienne date parce que leur police ne se lit pas."""
+    return [t for t, c in _late(doc, now) if c is None]
+
+
+#: ce que chaque code de date ou d'heure peut écrire
+_CODE_SHAPES = {'d': r'\d{1,2}', 'M': r'\d{1,2}', 'y': r'\d', 'yyyy': r'\d{4}', 'h': r'\d{1,2}', 'H': r'\d{1,2}',
+                'm': r'\d{1,2}', 's': r'\d{1,2}', 't': '[AP]', 'tt': '[AP]M', 'ddd': '|'.join(d[:3] for d in DAYS),
+                'dddd': '|'.join(DAYS), 'MMM': '|'.join(m[:3] for m in MONTHS), 'MMMM': '|'.join(MONTHS)}
+
+
+def written_clocks(t) -> list[str]:
+    """Les dates et heures telles qu'elles sont dans le texte `t` (pas celles du moment) ; [] : aucune, ou texte retouché
+    depuis."""
+    tpl = t.extra.get('template', t.text) or ''
+    if not has_clock(tpl):
+        return []
+    out, at = [], 0
+    for m in TOKEN.finditer(tpl):
+        out.append(re.escape(tpl[at:m.start()]))
+        at = m.end()
+        head, _, fmt = m.group(1).strip().partition(' ')
+        if head.lower() not in ('date', 'heure'):
+            out.append('.*?')
+            continue
+        fmt, k, shape = fmt.strip() or (DATE_DEFAULT if head.lower() == 'date' else TIME_DEFAULT), 0, ''
+        for c in _CODES.finditer(fmt):
+            shape += re.escape(fmt[k:c.start()]) + f'(?:{_CODE_SHAPES.get(c.group(0), chr(92) + "d{2}")})'
+            k = c.end()
+        out.append(f'({shape}{re.escape(fmt[k:])})')
+    got = re.fullmatch(''.join(out) + re.escape(tpl[at:]), t.text or '', re.DOTALL)
+    return list(got.groups()) if got else []
 
 
 def show_templates(doc) -> list:
@@ -348,20 +398,24 @@ def show_templates(doc) -> list:
 PLATE_GAP = 10.0
 
 
-def uses_variables(items: list) -> bool:
-    """Un de ces objets est-il un texte à marques (ou à modèle gardé) ?"""
+def uses_variables(items: list, *, clock: bool = True) -> bool:
+    """Un de ces objets est-il un texte à marques (ou à modèle gardé) ? `clock` faux : une date ou une heure seule ne
+    compte pas (elle ne dépend pas des lignes du tableau)."""
     from .document import Group, Text
     for it in items:
         if isinstance(it, Group):
-            if uses_variables(it.children):
+            if uses_variables(it.children, clock=clock):
                 return True
         elif isinstance(it, Text) and ('template' in it.extra or TOKEN.search(it.text or '')):
-            return True
+            tpl = it.extra.get('template', it.text) or ''
+            if clock or not has_clock(tpl) or any(not has_clock(f'|{n}|') for n in tokens(tpl)):
+                return True
     return False
 
 
 def fill_values(it, values: dict, now=None) -> None:
-    """Remplit les textes variables de cet objet : ils deviennent de simples textes."""
+    """Remplit les textes variables de cet objet : ils deviennent de simples textes. Une date ou une heure reste
+    vivante : numéros et noms figés dans le modèle, la date sera celle de la gravure (23/12)."""
     from . import text as TX
     from .document import Group, Text
     if isinstance(it, Group):
@@ -370,6 +424,10 @@ def fill_values(it, values: dict, now=None) -> None:
     elif isinstance(it, Text) and ('template' in it.extra or TOKEN.search(it.text or '')):
         tpl = it.extra.get('template', it.text)
         it.extra = {kk: v for kk, v in it.extra.items() if kk != 'template'}
+        left = TOKEN.sub(lambda m: str(values.get(m.group(1).strip(), m.group(0))), tpl)
+        # une valeur qui contient « | » fausserait les marques qui restent : ce texte-là est figé en entier
+        if has_clock(left) and TOKEN.findall(left) == [n for n in TOKEN.findall(tpl) if n.strip() not in values]:
+            it.extra['template'] = left
         it.text = render(tpl, values, now)
         try:
             it.outline = TX.outline_for(it)
@@ -381,7 +439,7 @@ def produce(items: list, table: VarTable, box=None, *, first: int = 0, last: int
             gap: float = 2.0, margin: float = 3.0, now=None) -> tuple[list, dict]:
     """Un exemplaire de `items` par état (lignes `first` à `last`) : chacun
     groupé (« État n »), ses textes variables remplis et devenus de simples
-    textes, rangé en grille dans `box` (la plaque : de gauche à droite puis
+    textes (une date y reste vivante, `fill_values`), rangé en grille dans `box` (la plaque : de gauche à droite puis
     de haut en bas ; plaques suivantes à droite), sinon en ligne à droite des
     originaux. Rend (groupes, disposition)."""
     from .document import Group

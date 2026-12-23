@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import threading
 
+from . import geom_native
 from .geom import Conic, Contour, Cubic, Line, Path, dist
 
 try:
@@ -94,6 +95,9 @@ def available() -> str:
 # --- conversions -----------------------------------------------------------------
 
 def to_ops(path: Path, *, close_open: bool = False) -> list:
+    ops = geom_native.ops(path, close_open)
+    if ops is not None:
+        return ops
     ops = []
     for c in path.contours:
         if not c.segments:

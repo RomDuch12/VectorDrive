@@ -107,7 +107,8 @@ class Modules(Base):
     def test_every_setting_is_in_a_module_and_the_page_stays_visible(self):
         d = self.dialog(1366, 720)
         for field in (list(d.edits.values()) + list(d.checks.values())
-                      + [d.notes, d.content, d.fit, d.page, d.orient, d.mode, d.scale, d.enlarge_below, d.enlarge,
+                      + [d.iso_brut, d.iso_pick, d.iso_r, d.iso_each, d.back_r]
+                      + [d.content, d.fit, d.page, d.orient, d.mode, d.scale, d.enlarge_below, d.enlarge,
                          d.margin, d.quote_btn, d.fill_mode, d.decimals, d.keep_zeros, d.title_color, d.theme_all,
                          d.logo, d.logo2, d.back_box, d.watermark, d.watermark_text, d.watermark_color,
                          d.watermark_kind, d.watermark_logo, d.watermark_size, d.watermark_angle, d.watermark_gap,
@@ -190,7 +191,7 @@ class Modules(Base):
     def test_resized_by_its_edges(self):
         d = self.dialog()
         card = d.board.cards['cartouche']
-        w, h, notes = card.width(), card.height(), d.notes.height()
+        w, h = card.width(), card.height()
         corner = QPoint(w - 2, h - 2)
         self.assertEqual(card.edge_at(corner), 'coin')
         self.assertEqual([card.edge_at(QPoint(*p)) for p in ((w - 2, 90), (90, h - 2), (90, 90))],
@@ -202,7 +203,6 @@ class Modules(Base):
         self.assertEqual(d.board.span['cartouche'], 2)
         self.assertGreater(card.width(), w * 1.9)
         self.assertEqual(card.height(), h + 90)
-        self.assertGreater(d.notes.height(), notes + 60)                    # la hauteur sert aux remarques
         d.reject()
         again = self.dialog()
         card = again.board.cards['cartouche']

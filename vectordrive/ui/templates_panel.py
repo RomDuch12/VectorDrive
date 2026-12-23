@@ -1161,8 +1161,9 @@ class TemplatesPanel(QWidget):
                 return None
         data = tpls[0] if len(tpls) == 1 else {'format': EXPORT_FORMAT, 'version': 1, 'modeles': tpls}
         out = pathlib.Path(path)
+        from ..io.registry import write_whole_text
         try:
-            out.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding='utf-8')
+            write_whole_text(out, json.dumps(data, ensure_ascii=False, indent=1))
         except OSError as ex:
             self._failed(ex)
             return None

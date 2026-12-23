@@ -144,10 +144,10 @@ class ActionsMixin:
           tip=tr('Dimensions et positionnement ; avec un outil de forme (rectangle, polygone, étoile, spirale…) : '
                  'la forme par ses paramètres ; une forme sélectionnée : ses paramètres'))
         # Vue
-        a('zoom_fit', tr('Tout voir'), lambda: self.canvas.fit(), ['Ctrl+0', 'Home'], 'zoom_fit')
-        a('zoom_in', tr('Rapprocher'), lambda: self.canvas.zoom_at(self.zoom_step, self._center()), 'Ctrl+PgUp',
+        a('zoom_fit', tr('Tout voir'), lambda: self.zoom_view(0), ['Ctrl+0', 'Home'], 'zoom_fit')
+        a('zoom_in', tr('Rapprocher'), lambda: self.zoom_view(1), 'Ctrl+PgUp',
           'zoom_in')
-        a('zoom_out', tr('Éloigner'), lambda: self.canvas.zoom_at(1 / self.zoom_step, self._center()), 'Ctrl+PgDown',
+        a('zoom_out', tr('Éloigner'), lambda: self.zoom_view(-1), 'Ctrl+PgDown',
           'zoom_out')
         a('zoom_sel', tr('Sélection'), self.zoom_selection, None, 'zoom_fit', tip=tr('Zoom sur la sélection'))
         a('zoom_prev', tr('Zoom précédent'), self.zoom_previous, None, 'zoom_out',
@@ -911,7 +911,7 @@ class ActionsMixin:
         a('to_arcs', tr('Arcs et segments'), self.arcs_dialog, None, 'to_arcs',
           tip=tr('Remplacer les courbes de Bézier par des arcs de cercle tangents et des droites'))
         a('stroke', tr('Contour du trait'), self.stroke_dialog, None, 'stroke',
-          tip=tr('Remplacer un trait par le contour de son épaisseur'))
+          tip=tr('Remplacer un trait (du filaire) par le contour fermé de son épaisseur'))
         a('nib_stroke', tr('Plume calligraphique'), lambda _=False: self.nib_stroke(), None, 'stroke',
           tip=tr('Les traits choisis, comme tracés par une plume plate : larges en travers de la plume, fins dans son sens'))
         a('var_stroke', tr('Largeur variable'), lambda _=False: self.var_stroke(), None, 'stroke',
@@ -995,6 +995,9 @@ class ActionsMixin:
                                       'la plaque ; les originaux sont masqués'))
         a('insert_variable', tr('Texte variable'), lambda _=False: self.insert_variable(), None, 'insert_variable',
           tip=tr('Ajoute |Nom| (variable, date ou heure) au texte sélectionné, ou un nouveau texte variable'))
+        a('date_auto', tr('Date auto'), lambda _=False: self.add_date(), None, 'date_auto',
+          tip=tr('Pose la date du jour, remise à jour au calcul des parcours et à l’écriture du programme ; clic droit '
+                 'sur le bouton : format, police, taille'))
         a('text_arcs', tr('Sur arcs multiples'), lambda _=False: self.text_arcs_dialog(), None, 'text_arcs',
           tip=tr('Lignes de texte sur des arcs de même centre : rayon, angle, sens, déformation simple, radiale '
                  'ou inclinée'))
@@ -1134,8 +1137,8 @@ class ActionsMixin:
                  'marqueurs à la main ou automatiques'))
         a('snap_mark', tr('Marqueur de repérage'), lambda: self.snap_mark(), 'W', 'snap_guide',
           tip=tr('Repérage (F11) : pose un marqueur sur le point accroché sous le curseur, ou le retire, aussi pendant '
-                 'un tracé ou un déplacement, bouton de la souris enfoncé ; posés avec la flèche, les marqueurs '
-                 'passent à l’outil choisi ensuite ; ils s’effacent à la fin de l’outil, ou par Échap avec la flèche')
+                 'un tracé ou un déplacement, bouton de la souris enfoncé ; les marqueurs restent d’un outil à '
+                 'l’autre, jusqu’à Échap avec la flèche')
           ).setAutoRepeat(False)                         # touche tenue : pas posé, retiré, posé…
         a('snap_marks_clear', tr('Effacer les marqueurs de repérage'), lambda: self.snap_marks_clear(), 'Shift+W',
           'snap_guide', tip=tr('Repérage (F11) : retire tous les marqueurs posés, aussi pendant un tracé ou un '
@@ -1182,7 +1185,8 @@ class ActionsMixin:
           tip=tr('Trouver une commande en tapant quelques lettres de son nom, puis Entrée'))
         a('news', tr('Nouveautés'), lambda: self.show_news(), None, 'news',
           tip=tr('Ce qui a changé dans les dernières versions (journal de développement)'))
-        a('guide', tr('Commandes'), self.show_guide, 'F1', 'guide', tip=tr('Guide des commandes et raccourcis'))
+        a('guide', tr('Commandes'), lambda: self.show_guide(), 'F1', 'guide',
+          tip=tr('Guide des commandes et raccourcis, dans un panneau de colonne ; de nouveau : le cacher'))
         a('braille', tr('Braille'), self.new_braille, None, 'braille',
           tip=tr('Texte en braille français (points à graver ou à percer)'))
         a('halftone', tr('Photo'), self.new_halftone, None, 'halftone',

@@ -24,11 +24,12 @@ class TestOpenPlate(unittest.TestCase):
 
     def test_open_large(self):
         from PySide6.QtCore import Qt
-        from vectordrive.ui.file_browser import FULL_KEY, FileBrowser
+        from vectordrive.ui.file_browser import FULL_KEY, GEOMETRY_KEY, FileBrowser
         W = Qt.WindowState
         s = self.w.settings
         s.setValue('navigateur/agrandie', False)            # ancien réglage « pas agrandie » : ignoré
         s.setValue(FULL_KEY, False)
+        s.remove(GEOMETRY_KEY)                              # laissée par un autre essai du même processus
         d = FileBrowser(self.w, tempfile.gettempdir())
         self.assertTrue(d.windowState() & W.WindowMaximized)
         d.b_full.click()                                    # ⛶ : plein écran

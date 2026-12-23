@@ -19,6 +19,7 @@ class Format:
     export: Callable | None = None          # export(fenêtre, chemin) : réglages puis écriture (plugins)
     machine: bool = False                   # programme machine : dessin vérifié avant l'écriture
     save_label: str = ''                    # libellé à l'écriture, quand elle ne fait pas l'inverse de la lecture
+    adopt: Callable | None = None           # adopt(dessin, lu) : ses opérations ajoutées au dessin à l'import (plugins)
 
     def written_label(self) -> str:
         """Le libellé du format dans « Enregistrer sous » et « Exporter »."""
@@ -92,7 +93,8 @@ def all_formats() -> tuple[Format, ...]:
     """Formats du cœur, puis ceux des plugins chargés."""
     try:
         from ..plugins import REGISTRY
-        extra = tuple(Format(s.key, s.label, tuple(s.extensions), s.read, s.write, s.export, s.machine)
+        extra = tuple(Format(s.key, s.label, tuple(s.extensions), s.read, s.write, s.export, s.machine,
+                             adopt=s.adopt)
                       for s in REGISTRY.formats)
     except Exception:                               # pragma: no cover - registre illisible
         extra = ()
@@ -179,7 +181,21 @@ def open_document(path) -> Document:
 def warm(doc: Document) -> Document:
     """Calcule d'avance les cadres des objets (gardés sur leurs tracés) : le premier affichage d'un dessin ouvert les
     demande tous (`Canvas.fit`). Appelé dans le fil de calcul de l'ouverture, il épargne au fil de l'interface 1 à 2 s
-    pour 20 000 objets (15/12). Ne change rien au dessin ; rend `doc`."""
+    pour 20 000 objets (15/12). De même les contours des textes lus sans leur tracé (DXF), que le premier affichage
+    calculait un à un (1 ms par texte : 3 s pour 3 000). Ne change rien au dessin ; rend `doc`."""
+    from ..core import memory, missing_fonts, progress
+    from ..core.document import Text
+    from ..core.text import outline_for
+    late = [t for t in doc.iter_leaves() if isinstance(t, Text) and t.outline is None and (t.text or '').strip()]
+    with memory.bulk():
+        for k, t in enumerate(late):
+            if not k % 50:
+                progress.check()
+            try:
+                if not missing_fonts.absent(t):          # (police absente : `missing_fonts` s'en occupe)
+                    t.outline = outline_for(t)
+            except Exception:                            # noqa: BLE001 — police illisible : comme à l'affichage
+                continue
     doc.bbox(include_plate=True, visible_only=True)
     doc.bbox()
     return doc
@@ -267,6 +283,47 @@ def _put_in_place(tmp, path) -> None:
         from ..i18n import tr
         raise InterruptedSave(ex.errno, tr('enregistrement interrompu ({0}) : le fichier demandé est incomplet, le '
                                            'dessin complet est gardé dans {1}').format(ex.strerror or ex, tmp)) from ex
+
+
+def write_whole(path, data: bytes) -> None:
+    """Un fichier déjà composé (programme machine, PDF), écrit à côté puis mis à sa place d'un coup : un disque plein ou
+    un partage coupé en route laisse le fichier d'avant intact, jamais un programme coupé sous son nom. Un dossier où
+    l'on ne peut pas créer de fichier : écrit droit dedans, comme avant. L'erreur est dite en clair (`_explain`)."""
+    import os
+    import secrets
+    path = pathlib.Path(path)
+    tmp = path.with_name(f'.~vd{secrets.token_hex(4)}.tmp')
+    keep = False
+    try:
+        try:
+            with open(tmp, 'xb') as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        except PermissionError:
+            path.write_bytes(data)
+            return
+        try:
+            _put_in_place(tmp, path)
+        except InterruptedSave:
+            keep = True
+            raise
+    except OSError as ex:
+        _explain(ex, path, tmp)
+        raise
+    finally:
+        if not keep:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:                              # partage parti : le provisoire y reste
+                pass
+
+
+def write_whole_text(path, text: str, encoding: str = 'utf-8') -> None:
+    """Un texte (réglages exportés, bibliothèque d'outils, fiche…) écrit d'un coup comme `write_whole` : les mêmes octets
+    que `Path.write_text`, fins de ligne du poste comprises."""
+    import os
+    write_whole(path, text.replace('\n', os.linesep).encode(encoding))
 
 
 def _write_safely(f: Format, doc: Document, path) -> None:

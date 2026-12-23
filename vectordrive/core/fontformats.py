@@ -9,7 +9,7 @@ crénage, caractères dessinés.
 from __future__ import annotations
 
 import math
-import pathlib
+import os
 from dataclasses import dataclass
 from typing import Callable
 
@@ -79,7 +79,8 @@ def unregister(fmt: FontFormat) -> None:
 
 def of(path) -> FontFormat | None:
     """Le format qui lit ce fichier, sinon None (le cœur le lit, ou ce n'est pas une police)."""
-    return FORMATS.get(pathlib.Path(str(path)).suffix.lower()) if FORMATS else None
+    # (demandé à chaque paire de lettres d'un texte : sans `pathlib`)
+    return FORMATS.get(os.path.splitext(str(path))[1].lower()) if FORMATS else None
 
 
 def registered() -> list:
@@ -90,7 +91,6 @@ def registered() -> list:
 def group_of_file(path) -> str:
     """Le libellé du filtre (« TypeEdit ») du format qui a le sien et dont un dossier contient ce fichier (une police
     TrueType livrée avec ses polices), sinon ''. Chemins comparés en texte : aucun accès au disque."""
-    import os
     try:
         p = os.path.normcase(os.path.abspath(str(path)))
     except (TypeError, ValueError):

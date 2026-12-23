@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 from ..i18n import tr
 from ..io import mail_request as MR
 from ..io import mail_spans as MS
+from . import words
 from .block_area import BlockArea
 from .mail_preview import PreviewPane
 from .mail_render import has_preview
@@ -47,7 +48,7 @@ HUES = {'client': '#7950f2', 'reference': '#1c7ed6', 'products': '#0ca678', 'des
         'material': '#e8590c', 'quantity': '#e03131', 'dims': '#2f9e44', 'thickness': '#ae3ec9',
         'delay': '#d6336c', 'others': '#a07500'}
 #: (clé, libellé) des champs, dans l'ordre de la vue d'ensemble
-LABELS = (('client', 'Client'), ('reference', 'Référence'), ('products', 'Réf(s) produit'),
+LABELS = (('client', 'Client'), ('reference', 'Référence'), ('products', 'Références produit'),
           ('designation', 'Désignation'), ('material', 'Matière'), ('quantity', 'Quantité'), ('dims', 'Dimensions'),
           ('thickness', 'Épaisseur'), ('delay', 'Délai demandé'), ('others', 'Autres infos'))
 
@@ -298,7 +299,7 @@ class MailBatDialog(QDialog):
         self.resume.setFrameShape(QFrame.Shape.NoFrame)
         self.rows: dict = {}
         for key, label in LABELS:
-            it = QTreeWidgetItem([tr(label)])
+            it = QTreeWidgetItem([words.label(tr(label))])
             it.setData(0, Qt.ItemDataRole.UserRole, key)
             self.resume.addTopLevelItem(it)
             self.rows[key] = it
@@ -430,12 +431,12 @@ class MailBatDialog(QDialog):
         box, f = self._form()
         self.reference = QLineEdit(h.reference)
         self.products = QLineEdit(', '.join(getattr(h, 'products', None) or []))
-        self.products.setToolTip(tr('Réf(s) produit relevées dans le message, séparées par des virgules ; vide : '
+        self.products.setToolTip(tr('Références produit relevées dans le message, séparées par des virgules ; vide : '
                                     'aucune trouvée'))
         self.designation = QLineEdit(MR.clean_subject(self.req.subject))
         self.material = QLineEdit(h.material)
         for key, label, w in (('reference', tr('Référence'), self.reference),
-                              ('products', tr('Réf(s) produit'), self.products),
+                              ('products', words.label(tr('Références produit')), self.products),
                               ('designation', tr('Désignation'), self.designation),
                               ('material', tr('Matière'), self.material)):
             self._field(f, key, label, w)

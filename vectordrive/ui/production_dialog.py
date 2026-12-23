@@ -497,7 +497,7 @@ class ProductionDialog(QDialog):
             elif msg:
                 lines.append(msg)
         if s.to_dict() != s0:
-            self.cam.save(s)
+            self.cam.save(s, step=False)                 # (`_settle` pose le pas)
         if G.normalized(self.g) != G.load(self.doc):
             G.store(self.doc, self.g)
         return lines, failed, (before, self._state(), was)
@@ -540,13 +540,16 @@ class ProductionDialog(QDialog):
             tr('Ces fichiers existent déjà et ne sont pas ceux que la gamme y a écrits. Les remplacer ?') + '\n\n' +
             '\n'.join(names[:20])) == QMessageBox.StandardButton.Yes
 
-    def run(self, write: bool = True, force: bool = False):
-        """Contrôle (et écriture, `write`) : rend le plan (`cam.production.Plan`), None si rien n'a été tenté."""
+    def run(self, write: bool = True, force: bool = False, window: bool | None = None):
+        """Contrôle (et écriture, `write`) : rend le plan (`cam.production.Plan`), None si rien n'a été tenté.
+        `window` : la vérification et l'écriture dans la fenêtre d'écriture (`ui.write_window`), comme
+        `cam_panel.post_process`."""
         self._main_changed()
         self._folder_changed()
         machine = [st for st in self.g['steps'] if st['kind'] == 'machine']
         lines, failed, snap = self._prepare(machine) if machine else ([], [], None)
         lines = ['• ' + m for m in lines]
+        self.cam._dates_done = []
         tps = self.cam.current_paths()
         s = self.setup()
         src = self.win.path or self.doc.source_path
@@ -597,15 +600,34 @@ class ProductionDialog(QDialog):
             return stop(tr('Contrôle : la gamme peut s\'écrire.'), plan)
         paths = [tp for f in plan.files for tp in f.paths]             # tous les fichiers, le principal compris :
         warns = [w for f in plan.files for w in f.warnings]            # rapides dans la matière, arrêts, sécurité
+        from . import write_window as WW
+        if WW.wanted(window):
+            if not WW.write_production(self, plan, paths, warns, lambda ask: self._write_plan(
+                    plan, force, None, s, lines, settle, stop, ask) is plan and self.last_written is plan):
+                stop(tr('Écriture abandonnée à la vérification.'), plan)
+            return plan
         if not self.cam.preflight(paths, warns, files=[(f.name, f.text) for f in plan.files]):
             return stop(tr('Écriture abandonnée à la vérification.'), plan)
+        return self._write_plan(plan, force, self.ask_overwrite, s, lines, settle, stop)
+
+    #: le dernier plan écrit
+    last_written = None
+
+    def _write_plan(self, plan, force: bool, confirm, s, lines: list, settle, stop, ask=None):
+        """Le plan vérifié écrit, ses fichiers relus, le compte rendu montré ; rend le plan. `ask` : la fenêtre
+        d'écriture, qui demande avant de remplacer et écrit hors du fil de l'interface."""
         try:
-            got = G.write(plan, self.g, force, confirm=self.ask_overwrite)
+            if ask is None:
+                got = G.write(plan, self.g, force, confirm=confirm)
+            else:
+                foreign = ask.work(tr('Contrôle avant écriture'), lambda: G.pending(plan, self.g, force)[2])
+                got = ask.save(lambda: G.write(plan, self.g, force)) if not foreign or ask.confirm(foreign) else None
         except OSError as ex:
             return stop(tr('Écriture impossible : {0}').format(ex), plan)
         if got is None:
             return stop(tr('Écriture abandonnée : les fichiers existants sont gardés.'), plan)
         written, same = got
+        self.last_written = plan
         settle(True)
         self.commit()
         from ..cam import postcheck

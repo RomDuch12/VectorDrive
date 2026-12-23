@@ -400,7 +400,7 @@ def rows_check(h, side) -> list:
     rows = C.PanelRows(c, side)
     try:
         listed = rows.rows()
-        if {id(d) for d in listed} != {id(d) for d in c.docks()}:
+        if {id(d) for d in listed} != {id(d) for d in c.docks() if c.offered(d)}:     # (vue 3D : en 3D seulement)
             bad.append('I6 tableau des panneaux : lignes ≠ panneaux')
         for d in listed:
             row = rows.choices.get(d.objectName())

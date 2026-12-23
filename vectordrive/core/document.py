@@ -18,11 +18,12 @@ from __future__ import annotations
 
 import copy
 import copyreg
+import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Iterator
 
-from .geom import Affine, Path, bbox_union, IDENTITY
+from .geom import IDENTITY, Affine, Path, bbox_union, fold, trace_origin
 
 
 def new_id() -> str:
@@ -396,6 +397,65 @@ def struct_copy_layers(layers: list['Layer']) -> list['Layer']:
     return out
 
 
+def _own_paths(layers):
+    """Les tracés des objets terminaux de ces calques (formes, contours des textes)."""
+    for L in layers:
+        for it in L.items:
+            for leaf in _leaf_items(it) if getattr(it, 'children', None) is not None else (it,):
+                d = leaf.__dict__
+                p = d.get('path')
+                if p is None:
+                    p = d.get('outline')
+                if p is not None:
+                    yield p
+
+
+def fold_steps(stack: list, layers: list) -> int:
+    """Pas de Défaire (ou de Refaire) `stack` [(calques, …)] : les deux derniers restent entiers (Ctrl+Z répond aussitôt),
+    celui d'avant ne garde plus en double les tracés simplement transformés (`geom.fold`) ; ceux du dernier sont vérifiés,
+    pour la suite. `layers` : les calques du dessin, dont les tracés ne sont jamais repliés. Rend le nombre de tracés
+    repliés."""
+    if not stack:
+        return 0
+    for p in _own_paths(stack[-1][0]):
+        trace_origin(p)
+    if len(stack) < 3:
+        return 0
+    old = [p for p in _own_paths(stack[-3][0]) if type(p) is Path and p.__dict__.get('_from', (0, 0, False))[2]]
+    if not old:
+        return 0
+    used = {id(p) for p in _own_paths(layers)}
+    for step in stack[-2:]:
+        used.update(id(p) for p in _own_paths(step[0]))
+    return sum(fold(p) for p in old if id(p) not in used)
+
+
+def unfold_step(step) -> None:
+    """Les tracés d'un pas qui va revenir dans le dessin, refaits d'un coup (`geom.fold`)."""
+    from . import memory
+    with memory.bulk():
+        for p in _own_paths(step[0]):
+            p.contours                                   # noqa: B018 — lire ses contours le refait
+
+
+def prepare_steps(steps, seconds: float = 0.012):
+    """Refait les tracés repliés de ces pas, du dernier au premier ; s'arrête (`yield`) toutes les `seconds` pour que
+    l'application réponde entre deux morceaux."""
+    from . import memory
+    todo = (p for step in reversed(steps) for p in _own_paths(step[0]) if type(p) is not Path)
+    more = True
+    while more:
+        end = time.perf_counter() + seconds
+        with memory.bulk(2000):
+            for p in todo:
+                p.contours                               # noqa: B018 — lire ses contours le refait
+                if time.perf_counter() > end:
+                    break
+            else:
+                more = False
+        yield
+
+
 def _walk_children(item):
     """Descendants d'un objet (enfants des groupes, en profondeur)."""
     for ch in getattr(item, 'children', ()) or ():
@@ -555,6 +615,14 @@ class Document:
             if any(it is item for it in L.items):
                 return L
         return None
+
+    def layers_of(self, items) -> list:
+        """`layer_of` de chaque objet, le dessin parcouru une seule fois."""
+        home: dict = {}
+        for L in self.layers:
+            for it in L.items:
+                home.setdefault(id(it), L)
+        return [home.get(id(it)) for it in items]
 
     def infer_layer_tools(self) -> None:
         """Outil de chaque calque = outil le plus fréquent de ses objets
