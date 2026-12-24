@@ -25,9 +25,12 @@ import math
 import pathlib
 import struct
 
+from ..core import memory
 from ..core.document import Document, Group, Layer, Shape
 from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, PathBuilder, arc_conics, close_returning, dist
 from ..i18n import tr
+from . import flux_native
+from .colors import from_operands
 from .ps_prologue import BUILD, CLIP, IMAGE, PAINT, SHOW, TOKEN, DataSkipper, Effect, Prologue
 
 PT_MM = 25.4 / 72.0
@@ -311,6 +314,7 @@ class _State:
         return out
 
 
+@memory.bulk()                                           # des centaines de milliers de segments neufs (23/12)
 def read_bytes(raw: bytes) -> tuple[list[Shape], list[str]]:
     ps = postscript_section(raw)
     if not ps.lstrip()[:2] == b'%!':
@@ -357,6 +361,8 @@ class _Reader:
         self.inline = False                              # entre BI et ID
         self.block = (0, True)                           # fin du bloc %%BeginData en cours ; est-elle sûre ?
         self.proc = (0, 0)                               # dernière procédure écrite dans le dessin
+        self.kinds: dict[str, int] = {}                  # mots de tracé rencontrés (`flux_native.PS_KINDS`)…
+        self.words = None                                # … prêts pour le moteur natif
 
     def run(self) -> None:
         pos: int | None = 0
@@ -434,8 +440,16 @@ class _Reader:
             if seq:
                 for op in seq:
                     _operator(st, op, stack)
+                if len(seq) == 1 and seq[0] in flux_native.PS_KINDS:
+                    pos = self.follow(text, seq[0], m.end())
+                    if pos > m.end():
+                        return pos
             elif text not in prologue:
                 _operator(st, text, stack)
+                if text in flux_native.PS_KINDS:
+                    pos = self.follow(text, text, m.end())
+                    if pos > m.end():
+                        return pos
             elif text not in _BUILTIN:
                 self.procedure(prologue.effect(text), stack)
             elif text in _PS_CLIP and _empties(prologue.effect(text)):
@@ -443,6 +457,19 @@ class _Reader:
             else:
                 _operator(st, text, stack)
         return None
+
+    def follow(self, word: str, op: str, at: int) -> int:
+        """Après `word`, qui vaut l'opérateur de tracé `op` : le mot est retenu ; s'il commence un contour, le moteur
+        natif suit la suite du tracé, tant qu'elle n'a que des nombres et des mots déjà retenus. Rend où reprendre."""
+        if word not in self.kinds:
+            self.kinds[word] = flux_native.PS_KINDS[op]
+            self.words = flux_native.ps_words(self.kinds)
+        st = self.st
+        if self.words is None or self.kinds[word] != 0 or at < self.block[0]:
+            return at
+        if st.shared or st.astray or st.b_ctm is not st.ctm:     # « 5 moveto », sans effet : le tracé n'est pas prêt
+            return at
+        return flux_native.ps_follow(self.words, self.body, at, st.b)
 
     def image(self, text: str, at: int) -> bool:
         """`text` pose-t-il une image : opérateur, abrégé (`doNimage`, `cairo_image`) ou `{… image} exec` ?"""
@@ -601,13 +628,11 @@ def _operator(st: _State, op: str, stack: list[float]) -> None:
         if op == 'grestoreall' and st.saves:
             st.save()
     elif op in ('setrgbcolor', 'setgray', 'setcmykcolor'):
-        from .colors import from_operands
         n = {'setrgbcolor': 3, 'setgray': 1, 'setcmykcolor': 4}[op]
         if len(stack) >= n:
             c = from_operands(stack[-n:])
             st.paint[:] = [c, c]
     elif op in ('K', 'k', 'G', 'g', 'XA', 'Xa'):         # Illustrator : trait (majuscule) ou fond
-        from .colors import from_operands
         n = {'K': 4, 'k': 4, 'G': 1, 'g': 1, 'XA': 3, 'Xa': 3}[op]
         if len(stack) >= n:
             st.paint[0 if op in ('K', 'G', 'XA') else 1] = from_operands(stack[-n:])
@@ -690,7 +715,9 @@ def write(doc: Document, path, *, line_width_mm: float = 0.1) -> None:
         col = doc.item_color(it).lstrip('#')
         r, g, b = (int(col[i:i + 2], 16) / 255 for i in (0, 2, 4))
         out.append(f'{_f(r)} {_f(g)} {_f(b)} setrgbcolor newpath')
-        for c in p.contours:
+        rows = flux_native.lines(p, m, flux_native.PS_WORDS)
+        out.extend(rows or ())
+        for c in p.contours if rows is None else ():
             if not c.segments:
                 continue
             out.append(f'{P(c.start)} moveto')

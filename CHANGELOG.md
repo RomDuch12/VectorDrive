@@ -9404,3 +9404,27 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Ce qui est trop étroit pour l'outil est dit après le calcul et montré sur le dessin.
 - Tutoriel dans F1 et par le bouton « Tutoriel » du formulaire, avec un exemple à ouvrir.
 - Les réglages sont des points de départ : faire un essai à vide, puis dans une chute.
+### v1.317.0 — Gros dessins : déplacer, sélectionner, coller et accrocher bien plus vite
+
+- Sur un dessin de plusieurs milliers d'objets, l'affichage se redessine trois à quatre fois plus vite : déplacer un objet, tout sélectionner, annuler et coller répondent nettement plus tôt.
+- L'accrochage et le choix d'un objet à la souris suivent mieux le pointeur sur un gros dessin.
+- L'affichage, les objets choisis et les points accrochés sont exactement les mêmes qu'avant.
+### v1.318.0 — DXF : ouvrir et enregistrer beaucoup plus vite
+
+- Ouvrir un gros DXF : environ dix fois plus rapide sur un dessin plein de textes vectorisés, cinq fois sur 12 000 objets.
+- Enregistrer en DXF : environ dix fois plus rapide sur les textes, cinq fois sur 12 000 objets.
+- Les fichiers écrits et les dessins lus sont exactement les mêmes qu'avant.
+### v1.319.0 — PDF, Illustrator, EPS, SVG et HPGL : enregistrer et ouvrir bien plus vite
+
+- Un gros dessin (12 000 objets) s'enregistre en PDF ou en Illustrator en 1 s environ au lieu de 3,5 s, en EPS en 0,3 s au lieu de 3 s, en HPGL en 0,1 s au lieu de 1,2 s. Les fichiers écrits sont exactement les mêmes.
+- Il s'ouvre aussi 4 à 5 fois plus vite dans ces formats (PDF : 0,8 s au lieu de 3,6 s). Le dessin lu est exactement le même.
+### v1.320.0 — Usinage trochoïdal calculé plus vite
+
+- Usinage trochoïdal : le calcul est environ quatre fois plus rapide, et jusqu'à six fois sur une grande poche à îlots. Les parcours sont les mêmes, point pour point.
+- Dessins semblables : l'index s'ouvre environ un quart plus vite, et changer un poids ou le seuil relance la recherche presque aussitôt. Les résultats ne changent pas.
+### v1.321.0 — Copier, VND et .vdz plus rapides
+
+- Copier un gros dessin : jusqu’à deux fois plus rapide.
+- Enregistrer et ouvrir un VND : deux à dix fois plus rapide sur les gros dessins et les textes en courbes.
+- Enregistrer et ouvrir un .vdz : plus rapide ; la sauvegarde automatique d'un dessin plein de textes ne fige plus la fenêtre.
+- Les fichiers écrits et les dessins relus sont exactement les mêmes qu'avant.

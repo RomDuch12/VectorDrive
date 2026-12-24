@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from PySide6.QtWidgets import QComboBox, QDoubleSpinBox
 
-from ..core.document import Text
+from ..core.document import Shape, Text
 from ..i18n import tr
 
 
@@ -19,6 +19,8 @@ def selected_texts(win) -> list:
 
     def walk(items):
         for it in items:
+            if type(it) is Shape:                        # (12 000 formes : `hasattr` en échec, 15 ms à chaque fois)
+                continue
             if isinstance(it, Text):
                 out.append(it)
             elif hasattr(it, 'children'):

@@ -25,6 +25,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from . import troch_native
 from .model import Move, Rate, op_feed, troch_auto
 
 #: géométries : ce qu'on usine
@@ -84,12 +85,14 @@ def engagement(ra: float, v: float, r: float, R: float) -> float:
 @lru_cache(maxsize=4096)
 def step_of(angle: float, loop: float, R: float) -> float:
     """Pas (mm) qui donne cet angle d'engagement (°) à une boucle de rayon `loop` après une pareille."""
-    return _largest(lambda v: engagement(loop, v, loop, R) <= angle, 2 * loop)
+    got = troch_native.largest(0, angle, loop, R, 2 * loop)
+    return got if got is not None else _largest(lambda v: engagement(loop, v, loop, R) <= angle, 2 * loop)
 
 
 def widening(angle: float, ra: float, most: float, R: float) -> float:
     """De combien une boucle peut grandir (rayon et centre) après une boucle de rayon `ra`, tangentes derrière."""
-    return _largest(lambda v: engagement(ra, v, ra + v, R) <= angle, most)
+    got = troch_native.largest(1, angle, ra, R, most)
+    return got if got is not None else _largest(lambda v: engagement(ra, v, ra + v, R) <= angle, most)
 
 
 def _largest(ok, most: float) -> float:
@@ -303,6 +306,22 @@ def removal(s) -> float:
 
 
 # --- boucles dans la matière ------------------------------------------------------------------
+class Rim:
+    """Le plus grand rayon permis à une boucle en un point : `base` + `sign` × la distance à `line`, au moins `least`."""
+
+    def __init__(self, line, base: float = 0.0, sign: float = 1.0, least: float = -math.inf):
+        self.line, self.base, self.sign, self.least = line, base, sign, least
+        self.wall = troch_native.wall(line)              # None : mesurée par shapely
+
+    def __call__(self, x, y) -> float:
+        if self.wall is not None:
+            d = self.wall.distance(x, y)
+        else:
+            from shapely.geometry import Point
+            d = self.line.distance(Point(x, y))
+        return max(self.least, self.base + self.sign * d)
+
+
 class Clearing:
     """Ce que les boucles ont dégagé à une cote (des disques où le centre de l'outil est libre), et le trajet, à plat :
     [(genre, x, y, cx, cy)] — 'coupe' et 'angle' (arcs de coupe, le second ralenti), 'retour' (droite, dans le dégagé),
@@ -317,6 +336,7 @@ class Clearing:
         self.pos = None
         self.at = 0                                      # le disque où est l'outil
         self.start = None
+        self.rims: dict = {}                             # le bord de chaque coin (`corner`), lu une fois
 
     # --- ce qui est dégagé
     def add(self, x, y, r, parent) -> int:
@@ -330,6 +350,9 @@ class Clearing:
     def gap(self, P) -> np.ndarray:
         """Distance de chaque point au plus proche endroit libre pour le centre de l'outil (≤ 0 : libre)."""
         P = np.atleast_2d(P)
+        got = troch_native.gap(self.C, self.n, P, self.s.D)
+        if got is not None:
+            return got
         C = self.C[:self.n]
         lo, hi = P.min(0), P.max(0)
         near = C[(C[:, 0] + C[:, 2] >= lo[0] - self.s.D) & (C[:, 0] - C[:, 2] <= hi[0] + self.s.D)
@@ -344,6 +367,9 @@ class Clearing:
 
     def holder(self, p) -> int:
         """Le disque libre qui tient le mieux le point `p`."""
+        got = troch_native.holder(self.C, self.n, p)
+        if got is not None:
+            return got
         C = self.C[:self.n]
         return int(np.argmin(np.hypot(C[:, 0] - p[0], C[:, 1] - p[1]) - C[:, 2]))
 
@@ -351,8 +377,12 @@ class Clearing:
         L = math.dist(a, b)
         if L < 1e-9:
             return True
-        for part in (0.02, 0.003):                       # puis finement : les crêtes entre deux petites boucles
-            n = min(4000, max(6, math.ceil(L / (part * self.s.D))))
+        # puis finement : les crêtes entre deux petites boucles
+        counts = [min(4000, max(6, math.ceil(L / (part * self.s.D)))) for part in (0.02, 0.003)]
+        got = troch_native.free_line(self.C, self.n, a, b, counts, self.s.D, EPS)
+        if got is not None:
+            return got
+        for n in counts:
             t = np.linspace(0, 1, n + 1)[:, None]
             if not bool((self.gap(np.asarray(a) * (1 - t) + np.asarray(b) * t) <= EPS).all()):
                 return False
@@ -419,36 +449,14 @@ class Clearing:
             i = self.add(x, y, max(r, 0.0), prev)
             self.at = i if d > q[2] + EPS else self.at
             return i
-        N = 180
-        ang = np.arange(N) * (2 * math.pi / N)
-        P = np.column_stack([x + r * np.cos(ang), y + r * np.sin(ang)])
-        free = self.gap(P) <= EPS
-        if free.all():
-            return self.add(x, y, r, prev)
-        for own in (False, True):
-            if own:                                      # secours : partir de la boucle d'avant seule
-                c = self.C[prev]
-                free = np.hypot(P[:, 0] - c[0], P[:, 1] - c[1]) <= c[2] + EPS
-            if not free.any():
+        N, ang = troch_native.RING, troch_native.RING_ANG
+        for own in (False, True):                        # secours : partir de la boucle d'avant seule
+            case, n, i0, i1 = self.free_run(x, y, r, prev if own else None)
+            if case == 0:
+                return self.add(x, y, r, prev)
+            if case == 1:
                 continue
-            order = np.arange(N) if self.sg > 0 else np.arange(N)[::-1]
-            f = free[order]
-            first = int(np.argmin(f))                    # une boucle encore dans la matière
-            f = np.roll(f, -first)
-            order = np.roll(order, -first)
-            best, k = (0, 0), 0                          # (longueur, début) de la plus longue part libre
-            while k < N:
-                if f[k]:
-                    j = k
-                    while j < N and f[j]:
-                        j += 1
-                    best = max(best, (j - k, k))
-                    k = j
-                else:
-                    k += 1
-            n, k = best
-            i0, i1 = order[(k + n - 1) % N], order[k]    # reprise de la matière ; sortie de la matière
-            S = tuple(P[i0])
+            S = (x + r * troch_native.RING_COS[i0], y + r * troch_native.RING_SIN[i0])
             sweep = (N - n + 1) * 2 * math.pi / N if n > 1 else 2 * math.pi
             home = self.holder(S)
             if not own and self.pos is not None and not self.free_line(self.pos, S) and \
@@ -462,6 +470,42 @@ class Clearing:
             self.at = i
             return i
         return prev                                      # (ne touche pas la boucle d'avant : jamais prise)
+
+    def free_run(self, x, y, r, own=None) -> tuple:
+        """La plus longue part libre du cercle (x, y, r), dans le sens du parcours : (0 : tout est libre, 1 : rien, 2 :
+        une part ; sa longueur en points ; son dernier point, où la matière reprend ; son premier). `own` : d'après ce
+        seul disque."""
+        got = troch_native.free_run(self.C, self.n, x, y, r, self.sg > 0, self.s.D, EPS, own)
+        if got is not None:
+            return got
+        N = troch_native.RING
+        P = np.column_stack([x + r * troch_native.RING_COS, y + r * troch_native.RING_SIN])
+        if own is None:
+            free = self.gap(P) <= EPS
+            if free.all():
+                return 0, N, 0, 0
+        else:
+            c = self.C[own]
+            free = np.hypot(P[:, 0] - c[0], P[:, 1] - c[1]) <= c[2] + EPS
+        if not free.any():
+            return 1, 0, 0, 0
+        order = np.arange(N) if self.sg > 0 else np.arange(N)[::-1]
+        f = free[order]
+        first = int(np.argmin(f))                        # une boucle encore dans la matière
+        f = np.roll(f, -first)
+        order = np.roll(order, -first)
+        best, k = (0, 0), 0                              # (longueur, début) de la plus longue part libre
+        while k < N:
+            if f[k]:
+                j = k
+                while j < N and f[j]:
+                    j += 1
+                best = max(best, (j - k, k))
+                k = j
+            else:
+                k += 1
+        n, k = best
+        return 2, n, int(order[(k + n - 1) % N]), int(order[k])
 
     def open_up(self, x, y, r, u, ra) -> int:
         """Du trou d'entrée (rayon libre `ra`) à la première boucle (centre x, y, rayon r) : des cercles entiers de plus
@@ -506,7 +550,8 @@ class Clearing:
 
             def fits(g, ra=float(rk)):
                 return max(engagement(ra, 0.0, ra + g, s.R), engagement(ra, g / 2, ra + g / 2, s.R)) <= s.angle
-            g = max(1e-5 * s.D, _largest(fits, min(most - rk, 2 * s.R)))
+            got = troch_native.largest(2, s.angle, float(rk), s.R, min(most - rk, 2 * s.R))
+            g = max(1e-5 * s.D, got if got is not None else _largest(fits, min(most - rk, 2 * s.R)))
             u = (math.cos(a), math.sin(a))
             self.arc('coupe', x - u[0] * g / 2, y - u[1] * g / 2, rk + g / 2, a, math.pi)
             rk += g
@@ -546,7 +591,10 @@ class Clearing:
                 r = min(radius(x, y), ra + 0.95 * d)     # au plus presque tangente : elle part du dégagé
                 return d <= ra + 0.9 * r + 1e-12 and engagement(ra, d, r, s.R) <= s.angle
             lo, hi = done, min(L, done + 2 * max(ra, s.R))
-            if fits(hi):
+            got = troch_native.step(P, seg, cum, done, hi, self.C[prev], ease, s, even if flat else None, radius)
+            if got is not None:
+                v = got
+            elif fits(hi):
                 v = hi
             else:
                 for _k in range(30):
@@ -575,11 +623,10 @@ class Clearing:
     def corner(self, apex, wall, prev: int) -> int:
         """Des boucles de plus en plus petites vers le fond d'un coin (`apex`, sur `wall`, le bord de ce que le centre
         de l'outil peut atteindre), depuis la boucle `prev` ; rend le dernier disque."""
-        from shapely.geometry import Point
         ax, ay, ra = self.C[prev]
-
-        def radius(x, y):
-            return wall.distance(Point(x, y))
+        radius = self.rims.get(id(wall))
+        if radius is None:                               # (la ligne est gardée avec lui : son `id` reste le sien)
+            radius = self.rims[id(wall)] = Rim(wall)
         i = prev
         L = math.dist((ax, ay), apex)
         for _k in range(400):
@@ -629,7 +676,7 @@ def apexes(near, axis, loop: float, over: float, s) -> list:
         dense = np.asarray(shapely.segmentize(line, max(0.05 * s.D, 1e-3)).coords)[:, :2]
         if len(dense) < 3:
             continue
-        g = shapely.distance(shapely.points(dense), axis) - loop - over
+        g = troch_native.distances(dense, axis) - loop - over
         out += peaks(dense, g, max(0.01 * s.D, 1e-3), max(loop, s.R) * 0.5)
     return out
 
@@ -901,12 +948,13 @@ def pocket(poly, s, ccw: bool, start=None, notes=None):
     """Les boucles qui vident `poly` (ce que le centre de l'outil peut atteindre, forme finie) ; `start` : où entrer
     (sinon là où il y a le plus de place). None : aucune place pour entrer."""
     import shapely
-    from shapely.geometry import LineString, Point
+    from shapely.geometry import LineString
     edge = poly.boundary
     nodes, near = medial(poly, s)
     used = [i for i, v in near.items() if v]
+    radius = Rim(edge, -s.left, least=0.0)
     if used:
-        rad = shapely.distance(shapely.points(np.array([nodes[i] for i in used])), edge)
+        rad = troch_native.distances(np.array([nodes[i] for i in used]), edge, radius.wall)
         k = int(np.argmax(rad))
         if start is not None:                            # la place d'entrer, au plus près du point choisi
             d = np.hypot(*(np.array([nodes[i] for i in used]) - np.asarray(start[:2])).T)
@@ -922,8 +970,6 @@ def pocket(poly, s, ccw: bool, start=None, notes=None):
         far = shapely.maximum_inscribed_circle(poly, tolerance=1e-4 * s.D).coords[0]
         root, c0 = None, (far[0], far[1])
 
-    def radius(x, y):
-        return max(0.0, edge.distance(Point(x, y)) - s.left)
     r0 = radius(*c0)
     if r0 < 0.05 * s.D:
         return None
@@ -1375,7 +1421,7 @@ def _plan(pts, closed: bool, near, s, climb: bool, keep, plate, doc, op, tp):
             tp.warnings.append(f'usinage trochoïdal : trou de Ø {s.entry_d:g} mm attendu en X {x:.3f} Y {y:.3f}')
         off = axis.distance(Point(hole[:2]))
         i = cl.from_hole((hole[0], hole[1], min(hole[2], r - off)), (x, y),
-                         lambda px, py: r - axis.distance(Point(px, py)), r, u)
+                         Rim(axis, r, -1.0), r, u)
     else:
         ra = entry_radius(s, r, tp.warnings)
         i = cl.open_up(*pts[0], r, u, ra)

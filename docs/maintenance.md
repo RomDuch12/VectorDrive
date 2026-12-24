@@ -258,7 +258,8 @@ la main.
 | `cam/toolprofile.py` | 233 | Profil d'un outil lu dans un dessin : le demi-profil de révolution — le rayon selon la hauteur au-dessus de la pointe — lu dans un DXF … | core.document, core.shape_index, io.dxf, io.model3d | 1 / 1 |
 | `cam/tpp.py` | 578 | Paramètres de parcours enregistrés dans TypeEdit (`CONFIG/PathParam_*.TPP`, les modèles de la fenêtre « Créer un parcours ») — … | cam.gamme, cam.model, cam.tooldb | 1 / 38 |
 | `cam/travel.py` | 274 | Les déplacements hors matière d'un parcours, et leur trait à l'écran. | cam.rapid_check, core.stock2d, core.stock3d, core.workspace, ui.themes | 7 / 1 |
-| `cam/trochoidal.py` | 1650 | Usinage trochoïdal : rainure, détourage, poche en boucles ; l'engagement tenu sous l'angle demandé, angles et entrée compris. | cam.model, cam.strategies, core.holes, core.stock2d | 3 / 1 |
+| `cam/troch_native.py` | 125 | Usinage trochoïdal par le moteur natif (`vdpathops`, Rust, module `troch`) : ce que les boucles ont dégagé, le plus long pas dans l’angle demandé ; repli Python. | cam.trochoidal, vdpathops | 1 / 1 |
+| `cam/trochoidal.py` | 1650 | Usinage trochoïdal : rainure, détourage, poche en boucles ; l'engagement tenu sous l'angle demandé, angles et entrée compris. | cam.model, cam.strategies, cam.troch_native, core.holes, core.stock2d | 3 / 1 |
 | `cam/ttpl.py` | 161 | Modèles de parcours TypeEdit (`.ttpl`, dossier PRESET de TypeEdit) : XML `gangdrill.BdOTool` — l'outil (type, diamètre, troncature, rayon, … | cam.model, cam.tooldb | 2 / 2 |
 | `cam/typeedit.py` | 219 | Parcours d'outil de TypeEdit : fichiers `.000`, `.001`… écrits à côté du VND (un par outil ou par passe), format « VNV ». | cam.model, cam.tooldb, io.mfc | 2 / 4 |
 | `cam/waveforms.py` | 160 | Formes d'onde de la source laser (JPT M7, MOPA à fibre) : les couples F-T. | i18n | 1 / 1 |
@@ -389,6 +390,7 @@ la main.
 | `core/remnant.py` | 206 | Restant de plaque : ce que les objets laissent libre, pour une autre imbrication ou un autre usinage. | core.geom, core.nesting_shape | 2 / 2 |
 | `core/rtl.py` | 177 | Texte de droite à gauche : l'ordre d'affichage et les formes liées de l'arabe. |  | 1 / 1 |
 | `core/safe_image.py` | 134 | Décoder une image venue d'un fichier ou d'un document : le seul endroit où Qt reçoit des octets inconnus. | core.document, i18n | 12 / 1 |
+| `core/scene_native.py` | 75 | Parcours du dessin pour les gestes du plan de travail, par le moteur natif (`vdpathops`, Rust, module `scene`) : objets près d'un point, encombrement et longueurs d'une sélection, copie de structure des pas de Défaire … | core.document, core.geom, core.geom_native, vdpathops | 6 / 1 |
 | `core/screwfit.py` | 582 | Une vis pour un trou d'une pièce 3D (« Vis dans ce trou », onglet Design STEP). | core.brep, core.stepgen | 3 / 6 |
 | `core/scribble.py` | 94 | Gribouillis (comme l'effet Scribble des logiciels de dessin vectoriel) : les formes fermées remplies d'un zigzag continu — un seul trait … | core.geom, core.pathops | 1 / 1 |
 | `core/sculpt.py` | 134 | SculptArt (TypeEdit ▸ TypeArt) : retoucher un relief au pinceau. |  | 2 / 3 |
@@ -456,7 +458,10 @@ la main.
 | `io/doc_templates.py` | 106 | Modèles de dessin (« Ouvrir / Enregistrer modèle » de TypeEdit) : un dessin de départ — plaque, cartouche, repères, textes à compléter — … | core.surface2d, io.model3d, io.native, plugins, portable | 2 / 8 |
 | `io/dwg.py` | 235 | DWG (AutoCAD) : ouverts et enregistrés par ODA File Converter (Open Design Alliance, gratuit, installé sur le poste ; ni fourni ni repris). | core.document, core.progress, io.dxf, portable | 4 / 1 |
 | `io/dxf.py` | 891 | DXF : lecture et écriture, via ezdxf (MIT). | core.biarc, core.document, core.fonts, core.gdt, core.geom, core.solids, i18n, io.colors … (+1) | 3 / 16 |
+| `io/dxf_native.py` | 185 | DXF : les entités courantes par le moteur natif (`vdpathops`, Rust, module `dxf`), sans une étiquette ezdxf par nombre ; ezdxf garde tout le reste … | core.geom, io.dxf, vdpathops | 1 / 1 |
+| `io/fich_native.py` | 388 | Fichiers et presse-papiers par le moteur natif (`vdpathops`, Rust, module `fich`) : courbes d'un VND et de la copie pour TypeEdit écrites et relues d'un bloc, tracés d'un .vdz. | core.geom, io.mfc, vdpathops | 4 / 1 |
 | `io/file_check.py` | 283 | Fichiers qui ne peuvent pas s'importer : dire pourquoi et quoi faire. | core.document, i18n | 3 / 1 |
+| `io/flux_native.py` | 153 | Fichiers de tracés par le moteur natif (`vdpathops`, Rust, module `flux`) : écrire les opérateurs d'un tracé (PDF, AI, EPS, SVG, HPGL), découper un flux PDF, suivre les tracés d'un PostScript … | core.geom, vdpathops | 4 / 1 |
 | `io/heif.py` | 375 | Images HEIC, HEIF et AVIF (photos des téléphones) : lues par le décodeur que le poste a déjà, rien d'embarqué. | i18n | 6 / 1 |
 | `io/hpgl.py` | 712 | HPGL (.plt, .hpgl) : le format des anciens traceurs, découpeuses et graveuses. | cam.fixture, core.document, core.geom | 1 / 5 |
 | `io/iges.py` | 1269 | IGES (*.igs) : lecture d'une pièce ou d'un dessin, en vue de dessus. | core.chain, core.document, core.geom, core.progress, io.colors, io.mesh3d, io.plate_note | 3 / 3 |

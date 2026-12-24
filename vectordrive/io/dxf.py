@@ -24,6 +24,7 @@ from ezdxf import path as ezpath
 from ..core.document import Document, Layer, Shape, Group, Text
 from ..core.geom import (Affine, Conic, Contour, Cubic, Line, Path, arc_conics,
                          Point, bulge_segment, dist)
+from . import dxf_native
 
 #: Facteur vers le mm selon $INSUNITS (0 = sans unité → mm supposé).
 INSUNITS_MM = {0: 1.0, 1: 25.4, 2: 304.8, 4: 1.0, 5: 10.0, 6: 1000.0, 8: 0.0000254,
@@ -128,7 +129,7 @@ def _entity_contours(e, report: list[str]) -> list[Contour]:
         closed = abs(sweep - 360) < 1e-9
         return [Contour(arc_conics((c.x, c.y), rx, ry, p0, sweep, rot), closed)]
     if t == 'LWPOLYLINE' and _flat(e):
-        pts = list(e.get_points('xyb'))
+        pts = [tuple(map(float, p)) for p in e.get_points('xyb')]       # (des nombres de numpy, sinon)
         if len(pts) < 2:
             return []
         closed = bool(e.closed)
@@ -461,12 +462,15 @@ def _dxf_text(e, d, notes: set) -> Text | None:
 def _entity_color(e, d, layer: str, block_color: str | None) -> str | None:
     """Couleur effective d'une entité (« #rrggbb ») : couleur vraie, couleur indexée, celle du calque
     (DUCALQUE) ou du bloc (DUBLOC) ; le 7 des DAO (blanc ou noir selon le fond) compte pour le noir."""
+    return _color_of(e.dxf.get('true_color'), e.dxf.get('color', 256), d, layer, block_color)
+
+
+def _color_of(tc: int | None, aci: int, d, layer: str, block_color: str | None) -> str | None:
+    """`_entity_color` d'une entité de couleur vraie `tc` (None : aucune) et de couleur indexée `aci`."""
     from ezdxf.colors import aci2rgb, int2rgb
     from .colors import hex_of
-    tc = e.dxf.get('true_color')
     if tc is not None:
         return hex_of(*int2rgb(tc))
-    aci = e.dxf.get('color', 256)
     if aci == 0:
         return block_color
     if aci == 256:
@@ -562,8 +566,23 @@ def _far(a, band) -> bool:
 
 
 def read(path) -> Document:
+    from ..core import progress
+    fast = dxf_native.load(path)                         # entités courantes lues à part, ou None
+    if fast is not None:
+        try:
+            doc = _read(path, fast)
+            if not fast.runs:                            # chaque suite reprise à sa place, une fois
+                return doc
+        except (progress.Cancelled, MemoryError):
+            raise
+        except Exception:                                # noqa: BLE001 — relu tout entier par ezdxf, qui le dira
+            pass
+    return _read(path)
+
+
+def _read(path, fast=None) -> Document:
     try:
-        d = ezdxf.readfile(str(path))
+        d = ezdxf.readfile(str(path)) if fast is None else fast.doc
     except (IOError, ezdxf.DXFStructureError) as ex:
         try:
             from ezdxf import recover
@@ -602,10 +621,31 @@ def read(path) -> Document:
 
     hatched: set = set()                                 # contours lus d'un remplissage (HATCH)
 
+    def add_run(marker):                                 # une suite d'entités courantes, comme `add` une à une
+        tools: dict[int, int] = {}
+        for k, c in fast.items(marker):
+            lay, aci, tc = fast.styles[k]
+            if lay in hidden:
+                continue
+            if k not in tools:
+                tools[k] = colors.tool(_color_of(tc, 256 if aci is None else aci, d, lay, None))
+            if c is None:
+                continue
+            if m is not None:
+                c = c.transformed(m)
+            L = layers.get(lay)
+            if L is None:
+                L = layers[lay] = Layer(name=lay)
+                doc.layers.append(L)
+            L.items.append(Shape(path=Path([c]), tool=tools[k]))
+
     def walk(entities, layer_override=None, depth=0, block_color=None):
         for e in entities:
             t = e.dxftype()
             lay = e.dxf.get('layer', '0')
+            if fast is not None and t == 'POINT' and depth == 0 and lay in fast.runs:
+                add_run(lay)
+                continue
             if lay == '0' and layer_override:
                 lay = layer_override
             color = _entity_color(e, d, lay, block_color)
@@ -793,6 +833,7 @@ def write(doc: Document, path) -> None:
     aci: dict = {}
     per_tool = isinstance(doc.extra, dict) and bool(doc.extra.get('dxf_calques_outils'))
     named = layer_names(L.name for L in doc.layers)
+    raw = dxf_native.Writer(out, msp) if dxf_native.KIT is not None else None
     for L in doc.layers:
         if named[L.name] not in out.layers and not per_tool:
             out.layers.add(named[L.name])
@@ -817,7 +858,8 @@ def write(doc: Document, path) -> None:
                 from ..core import biarc
                 p = biarc.to_arcs(p, io_colors.DXF_ARC_TOL)
             for c in p.contours:
-                _write_contour(msp, c, attribs)
+                if raw is None or not raw.add(c, attribs):
+                    _write_contour(msp, c, attribs)
     out.saveas(str(path))
 
 

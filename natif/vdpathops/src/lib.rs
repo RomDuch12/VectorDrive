@@ -28,6 +28,11 @@ mod isoline;
 mod simplify;
 mod gil;
 mod geom;
+mod fich;
+mod troch;
+mod flux;
+mod dxf;
+mod scene;
 
 type Op = (u8, Vec<f64>);
 
@@ -165,5 +170,10 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     simplify::register(m)?;
     gil::register(m)?;
     geom::register(m)?;
+    fich::register(m)?;
+    troch::register(m)?;
+    flux::register(m)?;
+    dxf::register(m)?;
+    scene::register(m)?;
     Ok(())
 }

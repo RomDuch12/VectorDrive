@@ -14,6 +14,7 @@ import base64
 
 from ..core.document import Document, Group, Image, Layer, Plate, Shape, Text, Tool, new_id
 from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, RunCubic
+from . import fich_native
 
 FORMAT_VERSION = 1
 #: taille décompressée la plus grande lue d'un membre du .vdz (octets) : au-delà, le fichier est refusé avant d'être
@@ -52,9 +53,12 @@ def _path_out(p: Path | None):
             for c in p.contours]
 
 
-def _path_in(d) -> Path | None:
+def _path_in(d, paths=None) -> Path | None:
+    """`paths` : les tracés sortis du JSON (`fich_native.vdz_split`), `d` est alors le numéro du sien."""
     if d is None:
         return None
+    if paths is not None and type(d) is int:
+        return Path([Contour(segs, closed) for closed, segs in fich_native.path_at(paths, d)])
     return Path([Contour([_seg_in(s) for s in c['segs']], c.get('closed', False))
                  for c in d])
 
@@ -87,21 +91,26 @@ def _jsonable(v, depth: int = 0):
     return None
 
 
-def _item_out(it) -> dict:
+def _item_out(it, traced: bool = True) -> dict:
+    """`traced` faux : sans le tracé (`path`, `outline`) ni ce qui le suit (`_item_text`)."""
     curve = it.extra.get('on_path')                      # courbe d'un texte : un tracé, pas une donnée JSON
     extra = it.extra if curve is None else {k: v for k, v in it.extra.items() if k != 'on_path'}
     base = {'id': it.id, 'name': it.name, 'tool': it.tool,
             'visible': it.visible, 'locked': it.locked,
-            'extra': _jsonable(extra) or {}}
+            'extra': (_jsonable(extra) or {}) if extra else {}}
     if curve is not None:                                # (une version d'avant ignore ce champ)
         base['courbe'] = _path_out(Path([curve]))[0]
     if isinstance(it, Shape):
-        base.update(kind='shape', path=_path_out(it.path), filled=it.filled)
+        base['kind'] = 'shape'
+        if traced:
+            base.update(path=_path_out(it.path), filled=it.filled)
     elif isinstance(it, Text):
         base.update(kind='text', text=it.text, font=it.font, size=it.size,
                     matrix=list(it.matrix.to_tuple()), align=it.align,
                     spacing=it.spacing, line_spacing=it.line_spacing,
-                    width_ratio=it.width_ratio, outline=_path_out(it.outline))
+                    width_ratio=it.width_ratio)
+        if traced:
+            base['outline'] = _path_out(it.outline)
     elif isinstance(it, Group):
         base.update(kind='group', children=[_item_out(c) for c in it.children])
     elif isinstance(it, Image):
@@ -110,7 +119,20 @@ def _item_out(it) -> dict:
     return base
 
 
-def _item_in(d: dict):
+def _item_text(it) -> str:
+    """`_dumps(_item_out(it))`, le tracé écrit par le moteur natif."""
+    if isinstance(it, Shape):
+        path = fich_native.path_json(it.path) if it.path is not None else None
+        if path is not None:
+            return f'{_dumps(_item_out(it, False))[:-1]},"path":{path},"filled":{_dumps(it.filled)}}}'
+    elif isinstance(it, Text):
+        path = fich_native.path_json(it.outline) if it.outline is not None else None
+        if path is not None:
+            return f'{_dumps(_item_out(it, False))[:-1]},"outline":{path}}}'
+    return _dumps(_item_out(it))
+
+
+def _item_in(d: dict, paths=None):
     common = dict(id=d.get('id') or new_id(), name=d.get('name', ''), tool=d.get('tool', 0),
                   visible=d.get('visible', True), locked=d.get('locked', False),
                   extra=d.get('extra') or {})
@@ -118,39 +140,44 @@ def _item_in(d: dict):
         common['extra'] = dict(common['extra'], on_path=_path_in([d['courbe']]).contours[0])
     k = d.get('kind')
     if k == 'shape':
-        return Shape(path=_path_in(d.get('path')) or Path(), filled=d.get('filled', False), **common)
+        return Shape(path=_path_in(d.get('path'), paths) or Path(), filled=d.get('filled', False), **common)
     if k == 'text':
         return Text(text=d.get('text', ''), font=d.get('font', 'Arial'),
                     size=d.get('size', 10.0), matrix=Affine(*d.get('matrix', (1, 0, 0, 1, 0, 0))),
                     align=d.get('align', 'left'), spacing=d.get('spacing', 0.0),
                     line_spacing=d.get('line_spacing', 1.2),
                     width_ratio=d.get('width_ratio', 1.0),
-                    outline=_path_in(d.get('outline')), **common)
+                    outline=_path_in(d.get('outline'), paths), **common)
     if k == 'group':
-        return Group(children=[_item_in(c) for c in d.get('children') or []], **common)
+        return Group(children=[_item_in(c, paths) for c in d.get('children') or []], **common)
     if k == 'image':
         return Image(data=base64.b64decode(d.get('data', '')), fmt=d.get('fmt', 'dib'),
                      matrix=Affine(*d.get('matrix', (1, 0, 0, 1, 0, 0))), **common)
     raise ValueError(f'objet inconnu {k!r}')
 
 
-def _layer_out(L) -> dict:
+class _Lazy(list):
+    """Les objets d'un calque, à écrire un à un par `_item_text` (`_chunks`)."""
+
+
+def _layer_out(L, lazy: bool = False) -> dict:
     out = {'id': L.id, 'name': L.name, 'visible': L.visible, 'locked': L.locked,
-           'tool': L.tool, 'items': [_item_out(it) for it in L.items]}
+           'tool': L.tool, 'items': _Lazy(L.items) if lazy else [_item_out(it) for it in L.items]}
     extra = _jsonable(L.extra)
     if extra:                                            # surface posée en 2D (core.surface2d)…
         out['extra'] = extra
     return out
 
 
-def to_dict(doc: Document) -> dict:
+def to_dict(doc: Document, lazy: bool = False) -> dict:
+    """`lazy` : les objets des calques tels quels, pour `_chunks` seulement."""
     return {
         'format': 'VectorDrive',
         'version': FORMAT_VERSION,
         'plate': doc.plate.__dict__ if doc.plate else None,
         'tools': [t.__dict__ for t in doc.tools],
         'active': doc.active,
-        'layers': [_layer_out(L) for L in doc.layers],
+        'layers': [_layer_out(L, lazy) for L in doc.layers],
         'extra': _doc_extra(doc),
     }
 
@@ -168,7 +195,8 @@ def _doc_extra(doc) -> dict:
     return extra
 
 
-def from_dict(d: dict) -> Document:
+def from_dict(d: dict, paths=None) -> Document:
+    """`paths` : les tracés, sortis du JSON (`fich_native.vdz_split`)."""
     if not isinstance(d, dict) or d.get('format') != 'VectorDrive':
         raise ValueError('ce n\'est pas un document VectorDrive')
     doc = Document(layers=[])
@@ -182,7 +210,7 @@ def from_dict(d: dict) -> Document:
         doc.layers.append(Layer(name=L.get('name', ''), visible=L.get('visible', True),
                                 locked=L.get('locked', False), id=L.get('id') or Layer().id,
                                 tool=L.get('tool', 0), extra=dict(L.get('extra') or {}),
-                                items=[_item_in(i) for i in L.get('items') or []]))
+                                items=[_item_in(i, paths) for i in L.get('items') or []]))
         if 'tool' not in L:
             doc.layers[-1].tool = next((it.tool for it in doc.layers[-1].items), 0)
     doc.active = d.get('active', '')
@@ -199,6 +227,10 @@ def from_dict(d: dict) -> Document:
     return doc
 
 
+def _dumps(v) -> str:
+    return json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+
+
 def _chunks(v, depth: int = 0):
     """Morceaux de `json.dumps(v, ensure_ascii=False, separators=(',', ':'))`
     — dictionnaires et listes ouverts jusqu'aux objets de premier niveau
@@ -211,13 +243,17 @@ def _chunks(v, depth: int = 0):
         yield '}'
     elif depth < 4 and isinstance(v, list):
         yield '['
+        lazy = type(v) is _Lazy
         for i, x in enumerate(v):
             if i:
                 yield ','
-            yield from _chunks(x, depth + 1)
+            if lazy:
+                yield _item_text(x)
+            else:
+                yield from _chunks(x, depth + 1)
         yield ']'
     else:
-        yield json.dumps(v, ensure_ascii=False, separators=(',', ':'))
+        yield _dumps(v)
 
 
 def dumps(d: dict) -> str:
@@ -250,7 +286,7 @@ def write(doc: Document, path, *, level: int | None = None) -> None:
     """`level` : compression (1 rapide … 9 compacte ; défaut de zlib). Le
     JSON est compressé au fil de l'encodage, par paquets d'environ 1 Mo. Le
     VND d'origine, s'il y en a un, est joint (`SOURCE_MEMBER`)."""
-    d = to_dict(doc)
+    d = to_dict(doc, lazy=fich_native.KIT is not None)
     with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED, compresslevel=level) as z:
         with z.open('document.json', 'w') as f:
             buf, n = [], 0
@@ -378,12 +414,26 @@ def _value(s: str, i: int, depth: int, deep: bool):
     return _DECODER.raw_decode(s, i)
 
 
+def _document(text: bytes) -> Document:
+    """Le dessin d'un `document.json` : ses tracés lus par le moteur natif, le reste par `loads`."""
+    split = fich_native.vdz_split(text)
+    if split is not None:
+        try:
+            d = loads(split[0].decode('utf-8'))
+        except ValueError:                               # mal formé : l'erreur exacte, ci-dessous
+            split = None
+    if split is None:
+        d = loads(text.decode('utf-8'))
+    doc = from_dict(d, split[1] if split is not None else None)
+    release(d)
+    return doc
+
+
 def read(path) -> Document:
     with zipfile.ZipFile(path) as z:
-        d = loads(_member(z, 'document.json').decode('utf-8'))
+        text = _member(z, 'document.json')
         src = _member(z, SOURCE_MEMBER) if SOURCE_MEMBER in z.namelist() else None
-    doc = from_dict(d)
-    release(d)
+    doc = _document(text)
     if src:
         attach_source(doc, src)
     doc.source_path = str(path)

@@ -15,9 +15,11 @@ import pathlib
 import re
 import xml.etree.ElementTree as ET
 
+from ..core import memory
 from ..core.document import Document, Group, Layer, Shape, Text
 from ..core.geom import (Affine, Conic, Contour, Cubic, Line, Path, PathBuilder,
                          arc_conics, dist)
+from . import flux_native
 
 SVG_NS = '{http://www.w3.org/2000/svg}'
 XLINK = '{http://www.w3.org/1999/xlink}href'
@@ -111,6 +113,9 @@ def _arc_flags(d: str):
 
 
 def parse_path(d: str, m: Affine) -> Path:
+    got = flux_native.svg_path(d, m)
+    if got is not None:
+        return got
     b = PathBuilder(m)
     toks = list(_tokens(_arc_flags(d)))
     i = 0
@@ -365,6 +370,7 @@ def repair(raw: bytes) -> tuple[bytes, list[str]]:
 USE_MAX = 500_000
 
 
+@memory.bulk()                                           # des centaines de milliers de segments neufs (23/12)
 def read_data(raw: bytes, source: str = '') -> Document:
     """SVG en mémoire (presse-papiers, glisser-déposer…)."""
     notes: list[str] = []
@@ -576,6 +582,9 @@ def _fmt(v: float) -> str:
 
 def path_d(p: Path, H: float) -> str:
     """Chemin SVG (Y retourné : y_svg = H − y)."""
+    got = flux_native.svg_d(p, H)
+    if got is not None:
+        return got
     out = []
     P = lambda q: f'{_fmt(q[0])},{_fmt(H - q[1])}'
     for c in p.contours:

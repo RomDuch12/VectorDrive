@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 
-from . import geom
+from . import geom, scene_native
 from .geom import Path
 
 KEY = 'brut'
@@ -75,6 +75,10 @@ def bbox(b: dict) -> tuple[float, float, float, float]:
 
 def walk(items, visible_only: bool = True):
     """(objet, brut) de tous les ensembles, à tous les niveaux de groupes."""
+    found = scene_native.with_extra(items, KEY, visible_only) if type(items) is list else None
+    if found is not None:
+        yield from ((it, b) for it in found if (b := of(it)) is not None)
+        return
     for it in items:
         if visible_only and not getattr(it, 'visible', True):
             continue

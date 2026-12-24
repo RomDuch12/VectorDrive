@@ -8,8 +8,10 @@ import math
 import pathlib
 import re
 
+from ..core import memory
 from ..core.document import Document, Group, Image, Layer, Shape, Text
 from ..core.geom import Affine, Contour, Cubic, Line, Path, arc_conics, circle, polyline
+from . import flux_native
 
 #: Unités du traceur par mm (0,025 mm l'unité)
 UNITS = 40.0
@@ -57,6 +59,10 @@ def _commands(text: str):
     """(mnémonique, liste de nombres ou texte) dans l'ordre du fichier."""
     i, n = 0, len(text)
     end = _ETX
+    try:
+        raw = text.encode('latin-1')                      # un octet par caractère, pour le moteur natif
+    except UnicodeEncodeError:
+        raw = None
     while i < n:
         c = text[i]
         if c == '"':                                      # BP1,"Nom du dessin" : ses lettres ne sont pas des commandes
@@ -92,6 +98,11 @@ def _commands(text: str):
             continue
         if op in ('IN', 'DF'):
             end = _ETX
+        got = flux_native.hpgl_args(raw, i) if raw is not None else None
+        if got is not None:
+            i, numbers = got
+            yield op, numbers
+            continue
         args, j = [], i
         while j < n and not _is_op(text[j]) and text[j] != ';':
             if text[j] == '"':
@@ -226,6 +237,13 @@ class _Pen:
         return self.mm(self.x, self.y)
 
     def go(self, numbers: list) -> None:
+        if len(numbers) >= 2:
+            got = flux_native.hpgl_pen(numbers, self.x, self.y, self.absolute, self.down, self.m)
+            if got is not None:
+                self.x, self.y, segs = got
+                self.chain += segs
+                self.cr = None
+                return
         for k in range(0, len(numbers) - 1, 2):
             prev = self.here()
             if self.absolute:
@@ -475,6 +493,7 @@ class _Pen:
                 self.ch = a[k + 1] * 25.4 / 72.0 * 0.7
 
 
+@memory.bulk()                                           # des centaines de milliers de traits neufs (23/12)
 def _parse(text: str) -> _Pen:
     st = _Pen()
     for op, a in _commands(text):
@@ -685,11 +704,11 @@ def write_text(doc: Document, *, tolerance: float = FLATTEN) -> tuple[str, int]:
     for tool in sorted(by_tool):
         out.append(f'SP{max(1, tool + 1)};')
         for c in by_tool[tool]:
-            pts = [c.segments[0].start]
-            for s in c.segments:
-                pts.extend(s.flatten(tolerance))
-            if c.closed and math.dist(pts[0], pts[-1]) > 1e-9:
-                pts.append(pts[0])
+            pts = c.flatten(tolerance)
+            rows = flux_native.hpgl_track(pts, ox, oy, THIN, THIN_CHUNK, UNITS)
+            if rows is not None:
+                out += [rows] if rows else []
+                continue
             ints = _steps(_thin(pts), ox, oy)            # allégé avant l'arrondi : pas d'escalier au pas du traceur
             if len(ints) < 2:
                 ints = _steps(pts, ox, oy)               # plus petit qu'un demi-pas : écrit tel quel, pas perdu

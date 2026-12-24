@@ -20,6 +20,7 @@ import struct
 from ..core.document import Document, Group, Image, Layer, Plate, Shape, Text, Tool
 from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, Segment
 from ..core.geom import circle as circle_contour
+from . import fich_native
 from .mfc import Archive, ArchiveError, MfcClass, MfcObject
 
 MAGIC = 0x00211173
@@ -1265,10 +1266,43 @@ def _contour_row(ext: dict, pool: dict) -> dict:
     return pool.setdefault(repr(row), row)
 
 
+def _plain_item(node, ctx: dict) -> Shape | None:
+    """La forme d'une courbe relue d'un bloc (`fich_native.Read`), zone qui l'entoure comprise : celle que rend
+    `_to_items` ; None : par le chemin ordinaire."""
+    got = fich_native.read_courbe(node)
+    if got is None:
+        return None
+    guid, name, trailer, rows = got
+    pool, seen = ctx.setdefault('contour_props', {}), ctx.setdefault('contour_raw', {})
+    contours, props, color = [], [], None
+    for closed, segs, raw in rows:
+        hit = seen.get(raw)
+        if hit is None:
+            o = MfcObject(MfcClass('CPropertyExtend', 5))
+            read_property_extend(Archive(raw), o)
+            hit = seen[raw] = _contour_row(o.fields, pool), o.fields['color']
+        contours.append(Contour(segs, closed=closed))
+        props.append(hit[0])
+        if color is None:
+            color = hit[1]
+    sh = Shape(path=Path(contours), name=name or '')
+    vx = sh.extra['vnd'] = {'guid': guid, 'color': color, 'wraps': 0, 'trailer': trailer, 'props': ContourProps(props)}
+    sh.extra['te_color'] = [colorref_hex(struct.unpack_from('<I', trailer, 8)[0]), 0]
+    if node.cls.name == 'CZone':
+        vx['wraps'] = 1
+        if node.label:
+            vx['zone_names'] = {1: node.label}
+    return sh
+
+
 def _to_items(obj: MfcObject, report: list[str], ctx: dict | None = None) -> list:
     """Arbre MFC → objets VectorDrive. `ctx['fonts']` : table des polices
     du fichier (symboles)."""
     ctx = ctx or {}
+    if isinstance(obj, fich_native.Read):
+        sh = _plain_item(obj, ctx)
+        if sh is not None:
+            return [sh]
     name = obj.cls.name
     if name == 'CParagraphe':
         text, font, height, outline = layout_paragraph(obj, ctx.get('fonts', []))
@@ -1516,6 +1550,7 @@ BREP_MAX_TRIES = 60
 def _parse_once(data: bytes, pos: int, ends: dict):
     ar = Archive(data, pos, READERS)
     ar.brep_ends = ends
+    fich_native.install(ar)
     try:
         return ar.read_object(), ar, None
     except (ArchiveError, struct.error) as ex:
@@ -1686,6 +1721,9 @@ def structure_signature(root: MfcObject) -> list[str]:
         if o is None:
             sig.append('-')
             return
+        if isinstance(o, fich_native.Node):
+            sig.extend(o.names())
+            return
         sig.append(o.cls.name)
         if 'oblist' in o.fields:
             walk(o.fields['oblist'])
@@ -1741,7 +1779,7 @@ def relink(doc: Document, data: bytes) -> int | None:
         if id(o) in seen:
             continue
         seen.add(id(o))
-        g = o.fields.get('guid')
+        g = o.guid() if isinstance(o, fich_native.Read) else o.fields.get('guid')
         if g:
             if g in found and found[g] is not o:
                 twice.add(g)                             # GUID en double : on ne devine pas lequel

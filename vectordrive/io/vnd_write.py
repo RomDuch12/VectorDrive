@@ -31,7 +31,7 @@ from collections import Counter
 
 from ..core.document import Document, Group, Image, Item, Layer, Shape, Text
 from ..core.geom import Conic, Contour, Cubic, Line, bbox_union
-from . import vnd
+from . import fich_native, vnd
 from .mfc import MfcClass, MfcObject
 
 MM_TO_M = 1 / 1000.0
@@ -139,6 +139,15 @@ class MfcWriter:
             self._index_tag(self.objects[id(obj)], cls=False)
             return
         name = obj.cls.name
+        if isinstance(obj, fich_native.Node):            # une zone ordinaire : d'un bloc
+            data = obj.write(self) if name in self.classes else None
+            if data is not None:
+                self._index_tag(self.classes[name], cls=True)
+                self.objects[id(obj)] = self.count
+                self.count += fich_native.size(obj)
+                self.buf += data
+                return
+            obj.open()
         if name in self.classes:
             self._index_tag(self.classes[name], cls=True)
         else:
@@ -630,9 +639,13 @@ def _guid() -> str:
     return uuid.uuid4().bytes_le.hex()
 
 
-def _obdao_fields(bbox, name: str | None = None) -> dict:
+#: la fonction d'origine : remplacée (essais aux identifiants fixés), les courbes ne s'écrivent plus d'un bloc
+_RANDOM_GUID = _guid
+
+
+def _obdao_fields(bbox, name: str | None = None, guid: str | None = None) -> dict:
     f = {'bbox': tuple(bbox), 'flags': 0x01001000, 'version': 9, 'f88': 1, 'f8c': 0,
-         'f90': 1, 'f94': 1, 'guid_ver': 2, 'guid': _guid(),
+         'f90': 1, 'f94': 1, 'guid_ver': 2, 'guid': guid or _guid(),
          'guid_props': {'OBJETINFOS_CLASSNAME': 'CObDao'}, 'props': {}}
     if name:
         f['props'] = {'NAME': name}
@@ -796,17 +809,61 @@ def _trailer(shape: Shape) -> bytes:
     return struct.pack('<6I', 0, 0, c, 0, 4, c) if c else COURBE_TRAILER
 
 
+#: propriétés de contour déjà écrites : {id du dictionnaire: (lui, octets)} (`_ext_bytes`)
+_EXTS: dict = {}
+
+
+def _ext_bytes(row: dict | None) -> bytes:
+    """Un `CPropertyExtend` neuf écrit, avec les propriétés `row` de la source ; un seul dictionnaire sert à des
+    milliers de contours (`vnd._contour_row`)."""
+    hit = _EXTS.get(id(row))
+    if hit is None or hit[0] is not row or hit[1] != row:
+        o = _property_extend()
+        o.fields.update(row or {})
+        w = MfcWriter()
+        w_property_extend(w, o)
+        if len(_EXTS) > 4096:
+            _EXTS.clear()
+        hit = _EXTS[id(row)] = row, dict(row) if row is not None else None, bytes(w.buf)
+    return hit[2]
+
+
+def _plain_courbe(shape: Shape, trailer: bytes, drawn: list, rows: list | None):
+    """La courbe à écrire d'un bloc (`fich_native.NewCourbe`), ou None."""
+    if fich_native.KIT is None or _guid is not _RANDOM_GUID or not drawn:
+        return None
+    vx = shape.extra.get('vnd', {}) if isinstance(shape.extra, dict) else {}
+    if vx.get('empty_contours') or not isinstance(shape.name, str):
+        return None
+    exts = [_ext_bytes(row) for row in rows] if rows else [_ext_bytes(None)] * len(drawn)
+    return fich_native.NewCourbe(shape, drawn, trailer, exts, lambda guids: _full_courbe(shape, trailer, guids))
+
+
 def _courbe(shape: Shape) -> MfcObject:
-    cb = MfcObject(MfcClass('CCourbe', SCHEMAS['CCourbe']))
-    cb.fields = _obdao_fields(_bbox_m(shape.bbox()), shape.name or None)
-    cb.fields['ctn_version'] = 3
-    cb.fields['trailer'] = _trailer(shape)
+    trailer = _trailer(shape)
+    drawn, rows = _drawn(shape)
+    fast = _plain_courbe(shape, trailer, drawn, rows)
+    return _full_courbe(shape, trailer, ()) if fast is None else fast
+
+
+def _drawn(shape: Shape) -> tuple:
+    """(contours à écrire, propriétés de chacun dans la source ou None)."""
     drawn = [c for c in shape.path.contours if c.segments]
     kept = (shape.extra.get('vnd') or {}).get('props') if isinstance(shape.extra, dict) else None
-    rows = kept.rows if isinstance(kept, vnd.ContourProps) and len(kept.rows) == len(drawn) else None
+    return drawn, kept.rows if isinstance(kept, vnd.ContourProps) and len(kept.rows) == len(drawn) else None
+
+
+def _full_courbe(shape: Shape, trailer: bytes, guids) -> MfcObject:
+    """La courbe et tous ses objets. `guids` : ses identifiants déjà tirés, si elle devait s'écrire d'un bloc."""
+    drawn, rows = _drawn(shape)
+    ids = iter(guids)
+    cb = MfcObject(MfcClass('CCourbe', SCHEMAS['CCourbe']))
+    cb.fields = _obdao_fields(_bbox_m(shape.bbox()), shape.name or None, next(ids, None))
+    cb.fields['ctn_version'] = 3
+    cb.fields['trailer'] = trailer
     for k, c in enumerate(drawn):
         co = MfcObject(MfcClass('CContour', SCHEMAS['CContour']))
-        co.fields = _obdao_fields(_bbox_m(c.bbox()))
+        co.fields = _obdao_fields(_bbox_m(c.bbox()), None, next(ids, None))
         co.fields['type'] = _contour_type(c)
         co.fields['points'] = contour_points(c)
         co.fields['ext_obj'] = _property_extend()
@@ -842,6 +899,11 @@ def v13_issues(root: MfcObject | None) -> list[str]:
         if not isinstance(o, MfcObject) or id(o) in seen:
             return
         seen.add(id(o))
+        if isinstance(o, fich_native.Node):              # zone ordinaire : les schémas de TypeEdit 13
+            for name in o.names() if o.version > V13_OBDAO else ():
+                if name != 'CPropertyExtend':
+                    note(f'{name} : en-tête de TypeEdit 14 ou plus (version {o.version})')
+            return
         name, sch = o.cls.name, o.cls.schema
         ref = V13_SCHEMAS.get(name)
         if ref is None:
@@ -1084,13 +1146,14 @@ class _LiveTexts:
         self.base = list(names)
         self.names = list(names)
         self.count = 0
+        self.why: dict = {}                            # {police: raison ou None} (`curves_reason`)
         self.curves: Counter = Counter()               # textes laissés en courbes, par raison (compte rendu)
 
     def node(self, t: Text) -> MfcObject | None:
         from . import paragraph as PG
         if not t.text.strip() or not t.outline:
             return None                                # rien à tracer : ni texte ni courbes, rien à compter
-        why = curves_reason(t)
+        why = curves_reason(t, self.why)
         if why is not None:
             self.curves[why] += 1
             return None
@@ -1119,34 +1182,43 @@ WHY_VARIABLE = 'police variable, que TypeEdit ne reconnaît pas'
 WHY_SHAPE = 'texte sur courbe, en arc, étiré ou en miroir'
 
 
-def curves_reason(t: Text) -> str | None:
+def curves_reason(t: Text, seen: dict | None = None) -> str | None:
     """Pourquoi ce texte s'écrit en courbes plutôt qu'en texte TypeEdit modifiable, ou None. TypeEdit 13 relit
     (validé le 18/10 et le 12/11 sur ses captures) les textes en police installée sur le poste (TrueType / OpenType)
     ou de TypeEdit (lue par un plugin), sur une ou plusieurs lignes. Il ne trouve pas les polices de VectorDrive
     (intégrées, SVG, ajoutées dans ses dossiers) ni une police absente : il n'ouvre le fichier qu'une fois la police
     installée (retour de l'atelier du 12/11). Il ne reconnaît pas une police variable ni un nom réduit à la clé interne
-    (« arialnarrow ») (mesuré le 06/11)."""
-    from ..core import fontformats
-    from ..core import fonts as F
+    (« arialnarrow ») (mesuré le 06/11). `seen` : réponses déjà données par police, le temps d'une écriture."""
     if styled(t):
         return WHY_STYLE
-    if F.builtin_named(t.font) is not None:
+    if seen is None:
+        return _font_reason(t.font)
+    if t.font not in seen:
+        seen[t.font] = _font_reason(t.font)
+    return seen[t.font]
+
+
+def _font_reason(font: str) -> str | None:
+    """`curves_reason`, pour ce qui tient à la police seule."""
+    from ..core import fontformats
+    from ..core import fonts as F
+    if F.builtin_named(font) is not None:
         return WHY_FONT
-    if not F.is_available(t.font):                    # pas la police de remplacement de find_font
+    if not F.is_available(font):                    # pas la police de remplacement de find_font
         return WHY_MISSING
-    found = F.find_font(t.font)
+    found = F.find_font(font)
     fmt = fontformats.of(found[0]) if found else None
     if fmt is not None and any(fmt is c for c in fontformats.CORE):
         if not fmt.installable:                        # .fon à traits : rien ne dit que TypeEdit les relit
             return WHY_FONT
-    elif t.font in F.PLUGIN_FONTS or fmt is not None:
+    elif font in F.PLUGIN_FONTS or fmt is not None:
         return None                                    # police de TypeEdit, lue par un plugin
-    if t.font == F._key(t.font):
+    if font == F._key(font):
         return WHY_NAME
     # Type 1 (lue par le cœur) : installée dans Windows, TypeEdit la trouve ; sinon en courbes
-    if not F.installed(t.font):
+    if not F.installed(font):
         return WHY_FONT
-    return WHY_VARIABLE if F.is_variable(t.font) else None
+    return WHY_VARIABLE if F.is_variable(font) else None
 
 
 def styled(t: Text) -> bool:
@@ -1215,11 +1287,20 @@ def _node(item: Item) -> MfcObject | None:
     return _courbe(item if isinstance(item, Shape) else Shape(path=p, tool=item.tool, name=item.name))
 
 
+#: courbes et zones neuves pas encore faites : elles sont à plat (z = 0)
+_NEW = (fich_native.NewCourbe, fich_native.NewZone)
+
+
+def _zone_fields(bbox: tuple, guid: str) -> dict:
+    """Champs de la zone d'une `NewCourbe` (`fich_native.NewZone`)."""
+    return dict(_obdao_fields(bbox, None, guid), ctn_version=3)
+
+
 def _deepen(o: MfcObject) -> MfcObject:
     """Bas de la boîte (z) = le plus bas de ceux des enfants : la
     profondeur des trous remonte dans les zones et le calque."""
     zs = [c.fields['bbox'][2] for c in o.children
-          if c is not None and 'bbox' in c.fields and -1e99 < c.fields['bbox'][2] < 0]
+          if c is not None and not isinstance(c, _NEW) and 'bbox' in c.fields and -1e99 < c.fields['bbox'][2] < 0]
     if zs and o.fields['bbox'][2] > min(zs):
         bb = list(o.fields['bbox'])
         bb[2] = min(zs)
@@ -1240,8 +1321,11 @@ def _zone(item: Item) -> MfcObject | None:
     bb = item.bbox()
     names = (item.extra.get('vnd') or {}).get('zone_names') if isinstance(item.extra, dict) else None
     for k in range(1, _wraps(item) + 1):
-        z = MfcObject(MfcClass('CZone', SCHEMAS['CZone']))
         name = (names.get(k) or names.get(str(k))) if names else None    # dans un dessin natif, la clé est du texte
+        if bb and not name and type(node) is fich_native.NewCourbe:
+            node = fich_native.NewZone(_bbox_m(bb), node, _zone_fields)
+            continue
+        z = MfcObject(MfcClass('CZone', SCHEMAS['CZone']))
         z.fields = _obdao_fields(_bbox_m(bb) if bb else tuple(node.fields.get('bbox', EMPTY_BBOX)), name)
         z.fields['ctn_version'] = 3
         z.children.append(node)
@@ -1446,20 +1530,37 @@ def _calques(layers: list, report: list | None = None, first_shown: bool = False
 def ink_pixels(leaves, W: int = 100, H: int = 100) -> set[tuple[int, int]]:
     """Pixels tracés d'un aperçu W × H (dessin centré, marge 5 %), lignes
     comptées de bas en haut comme dans une DIB."""
+    leaves = list(leaves)
+    view = _ink_view(leaves, W, H)
+    if view is None:
+        return set()
+    s, ox, oy = view
+    lines = [pl for it in leaves for p in (getattr(it, 'path', None) or getattr(it, 'outline', None),) if p
+             for pl in p.flatten(max(0.1, 1 / s))]
+    raw = fich_native.ink(lines, s, ox, oy, W, H)
+    if raw is not None:
+        return {(k % W, k // W) for k, v in enumerate(raw) if v}
     return set(ink_pixels_by_leaf(leaves, W, H))
+
+
+def _ink_view(leaves: list, W: int, H: int) -> tuple | None:
+    """(échelle, décalage x, décalage y) de l'aperçu ; None : rien à montrer."""
+    bb = bbox_union(it.bbox() for it in leaves)
+    if not bb:
+        return None
+    x0, y0, x1, y1 = bb
+    s = 0.9 * min(W / max(x1 - x0, 1e-6), H / max(y1 - y0, 1e-6))
+    return s, (W - (x1 - x0) * s) / 2 - x0 * s, (H - (y1 - y0) * s) / 2 - y0 * s
 
 
 def ink_pixels_by_leaf(leaves, W: int = 100, H: int = 100) -> dict:
     """{pixel: objet qui l'a tracé (le dernier)} d'un aperçu W × H, comme `ink_pixels`."""
     leaves = list(leaves)
-    bb = bbox_union(it.bbox() for it in leaves)
     out: dict = {}
-    if not bb:
+    view = _ink_view(leaves, W, H)
+    if view is None:
         return out
-    x0, y0, x1, y1 = bb
-    s = 0.9 * min(W / max(x1 - x0, 1e-6), H / max(y1 - y0, 1e-6))
-    ox = (W - (x1 - x0) * s) / 2 - x0 * s
-    oy = (H - (y1 - y0) * s) / 2 - y0 * s
+    s, ox, oy = view
     for it in leaves:
         p = getattr(it, 'path', None) or getattr(it, 'outline', None)
         if not p:
@@ -1640,6 +1741,8 @@ def _patch(old: MfcObject | None, new: MfcObject | None) -> bool:
     l'octet près. Rend True si la géométrie du sous-arbre est inchangée."""
     if old is None or new is None:
         return old is None and new is None
+    if fich_native.same(old, new):
+        return True
     same = True
     if 'points' in new.fields:
         if 'points' in old.fields and _same_points(old.fields['points'], old.fields.get('type', 0),
@@ -1698,7 +1801,7 @@ def _paragraphs(root: MfcObject) -> list:
     out = []
 
     def walk(o):
-        if o is None:
+        if o is None or isinstance(o, fich_native.Node):
             return
         if o.cls.name == 'CParagraphe':
             out.append(o)
@@ -1870,17 +1973,22 @@ def _clean_item(it: Item, notes: Counter) -> Item | None:
     return it
 
 
+def _path_ok(p) -> bool:
+    ok = fich_native.contours_ok(p)
+    return all(_contour_ok(c) for c in p.contours) if ok is None else ok
+
+
 def _item_clean(it: Item) -> bool:
     if not _tool_ok(it.tool):
         return False
     if isinstance(it, Group):
         return all(_item_clean(ch) for ch in it.children)
     if isinstance(it, Shape):
-        return all(_contour_ok(c) for c in it.path.contours)
+        return _path_ok(it.path)
     matrix = getattr(it, 'matrix', None)
     outline = getattr(it, 'outline', None)
     return ((matrix is None or _matrix_ok(matrix)) and _number_ok(getattr(it, 'size', 1.0))
-            and (outline is None or all(_contour_ok(c) for c in outline.contours)))
+            and (outline is None or _path_ok(outline)))
 
 
 def clean_items(items: list[Item]) -> tuple[list[Item], Counter]:
@@ -2241,6 +2349,8 @@ def check_written(doc: Document, data: bytes) -> list[str]:
         notes.append('premier plan du VND vide : TypeEdit s\'ouvrira sur un plan sans objet')
 
     def walk(o):
+        if isinstance(o, fich_native.Node) and o.finite:
+            return
         if o.cls.name == 'CContour' and not vnd.points_finite(o.fields):
             notes.append('coordonnées invalides dans une courbe du VND')
         for ch in o.children:

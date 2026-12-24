@@ -909,6 +909,7 @@ class Batch:
                 part.append(j - 1)
                 words.append(w)
         self.recs = recs
+        self._last = None                                # la dernière silhouette comparée (`_contour`)
         self.keys = [key_of(r['path']) for r in recs]
         self.owner, self.part = np.array(owner, dtype=int), np.array(part, dtype=int)
         self.words = words
@@ -939,6 +940,15 @@ class Batch:
             self.hists[c] = (np.clip(H, 0.0, None), ok)
 
     def _contour(self, query: dict, m: Match) -> np.ndarray:
+        """Gardé tant que la silhouette cherchée est la même : changer un poids ou le seuil ne la compare pas à
+        nouveau."""
+        key = (tuple(query.get('main') or ()), bool(query.get('closed')), m.rotation, m.mirror)
+        last = self._last
+        if last is None or last[0] != key:
+            last = self._last = (key, self._compare(query, m))
+        return last[1].copy()
+
+    def _compare(self, query: dict, m: Match) -> np.ndarray:
         out = np.zeros(self.size)
         za = _z(query)
         L = len(za)
@@ -959,7 +969,9 @@ class Batch:
                     Z = np.where(nz[:, None] > 1e-12, Z / np.where(nz > 0, nz, 1.0)[:, None], Z)
                 cands = [Z]
                 if m.mirror:
-                    cands += [np.conj(Z)[:, ::-1], -np.conj(Z)[:, ::-1]]
+                    cands.append(np.conj(Z)[:, ::-1])
+                    if not m.rotation:                   # (orientation libre : son opposée a les mêmes modules)
+                        cands.append(-np.conj(Z)[:, ::-1])
                 cyc = self.closed[rows] & bool(query.get('closed'))
                 best = np.full(len(rows), -np.inf)
                 for C in cands:
@@ -1209,17 +1221,41 @@ def _valid(rec) -> bool:
     return _valid_sig(sig)
 
 
+def _plain(v: list) -> bool:
+    """Rien que des entiers et des décimaux (pas de booléen) : dit d'un coup, sans passer par chaque valeur."""
+    return _NUMBERS.issuperset(map(type, v))
+
+
+def _finite(v: list) -> bool:
+    """Rien que des nombres finis, pas de booléen. La somme dit tout d'un coup : infinie ou indéfinie dès qu'une valeur
+    l'est ; elle seule trop grande (ou un autre type) : chaque valeur est regardée."""
+    if _plain(v):
+        try:
+            if math.isfinite(sum(v)):
+                return True
+        except OverflowError:
+            pass
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)
+
+
+_NUMBERS = frozenset((int, float))
+
+
 def _valid_sig(sig) -> bool:
     """Une signature relue du disque de la bonne forme (les descripteurs de version 2 : facultatifs, de la bonne
     forme s'ils y sont)."""
     if not isinstance(sig, dict):
         return False
+    every: list = []
     for key, bins in (('d2', D2_BINS), ('rad', RADIAL_BINS), ('ori', STROKE_BINS), ('det', DETAIL_BINS),
                       ('box', 4)):
         v = sig.get(key)
-        if v is not None and not (isinstance(v, list) and len(v) == bins and all(
-                isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in v)):
-            return False
+        if v is not None:
+            if not (isinstance(v, list) and len(v) == bins):
+                return False
+            every += v
+    if not _finite(every):
+        return False
     w = sig.get('words')
     if w is not None and not (isinstance(w, list) and len(w) <= MAX_WORDS and all(isinstance(x, str) for x in w)):
         return False
@@ -1227,11 +1263,12 @@ def _valid_sig(sig) -> bool:
         return False
     try:
         nums = [sig[k] for k in ('n', 'holes', 'w', 'h', 'size', 'axes', 'fill')]
-        ok = all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in nums)
+        ok = _finite(nums)
         ok = ok and isinstance(sig['eta'], list) and len(sig['eta']) == 7 and isinstance(sig['main'], list) \
             and len(sig['main']) >= 4 and len(sig['main']) % 2 == 0 and isinstance(sig['center'], list) \
-            and len(sig['center']) == 2 and all(isinstance(v, (int, float)) for v in sig['eta'] + sig['main']
-                                                + sig['center'])
+            and len(sig['center']) == 2
+        every = sig['eta'] + sig['main'] + sig['center'] if ok else []
+        ok = ok and (_plain(every) or all(isinstance(v, (int, float)) for v in every))
     except (KeyError, TypeError):
         return False
     return bool(ok)

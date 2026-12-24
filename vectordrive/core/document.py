@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import copy
 import copyreg
+import os
 import time
-import uuid
 from dataclasses import dataclass, field
 from typing import Iterator
 
@@ -27,7 +27,9 @@ from .geom import IDENTITY, Affine, Path, bbox_union, fold, trace_origin
 
 
 def new_id() -> str:
-    return uuid.uuid4().hex
+    b = bytearray(os.urandom(16))                        # `uuid.uuid4().hex`, sans l'objet : 24 000 copies collées
+    b[6], b[8] = b[6] & 0x0f | 0x40, b[8] & 0x3f | 0x80
+    return b.hex()
 
 
 #: Palette par défaut des outils TypeEdit (couleurs 1 à 8).
@@ -138,6 +140,10 @@ class Item:
         n'est plus l'objet TypeEdit d'origine (même GUID) : elle sera écrite
         comme un dessin. Les tracés sont partagés (jamais modifiés en place)."""
         c = struct_copy(self)
+        if getattr(c, 'children', None) is None:         # un objet seul : 12 000 collés, autant de fonctions en moins
+            c.id = new_id()
+            drop_source_object(c)
+            return c
 
         def renew(x):
             x.id = new_id()
@@ -387,11 +393,21 @@ def _plain(cls) -> bool:
             and cls not in getattr(copy, '_copy_dispatch', {}) and cls not in copyreg.dispatch_table)
 
 
+def struct_copies(items: list) -> list:
+    """`struct_copy` de chaque objet, par le moteur natif s'il est là."""
+    from . import scene_native as SN
+    for cls in (Shape, Text, Image, Group):
+        if cls not in _PLAIN_COPY:
+            _PLAIN_COPY[cls] = _plain(cls)
+    got = SN._ask('copies', items, object.__new__, _PLAIN_COPY, struct_copy)
+    return [struct_copy(it) for it in items] if got is None else got
+
+
 def struct_copy_layers(layers: list['Layer']) -> list['Layer']:
     out = []
     for L in layers:
         c = copy.copy(L)
-        c.items = [struct_copy(it) for it in L.items]
+        c.items = struct_copies(L.items)
         c.extra = dict(L.extra)
         out.append(c)
     return out
@@ -410,6 +426,26 @@ def _own_paths(layers):
                     yield p
 
 
+def _origins(layers, checked: bool) -> list:
+    """Les tracés entiers de ces calques qui disent d'où ils viennent (`_from`), déjà vérifiés ou pas encore."""
+    from . import scene_native as SN
+    got = SN._ask('origins', [L.items for L in layers], checked)
+    if got is None:
+        got = [p for p in _own_paths(layers) if type(p) is Path and (how := p.__dict__.get('_from')) is not None
+               and bool(how[2]) is checked]
+    return got
+
+
+def _unused(layers, paths: list) -> list:
+    """Ceux de `paths` qu'aucun objet de ces calques n'emploie."""
+    from . import scene_native as SN
+    got = SN._ask('unused', [L.items for L in layers], paths)
+    if got is None:
+        used = {id(p) for p in _own_paths(layers)}
+        got = [p for p in paths if id(p) not in used]
+    return got
+
+
 def fold_steps(stack: list, layers: list) -> int:
     """Pas de Défaire (ou de Refaire) `stack` [(calques, …)] : les deux derniers restent entiers (Ctrl+Z répond aussitôt),
     celui d'avant ne garde plus en double les tracés simplement transformés (`geom.fold`) ; ceux du dernier sont vérifiés,
@@ -417,17 +453,16 @@ def fold_steps(stack: list, layers: list) -> int:
     repliés."""
     if not stack:
         return 0
-    for p in _own_paths(stack[-1][0]):
+    for p in _origins(stack[-1][0], False):
         trace_origin(p)
     if len(stack) < 3:
         return 0
-    old = [p for p in _own_paths(stack[-3][0]) if type(p) is Path and p.__dict__.get('_from', (0, 0, False))[2]]
-    if not old:
-        return 0
-    used = {id(p) for p in _own_paths(layers)}
-    for step in stack[-2:]:
-        used.update(id(p) for p in _own_paths(step[0]))
-    return sum(fold(p) for p in old if id(p) not in used)
+    old = _origins(stack[-3][0], True)
+    for kept in (layers, stack[-1][0], stack[-2][0]):
+        if not old:
+            return 0
+        old = _unused(kept, old)
+    return sum(fold(p) for p in old)
 
 
 def unfold_step(step) -> None:

@@ -9,6 +9,7 @@ import pathlib
 from PySide6.QtWidgets import QMessageBox
 
 from ... import __version__
+from ...core import scene_native
 from ...core.document import Group, Shape, Text
 from ..canvas import _leaves, item_path
 from ...i18n import tr
@@ -45,13 +46,22 @@ class StatusMixin:
             text += '  ⌖ ' + tr(LABELS.get(kind, kind))
         self.lbl_pos.setText(text)
 
+    def _selection_paths(self, name: str) -> tuple:
+        """(tracés de la sélection, segments dont la mesure `name` n'est pas encore gardée, toutes ces mesures ou None)."""
+        got = scene_native.facts(self.canvas.selection, name)
+        if got is None:
+            paths = [p for p in (item_path(leaf) for leaf in _leaves(self.canvas.selection)) if p]
+            got = paths, sum(p.segment_count() for p in paths if name not in p.__dict__.get('_memo', {})), None
+        return got
+
     def selection_length(self, limit: int | None = None) -> float | None:
         """Périmètre de la sélection (mm). Avec `limit` : None si la
         sélection compte plus de segments dont la longueur n'est pas déjà
         connue (le calcul attend alors la commande Périmètre)."""
-        paths = [p for p in (item_path(leaf) for leaf in _leaves(self.canvas.selection)) if p]
+        paths, todo, known = self._selection_paths('length')
+        if known is not None:                            # toutes gardées avec leur tracé
+            return sum(known)
         if limit is not None:
-            todo = sum(p.segment_count() for p in paths if 'length' not in p.__dict__.get('_memo', {}))
             if todo > limit:
                 return None
             if todo > self.LENGTHS_THREAD_SEGMENTS and self._lengths_later(paths):
@@ -61,16 +71,14 @@ class StatusMixin:
     def selection_lengths(self, limit: int | None = None):
         """(périmètre des contours fermés, longueur des contours ouverts) de la sélection, en mm. Avec `limit` :
         None si la sélection compte plus de segments dont les longueurs ne sont pas déjà connues."""
-        paths = [p for p in (item_path(leaf) for leaf in _leaves(self.canvas.selection)) if p]
+        paths, todo, known = self._selection_paths('lengths')
         if limit is not None:
-            todo = sum(p.segment_count() for p in paths if 'lengths' not in p.__dict__.get('_memo', {}))
             if todo > limit:
                 return None
             if todo > self.LENGTHS_THREAD_SEGMENTS and self._lengths_later(paths):
                 return None
         closed = opened = 0.0
-        for p in paths:
-            c, o = p.lengths()
+        for c, o in (p.lengths() for p in paths) if known is None else known:
             closed, opened = closed + c, opened + o
         return closed, opened
 

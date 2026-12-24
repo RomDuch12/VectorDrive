@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import scene_native
 from .document import Group, Image, Item, Shape, Text
 
 #: Ordre de priorité à distance égale (un nœud l'emporte sur un milieu…).
@@ -160,13 +161,8 @@ def _quadrants(c, r: float, a0: float, sweep: float) -> list:
     return out
 
 
-def _polyline_crossings(P: np.ndarray, Q: np.ndarray) -> list[tuple[float, float]]:
-    """Points de croisement de deux polylignes (tous les couples de
-    morceaux, en numpy)."""
-    if len(P) < 2 or len(Q) < 2:
-        return []
-    a, b = P[:-1], P[1:]
-    c, d = Q[:-1], Q[1:]
+def _crossings(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> list[tuple[float, float]]:
+    """Points de croisement des morceaux a → b avec les morceaux c → d (tous les couples, en numpy), dans leur ordre."""
     # élimination rapide par boîtes
     ax0, ax1 = np.minimum(a[:, 0], b[:, 0]), np.maximum(a[:, 0], b[:, 0])
     ay0, ay1 = np.minimum(a[:, 1], b[:, 1]), np.maximum(a[:, 1], b[:, 1])
@@ -328,21 +324,31 @@ class Snap:
 
     def _intersection(self, x, y, tol, cands):
         """Intersection la plus proche du curseur entre deux segments candidats."""
+        def beside(a, b):                                # segments voisins : leur point commun est un nœud
+            return a[0] == b[0] and a[1] == b[1] and (abs(a[2] - b[2]) == 1
+                                                      or bool(a[4]) and abs(a[2] - b[2]) == a[3] - 1)
         best, best_d, pair = None, tol, None
-        flats: dict[int, np.ndarray] = {}
-
-        def flat(k):                                     # aplatis seulement s'il le faut
-            if k not in flats:
-                flats[k] = self._flat(cands[k][-1])
-            return flats[k]
-        for i in range(len(cands)):
-            for j in range(i + 1, len(cands)):
-                a, b = cands[i], cands[j]
-                if a[0] == b[0] and a[1] == b[1]:
-                    n = a[3]
-                    if abs(a[2] - b[2]) == 1 or (a[4] and abs(a[2] - b[2]) == n - 1):
-                        continue                         # segments voisins : leur point commun est un nœud
-                for px, py in _polyline_crossings(flat(i), flat(j)):
+        if len(cands) < 2 or len(cands) == 2 and beside(*cands):
+            return best, best_d                          # rien à aplatir : un trait seul, un simple angle
+        near, boxes, spot = [], [], np.array([x, y])
+        for k, c in enumerate(cands):                    # les morceaux de chacun qui passent près du curseur
+            q = self._flat(c[-1])
+            p0, p1 = q[:-1], q[1:]
+            lo, hi = np.minimum(p0, p1), np.maximum(p0, p1)
+            reach = tol + 1e-6 * (1.0 + np.abs(q).max())
+            keep = ((lo - reach <= spot) & (spot <= hi + reach)).all(1)
+            if keep.any():
+                near.append((k, p0[keep], p1[keep]))
+                boxes.append(np.concatenate((lo[keep].min(0), hi[keep].max(0))))
+        if len(near) > 1:                                # … et les couples dont les cadres se touchent
+            box = np.array(boxes)
+            meet = ((box[:, None, :2] <= box[None, :, 2:]) & (box[None, :, :2] <= box[:, None, 2:])).all(2)
+            for i, j in np.argwhere(np.triu(meet, 1)).tolist():
+                (ka, a0, a1), (kb, b0, b1) = near[i], near[j]
+                a, b = cands[ka], cands[kb]
+                if beside(a, b):
+                    continue
+                for px, py in _crossings(a0, a1, b0, b1):
                     d = math.hypot(px - x, py - y)
                     if d < best_d:
                         best, best_d, pair = (px, py), d, (a[-1], b[-1])
@@ -448,11 +454,18 @@ class Snap:
         if len(self._cache) > keep:
             self._cache.clear()
 
+    @staticmethod
+    def _around(x: float, y: float, tol: float, items) -> list:
+        """Les objets assez près pour compter, triés une fois pour toutes les natures de points ; 3 × `tol` : les bouts
+        de traits du prolongement se cherchent autour du nœud accroché, lui-même à moins de `tol`."""
+        return scene_native.near(items, x, y, x, y, 3 * tol)
+
     def query(self, x: float, y: float, tol: float, items, *, exclude=()) -> SnapHit | None:
         """Point accroché le plus proche de (x, y) à moins de `tol` (mm),
         parmi les objets `items` (premier niveau, groupes dépliés)."""
         if not self.enabled:
             return None
+        items = self._around(x, y, tol, items)
         excl = {id(e) for e in exclude}
         best: SnapHit | None = None
         best_d = tol
@@ -559,6 +572,7 @@ class Snap:
         les autres du plus proche au plus loin ; un même point n'y est qu'une fois, sous sa nature prioritaire."""
         if not self.enabled:
             return []
+        items = self._around(x, y, tol, items)
         first = self.query(x, y, tol, items, exclude=exclude)
         excl = {id(e) for e in exclude}
         found = []

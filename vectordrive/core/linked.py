@@ -16,6 +16,7 @@ from typing import NamedTuple
 
 import numpy as np
 
+from . import scene_native
 from .document import Group, Item, Shape, Text
 from .geom import Affine, Conic, Cubic
 
@@ -130,9 +131,12 @@ class _State(NamedTuple):
 
 
 def _scan(doc) -> tuple[dict, dict]:
-    """Les copies de chaque original, avec la liste qui les contient, et tous les objets par id."""
+    """Les copies de chaque original, avec la liste qui les contient, et tous les objets par id (rien des deux sans
+    copie liée)."""
     linked: dict[str, list] = {}
     every: dict[str, Item] = {}
+    if all((got := scene_native.with_extra(L.items, KEY)) is not None and not got for L in doc.layers):
+        return linked, every                             # aucune copie liée : le cas courant, à chaque modification
 
     def walk(items):
         for it in items:

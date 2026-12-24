@@ -80,6 +80,10 @@ class Archive:
         #: objets en cours de lecture (racine d'abord) : après une erreur,
         #: ce qui a été lu reste accessible (lecture partielle)
         self.stack: list[MfcObject] = []
+        #: {classe déjà vue: (indice, `MfcClass`)} ; refait à chaque classe nouvelle, jamais modifié
+        self.known: dict = {}
+        #: lecture d'un bloc des objets ordinaires (`io.fich_native.install`), ou None
+        self.plain = None
 
     # --- types de base ------------------------------------------------------
     # formats précompilés : ces lectures se comptent par centaines de
@@ -166,17 +170,23 @@ class Archive:
             n = self.u16()
             name = self.raw(n).decode('ascii', 'replace')
             cls = MfcClass(name, schema)
+            self.known = {**self.known, name: (len(self.table), cls)}
             self.table.append(cls)
         elif ob_tag & BIG_CLASS_TAG:
             idx = ob_tag & ~BIG_CLASS_TAG
             if idx >= len(self.table) or not isinstance(self.table[idx], MfcClass):
                 raise ArchiveError(f'référence de classe invalide {idx} à {start}')
             cls = self.table[idx]
+            if self.plain is not None:
+                obj = self.plain(self, cls, start)
+                if obj is not None:
+                    return obj
         else:
             # référence à un objet déjà lu (0 = NULL)
             if ob_tag >= len(self.table):
                 raise ArchiveError(f'référence d\'objet invalide {ob_tag} à {start}')
-            return self.table[ob_tag]
+            obj = self.table[ob_tag]
+            return obj.get(ob_tag) if hasattr(obj, 'get') else obj    # (dans un objet lu d'un bloc)
         obj = MfcObject(cls, start=start)
         self.table.append(obj)
         self.stack.append(obj)

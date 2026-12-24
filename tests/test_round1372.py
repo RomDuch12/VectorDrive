@@ -229,7 +229,7 @@ class PdfSlices(unittest.TestCase):
         self.assertEqual(list(pdf._slices(one_line)), [one_line])
 
     def test_pdf_file_same_drawing(self):
-        from vectordrive.io import pdf
+        from vectordrive.io import flux_native, pdf
         d = pathlib.Path(tempfile.mkdtemp())
         registry.save_document(drawing(400, groups=False), d / 'g.pdf')
         a = registry.open_document(d / 'g.pdf')
@@ -240,7 +240,8 @@ class PdfSlices(unittest.TestCase):
             parts = list(real(data, size))
             sizes.append((len(data), max(map(len, parts), default=0)))
             return iter(parts)
-        with mock.patch.object(pdf, 'SLICE', 64), mock.patch.object(pdf, '_slices', spy):   # tranches minuscules
+        with (mock.patch.object(flux_native, 'KIT', None), mock.patch.object(pdf, 'SLICE', 64),
+              mock.patch.object(pdf, '_slices', spy)):    # le repli Python, par tranches minuscules
             b = registry.open_document(d / 'g.pdf')
         big = [m for n, m in sizes if n > 4096]
         self.assertTrue(big)                                      # les flux du dessin passent bien par tranches…

@@ -42,7 +42,7 @@ def _forget(it: Item) -> None:
 
 def read(data: bytes) -> tuple[list, list[str]]:
     """Objets d'un bloc `TypeEditZone` : (objets VectorDrive, remarques). Les outils sont à poser par l'appelant."""
-    from . import vnd
+    from . import fich_native, vnd
     from .mfc import Archive
     data = bytes(data)
     if len(data) < 6:
@@ -59,6 +59,7 @@ def read(data: bytes) -> tuple[list, list[str]]:
     try:
         ar = Archive(data, pos + 2, vnd.READERS)
         ar.brep_ends = {}
+        fich_native.install(ar)
         for _ in range(count):
             obj = ar.read_object()
             if obj is not None:

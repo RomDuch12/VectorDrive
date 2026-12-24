@@ -20,9 +20,10 @@ from __future__ import annotations
 
 import pathlib
 
+from ..core import memory
 from ..core.document import Document, Image, Layer, Shape, Text
 from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, PathBuilder, close_returning, dist
-from . import import_choice, pdf_stroke
+from . import flux_native, import_choice, pdf_stroke
 
 PT_MM = 25.4 / 72
 
@@ -72,8 +73,9 @@ def read(path) -> Document:
         if contents is None:
             doc.layers.append(layer)
             continue
-        _run(_operations(contents, reader), base, page.get('/Resources'), reader, layer.items, doc.report, 0,
-             colors, ocgs, images=seen)
+        with memory.bulk():                              # des centaines de milliers de segments neufs (23/12)
+            _run(_operations(contents, reader), base, page.get('/Resources'), reader, layer.items, doc.report, 0,
+                 colors, ocgs, images=seen)
         if TEXT_REMARK in doc.report:
             found = _texts(page, base, layer.items, font_notes)
             texts += found
@@ -349,8 +351,12 @@ def fast_operations(data: bytes) -> list | None:
 
 
 def _operations(contents, reader) -> list:
-    """Opérations d'un flux : découpage rapide si possible, sinon pypdf."""
-    ops = fast_operations(stream_bytes(contents))
+    """Opérations d'un flux : découpage rapide si possible, sinon pypdf ; par le moteur natif, une suite d'opérateurs de
+    tracé vient réunie, `(suite, None)` (23/12)."""
+    data = stream_bytes(contents)
+    ops = flux_native.pdf_ops(data)
+    if ops is None:
+        ops = fast_operations(data)
     if ops is not None:
         return ops
     from pypdf.generic import ContentStream
@@ -561,7 +567,14 @@ def _run(ops, ctm: Affine, resources, reader, out: list, report: list, depth: in
                 clip = _intersect_clip(clip, p)
         b = PathBuilder(ctm)
 
-    for operands, op in ops:
+    def unrolled():                                      # suite que le moteur natif ne peut pas suivre : une à une
+        for operands, op in ops:
+            if op is not None:
+                yield operands, op
+            elif not flux_native.trace(operands, b):
+                yield from operands.ops()
+
+    for operands, op in unrolled():
         o = op.decode('latin-1') if isinstance(op, bytes) else op
         try:
             if o == 'q':
@@ -774,6 +787,9 @@ def _f(v: float) -> str:
 
 
 def path_ops(p: Path, m: Affine) -> list[str]:
+    ops = flux_native.lines(p, m, flux_native.PDF_WORDS)
+    if ops is not None:
+        return ops
     ops = []
     a, b, c_, d, e, f = m.a, m.b, m.c, m.d, m.e, m.f
 

@@ -18,7 +18,7 @@ from PySide6.QtGui import (QBrush, QFont, QPolygonF, QColor, QKeyEvent, QMouseEv
 from PySide6.QtWidgets import QWidget
 
 from ..cam import travel
-from ..core import geom, geom_native
+from ..core import geom, geom_native, scene_native
 from ..core.document import Document, Group, Image, Item, Shape, Text
 from ..core.geom import Affine, Conic, Cubic, Line, Path
 from ..core.snap import LABELS as SNAP_LABELS, Snap
@@ -793,7 +793,8 @@ class Canvas(QWidget):
         self.update()
 
     def _leaf_count(self) -> int:
-        return sum(1 for L in self.doc.layers for _ in _leaves(L.items))
+        got = scene_native.leaves([L.items for L in self.doc.layers])
+        return got[0] if got is not None else sum(1 for L in self.doc.layers for _ in _leaves(L.items))
 
     def _prune_caches(self) -> None:
         live = set()
@@ -989,6 +990,97 @@ class Canvas(QWidget):
         return self._parity.plan((it for L in self.doc.layers if self.layer_shown(L) for it in L.items),
                                  lambda top: [it for it in _leaves([top], visible_only=True) if id(it) not in under])
 
+    def _rows(self, seen: QRectF, fill: int, stops: dict) -> list:
+        """Les objets montrés, dans l'ordre, en suites de même aspect : [((couleur, choisi, remplissage, trou, outil),
+        [entrées du cache d'affichage])], remplissage 0 : aucun, 1 : hachures (volume 3D), 2 : plein ; et (None, objet)
+        pour une image, ou un objet de `stops` ({id : …}, suivi de sa suite). `seen` : la partie montrée du dessin ;
+        `fill` : 0 les objets pleins seulement, 1 tous, 2 aucun. Relu en entier à chaque repeint : rien n'est gardé."""
+        layers = [L.items for L in self.doc.layers if self.layer_shown(L)]
+        color = self._color if self.tool_colors else lambda _leaf: self._black_ink()
+        got = scene_native._ask('rows', layers, self.selection, self._cache, seen, self._entry, color, fill, stops)
+        return got[0] if got is not None else self._rows_py(layers, seen, color, fill, stops)
+
+    def _rows_py(self, layers: list, seen: QRectF, color, fill: int, stops: dict) -> list:
+        out, last = [], None
+        sel_ids = {id(x) for x in _leaves(self.selection)}
+        for items in layers:
+            for leaf in _leaves(items, visible_only=True):
+                image = isinstance(leaf, Image)
+                if image or id(leaf) in stops:
+                    out.append((None, leaf))
+                    last = None
+                    if image:
+                        continue
+                e = self._entry(leaf)
+                if e is None or not e[2].intersects(seen):
+                    continue
+                kind = 1 if isinstance(leaf.extra, dict) and 'solide' in leaf.extra else \
+                    2 if fill == 1 or (not fill and getattr(leaf, 'filled', False)) else 0
+                look = (color(leaf), id(leaf) in sel_ids, kind, 'trou' in leaf.extra, leaf.tool)
+                if look != last:
+                    out.append((look, []))
+                    last = look
+                out[-1][1].append(e)
+        return out
+
+    def _paint_row(self, p: QPainter, look: tuple, entries: list, hi_px: int, ocolors, pens: dict) -> None:
+        """Peint une suite d'objets de même aspect (`_rows`) ; `pens` : les crayons déjà faits pour ce repeint."""
+        shade, selected, fill, hole, tool = look
+
+        def pen_of(code, width):
+            pen = pens.get((code, width))
+            if pen is None:
+                pen = pens[code, width] = QPen(QColor(code), width)
+                pen.setCosmetic(True)
+            return pen
+        mark = canvas_colors()['selection'] if selected else shade
+        c2 = QColor(shade)                               # remplissage, de la couleur de l'outil
+        if fill == 1:                                    # volume 3D : silhouette hachurée (même en Remplissage)
+            c2.setAlpha(110)
+            brush = QBrush(c2, Qt.BrushStyle.BDiagPattern)
+        elif fill == 2:
+            c2.setAlpha(90)                              # translucide : les formes dedans restent visibles
+            brush = QBrush(c2)
+        else:
+            brush = QBrush(Qt.BrushStyle.NoBrush)
+        wide = self.doc.tool_width(tool) if self.engrave_preview else 0
+        directed = self.show_direction and not selected
+        draw = p.drawPath
+        if not (hole or directed or wide > 0 or (selected and hi_px)):     # le cas courant : un seul réglage du peintre
+            p.setPen(pen_of(mark, 0))
+            p.setBrush(brush)
+            for e in entries:
+                draw(e[1])
+            return
+        for e in entries:
+            q, r = e[1], e[2]
+            if wide > 0:
+                broad = QColor(shade)
+                broad.setAlpha(120)
+                wp = QPen(broad, wide)
+                wp.setCapStyle(Qt.PenCapStyle.RoundCap)
+                wp.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+                p.setPen(wp)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                draw(q)
+            big = selected and hi_px and e[0].segment_count() > self.HIGHLIGHT_PATH_SEGMENTS
+            p.setPen(pen_of(mark, hi_px if selected and not big else 0))
+            p.setBrush(brush)
+            if directed:
+                if fill:
+                    p.setPen(Qt.PenStyle.NoPen)
+                    draw(q)
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                for key, oq in self._oriented(e[0]):     # Ctrl+7 : vert horaire, bleu anti-horaire, noir ouvert
+                    p.setPen(pen_of(ocolors[key], 0))
+                    draw(oq)
+            else:
+                draw(q)
+            if hole:                                     # trou de perçage : croix au centre, comme dans TypeEdit
+                c, h = r.center(), 0.7 * r.width()
+                p.drawLine(QPointF(c.x() - h, c.y()), QPointF(c.x() + h, c.y()))
+                p.drawLine(QPointF(c.x(), c.y() - h), QPointF(c.x(), c.y() + h))
+
     def _paint_scene(self, p: QPainter) -> None:
         """Fond, page, grille, plaque, objets, sens, cadre de sélection."""
         self._inks = {}                                  # encres du repeint : une par couleur d'outil
@@ -1041,74 +1133,22 @@ class Canvas(QWidget):
         wire = self._wire_pens() if self.image_compare else None
         pair = self.show_fill and self.fill_mode == 'pair'
         fills, early = self._parity_plan(under)          # (après `under` : ces images-là ne coupent rien)
-        for L in self.doc.layers:
-            if not self.layer_shown(L):
-                continue
-            for leaf in _leaves(L.items, visible_only=True):
-                if fills and id(leaf) in fills:
-                    for im in early.get(id(leaf), ()):   # au-dessus, mais ne recouvrant rien : avant les teintes
+        pens = {}
+        for look, found in self._rows(vis_doc, 2 if pair else 1 if self.show_fill else 0, fills):
+            if look is None:                             # une image, ou le premier objet d'un groupe à teinter
+                if fills and id(found) in fills:
+                    for im in early.get(id(found), ()):  # au-dessus, mais ne recouvrant rien : avant les teintes
                         self._paint_image(p, im, id(im) in sel_ids)
                         under[id(im)] = im               # (déjà peinte)
-                    self._parity.paint(p, v, vis_doc, fills.pop(id(leaf)))
-                if isinstance(leaf, Image):
-                    if id(leaf) not in under:
-                        self._paint_image(p, leaf, id(leaf) in sel_ids)
-                    continue
-                e = self._entry(leaf)
-                if e is None:
-                    continue
-                q, r = e[1], e[2]
-                if not r.intersects(vis_doc):
-                    continue
-                if wire is not None:                     # comparer à l'image : le trait seul, ni remplissage ni sens
-                    self._paint_wire(p, e, wire, id(leaf) in sel_ids)
-                    continue
-                color = QColor(self._color(leaf) if self.tool_colors else self._black_ink())
-                if self.engrave_preview:
-                    w = self.doc.tool_width(leaf.tool)
-                    if w > 0:
-                        wide = QColor(color)
-                        wide.setAlpha(120)
-                        wp = QPen(wide, w)
-                        wp.setCapStyle(Qt.PenCapStyle.RoundCap)
-                        wp.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-                        p.setPen(wp)
-                        p.setBrush(Qt.BrushStyle.NoBrush)
-                        p.drawPath(q)
-                pen = QPen(color, 0)
-                pen.setCosmetic(True)
-                if id(leaf) in sel_ids:
-                    big = hi_px and e[0].segment_count() > self.HIGHLIGHT_PATH_SEGMENTS
-                    pen = QPen(QColor(cc['selection']), 0 if big else hi_px)
-                    pen.setCosmetic(True)
-                p.setPen(pen)
-                if isinstance(leaf.extra, dict) and 'solide' in leaf.extra:
-                    c2 = QColor(color)                     # volume 3D : silhouette hachurée (même en Remplissage)
-                    c2.setAlpha(110)
-                    p.setBrush(QBrush(c2, Qt.BrushStyle.BDiagPattern))
-                elif not pair and (self.show_fill or getattr(leaf, 'filled', False)):     # (pair-impair : déjà fait)
-                    c2 = QColor(color)                   # Ctrl+9 : rempli de la couleur de l'outil
-                    c2.setAlpha(90)                      # translucide : les formes dedans restent visibles
-                    p.setBrush(c2)
-                else:
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                if self.show_direction and id(leaf) not in sel_ids:
-                    if p.brush().style() != Qt.BrushStyle.NoBrush:
-                        p.setPen(Qt.PenStyle.NoPen)
-                        p.drawPath(q)
-                        p.setBrush(Qt.BrushStyle.NoBrush)
-                    for key, oq in self._oriented(e[0]):     # Ctrl+7 : vert horaire, bleu anti-horaire, noir ouvert
-                        op_ = QPen(QColor(ocolors[key]), 0)
-                        op_.setCosmetic(True)
-                        p.setPen(op_)
-                        p.drawPath(oq)
-                else:
-                    p.drawPath(q)
-                if 'trou' in leaf.extra:
-                    # trou de perçage : croix au centre, comme dans TypeEdit
-                    c, h = r.center(), 0.7 * r.width()
-                    p.drawLine(QPointF(c.x() - h, c.y()), QPointF(c.x() + h, c.y()))
-                    p.drawLine(QPointF(c.x(), c.y() - h), QPointF(c.x(), c.y() + h))
+                    self._parity.paint(p, v, vis_doc, fills.pop(id(found)))
+                if isinstance(found, Image) and id(found) not in under:
+                    self._paint_image(p, found, id(found) in sel_ids)
+                continue
+            if wire is not None:                         # comparer à l'image : le trait seul, ni remplissage ni sens
+                for e in found:
+                    self._paint_wire(p, e, wire, look[1])
+                continue
+            self._paint_row(p, look, found, hi_px, ocolors, pens)
         if None in fills:                                # groupe fini par une image : ses teintes, par-dessus
             self._parity.paint(p, v, vis_doc, fills.pop(None))
         p.restore()
@@ -1565,8 +1605,11 @@ class Canvas(QWidget):
         """{id: image} des images montrées qui se peignent avant tous les contours, dans l'ordre du dessin."""
         if not self._under_rule():
             return {}
-        return {id(leaf): leaf for L in self.doc.layers if self.layer_shown(L)
-                for leaf in _leaves(L.items, visible_only=True) if isinstance(leaf, Image) and self._goes_under(leaf)}
+        shown = [L.items for L in self.doc.layers if self.layer_shown(L)]
+        got = scene_native.leaves(shown, visible_only=True)
+        images = got[1] if got is not None else [leaf for items in shown for leaf in _leaves(items, visible_only=True)
+                                                 if isinstance(leaf, Image)]
+        return {id(leaf): leaf for leaf in images if self._goes_under(leaf)}
 
     #: segments du dessin au-delà desquels le filaire passe au trait fin, sans liseré (200 000 : 0,3 s par repeint)
     WIRE_SEGMENTS = 200_000
@@ -1846,22 +1889,19 @@ class Canvas(QWidget):
         if len(sel) < self.BBOX_MEMO_MIN:
             self._bb_memo = None                         # les tracés d'une grosse sélection d'avant : lâchés
             return geom.bbox_union(it.bbox() for it in sel)
-        key, others = [], []
-        for it in sel:
-            if type(it) is Shape:
-                p = it.path
-                key.append((p, p.contours, len(p.contours)))
-            else:
-                others.append(it)
+        shapes = [it for it in sel if type(it) is Shape]
+        paths = [it.path for it in shapes]
+        contours = [p.contours for p in paths]           # tenus par le mémo : leurs `id` ne resservent pas
+        key = (list(map(id, paths)), list(map(id, contours)), list(map(len, contours)))
         memo = self._bb_memo
-        if memo is not None and len(memo[0]) == len(key) and \
-                all(a[0] is b[0] and a[1] is b[1] and a[2] == b[2] for a, b in zip(memo[0], key)):
+        if memo is not None and memo[0] == key:
             part = memo[1]
         else:
-            part = geom.bbox_union(it.bbox() for it in sel if type(it) is Shape)
-            self._bb_memo = (key, part)
-        if not others:
+            part = scene_native.union(shapes)
+            self._bb_memo = (key, part, paths, contours)
+        if len(shapes) == len(sel):
             return part
+        others = [it for it in sel if type(it) is not Shape]
         return geom.bbox_union([part] + [it.bbox() for it in others])
 
     #: au-delà, pas de cadre par objet (une sélection de tout un gros dessin)
@@ -2246,7 +2286,7 @@ class Canvas(QWidget):
         for L in self.doc.layers:
             if not self.layer_shown(L) or L.locked:
                 continue
-            for it in L.items:
+            for it in scene_native.near(L.items, x0, y0, x1, y1):
                 bb = it.bbox()
                 if not bb or not it.visible or it.locked or not self._passes_filter(it):
                     continue
@@ -2289,7 +2329,7 @@ class Canvas(QWidget):
         for L in self.doc.layers:
             if not self.layer_shown(L) or L.locked:
                 continue
-            for it in L.items:
+            for it in scene_native.near(L.items, *lasso.bounds):
                 bb = it.bbox()
                 if not bb or not it.visible or it.locked or not self._passes_filter(it):
                     continue
@@ -2335,7 +2375,7 @@ class Canvas(QWidget):
         for L in reversed(self.doc.layers):
             if not self.layer_shown(L) or L.locked:
                 continue
-            for top in reversed(L.items):
+            for top in reversed(scene_native.near(L.items, x, y, x, y, tol)):
                 if not top.visible or bool(top.locked) != frozen or not self._passes_filter(top):
                     continue
                 bb = top.bbox()
