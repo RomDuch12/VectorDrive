@@ -1144,7 +1144,7 @@ class AssistantPanel(QWidget):
     def _work(self, conv, text: str) -> None:
         from ..agent.chat import Stopped
         try:
-            conv.send(text)
+            answer = conv.send(text)
             said = {'cut': tr('Réponse coupée : trop longue'),
                     'steps': tr('Arrêt : trop de tours pour une seule demande'),
                     'budget': tr('Arrêt : budget de jetons de la demande atteint (Options › Assistant)'),
@@ -1153,6 +1153,8 @@ class AssistantPanel(QWidget):
                                   'discussion », ou un contexte plus grand (Options › Assistant)'),
                     'compact': tr('Discussion résumée pour rester légère')}
             message = ' ; '.join(said.get(k, k) for k in conv.notes)
+            if answer == '' and not message:
+                message = tr('Le modèle a fini sans rien écrire')
             from ..agent.chat import STOPS
             if any(k in STOPS for k in conv.notes):     # arrêtée : ce qui a été fait, et comment reprendre
                 message += ' — ' + self.done_text(conv)
@@ -1169,7 +1171,10 @@ class AssistantPanel(QWidget):
 
     def explain(self, ex: Exception) -> str:
         """Une erreur du fournisseur, en clair."""
-        from ..agent.chat import LocalDown, LocalError, LocalTimeout, MissingModel
+        from ..agent.chat import BadAnswer, LocalDown, LocalError, LocalTimeout, MissingModel
+        if isinstance(ex, BadAnswer):
+            return tr('Réponse illisible : ce n’est pas celle d’un service d’assistant (proxy, ou mauvaise adresse '
+                      'dans Options › Assistant)')
         if isinstance(ex, LocalTimeout):
             return tr('Le modèle local n’a pas répondu à temps : un palier plus petit ou un contexte plus court '
                       '(Options › Assistant › Mistral en local)')

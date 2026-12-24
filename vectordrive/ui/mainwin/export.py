@@ -388,6 +388,7 @@ class ExportMixin:
             return
         if not self.vnd_partial_guard(path):
             return
+        said: list = []
         try:
             if fmt is not None and fmt.export is not None:  # format d'un plugin (programme machine…) : ses réglages
                 fmt.export(self, path)
@@ -397,18 +398,18 @@ class ExportMixin:
             else:
                 self._vnd_options(self.canvas.doc)
                 from ..progress import run
+                n_report = len(self.canvas.doc.report)
                 run(self, tr('Exporter : {0}').format(pathlib.Path(path).name), registry.save_document,
                     self.canvas.doc, path)
-                for r in self.canvas.doc.report[-3:]:
-                    self.statusBar().showMessage(r, 8000)
+                said = self.canvas.doc.report[n_report:][-2:]    # de cette écriture ; montrées avec « Exporté »
         except Exception as ex:
             if not self._offer_oda(ex):              # DWG sans ODA File Converter
                 QMessageBox.critical(self, tr('Export impossible'), str(ex))
             return
         from ...core.underlay import file_note
         note = file_note(self.canvas.doc, path)          # image retouchée à l'écran, écrite telle quelle (19/12)
-        self.statusBar().showMessage(tr('Exporté : {0}').format(path) + (' — ' + note if note else ''),
-                                     12000 if note else 5000)
+        self.statusBar().showMessage(tr('Exporté : {0}').format(path) + ''.join(f' — {n}' for n in (*said, note) if n),
+                                     12000 if note or said else 5000)
 
     def check_drawing(self) -> None:
         from ..checkdlg import CheckDialog

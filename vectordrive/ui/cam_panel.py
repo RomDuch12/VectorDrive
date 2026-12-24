@@ -795,7 +795,8 @@ LASER_FIRST = ('finish', 'resolution')
 #: champs internes d'une opération (règles de calcul d'une version, ensemble lié, reprise, guide d'enroulement) : jamais
 #: montrés, quelle que soit la machine ; l'OK les laisse tels quels
 INTERNAL_FIELDS = frozenset({'wrap_guide', 'gravure_rule', 'finish_rule', 'gamme_rule', 'prism_rule', 'link_rule',
-                             'sweep_rule', 'link_group', 'link_color', 'restart_from', 'restart_to', 'restart_sig'})
+                             'sweep_rule', 'link_group', 'link_color', 'restart_from', 'restart_to', 'restart_sig',
+                             'troch_table', 'troch_rule'})
 #: … ceux qu'un modèle choisi dans le formulaire donne à l'opération : son parcours reste celui du modèle
 TEMPLATE_RULES = frozenset({'wrap_guide', 'gravure_rule', 'finish_rule', 'gamme_rule', 'prism_rule', 'link_rule',
                             'sweep_rule'})
@@ -2054,6 +2055,9 @@ class FieldsDialog(QDialog):
                 else QDoubleSpinBox()                    # 0 = l'outil : jamais figé par une simple validation
             w.setDecimals(6 if name in FINE_FIELDS else 3)
             w.setRange(-100000, 1000000)
+            if isinstance(obj, model.CamTool) and name in model.to_fill(obj):     # créé par l'assistant, sans elle
+                w.setRange(0, 1000000)
+                w.setSpecialValueText(tr('à remplir'))
             w.setValue(v)
             if name in HEIGHT_TIPS and isinstance(obj, model.Operation):    # les deux Z de sécurité, l'approche
                 w.setToolTip(tr(HEIGHT_TIPS[name]))
@@ -2474,11 +2478,11 @@ class FieldsDialog(QDialog):
         if kind not in model.FINISH_PASS or self.current_tool() is None:
             return ''
         seen = self.illustration.value
-        return feeds_text(SimpleNamespace(kind=kind, **{n: seen(n, getattr(self.obj, n)) for n in (
+        return feeds_text(TROCH.fill(self, SimpleNamespace(kind=kind, **{n: seen(n, getattr(self.obj, n)) for n in (
             'stock', 'finish', 'vcarve_finish', 'feed', 'finish_feed', 'feed_frame', 'side', 'leave_uncut', 'common_line',
             'lead_in', 'lead_out', 'pocket_mode', 'sweep_texture', 'troch_mode',
             'troch_push', 'troch_geom', 'troch_side', 'troch_by', 'troch_pct', 'troch_pitch', 'troch_angle',
-            'troch_down', 'troch_slot', 'troch_fin_n', 'troch_fin_e')}), self.current_tool())
+            'troch_down', 'troch_slot', 'troch_fin_n', 'troch_fin_e')})), self.current_tool())
 
     def _follow_passes(self, kind: str) -> None:
         """Le bloc « Passe en Z de la gravure » à jour : l'outil choisi, les réglages qui bornent la profondeur.
@@ -2545,6 +2549,7 @@ class FieldsDialog(QDialog):
             else:
                 v = w.text()
             setattr(target, name, v)
+        TROCH.fill(self, target)
 
     def _from_library(self, key: str) -> str:
         """Outil de Mes outils choisi : copié dans les outils du document
@@ -2927,6 +2932,7 @@ class FieldsDialog(QDialog):
                         got = None
                     v = got if isinstance(got, type(old)) else old
             setattr(self.obj, name, v)
+        TROCH.fill(self, self.obj)
 
 
 class ToolDbDialog(QDialog):
@@ -3093,6 +3099,16 @@ def _reversed_again(panel, tps: list) -> list:
     if any(a is not b for a, b in zip(out, tps)):        # retournés entiers : liaisons basses et reprise refaites
         strategies.apply_faced_all(panel.setup(), out)
     return out
+
+
+def _renewed(panel, before: set, s) -> None:
+    """Après un calcul : les opérations trochoïdales de `before` (`trochoidal.aged`) refaites au plafond d'avance
+    d'aujourd'hui le gardent dans le dessin, avec leur parcours neuf."""
+    done = before - TROCH.T.aged(s.operations)
+    if done:
+        now = panel.setup()
+        TROCH.T.renew([o for o in now.operations if o.id in done])
+        model.store(panel.doc, now)
 
 
 def _linked_after(panel, s: model.CamSetup, op: model.Operation) -> set:
@@ -3676,9 +3692,11 @@ class CamPanel(QWidget):
         from .progress import Cancelled, run
         s = self.setup()
         out = list(tps)
+        aged = TROCH.T.aged(s.operations)
         for o in s.operations:
             if o.id not in whole or not o.enabled:
                 continue
+            TROCH.T.renew([o])
             try:
                 if o.link_previous:                      # (la liste en cours : les parcours d'avant déjà refaits)
                     tp = run(self.win, tr('Calcul du parcours'), self._linked, s, o, out)
@@ -3700,6 +3718,7 @@ class CamPanel(QWidget):
                 out[at[0]] = tp
             else:
                 out.append(tp)
+        _renewed(self, aged, s)
         _faced_warm(self, s, out)
         strategies.apply_faced_all(s, out)
         self._remember('_whole', set(whole))
@@ -4295,18 +4314,23 @@ class CamPanel(QWidget):
             other = not toollib.for_machine(t, s.post)       # outil réservé à d'autres machines
             if other:
                 tip += '\n' + tr('⚠ Réservé à d\'autres machines que celle choisie')
-            tips[t.id] = (tip, other)
+            empty = model.to_fill(t)                         # créé par l'assistant : à remplir (24/12)
+            if empty:
+                tip += '\n⚠ ' + tr('À remplir dans sa fiche avant d’écrire un programme : {0}').format(
+                    ', '.join(tr(model.FILL_LABELS[k]) for k in empty))
+            tips[t.id] = (tip, other or bool(empty))
             kind = tr(model.TOOL_KINDS.get(t.kind, t.kind))
             entry = '' if t.kind == 'laser' else str(t.number)   # (un laser : dans sa fiche seulement)
             for c, (v, k) in enumerate(((entry, t.number), (names[t.id], t.name), (kind, kind),
-                                        (f'{t.diameter:g}', float(t.diameter)), (f'{t.feed:g}', float(t.feed)))):
+                                        (f'{t.diameter:g}', float(t.diameter)),
+                                        (tr('à remplir') if 'feed' in empty else f'{t.feed:g}', float(t.feed)))):
                 cell = sort_cell(v, k)
                 cell.setToolTip(tip)
                 if c == 0:
                     cell.setData(Qt.ItemDataRole.UserRole, t.id)      # trié ou filtré : l'outil par son id
                 if c == 1:
                     cell.setIcon(tool_icon(t, 12, 22))
-                if other:
+                if other or empty:
                     cell.setForeground(QBrush(QColor('#d9480f')))
                 self.tools.setItem(r, c, cell)
         self.tools.setSortingEnabled(True)
@@ -4340,6 +4364,10 @@ class CamPanel(QWidget):
                 it.setText('⚠ ' + it.text())
                 it.setForeground(QBrush(QColor('#d9480f')))
                 it.setToolTip('\n'.join(x for x in (tr(model.TO_SET_NOTE), it.toolTip()) if x))
+            if model.to_fill(t):                         # outil sans ses vitesses : sa bulle dit lesquelles
+                it.setText('⚠ ' + it.text())
+                it.setForeground(QBrush(QColor('#d9480f')))
+                it.setToolTip(tips[t.id][0])
             if o.id in lost:                             # ses formes ne sont plus dans le dessin (19/12)
                 it.setText('⚠ ' + ('↳ ' if o.link_previous else '') + self.op_label(o) + tr(' (aucune forme)'))
                 it.setForeground(QBrush(QColor('#d9480f')))
@@ -4653,10 +4681,10 @@ class CamPanel(QWidget):
 
     def reverse_op_path(self) -> int:
         """Les parcours de l'opération choisie, parcourus à l'envers ; rend leur nombre."""
-        at = self.op_paths(self._row(self.ops))
-        for i in at:
-            self.paths.setCurrentRow(i)
-            self.reverse_path()
+        at = list(self.op_paths(self._row(self.ops)))
+        if at:
+            self._turn_paths(at)
+            self.paths.setCurrentRow(at[-1])
         return len(at)
 
     def tools_open(self) -> bool:
@@ -6362,6 +6390,11 @@ class CamPanel(QWidget):
         new = model.group_by_tool(s.operations, None if all_tools else r)
         saved = model.tool_changes(s.operations) - model.tool_changes(new)
         if [o.id for o in new] == [o.id for o in s.operations]:
+            free = model.group_by_tool(s.operations, None if all_tools else r, linked=False)
+            if [o.id for o in free] != [o.id for o in new]:
+                self.win.statusBar().showMessage(tr('Rien à fusionner : une opération liée reste après celles dont '
+                                                    'elle reprend la matière'), 6000)
+                return 0
             self.win.statusBar().showMessage(tr('Rien à fusionner : les opérations de cet outil se suivent déjà'), 5000)
             return 0
         before = [o.id for o in s.operations]
@@ -6933,7 +6966,8 @@ class CamPanel(QWidget):
         from ..cam import templates as TPL
         t_op = model.Operation.from_dict(tpl['operations'][0])
         keep = {'id', 'items', 'sources', 'tool_id', 'ref_tool_id', 'enabled', 'body3d_ref',      # volume
-                'link_group', 'link_color'} | set(skip)  # (son ensemble lié gardé : 14/12)
+                'link_group', 'link_color',              # (son ensemble lié gardé : 14/12)
+                'troch_table', 'troch_rule'} | set(skip)     # (la matière de ce dessin, pas celle du modèle)
         if t_op.kind not in model.op_kinds():                                         # gardé : le sien (autre
             keep.add('kind')                                                          # numéro : repris)
         for f in dataclasses.fields(model.Operation):
@@ -7079,6 +7113,7 @@ class CamPanel(QWidget):
                 o.depth = round(height, 3)
         from ..core import surface2d
         surface2d.adopt(self.doc, o, self.doc.active_layer)   # dessin d'une surface posée : sa prise, sa cote
+        TROCH.adopt(self.doc, [o], self.win.settings)
         if exec_dialog:
             dlg = FieldsDialog(self, None, o, self.doc, s.tools,
                                library=self.pick_library(), selection=self._selected(),
@@ -7600,6 +7635,8 @@ class CamPanel(QWidget):
             self._remember('_inputs_states', '?')        # objet, outil, autre opération retouchés : d'avant
         op = next((o for o in s.operations if o.id == op.id), op)
         from .progress import Cancelled, run
+        aged = TROCH.T.aged(s.operations)
+        TROCH.T.renew([op])
         self._computing = True
         try:
             if op.link_previous:                         # gamme : la matière laissée par les parcours d'avant
@@ -7628,6 +7665,7 @@ class CamPanel(QWidget):
             nxt = next((i for i, t in enumerate(tps) if order.get(t.op_id, -1) > me), None)   # reste devant)
             tps.insert(len(tps) if nxt is None else nxt, tp)
         tps = self._relink_after(s, op, tps)
+        _renewed(self, aged, s)
         _faced_warm(self, s, tps)                        # (leurs zones : dans le fil de calcul, 15/12)
         strategies.apply_faced_all(s, tps)               # liaisons basses : à jour de ce surfaçage, ou d'après lui
         tps = _reversed_again(self, tps)
@@ -7799,6 +7837,7 @@ class CamPanel(QWidget):
             at = next((i for i, t in enumerate(tps) if t.op_id == o.id), None)
             if not (o.enabled and (o.link_previous or o.id in rest or chained(o, done))) or at is None:
                 continue
+            renewed = TROCH.T.renew([o])
             try:
                 if o.link_previous:
                     tps[at] = run(self.win, tr('Calcul du parcours'), self._linked, s, o, tps)
@@ -7814,6 +7853,8 @@ class CamPanel(QWidget):
                 self._say_aberrant()
                 raise
             except Cancelled:                            # celle-ci et les suivantes gardent leur ancien parcours
+                for x in renewed:                        # … et son avance
+                    x.troch_rule = 0
                 have = {t.op_id for t in tps}
                 stale: set = set()
                 for x in s.operations[k + 1 + j:]:       # (et celles dont la gamme en a une à refaire)
@@ -8227,7 +8268,9 @@ class CamPanel(QWidget):
             items = [it.id for it in self.win.canvas.selection]      # sans fenêtre : les formes sélectionnées aussi
             sources = []
         self.win.push_undo(tr("Modèle d'usinage"), with_cam=True)    # (un process d'un clic : Ctrl+Z le retire)
+        had = {o.id for o in self.setup().operations}
         s, report = TPL.apply(self.setup(), tpl, sources=sources, replace=replace, items=items)
+        TROCH.adopt(self.doc, [o for o in s.operations if o.id not in had], self.win.settings)
         self.save(s)
         self.info.setText(tr('Modèle « {0} » : {1}').format(name, ' ; '.join(report)))
         return report
@@ -8899,15 +8942,57 @@ class CamPanel(QWidget):
         r = self.paths.currentRow()
         if r < 0:
             return
+        self._turn_paths([r])
+        self.paths.setCurrentRow(r)
+
+    def _turn_paths(self, rows: list) -> None:
+        """Les parcours de ces rangs, à l'envers : un seul pas de Défaire, qui rend ceux d'avant (`turn_back`)."""
         from ..cam.edit import reversed_toolpath
-        tp = reversed_toolpath(self.toolpaths[r])
-        tp.reversed = not getattr(self.toolpaths[r], 'reversed', False)     # gardé si tout est recalculé
-        self.toolpaths[r] = tp
+        pairs = []
+        for r in rows:
+            old = self.toolpaths[r]
+            tp = reversed_toolpath(old)
+            tp.reversed = not getattr(old, 'reversed', False)               # gardé si tout est recalculé
+            rank = sum(1 for t in self.toolpaths[:r] if t.op_id == old.op_id)
+            pairs.append((old, tp, old.op_id, rank, not tp.reversed))
+        note = getattr(self.win, 'push_turned', None)
+        if note is not None:
+            note(tr('Inverser le sens du parcours'), pairs)
+        for r, p in zip(rows, pairs):
+            self.toolpaths[r] = p[1]
+        self._turned()
+
+    def _turned(self) -> None:
         s = self.setup()                                 # ses liaisons basses, sa reprise : comme au programme
         _faced_warm(self, s, self.toolpaths)
         strategies.apply_faced_all(s, self.toolpaths)
         self.display(self.toolpaths)
-        self.paths.setCurrentRow(r)
+
+    def turn_back(self, pairs: list) -> None:
+        """Défaire ou Refaire une inversion de sens : chaque parcours de `pairs` [(celui qui revient, celui qu'il
+        remplace, opération, son rang parmi les siens, à l'envers ?)] remis tel quel. Recalculé depuis, ou lâché
+        (pile trop grosse) : celui de la liste est retourné, s'il n'est pas déjà dans le bon sens."""
+        from ..cam.edit import reversed_toolpath
+        done = False
+        for back, now, op_id, rank, want in reversed(pairs):
+            at = next((i for i, t in enumerate(self.toolpaths) if t is now), -1)
+            if at < 0:
+                mine = [i for i, t in enumerate(self.toolpaths) if op_id and t.op_id == op_id]
+                at, back = mine[rank] if rank < len(mine) else -1, None
+                if at < 0 or bool(getattr(self.toolpaths[at], 'reversed', False)) == want:
+                    continue
+            cur = self.toolpaths[at]
+            if back is None:
+                back = reversed_toolpath(cur)
+                back.reversed = want
+            else:                                        # l'œil et la marche/arrêt d'aujourd'hui, son nom aussi
+                back.shown, back.on, back.name = getattr(cur, 'shown', True), getattr(cur, 'on', True), cur.name
+            self.toolpaths[at] = back
+            done = True
+        if done:
+            r = self.paths.currentRow()
+            self._turned()
+            self.paths.setCurrentRow(r)
 
     def export_typeedit(self) -> None:
         from ..cam import typeedit
@@ -9099,6 +9184,8 @@ class CamPanel(QWidget):
                 self.info.setText(tr('Mode sélection : sélectionnez les objets à usiner'))
                 return []
         from .progress import Cancelled, run
+        aged = TROCH.T.aged(s.operations)
+        TROCH.T.renew([o for o in s.operations if o.enabled])
         self._computing = True                           # vue 3D rafraîchie pendant le calcul : pas un 2e
         try:
             extra = {'only': only} if only is not None else {}    # mode couleur : appel inchangé
@@ -9112,6 +9199,7 @@ class CamPanel(QWidget):
             raise
         finally:
             self._computing = False
+        _renewed(self, aged, s)
         from ..core import surface2d
         self._remember('_surface_states', surface2d.state(self.doc))     # par document : current_paths
         self._remember('_placement_states', self._placement_state())
@@ -9218,6 +9306,9 @@ class CamPanel(QWidget):
         s = self.setup()
         lines = []
         known = {o.id: o for o in s.operations}
+        for tp in self.toolpaths:                        # une opération éteinte ou rallumée depuis le calcul (24/12)
+            if tp.op_id in known and known[tp.op_id].link_previous and tp.moves:
+                linkprev.say_later(s, known[tp.op_id], tp)
         state = {id(tp): self.path_state(tp, known) for tp in self.toolpaths}
         run = [tp for tp in self.toolpaths if state[id(tp)] is True]   # le temps : ce qui est écrit, seulement
         spec = TM.spec_from_settings(self.win.settings)

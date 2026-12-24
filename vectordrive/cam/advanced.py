@@ -500,10 +500,14 @@ def axis_layers(pts: list, cotes: list) -> list:
 
 # --- relief 3D -----------------------------------------------------------------------------
 
-def _gray(image: Image, nx: int, ny: int):
+def _gray(image: Image, nx: int, ny: int, outside: float = 1.0):
     """Niveaux de gris (0 noir … 1 blanc) de l'image ré-échantillonnée en
-    nx × ny ; None si l'image ne se lit pas."""
+    nx × ny sur sa boîte englobante, telle qu'elle est posée : en miroir, retournée, tournée (`outside` : valeur des
+    coins qu'elle ne couvre pas) ; None si l'image ne se lit pas."""
     import numpy as np
+    m = image.matrix
+    if abs(m.b) > 1e-9 or abs(m.c) > 1e-9 or m.a <= 0 or m.d >= 0:
+        return _gray_posed(image, nx, ny, outside)
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QImage, QPainter
     from ..core import safe_image
@@ -543,6 +547,37 @@ def _gray(image: Image, nx: int, ny: int):
     g = flat.convertToFormat(QImage.Format.Format_Grayscale8)
     arr = np.frombuffer(g.constBits(), np.uint8, g.sizeInBytes()).reshape(g.height(), g.bytesPerLine())
     return arr[:, :g.width()].astype(float) / 255.0
+
+
+def _gray_posed(image: Image, nx: int, ny: int, outside: float):
+    """`_gray` d'une image qui n'est pas posée droit : lue droite, puis relue à travers sa matrice."""
+    import dataclasses
+
+    import numpy as np
+    from ..core.geom import Affine
+    m = image.matrix
+    x0, y0, x1, y1 = image.bbox()
+    try:
+        inv = m.inverse()
+    except ZeroDivisionError:                            # image aplatie en un trait
+        return None
+    w, h = math.hypot(m.a, m.b), math.hypot(m.c, m.d)
+    gx = max(2, min(20_000, int(round(w * nx / (x1 - x0)))))
+    gy = max(2, min(20_000, int(round(h * ny / (y1 - y0)))))
+    if gx * gy > max(4 * nx * ny, 4_000_000):            # image très penchée : pas plus fine que la carte
+        k = math.sqrt(max(4 * nx * ny, 4_000_000) / (gx * gy))
+        gx, gy = max(2, int(gx * k)), max(2, int(gy * k))
+    G = _gray(dataclasses.replace(image, matrix=Affine(w, 0, 0, -h, 0, h)), gx, gy)
+    if G is None:
+        return None
+    X = x0 + (np.arange(nx) + 0.5) * (x1 - x0) / nx
+    Y = (y1 - (np.arange(ny) + 0.5) * (y1 - y0) / ny)[:, None]
+    u, v = inv.a * X + inv.c * Y + inv.e, inv.b * X + inv.d * Y + inv.f
+    fx, fy = np.clip(np.round(u * gx - 0.5, 6), 0, gx - 1), np.clip(np.round(v * gy - 0.5, 6), 0, gy - 1)
+    i, j = np.minimum(fx.astype(np.int64), gx - 2), np.minimum(fy.astype(np.int64), gy - 2)
+    tx, ty = fx - i, fy - j
+    out = ((G[j, i] * (1 - tx) + G[j, i + 1] * tx) * (1 - ty) + (G[j + 1, i] * (1 - tx) + G[j + 1, i + 1] * tx) * ty)
+    return np.where((u >= -1e-6) & (u <= 1 + 1e-6) & (v >= -1e-6) & (v <= 1 + 1e-6), out, outside)
 
 
 #: boucles intérieures vidées au fond par la finition liée (05/12) : au-delà de cette surface (mm²), conseiller un
@@ -931,15 +966,12 @@ def _relief(doc, setup, op, tool, tp, em, here) -> None:
         if depth <= 0:
             tp.warnings.append('relief : profondeur nulle')
             continue
-        m = img.matrix
-        if abs(m.b) > 1e-9 or abs(m.c) > 1e-9:
-            tp.warnings.append('relief : image tournée — usinée selon sa boîte englobante')
         x0, y0, x1, y1 = img.bbox()
         nx, ny = max(2, int(round((x1 - x0) / res)) + 1), max(2, int(round((y1 - y0) / res)) + 1)
         if nx * ny > 6_000_000:
             tp.warnings.append(f'relief : carte de {nx} × {ny} points, trop grande — augmenter le pas')
             continue
-        gray = _gray(img, nx, ny)
+        gray = _gray(img, nx, ny, 0.0 if op.invert else 1.0)    # coins d'une image tournée : la surface, pas usinée
         if gray is None:
             tp.warnings.append('relief : image illisible')
             continue
@@ -1126,6 +1158,7 @@ def _surface3d(doc, setup, op, tool, tp, em, here) -> None:
     H[~np.isfinite(H)] = -depth                            # autour de la pièce : jusqu'à la profondeur
     H = np.maximum(H, -depth)
     T = with_stock(H, res, tool, op.stock, pad=-depth)        # autour de la carte : le bas
+    T = mill3d.lift_edges(T, H, model, g, tool, op.stock, -depth)
     mask = mill3d.zone_mask(op, model, g, T, op.stock, tp.warnings, tool=tool)
     if mask is not None and not mask.any():
         if not tp.warnings:
@@ -1160,8 +1193,9 @@ def _rest3d(doc, setup, op, tool, tp, em, here) -> None:
     model, g, H, depth = got
     H[~np.isfinite(H)] = -depth
     H = np.maximum(H, -depth)
-    T = with_stock(H, res, tool, op.stock, pad=-depth)
+    T = mill3d.lift_edges(with_stock(H, res, tool, op.stock, pad=-depth), H, model, g, tool, op.stock, -depth)
     Tprev = with_stock(H, res, prev, op.stock, pad=-depth)   # même bord : pas de faux reste
+    Tprev = mill3d.lift_edges(Tprev, H, model, g, prev, op.stock, -depth)
     mask = mill3d.zone_mask(op, model, g, None, op.stock, tp.warnings)
     step = op.step_down or tool.step_down or tool.diameter / 2
     # matière vraiment laissée : surfaces atteintes par les deux outils (pas leurs cotes de pointe, qui font
@@ -1187,6 +1221,7 @@ def _waterline3d(doc, setup, op, tool, tp, em, here) -> None:
     H[~np.isfinite(H)] = -depth
     H = np.maximum(H, -depth)
     T = with_stock(H, res, tool, op.stock, pad=-depth)
+    T = mill3d.lift_edges(T, H, model, g, tool, op.stock, -depth)
     zone = mill3d.zone_mask(op, model, g, None, op.stock, tp.warnings)
     if zone is not None:
         zone = mill3d.dilate(zone, int(math.ceil(tool.diameter / 2 / res)))
@@ -1222,6 +1257,7 @@ def _rough3d(doc, setup, op, tool, tp, em, here) -> None:
     H[~np.isfinite(H)] = -depth                            # autour de la pièce : la matière jusqu'à la profondeur
     H = np.maximum(H, -depth)
     T = with_stock(H, res, tool, op.stock + res / 2, pad=-depth)       # un demi-pas de plus : la carte échantillonne les bords
+    T = mill3d.lift_edges(T, H, model, g, tool, op.stock + res / 2, -depth)
     mask = mill3d.zone_mask(op, model, g, None, op.stock, tp.warnings)
     if mask is not None:                                   # au-dessus des faces choisies : l'outil y entre en entier
         mask = mill3d.dilate(mask, int(math.ceil(tool.diameter / 2 / res)))
@@ -1253,22 +1289,28 @@ def with_stock(H, res: float, tool, stock: float = 0.0, pad: float = 0.0):
     stock = max(0.0, float(stock or 0.0))
     if stock <= 0:
         return compensate(H, res, tool, pad)
+    return compensate(H, res, grown(tool, stock), pad) + stock
+
+
+def grown(tool, stock: float):
+    """L'outil élargi de deux fois la surépaisseur (`with_stock`)."""
+    if stock <= 0:
+        return tool
     import dataclasses
-    grown = dataclasses.replace(tool, diameter=tool.diameter + 2 * stock,
-                                tip=(tool.tip + 2 * stock) if getattr(tool, 'tip', 0) else tool.tip)
-    return compensate(H, res, grown, pad) + stock
+    return dataclasses.replace(tool, diameter=tool.diameter + 2 * stock,
+                               tip=(tool.tip + 2 * stock) if getattr(tool, 'tip', 0) else tool.tip)
 
 
 def _simplify(pts: list, tol: float) -> list:
-    """Points alignés (à tol près, en 3D) retirés."""
+    """Points alignés (à tol près, en 3D) retirés ; aucun point retiré n'est à plus de tol du trajet gardé."""
     if len(pts) <= 2:
         return pts
     got = _SIMP.simplify(pts, tol)                     # moteur natif : les mêmes points, au bit près
     if got is not None:
         return got
-    out = [pts[0]]
+    out = [0]
     for k in range(1, len(pts) - 1):
-        a, b, c = out[-1], pts[k], pts[k + 1]
+        a, b, c = pts[out[-1]], pts[k], pts[k + 1]
         # écart de b à la droite ac
         ac = [c[i] - a[i] for i in range(3)]
         ab = [b[i] - a[i] for i in range(3)]
@@ -1278,9 +1320,9 @@ def _simplify(pts: list, tol: float) -> list:
         t = sum(ab[i] * ac[i] for i in range(3)) / L2
         dev = math.sqrt(sum((ab[i] - t * ac[i]) ** 2 for i in range(3)))
         if dev > tol:
-            out.append(b)
-    out.append(pts[-1])
-    return out
+            out.append(k)
+    out.append(len(pts) - 1)
+    return [pts[k] for k in _SIMP.within(pts, out, tol)]
 
 
 def prismatic_heights(reg, tool, te: bool = False) -> tuple[float, float]:
@@ -1905,6 +1947,16 @@ def _voronoi_edges(pts):
     return a_xy[ok], b_xy[ok]
 
 
+def _inside(reg, xy):
+    """`shapely.contains_xy(reg, x, y)` des points (n, 2) ; beaucoup de points : partagés entre les fils, chacun avec sa
+    copie de la région (`sweep._inside`), sauf depuis un fil de calcul."""
+    import shapely
+    if len(xy) >= 40_000 and not threading.current_thread().name.startswith('vd-geometrie'):
+        from ..core import sweep
+        return sweep._inside(reg, xy[:, 0], xy[:, 1])
+    return shapely.contains_xy(reg, xy[:, 0], xy[:, 1])
+
+
 def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[tuple[float, float]]]:
     """Axe médian approché d'une région (polylignes) : arêtes du diagramme de
     Voronoï des points du bord (rééchantillonné tous les `step` mm) qui
@@ -1928,7 +1980,8 @@ def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[t
     # tests sur tableaux (shapely vectorisé) : extrémités dans la région et loin du bord —
     # distance au bord par un arbre de ses segments (au lieu du bord entier, point par point)
     shapely.prepare(reg)
-    ok = shapely.contains_xy(reg, a_xy[:, 0], a_xy[:, 1]) & shapely.contains_xy(reg, b_xy[:, 0], b_xy[:, 1])
+    ok = _inside(reg, a_xy)
+    ok[ok] = _inside(reg, b_xy[ok])
     segs = []
     for poly in getattr(reg, 'geoms', [reg]):
         if poly.geom_type != 'Polygon' or poly.is_empty:
@@ -1936,18 +1989,33 @@ def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[t
         for ring in [poly.exterior] + list(poly.interiors):
             c = np.asarray(ring.coords)[:, :2]
             segs.append(np.stack([c[:-1], c[1:]], axis=1))
-    tree = shapely.STRtree(shapely.linestrings(np.concatenate(segs)))
+    tree = None
     for xy in (a_xy, b_xy):
         idx = np.nonzero(ok)[0]
         if len(idx) == 0:
             break
-        near, _t = tree.query(shapely.points(xy[idx]), predicate='dwithin', distance=min_dist)
-        close = np.zeros(len(idx), dtype=bool)
-        close[np.unique(near)] = True
+        far = usin_native.distances(xy[idx], reg)
+        if far is not None:                              # les mêmes distances, sans l'arbre
+            close = far <= min_dist
+        else:
+            if tree is None:
+                tree = shapely.STRtree(shapely.linestrings(np.concatenate(segs)))
+            near, _t = tree.query(shapely.points(xy[idx]), predicate='dwithin', distance=min_dist)
+            close = np.zeros(len(idx), dtype=bool)
+            close[np.unique(near)] = True
         # dwithin : distance ≤ min_dist ; l'ancien test écartait distance < min_dist (égalité négligeable)
         ok[idx[close]] = False
+    from ..core import reste_native
+    a_xy, b_xy = a_xy[ok], b_xy[ok]
+    got = reste_native.chains(a_xy, b_xy)
+    return _chain_edges(a_xy, b_xy) if got is None else got
+
+
+def _chain_edges(a_xy, b_xy) -> list:
+    """Les arêtes de l'axe médian (deux tableaux de leurs bouts), arrondies à 1e-5, mises bout à bout. Référence du
+    moteur natif (`core/reste_native.py`)."""
     keep = []
-    for i in np.nonzero(ok)[0].tolist():
+    for i in range(len(a_xy)):
         ka = tuple(round(float(v), 5) for v in a_xy[i])
         kb = tuple(round(float(v), 5) for v in b_xy[i])
         if ka != kb:                                       # arêtes nulles (points du bord alignés)
@@ -2120,15 +2188,17 @@ def prune_hairs(chains: list, reg, max_angle: float = 135.0, walls=None, tiny: f
         return chains
     import numpy as np
     import shapely
-    if walls is None:
-        from .finish import _walls_index
-        walls = _walls_index(reg)
-    if walls is None:
-        return chains
     limit = math.sin(math.radians(max_angle) / 2)
     n = len(chains)
     ends = np.array([[chains[i][0][:2], chains[i][-1][:2]] for i in range(n)], dtype=float).reshape(-1, 2)
-    _i, dist = walls.query_nearest(shapely.points(ends), return_distance=True, all_matches=False)
+    dist = usin_native.distances(ends, reg) if walls is None else None
+    if dist is None:
+        if walls is None:
+            from .finish import _walls_index
+            walls = _walls_index(reg)
+        if walls is None:
+            return chains
+        _i, dist = walls.query_nearest(shapely.points(ends), return_distance=True, all_matches=False)
     key = [(round(float(p[0]), 4), round(float(p[1]), 4)) for p in ends]
     at: dict = {}
     for i in range(n):
@@ -2239,7 +2309,11 @@ def _vcarve_axis(doc, setup, op, tool, tp, em, here, reg, tan_h, rt, depth_max, 
     bound = reg.boundary
     trip = getattr(op, 'vcarve_mode', '') == 'axe_ar' and not depth_of
     out = []
-    fine = [list(shapely.segmentize(shapely.LineString(c), step).coords) for c in chains]
+    cut = shapely.segmentize(shapely.linestrings([p for c in chains for p in c], indices=[
+        k for k, c in enumerate(chains) for _p in c]), step)             # toutes les lignes d'un coup
+    pts = list(map(tuple, shapely.get_coordinates(cut).tolist()))
+    ends = shapely.get_num_coordinates(cut).cumsum().tolist()
+    fine = [pts[i:j] for i, j in zip([0] + ends, ends)]
     every = usin_native.distances([p for dense in fine for p in dense], reg)     # d'un coup
     at = 0
     for dense in fine:

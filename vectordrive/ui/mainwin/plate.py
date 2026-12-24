@@ -198,10 +198,8 @@ class PlateMixin:
         dlg = BarcodeDialog(self, codes.BarcodeSpec.from_dict(g.extra['barcode']))
         if not dlg.exec():
             return
-        old_bb = g.bbox()
-        new = codes.build(dlg.result_spec(), g.tool)
-        nb = new.bbox()
-        new = new.transformed(Affine.translation(old_bb[0] - nb[0], old_bb[1] - nb[1]))
+        from ...core.document import placed_like
+        new = placed_like(codes.build(dlg.result_spec(), g.tool), g)      # et même orientation (24/12)
         self.push_undo()
         doc = self.canvas.doc
         L = doc.layer_of(g)

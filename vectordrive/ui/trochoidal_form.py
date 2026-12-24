@@ -2,8 +2,9 @@
 diamètre, en mm ou par l'angle d'engagement (l'un calcule l'autre) ; un dessin de la boucle qui suit les valeurs ; ce
 que donnent les réglages (engagement, copeau, débit, temps) ; l'avance proposée d'après le copeau visé ; trois recettes
 de départ. En mode automatique (d'office) : l'outil, la profondeur, un curseur d'agressivité ; ae et ap montrés,
-modifiables, rendus par « Auto ». Branché par `cam_panel.FieldsDialog` : `attach` une fois, `sync` à chaque
-changement."""
+modifiables, rendus par « Auto » ; la matière du dessin choisit les crans du curseur (`ui.trochoidal_notches`), que
+l'opération garde. Branché par `cam_panel.FieldsDialog` : `attach` une fois, `sync` à chaque changement, `fill` avec ses
+champs."""
 from __future__ import annotations
 
 import copy
@@ -121,6 +122,136 @@ def probe(dlg) -> tuple:
     return op, dlg.current_tool()
 
 
+# --- la matière et ses crans ----------------------------------------------------------------------
+def adopt(doc, ops, settings) -> None:
+    """Les opérations trochoïdales neuves `ops` prennent les crans de la matière du dessin."""
+    for o in ops:
+        if o.kind == 'trochoidal':
+            o.troch_table = T.adopted(doc, settings)
+
+
+def registered(dlg) -> bool:
+    """L'opération du formulaire est-elle déjà un usinage trochoïdal du dessin ? Elle garde alors ses crans."""
+    extra = getattr(dlg.doc, 'extra', None)
+    fao = extra.get('fao') if isinstance(extra, dict) else None
+    ops = fao.get('operations') if isinstance(fao, dict) else None
+    return any(isinstance(o, dict) and o.get('id') == dlg.obj.id and o.get('kind') == 'trochoidal' for o in ops or ())
+
+
+def table_of(dlg) -> dict:
+    """Les crans que montre le formulaire (`Operation.troch_table`)."""
+    ui = dlg.troch
+    if ui.table is None:
+        kept = registered(dlg) or dlg.obj.troch_table         # un modèle, une étape : ses crans à lui
+        ui.table = copy.deepcopy(dlg.obj.troch_table) if kept else T.adopted(dlg.doc, dlg._settings())
+    return ui.table
+
+
+def fill(dlg, op):
+    """Ce que le formulaire donne à `op` sans champ à lui : ses crans et le plafond d'avance d'aujourd'hui ; rend
+    `op`."""
+    if getattr(dlg, 'troch', None) is not None and getattr(op, 'kind', '') == 'trochoidal':
+        op.troch_table = copy.deepcopy(table_of(dlg))
+        op.troch_rule = T.Operation.troch_rule
+    return op
+
+
+def _values(table: dict) -> dict:
+    return T.clean_row(table)
+
+
+def wanted(dlg) -> dict:
+    """La ligne du tableau d'aujourd'hui qui va à l'opération : la matière du dessin, sinon la sienne."""
+    table = T.load_table(dlg._settings())
+    said = T.drawing_material(dlg.doc)
+    return T.taken(T.material_row(said, table) if said else table_of(dlg).get('mat', ''), table)
+
+
+def use_material(dlg, name: str) -> None:
+    """Les crans de la matière `name`, tels qu'ils sont dans le tableau."""
+    dlg.troch.table = T.taken(name, T.load_table(dlg._settings()))
+    dlg._changed()
+
+
+def take_table(dlg) -> None:
+    """« Reprendre le tableau »."""
+    dlg.troch.table = wanted(dlg)
+    dlg._changed()
+
+
+def open_table(dlg, exec_dialog: bool = True):
+    """Le tableau des crans par matière. Validé, une opération neuve le suit ; une opération enregistrée garde ses
+    valeurs, et peut les reprendre."""
+    from .trochoidal_notches import NotchTable
+    w = NotchTable(dlg, dlg._settings(), table_of(dlg).get('mat', ''))
+
+    def done(ok) -> None:
+        if ok and not registered(dlg):
+            use_material(dlg, table_of(dlg).get('mat', ''))
+        elif ok:
+            dlg._changed()
+    if exec_dialog:
+        done(w.exec())
+    else:
+        w.finished.connect(done)
+    return w
+
+
+def _material_row(dlg, form) -> None:
+    """La ligne « Matière » : celle dont le curseur prend les crans, et le tableau."""
+    ui, w = dlg.troch, QWidget()
+    ui.table = None
+    row = QGridLayout(w)
+    row.setContentsMargins(0, 0, 0, 0)
+    ui.material = QComboBox()
+    ui.material.setToolTip(tr('La matière dont le curseur prend les crans. Celle du dessin est prise d’office ; en '
+                              'choisir une autre ne change pas le dessin'))
+    ui.material.activated.connect(lambda _i: use_material(dlg, ui.material.currentData() or ''))
+    b = QPushButton(tr('Tableau…'))
+    b.setAutoDefault(False)
+    b.setToolTip(tr('Régler, pour chaque matière, ce que valent Prudent, Courant et Poussé'))
+    b.clicked.connect(lambda _=False: open_table(dlg))
+    ui.retake = QPushButton(tr('Reprendre le tableau'))
+    ui.retake.setAutoDefault(False)
+    ui.retake.clicked.connect(lambda _=False: take_table(dlg))
+    ui.material_note = QLabel()
+    ui.material_note.setWordWrap(True)
+    row.addWidget(ui.material, 0, 0)
+    row.addWidget(b, 0, 1)
+    row.addWidget(ui.material_note, 1, 0, 1, 2)
+    row.addWidget(ui.retake, 2, 0, 1, 2)
+    row.setColumnStretch(0, 1)
+    ui.material_label = QLabel(tr('Matière'))
+    form.insertRow(form.getWidgetPosition(dlg.rows['troch_push'][1])[0] + 1, ui.material_label, w)
+    ui.material_box = w
+
+
+def _sync_material(dlg) -> None:
+    """La ligne « Matière » à jour : ce que dit le dessin, et si l'opération s'en écarte."""
+    from .trochoidal_notches import label
+    ui, mine, table = dlg.troch, table_of(dlg), T.load_table(dlg._settings())
+    name, said = str(mine.get('mat', '') or ''), T.drawing_material(dlg.doc)
+    names = list(table) + ([name] if name not in table else [])
+    if [ui.material.itemData(i) for i in range(ui.material.count())] != names:
+        ui.material.clear()
+        for n in names:
+            ui.material.addItem(label(n), n)
+    ui.material.setCurrentIndex(names.index(name))
+    row = T.material_row(said, table)
+    text = tr('Matière du dessin : {0}').format(said) if said else tr('Le dessin ne dit pas sa matière')
+    if said and not row:
+        text += ' ; ' + tr('elle n’est pas dans le tableau')
+    if said and row != name:
+        text += ' ; ' + tr('cette opération est réglée pour : {0}').format(label(name))
+    changed = _values(mine) != _values(wanted(dlg))
+    if changed:
+        text += '. ' + tr('Cette opération garde ses propres crans, différents de ceux du tableau')
+    ui.material_note.setText(text)
+    ui.retake.setVisible(changed)
+    ui.retake.setToolTip(tr('Prendre pour cette opération les crans du tableau : {0}').format(
+        label(wanted(dlg)['mat'])))
+
+
 def shows(dlg, name: str) -> bool:
     """Ce champ a-t-il un sens avec la géométrie et l'entrée choisies ?"""
     def now(n):
@@ -197,6 +328,7 @@ def attach(dlg) -> None:
     form.insertRow(at, lab, w)
     dlg.rows['troch_down'] = (lab, w)
     _push_row(dlg, form)
+    _material_row(dlg, form)
     ui.by = dlg.widgets['troch_by'].currentData()
     dlg.widgets['troch_by'].currentIndexChanged.connect(lambda _i: _unit_changed(dlg))
     # recettes de départ (mode manuel)
@@ -219,7 +351,7 @@ def attach(dlg) -> None:
     ui.info.setWordWrap(True)
     ui.info.setToolTip(tr('Un petit engagement donne un copeau plus mince que celui de la fiche : en automatique, '
                           'l’avance '
-                          'est relevée d’autant, au plus 1,5 fois. Le copeau de la fiche n’est jamais dépassé'))
+                          'est relevée d’autant, au plus 2 fois. Le copeau de la fiche n’est jamais dépassé'))
     ui.info.setTextFormat(Qt.TextFormat.RichText)
     form.addRow(ui.info)
     ui.fold = QToolButton()
@@ -437,6 +569,22 @@ def _pace(loop, step, feed, back, lift, shape, ideal) -> float:
     return max(1.0, timing.path_seconds(path, setup) / (6 * ideal))
 
 
+def feed_lines(op, tool, s) -> list:
+    """Le calcul de l'avance automatique, en clair ; une opération d'avant le plafond d'aujourd'hui : ce qui change."""
+    if not s.auto or s.sheet <= 0 or op.feed > 0:
+        return []
+    if s.thin > s.thin_max + 1e-9:
+        by = tr('{0} (plafond ; l’amincissement du copeau à {1}° demanderait {2})').format(
+            _n(s.thin_max, 1), _n(s.angle, 1), _n(s.thin, 2))
+    else:
+        by = tr('{0} (amincissement du copeau à {1}° ; au plus {2})').format(
+            _n(s.thin, 2), _n(s.angle, 1), _n(s.thin_max, 1))
+    text = tr('Avance = fiche de l’outil {0} × {1}').format(_n(s.sheet, 0), by)
+    if abs(s.push.chip - 1) > 1e-9:
+        text += ' × ' + tr('{0} (curseur)').format(_n(s.push.chip, 2))
+    return [text + ' = ' + _n(s.feed, 0)]
+
+
 def results(dlg) -> tuple:
     """(lignes à montrer, avertissements, réglages) : ce que donne le formulaire."""
     op, tool = probe(dlg)
@@ -460,11 +608,14 @@ def results(dlg) -> tuple:
     out.append(tr('ae {0} mm ({1} % du Ø), engagement {2}° au plus ; ap {3} mm, {4} passe(s)').format(
         _n(s.step), _n(100 * s.step / s.D, 1), _n(s.angle, 1), _n(s.ap), s.passes_z))
     if s.feed > 0:
-        text = tr('Avance {0} mm/min, retour {1}, entrée {2}').format(_n(s.feed, 0), _n(s.back, 0), _n(s.enter, 0))
-        if abs(s.gain - 1) > 0.005:                      # l'amincissement du copeau
-            text += ' ' + tr('(fiche {0} × {1}, au plus × {2})').format(
-                _n(s.sheet, 0), _n(s.gain, 2), _n(T.THIN_MAX, 1))
-        out.append(text)
+        out.append(tr('Avance {0} mm/min, retour {1}, entrée {2}').format(
+            _n(s.feed, 0), _n(s.back, 0), _n(s.enter, 0)))
+        out += feed_lines(op, tool, s)
+        if dlg.obj.id in T.aged([dlg.obj]) and registered(dlg):
+            was = T.settings(dlg.obj, tool).feed
+            if abs(was - s.feed) > 0.5:
+                out.append(tr('Son parcours enregistré est à {0} mm/min : l’avance change au prochain calcul').format(
+                    _n(was, 0)))
     text = tr('Copeau {0} mm').format(_n(s.thick, 3)) if s.teeth and s.spindle else \
         tr('Copeau inconnu (dents ou broche absentes de la fiche de l’outil)')
     if s.depth > 0 and s.feed > 0:
@@ -502,6 +653,8 @@ def sync(dlg, kind: str) -> None:
     ui.info.setVisible(on)
     for w in (ui.recipe_label, ui.recipe_box, ui.fold):
         w.setVisible(on and not auto_mode)
+    for w in (ui.material_label, ui.material_box):
+        w.setVisible(on)
     ui.more.setVisible(on and not auto_mode and ui.fold.isChecked())
     ui.fold.setArrowType(Qt.ArrowType.DownArrow if ui.fold.isChecked() else Qt.ArrowType.RightArrow)
     if not on:
@@ -509,6 +662,7 @@ def sync(dlg, kind: str) -> None:
     by = dlg.widgets['troch_by'].currentData()
     for n, unit in (('troch_pct', 'pct'), ('troch_pitch', 'mm'), ('troch_angle', 'angle')):
         dlg.widgets[n].setVisible(unit == by)
+    _sync_material(dlg)
     good, bad, s = results(dlg)
     ui.settings = s
     ui.info.setText('<br>'.join(good + [f'<span style="color:#c92a2a"><b>{t}</b></span>' for t in bad]))

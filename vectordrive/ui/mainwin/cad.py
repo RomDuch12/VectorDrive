@@ -96,6 +96,11 @@ class CadMixin:
               'scallop': lambda q: D.scallop(q, float(p['step']), float(p['bulge']), bool(p['inward']))}[kind]
         new = [Shape(path=fn(s.path), tool=s.tool) for s in shapes]
         self._replace_selection(new, one=self._selected_leaves())
+        if kind == 'scallop' and float(p['step']) > 0:
+            wide = max(D.scallop_step(s.path, float(p['step'])) for s in shapes)
+            if wide > float(p['step']) * 1.001:
+                self.statusBar().showMessage(tr('Festons élargis à {0} mm : {1} au plus par contour').format(
+                    f'{wide:.3f}'.replace('.', ','), D.MAX_ARCS), 15000)
         return new
 
     def export_stl(self, path: str | None = None, params: dict | None = None) -> int:

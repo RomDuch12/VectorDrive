@@ -84,6 +84,7 @@ class NestingMixin:
             return res
         self.push_undo(title)
         home = doc.layer_of(items[0]) or doc.active_layer
+        homes = [doc.layer_of(it) or home for it in (items[1:] if spec.ignore_first else items)]     # de chaque objet
         if not spec.keep_original:
             old = items[1:] if spec.ignore_first else items
             gone, follow = {id(it) for it in old}, self._ops_guard(old)
@@ -93,12 +94,19 @@ class NestingMixin:
         used = {L.name for L in doc.layers}
         tool = min(max(spec.cut_tool, 0), max(len(doc.tools) - 1, 0))
         made = []
+        many = len({id(L) for L in homes}) > 1
         for k, (copies, lines) in enumerate(zip(res.planes, res.cuts)):
-            layer = home
+            layer, own = home, {id(L): L for L in homes}  # {calque d'origine : celui de ce plan}
             if k or spec.keep_original:
-                layer = Layer(name=self._nest_layer_name(used), tool=home.tool)
-                doc.layers.append(layer)
-            layer.items.extend(copies)
+                name = self._nest_layer_name(used)
+                own = {}
+                for L in doc.layers[:]:                  # un calque par plan, et par calque de la sélection
+                    if any(L is h for h in homes):
+                        own[id(L)] = Layer(name=f'{name} — {L.name}' if many else name, tool=L.tool)
+                        doc.layers.append(own[id(L)])
+                layer = own.get(id(home)) or next(iter(own.values()))
+            for n, it in enumerate(copies):              # chaque copie dans le calque de son objet (24/12)
+                own[id(homes[n % len(homes)])].items.append(it)
             if lines is not None and lines.contours:
                 layer.items.append(Shape(path=lines, tool=tool, name=tr('Lignes de découpe')))
             made += copies
@@ -109,7 +117,9 @@ class NestingMixin:
         msg = tr('{0} exemplaire(s) : {1} × {2}{3}').format(res.count, lay.cols, lay.rows, tr(' (tournés)') if lay.turned else '')
         if lay.plates > 1:
             msg += ' — ' + tr('{0} plans').format(lay.plates)
-        self.statusBar().showMessage(msg, 6000)
+        if lay.asked > len(lay.cells):
+            msg += ' — ' + tr('limité à {0} : {1} demandés').format(len(lay.cells), lay.asked)
+        self.statusBar().showMessage(msg, 15000 if lay.asked > len(lay.cells) else 6000)
         return res
 
     def marquetry_dialog(self, exec_dialog: bool = True, spec=None):

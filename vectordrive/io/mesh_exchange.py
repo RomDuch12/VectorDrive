@@ -458,7 +458,8 @@ def _mtl_colors(path, names) -> dict:
 
 
 def read_obj(data: bytes, default_name: str = '', path=None) -> Read:
-    """Corps d'un fichier OBJ : un par objet `o` (sinon groupe `g`), polygones en éventail."""
+    """Corps d'un fichier OBJ : un par objet `o` (sinon groupe `g`), polygones en éventail (les rentrants par leurs
+    pointes, `_cut_corners`)."""
     if len(data) > MAX_OBJ_BYTES:
         raise MeshFileError(f'OBJ trop gros ({len(data) >> 20} Mo)')
     try:
@@ -469,8 +470,59 @@ def read_obj(data: bytes, default_name: str = '', path=None) -> Read:
         raise MeshFileError(f'OBJ illisible ({type(ex).__name__} : {ex})') from None
 
 
+def _cut_corners(idx: list, verts) -> list:
+    """Triangles (indices à plat) d'un polygone : en éventail s'il est convexe, sinon une pointe à la fois ; un éventail
+    couvrait le creux d'un polygone rentrant (24/12)."""
+    n = len(idx)
+    fan = [i for k in range(1, n - 1) for i in (idx[0], idx[k], idx[k + 1])]
+    if n == 3:
+        return fan
+    P = [verts[3 * i:3 * i + 3] for i in idx]
+    nx = ny = nz = 0.0                                   # normale de Newell
+    for (ax, ay, az), (bx, by, bz) in zip(P, P[1:] + P[:1]):
+        nx += (ay - by) * (az + bz)
+        ny += (az - bz) * (ax + bx)
+        nz += (ax - bx) * (ay + by)
+    big = max(abs(nx), abs(ny), abs(nz))
+    if not big > 0:
+        return fan
+    if abs(nz) == big:                                   # à plat dans le plan le plus proche, parcouru en direct
+        Q = [(p[0], p[1]) for p in P] if nz > 0 else [(p[1], p[0]) for p in P]
+    elif abs(nx) == big:
+        Q = [(p[1], p[2]) for p in P] if nx > 0 else [(p[2], p[1]) for p in P]
+    else:
+        Q = [(p[2], p[0]) for p in P] if ny > 0 else [(p[0], p[2]) for p in P]
+
+    def turn(a, b, c):
+        a, b, c = Q[a], Q[b], Q[c]
+        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    flat = -1e-9 * big
+    hollow = [k for k in range(n) if turn(k - 1, k, (k + 1) % n) < flat]
+    if not hollow:
+        return fan
+    left, out, k, missed = list(range(n)), [], 0, 0
+    while len(left) > 3 and missed < len(left):
+        k %= len(left)
+        a, b, c = left[k - 1], left[k], left[(k + 1) % len(left)]
+        t = turn(a, b, c)
+        corners = (Q[a], Q[b], Q[c])
+        if t < flat or (t > -flat and any(
+                Q[h] not in corners and turn(a, b, h) >= 0 and turn(b, c, h) >= 0 and turn(c, a, h) >= 0
+                for h in hollow)):
+            k, missed = k + 1, missed + 1
+            continue
+        out += (idx[a], idx[b], idx[c])
+        del left[k]
+        missed = 0
+    if len(left) > 3:                                    # polygone croisé : comme avant
+        return fan
+    return out + [idx[k] for k in left]
+
+
 def _read_obj(data: bytes, default_name: str, path) -> Read:
     text = data.decode('utf-8', errors='replace')
+    if '\\' in text:                                     # ligne coupée par une barre : la suite est sur la suivante
+        text = re.sub(r'\\[ \t]*\r?\n', ' ', text)
     verts = array('d')                                # à plat : x, y, z de chaque sommet (nan : ligne illisible)
     objects: list = [[default_name, array('q'), []]]  # [nom, triangles (indices à plat), matériau de chaque triangle]
     bad = 0
@@ -483,6 +535,8 @@ def _read_obj(data: bytes, default_name: str, path) -> Read:
         if not line:
             continue
         head, _, rest = line.partition(' ')
+        if '\t' in head:                                  # séparés par des tabulations
+            head, rest = line.split(None, 1) if len(line.split(None, 1)) == 2 else (line, '')
         if head == 'v':
             c = rest.split()[:3]
             try:
@@ -525,9 +579,8 @@ def _read_obj(data: bytes, default_name: str, path) -> Read:
                 bad += 1
                 continue
             tris, mats = objects[-1][1], objects[-1][2]
-            for k in range(1, len(idx) - 1):
-                tris.extend((idx[0], idx[k], idx[k + 1]))
-                mats.append(material)
+            tris.extend(_cut_corners(idx, verts))
+            mats += [material] * (len(idx) - 2)
             count += len(idx) - 2
             if count > MAX_ELEMENTS:
                 raise MeshFileError(f'OBJ de plus de {MAX_ELEMENTS} triangles')

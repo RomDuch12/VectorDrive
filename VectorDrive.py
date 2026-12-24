@@ -38,7 +38,7 @@ def convert(src: str, fmt: str, out_dir: str | None, keep: bool = False) -> int:
     doc = registry.open_document(src)
     p = pathlib.Path(src)
     dest = pathlib.Path(out_dir or p.parent) / f'{p.stem}.{fmt.lstrip(".")}'
-    if keep:
+    if keep or dest.exists() and dest.samefile(p):      # l'original lui-même : jamais écrasé
         dest = free_name(dest)                          # menu de l'explorateur : jamais d'écrasement
     registry.save_document(doc, dest)
     st = doc.stats()
@@ -1792,6 +1792,12 @@ def main(argv=None) -> int:
     if portable.LAST is not None:                        # repris d'une ancienne version à ce lancement : le bilan
         w.tell_adoption(portable.LAST)
     layout_keep.tell(w)
+    if portable.is_portable() and not args.script:       # mise à jour sur place qui a échoué : dit une fois
+        why = portable.failed_update()
+        if why:
+            from PySide6.QtWidgets import QMessageBox
+            from vectordrive.i18n import tr
+            QMessageBox.warning(w, tr('Mises à jour'), why)
     someone = not args.script                            # un script : personne pour répondre à une question (19/12)
     others = w.hold_received(False, ask=someone and not args.fichier)     # reçus pendant la restauration des onglets
     if args.fichier:                                   # (13/12) pièce jointe d'un dossier temporaire : copiée avant

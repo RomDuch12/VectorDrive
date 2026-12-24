@@ -43,20 +43,23 @@ def read_stl(path):
     """Triangles (n, 3, 3) d'un STL binaire ou texte."""
     import numpy as np
     data = pathlib.Path(path).read_bytes()
-    if len(data) >= 84:
-        n = struct.unpack_from('<I', data, 80)[0]
-        if 84 + 50 * n == len(data):
-            rec = np.dtype([('n', '<f4', 3), ('v', '<f4', (3, 3)), ('a', '<u2')])
-            arr = np.frombuffer(data, rec, count=n, offset=84)
-            return arr['v'].astype(float)
-    text = data.decode('latin-1', errors='replace')
-    if 'facet' not in text:
+    n = struct.unpack_from('<I', data, 80)[0] if len(data) >= 84 else -2
+    text = '' if 84 + 50 * n == len(data) else data.decode('latin-1', errors='replace')
+    nums = re.findall(r'vertex\s+(\S+)\s+(\S+)\s+(\S+)', text, re.IGNORECASE)
+    if nums:
+        v = np.array(nums, dtype=float)
+        if len(v) % 3 or 3 * len(re.findall(r'\bfacet\s+normal\b', text, re.IGNORECASE)) > len(v):
+            raise ValueError('STL texte incomplet')
+        v = v.reshape(-1, 3, 3)
+    elif 0 < 84 + 50 * n <= len(data):                   # des octets de trop à la fin : laissés
+        rec = np.dtype([('n', '<f4', 3), ('v', '<f4', (3, 3)), ('a', '<u2')])
+        v = np.frombuffer(data, rec, count=n, offset=84)['v'].astype(float)
+    elif 'facet' in text:
+        return np.zeros((0, 3, 3))
+    else:
         raise ValueError('STL illisible (ni binaire ni texte)')
-    nums = re.findall(r'vertex\s+(\S+)\s+(\S+)\s+(\S+)', text)
-    v = np.array(nums, dtype=float)
-    if len(v) % 3:
-        raise ValueError('STL texte incomplet')
-    return v.reshape(-1, 3, 3)
+    ok = np.isfinite(v).all(axis=(1, 2))                 # coordonnée qui n'est pas un nombre : triangle sans place
+    return v if ok.all() else v[ok]
 
 
 def _local(tag: str) -> str:

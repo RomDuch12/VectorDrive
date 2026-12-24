@@ -454,6 +454,8 @@ class CleanupMixin:
             new = run(self, tr('Arcs et segments'), work)
         except Cancelled:
             return
+        if self._nothing_changed(new):
+            return
         st = {'droites': 0, 'arcs': 0, 'autres': 0}
         for s in new:
             for k, v in biarc.stats(s.path).items():
@@ -501,6 +503,16 @@ class CleanupMixin:
                 s.setValue(f'segmentation/{k}', v)
         return spec
 
+    def _nothing_changed(self, new: list) -> bool:
+        """Les formes choisies, refaites en `new`, sont restées les mêmes (un texte, lui, devient une forme) : dit, et
+        aucun pas de Défaire."""
+        from ...core.combine import same_shape
+        old = self._selected_leaves()
+        if not old or len(old) != len(new) or not all(same_shape(a, b) for a, b in zip(old, new)):
+            return False
+        self.statusBar().showMessage(tr('Rien à changer.'), 4000)
+        return True
+
     def _fit_selection(self, title: str, fn) -> None:
         """Chaque forme choisie remplacée par `fn(tracé)` ; ses opérations suivent, à vérifier si des contours
         s'ajoutent, disparaissent, s'ouvrent ou se ferment (trait double, trous retirés)."""
@@ -523,6 +535,8 @@ class CleanupMixin:
         try:
             new = run(self, title, work)
         except Cancelled:
+            return
+        if self._nothing_changed(new):
             return
         check = any([c.closed for c in a.path.contours] != [c.closed for c in b.path.contours]
                     for a, b in zip(shapes, new))

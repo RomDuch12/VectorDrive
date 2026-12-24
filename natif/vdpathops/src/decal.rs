@@ -21,7 +21,7 @@ use std::hint::black_box;
 use std::sync::OnceLock;
 
 /// Version de ce module, lue par `core/decal_native.py`.
-pub const DECAL_API: i32 = 1;
+pub const DECAL_API: i32 = 2;
 /// À partir de ce nombre de segments, le verrou de Python est rendu pendant le calcul.
 const GIL_MIN: usize = 60;
 const EPS_T: f64 = 1e-9;
@@ -1101,7 +1101,7 @@ fn flatten(segs: &[Seg], closed: bool, tol: f64) -> Option<Vec<P>> {
 
 /// Un des points est-il à moins de `lim` d'une des lignes brisées ? Les segments rangés en cases de `lim` de côté au
 /// moins : seules les neuf cases autour d'un point comptent. None : à faire en Python.
-fn any_nearer(lines: &[Vec<P>], pts: &[Vec<P>], lim: f64) -> Option<bool> {
+fn any_nearer(lines: &[Vec<P>], pts: &[Vec<P>], lim: f64, sides: bool) -> Option<bool> {
     let all = bounds(&lines.concat());
     let n: usize = lines.iter().map(|l| l.len()).sum();
     let (w, h) = (all.2 - all.0, all.3 - all.1);
@@ -1123,17 +1123,18 @@ fn any_nearer(lines: &[Vec<P>], pts: &[Vec<P>], lim: f64) -> Option<bool> {
             }
         }
     }
-    for p in pts.iter().flatten() {
+    let near = |p: P| {
         let (x, y) = (col(p.0), row(p.1));
-        for y in (y - 1).max(0)..=(y + 1).min(ny - 1) {
-            for x in (x - 1).max(0)..=(x + 1).min(nx - 1) {
-                if cells[(y * nx + x) as usize].iter().any(|(a, b)| to_segment(*p, *a, *b) < lim) {
-                    return Some(true);
-                }
-            }
-        }
-    }
-    Some(false)
+        ((y - 1).max(0)..=(y + 1).min(ny - 1)).any(|y| ((x - 1).max(0)..=(x + 1).min(nx - 1)).any(|x| {
+            cells[(y * nx + x) as usize].iter().any(|(a, b)| to_segment(p, *a, *b) < lim)
+        }))
+    };
+    // les sommets, et (`sides`) trois points de chaque côté assez long : un raccord droit peut couper sous la distance
+    // entre deux bouts justes
+    Some(pts.iter().any(|l| l.iter().any(|p| near(*p)) || sides && l.windows(2).any(|e| {
+        let (a, b) = (e[0], e[1]);
+        !within(b.0 - a.0, b.1 - a.1, 0.1 * lim) && [0.25, 0.5, 0.75].iter().any(|t| near(lerp(a, b, *t)))
+    })))
 }
 
 // --- Python ----------------------------------------------------------------------------------------------------------
@@ -1161,12 +1162,12 @@ fn parallel_loops<'py>(kit: &SegKit, segs: &Bound<'py, PyList>, closed: bool, ds
         .collect::<PyResult<Vec<_>>>().map(Some)
 }
 
-/// `parallel.misses` : un sommet de `res` à moins de `lim` de `src` ? Contours : [(segments, fermé)], aplatis à `tol`.
+/// `parallel.misses` : un point de `res` (`sides` : côtés compris) à moins de `lim` de `src` ? Contours : [(segments, fermé)], aplatis à `tol`.
 /// None : à faire en Python.
 #[pyfunction]
 fn parallel_misses(py: Python<'_>, kit: &SegKit, res: Vec<(Bound<'_, PyList>, bool)>,
                    src: Vec<(Bound<'_, PyList>, bool)>,
-                   tol: f64, lim: f64) -> PyResult<Option<bool>> {
+                   tol: f64, lim: f64, sides: bool) -> PyResult<Option<bool>> {
     let mut both = Vec::new();
     for part in [&res, &src] {
         let mut got = Vec::new();
@@ -1190,7 +1191,7 @@ fn parallel_misses(py: Python<'_>, kit: &SegKit, res: Vec<(Bound<'_, PyList>, bo
         if flat[0].is_empty() || flat[1].is_empty() || !(lim > 0.0) {
             return Some(false);
         }
-        any_nearer(&flat[1], &flat[0], lim)
+        any_nearer(&flat[1], &flat[0], lim, sides)
     }))
 }
 

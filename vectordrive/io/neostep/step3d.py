@@ -30,7 +30,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from ...core import vol_native
-from .stepread import StepError, Ref, lire_entites, _Modele, EPS
+from .stepread import StepError, Ref, lire_entites, _Modele, EPS, SANS_NOEUDS, noeuds_dits
 from .dxfimport import Cancelled
 
 #: types de représentation de forme qui portent de la géométrie
@@ -41,8 +41,9 @@ _SOLIDES = ('MANIFOLD_SOLID_BREP', 'BREP_WITH_VOIDS', 'FACETED_BREP',
             'COMPLEX_TRIANGULATED_FACE', 'GEOMETRIC_CURVE_SET',
             'GEOMETRIC_SET')
 
-#: une surface au-delà de ce nombre de triangles est allégée
-_MAX_TRI_FACE = 20000
+#: une face est coupée à ce nombre de triangles (0 : jamais ; 20 000 jusqu'au 24/12, une plaque très percée y perdait
+#: des morceaux)
+_MAX_TRI_FACE = 0
 
 
 # ──── Transformations rigides (R 3×3, t 3) ────
@@ -298,19 +299,29 @@ def _transformation_lien(mod, lien, reps_enfant, reps_parent):
         A = _cadre_brut(mod, depart)
         B = _cadre_brut(mod, arrivee)
         return composer(B, inverse(A))
-    if ent[0] in ('CARTESIAN_TRANSFORMATION_OPERATOR_3D',
-                  'CARTESIAN_TRANSFORMATION_OPERATOR'):
-        a = ent[1]
-        try:
-            ax1 = _dir_brute(mod, a[2], (1.0, 0.0, 0.0))
-            ax2 = _dir_brute(mod, a[3], (0.0, 1.0, 0.0))
-            o = _point_brut(mod, a[4])
-            ax3 = _dir_brute(mod, a[6] if len(a) > 6 else None,
-                             tuple(np.cross(ax1, ax2)))
-            return (np.column_stack([ax1, ax2, ax3]), o)
-        except (IndexError, TypeError):
-            return IDENTITE
-    return IDENTITE
+    return _operateur(mod, trans) or IDENTITE
+
+
+def _operateur(mod, ref):
+    """Placement (R, t) d'un CARTESIAN_TRANSFORMATION_OPERATOR, ou None ;
+    une échelle autre que 1 n'est pas suivie: c'est dit."""
+    ent = mod.e.get(int(ref)) if ref is not None else None
+    if not ent or ent[0] not in ('CARTESIAN_TRANSFORMATION_OPERATOR_3D',
+                                 'CARTESIAN_TRANSFORMATION_OPERATOR'):
+        return None
+    a = ent[1]
+    try:
+        ax1 = _dir_brute(mod, a[2], (1.0, 0.0, 0.0))
+        ax2 = _dir_brute(mod, a[3], (0.0, 1.0, 0.0))
+        o = _point_brut(mod, a[4])
+        ax3 = _dir_brute(mod, a[6] if len(a) > 6 else None,
+                         tuple(np.cross(ax1, ax2)))
+        dit = "Pièce placée avec une échelle: elle est lue à sa taille d'origine."
+        if a[5] is not None and abs(float(a[5]) - 1.0) > 1e-9 and dit not in mod.notes:
+            mod.notes.append(dit)
+        return (np.column_stack([ax1, ax2, ax3]), o)
+    except (IndexError, TypeError, ValueError):
+        return None
 
 
 def faces_et_courbes(mod: _Modele, items, T=IDENTITE, profondeur=0):
@@ -383,7 +394,7 @@ def faces_et_courbes(mod: _Modele, items, T=IDENTITE, profondeur=0):
                     else IDENTITE
                 cible = _cadre_brut(mod, a[2]) \
                     if mod.type_de(a[2]) == 'AXIS2_PLACEMENT_3D' \
-                    else IDENTITE
+                    else _operateur(mod, a[2]) or IDENTITE
                 Tm = composer(T, composer(cible, inverse(origine)))
                 rep = mod.args(source[1])
                 for x in (rep[1] if len(rep) > 1
@@ -728,9 +739,26 @@ class _Mailleur:
                     pts = pts[::-1]
                 return pts
             return np.array([pa, pb])
+        if t in ('HYPERBOLA', 'PARABOLA'):               # cône ou cylindre coupé par un plan (écrou chanfreiné)
+            R, c = _cadre_brut(mod, a[1])
+            ya, yb = float((pa - c) @ R[:, 1]), float((pb - c) @ R[:, 1])
+            if t == 'PARABOLA':
+                k = float(a[2]) * mod.f
+                s = np.linspace(ya, yb, 65) / (2 * k)
+                x, y = k * s * s, 2 * k * s
+            else:
+                ra, rb = float(a[2]) * mod.f, float(a[3]) * mod.f
+                s = np.linspace(math.asinh(ya / rb), math.asinh(yb / rb), 65)
+                x, y = ra * np.cosh(s), rb * np.sinh(s)
+            pts = c + np.outer(x, R[:, 0]) + np.outer(y, R[:, 1])
+            pts[0], pts[-1] = pa, pb
+            return pts
         ech = self._echantillons_bspline(ref)
         if ech is not None and len(ech) >= 2:
             return _portion(ech, pa, pb, sens, ferme)
+        dit = f"Courbe {t.lower().replace('_', ' ')} non lue: remplacée par une droite."
+        if dit not in mod.notes:
+            mod.notes.append(dit)
         return np.array([pa, pb])
 
     def _echantillons_bspline(self, ref):
@@ -897,12 +925,7 @@ def _portion(ech, pa, pb, sens, ferme):
 
 def _unite_angle(mod) -> float:
     """Radians par unité d'angle du fichier (1, ou π/180 en degrés)."""
-    for nom, args in mod.e.values():
-        if nom == '*' and 'PLANE_ANGLE_UNIT' in args:
-            if 'CONVERSION_BASED_UNIT' in args:
-                return math.pi / 180.0
-            return 1.0
-    return 1.0
+    return mod.unite_angle()
 
 
 def _couleurs(mod) -> Dict[int, tuple]:
@@ -963,6 +986,8 @@ class _Param:
     periode_u = 0.0
     periode_v = 0.0
     courbe = False         # à subdiviser pour suivre la courbure
+    inverse = False        # repère (u, v) échangé: la normale est à l'opposé
+    cellules = 200         # découpe la plus fine, dans chaque sens
     pas_u = pas_v = None
 
     def v_pole(self, cote, v_boucle):
@@ -1088,7 +1113,7 @@ class _Grille(_Param):
     courbe = True
 
     def __init__(self, evaluer, u0, u1, v0, v1, tol, nu=40, nv=40,
-                 periode_u=0.0):
+                 periode_u=0.0, periode_v=0.0, fin=False):
         self.f = evaluer
         self.u0, self.u1, self.v0, self.v1 = u0, u1, v0, v1
         self.periode_u = periode_u
@@ -1106,9 +1131,30 @@ class _Grille(_Param):
         self.su = max(du / max(u1 - u0, 1e-12), 1e-9)
         self.sv = max(dv / max(v1 - v0, 1e-12), 1e-9)
         self.periode_u = periode_u * self.su
+        self.periode_v = periode_v * self.sv
         n = max(4, min(60, int(math.ceil(etendue / max(tol * 40, 1e-6)))))
-        self.pas_u = (u1 - u0) * self.su / n
-        self.pas_v = (v1 - v0) * self.sv / n
+        nu, nv = self._assez_fin(n, tol) if fin else (n, n)
+        self.pas_u = (u1 - u0) * self.su / nu
+        self.pas_v = (v1 - v0) * self.sv / nv
+
+    def _assez_fin(self, n, tol):
+        """Découpe (en u, en v) qui tient la surface à `tol`: la flèche est
+        mesurée au milieu des mailles et la découpe resserrée tant qu'elle
+        dépasse (24/12: vagues de 0,5 mm lues à 0,2 mm près)."""
+        n = [n, n]
+        for _ in range(4):
+            S = self._treillis(2 * n[0] + 1, 2 * n[1] + 1)
+            fl = [float(np.linalg.norm(S[1:-1:2] - (S[:-2:2] + S[2::2]) / 2, axis=2).max()),
+                  float(np.linalg.norm(S[:, 1:-1:2] - (S[:, :-2:2] + S[:, 2::2]) / 2, axis=2).max())]
+            if fl[0] + fl[1] <= tol:                      # au milieu d’une maille, les deux s’ajoutent
+                break
+            self.cellules = 400
+            n = [min(400, max(k, int(math.ceil(k * min(4.0, math.sqrt(2 * f / tol) * 1.05))))) for k, f in zip(n, fl)]
+        return n
+
+    def _treillis(self, nu, nv):
+        U, V = np.meshgrid(np.linspace(self.u0, self.u1, nu), np.linspace(self.v0, self.v1, nv), indexing='ij')
+        return self.f(np.column_stack([U.ravel(), V.ravel()])).reshape(nu, nv, 3)
 
     def _brut(self, P):
         idx = vol_native.nearest(self._g_p, P)
@@ -1196,28 +1242,37 @@ def _parametrage(m: _Mailleur, surf_ref, T, boucles=None):
             return _Sphere(R, c, float(a[2]) * mod.f, tol)
         return _Tore(R, c, float(a[2]) * mod.f, float(a[3]) * mod.f, tol)
     if t == 'SURFACE_OF_LINEAR_EXTRUSION':
-        courbe = mod.echantillons(a[1])
-        cref = mod.courbe_3d(a[1])
-        if courbe is None and mod.type_de(cref) in ('LINE', 'CIRCLE'):
-            return None
         vec = mod.args(a[2])
         d = _dir_brute(mod, vec[1], (0, 0, 1)) * float(vec[2]) * mod.f
-        C = appliquer(T, np.array(courbe, dtype=float))
         D = T[0] @ d
+        ce = mod.e.get(int(mod.courbe_3d(a[1])), ("",))
+        if ce[0] == 'LINE':                              # une droite extrudée: un plan
+            u = T[0] @ _dir_brute(mod, mod.args(ce[1][2])[1], (1, 0, 0))
+            w = np.cross(u, D)
+            if np.linalg.norm(w) < 1e-12 * np.linalg.norm(D):
+                return None
+            w /= np.linalg.norm(w)
+            return _Plan(np.column_stack([u, np.cross(w, u), w]),
+                         appliquer(T, _point_brut(mod, ce[1][1])))
+        courbe = _profil(m, a[1])
+        if courbe is None:
+            return None
+        C = appliquer(T, np.array(courbe, dtype=float))
+        tour = _fermee(C)
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(
             np.diff(C, axis=0), axis=1))])
         if s[-1] <= 0:
             return None
 
         def ev(UV, C=C, s=s, D=D):
-            u = np.clip(UV[:, 0], 0, s[-1])
+            u = np.mod(UV[:, 0], s[-1]) if tour else np.clip(UV[:, 0], 0, s[-1])
             pts = np.column_stack([np.interp(u, s, C[:, k])
                                    for k in range(3)])
             return pts + np.outer(UV[:, 1], D)
         v0, v1 = _plage_extrusion(C, D, boucles)          # le vecteur d'extrusion n'est qu'une unité de v
-        return _Grille(ev, 0.0, s[-1], v0, v1, tol, nu=60, nv=12)
+        return _Grille(ev, 0.0, s[-1], v0, v1, tol, nu=60, nv=12, periode_u=s[-1] if tour else 0.0)
     if t == 'SURFACE_OF_REVOLUTION':
-        courbe = mod.echantillons(a[1])
+        courbe = _profil(m, a[1])
         cref = mod.courbe_3d(a[1])
         if courbe is None:
             ce = mod.e.get(int(cref))
@@ -1236,9 +1291,10 @@ def _parametrage(m: _Mailleur, surf_ref, T, boucles=None):
             np.diff(C, axis=0), axis=1))])
         if s[-1] <= 0:
             return None
+        tour = _fermee(C)
 
         def ev(UV, C=C, s=s, o=o, w=w):
-            v = np.clip(UV[:, 1], 0, s[-1])
+            v = np.mod(UV[:, 1], s[-1]) if tour else np.clip(UV[:, 1], 0, s[-1])
             pts = np.column_stack([np.interp(v, s, C[:, k])
                                    for k in range(3)]) - o
             th = UV[:, 0]
@@ -1248,7 +1304,14 @@ def _parametrage(m: _Mailleur, surf_ref, T, boucles=None):
             rot = pts * cos + kxv * sin + kdv * (1 - cos)
             return appliquer(T, rot + o)
         return _Grille(ev, -math.pi, math.pi, 0.0, s[-1], tol, nu=48,
-                       nv=48, periode_u=2 * math.pi)
+                       nv=48, periode_u=2 * math.pi, periode_v=s[-1] if tour else 0.0)
+    if t == 'RECTANGULAR_TRIMMED_SURFACE':               # une part d'une surface: les bornes de la face la disent déjà
+        p = _parametrage(m, a[1], T, boucles)
+        if p is not None and (a[6] == 'T') != (a[7] == 'T'):
+            p.inverse = not p.inverse
+        return p
+    if t == 'OFFSET_SURFACE':
+        return _decalee(_parametrage(m, a[1], T, boucles), float(a[2]) * mod.f * (-1.0 if _miroir(T) else 1.0), tol)
     # B-spline (simple ou complexe/rationnelle)
     bs = _bspline_surface(mod, ent)
     if bs is not None:
@@ -1257,12 +1320,81 @@ def _parametrage(m: _Mailleur, surf_ref, T, boucles=None):
         v0, v1 = V[pv], V[len(V) - pv - 1]
         Pt = appliquer(T, P.reshape(-1, 3)).reshape(P.shape)
 
-        def ev(UV, pu=pu, pv=pv, Pt=Pt, W=W, U=U, V=V):
-            return _eval_bspline_surface(pu, pv, Pt, W, U, V, UV)
         nu = max(16, min(80, 6 * (P.shape[0] - pu + 1)))
         nv = max(16, min(80, 6 * (P.shape[1] - pv + 1)))
-        return _Grille(ev, u0, u1, v0, v1, tol, nu=nu, nv=nv)
+        # fermée sur elle-même (tube, tonneau, anneau): périodique, comme un cylindre
+        v = np.linspace(v0, v1, 33)
+        u = np.linspace(u0, u1, 33)
+
+        def brut(uu, vv, Pt=Pt):
+            return _eval_bspline_surface(pu, pv, Pt, W, U, V, np.column_stack([np.broadcast_to(uu, 33),
+                                                                               np.broadcast_to(vv, 33)]))
+        ras = 1e-6 * max(1.0, float(np.ptp(Pt.reshape(-1, 3), axis=0).max()))
+        tu = float(np.linalg.norm(brut(u0, v) - brut(u1, v), axis=1).max()) <= ras
+        tv = float(np.linalg.norm(brut(u, v0) - brut(u, v1), axis=1).max()) <= ras
+
+        def ev(UV, pu=pu, pv=pv, Pt=Pt, W=W, U=U, V=V):
+            if tu or tv:
+                UV = np.column_stack([_modulo(UV[:, 0], u0, u1) if tu else UV[:, 0],
+                                      _modulo(UV[:, 1], v0, v1) if tv else UV[:, 1]])
+            return _eval_bspline_surface(pu, pv, Pt, W, U, V, UV)
+        if tv and not tu:                                # fermée en v seul: les deux sens échangés
+            p = _Grille(lambda UV: ev(UV[:, ::-1]), v0, v1, u0, u1, tol, nu=nv, nv=nu, periode_u=v1 - v0, fin=True)
+            p.inverse = True
+            return p
+        return _Grille(ev, u0, u1, v0, v1, tol, nu=nu, nv=nv, periode_u=u1 - u0 if tu else 0.0,
+                       periode_v=v1 - v0 if tv else 0.0, fin=True)
     return None
+
+
+def _modulo(x, a, b):
+    """x ramené dans [a, b] sur une surface fermée (les bornes gardées)."""
+    return np.where((x < a) | (x > b), a + np.mod(x - a, b - a), x)
+
+
+def _fermee(C) -> bool:
+    return len(C) > 3 and float(np.linalg.norm(C[0] - C[-1])) <= 1e-6 * max(1.0, float(np.ptp(C, axis=0).max()))
+
+
+def _profil(m: "_Mailleur", ref):
+    """Points de la courbe d'une surface d'extrusion ou de révolution (un
+    cercle ou une ellipse entiers: à la tolérance), ou None (droite, courbe
+    non lue)."""
+    mod = m.mod
+    ce = mod.e.get(int(mod.courbe_3d(ref)), ("",))
+    if ce[0] not in ('CIRCLE', 'ELLIPSE'):
+        return mod.echantillons(mod.courbe_3d(ref))
+    R, c = _cadre_brut(mod, ce[1][1])
+    ra = float(ce[1][2]) * mod.f
+    rb = float(ce[1][3]) * mod.f if ce[0] == 'ELLIPSE' else ra
+    n = max(96, min(1440, int(math.ceil(math.pi / math.sqrt(m.tol / 8 / max(ra, rb, m.tol))))))
+    t = np.linspace(0.0, 2 * math.pi, n + 1)
+    pts = c + np.outer(ra * np.cos(t), R[:, 0]) + np.outer(rb * np.sin(t), R[:, 1])
+    pts[-1] = pts[0]
+    return pts
+
+
+def _decalee(p, d, tol):
+    """La surface `p` décalée de `d` selon sa normale (OFFSET_SURFACE), ou
+    None (cône, tore: non lus)."""
+    if p is None:
+        return None
+    d = -d if p.inverse else d
+    if isinstance(p, _Plan):
+        return _Plan(p.R, p.c + d * p.R[:, 2])
+    if isinstance(p, _Cylindre) and p.r + d > 0:
+        return _Cylindre(p.R, p.c, p.r + d, tol)
+    if not isinstance(p, _Grille):
+        return None
+    hu, hv = 1e-5 * (p.u1 - p.u0), 1e-5 * (p.v1 - p.v0)
+
+    def ev(UV, f=p.f):
+        a = np.clip(UV, [p.u0 + hu, p.v0 + hv], [p.u1 - hu, p.v1 - hv]) if not (p.periode_u or p.periode_v) else UV
+        n = np.cross(f(a + [hu, 0.0]) - f(a - [hu, 0.0]), f(a + [0.0, hv]) - f(a - [0.0, hv]))
+        return f(UV) + d * n / np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
+    q = _Grille(ev, p.u0, p.u1, p.v0, p.v1, tol, periode_u=p.periode_u / p.su, periode_v=p.periode_v / p.sv, fin=True)
+    q.inverse = p.inverse
+    return q
 
 
 def _bspline_surface(mod, ent):
@@ -1272,13 +1404,18 @@ def _bspline_surface(mod, ent):
         grille = a[3]
         mu, mv, ku, kv = a[8], a[9], a[10], a[11]
         poids = None
+    elif t in SANS_NOEUDS:
+        pu, pv, grille, poids = int(a[1]), int(a[2]), a[3], None
+        (mu, ku), (mv, kv) = noeuds_dits(t, pu, len(grille)), noeuds_dits(t, pv, len(grille[0]))
     elif t == '*' and 'B_SPLINE_SURFACE' in a:
         b = a['B_SPLINE_SURFACE']
         k = a.get('B_SPLINE_SURFACE_WITH_KNOTS')
-        if not k:
-            return None
         pu, pv = int(b[0]), int(b[1])
         grille = b[2]
+        if not k:
+            genre = next((g for g in SANS_NOEUDS if g in a), 'QUASI_UNIFORM_SURFACE')
+            (mu, ku), (mv, kv) = noeuds_dits(genre, pu, len(grille)), noeuds_dits(genre, pv, len(grille[0]))
+            k = (mu, mv, ku, kv)
         mu, mv, ku, kv = k[0], k[1], k[2], k[3]
         poids = (a.get('RATIONAL_B_SPLINE_SURFACE') or [None])[0]
     else:
@@ -1347,6 +1484,9 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
     from shapely.geometry import Polygon
     from shapely.validation import make_valid
 
+    sens_tri = sens_face if sens_tri is None else sens_tri
+    if param.inverse:
+        sens_face, sens_tri = not sens_face, not sens_tri
     loops = []
     for pts, ext in boucles:
         if len(pts) == 1:
@@ -1417,9 +1557,15 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
             trous.append(uv)
         poly = Polygon(coque, trous)
     else:
+        aires = [abs(_aire(l[1])) for l in autres]
+        if isinstance(param, _Sphere) and (points or autres) and max(aires, default=0.0) <= 1e-9 * param.r ** 2:
+            # sphère entière: une borne réduite à un sommet, ou un méridien parcouru dans les deux sens
+            u0 = float(autres[0][1][len(autres[0][1]) // 4, 0]) if autres else 0.0
+            h = math.pi / 2 * param.r
+            autres = [('boucle', np.array([[u0, -h], [u0 + P, -h], [u0 + P, h], [u0, h]]), True)]
+            aires = [abs(_aire(autres[0][1]))]
         if not autres:
             return None
-        aires = [abs(_aire(l[1])) for l in autres]
         i_ext = next((i for i, l in enumerate(autres) if l[2]),
                      int(np.argmax(aires)))
         ext = autres[i_ext][1]
@@ -1444,19 +1590,24 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
         x0, y0, x1, y1 = poly.bounds
         pu = param.pas_u or (x1 - x0 + 1)
         pv = param.pas_v or (y1 - y0 + 1)
-        nu = max(1, min(200, int(math.ceil((x1 - x0) / pu))))
-        nv = max(1, min(200, int(math.ceil((y1 - y0) / pv))))
+        nu = max(1, min(param.cellules, int(math.ceil((x1 - x0) / pu))))
+        nv = max(1, min(param.cellules, int(math.ceil((y1 - y0) / pv))))
         if nu * nv > 1:                                  # toutes les cellules d'un coup, rangées par i puis j
             i, j = (k.ravel() for k in np.meshgrid(np.arange(nu), np.arange(nv), indexing='ij'))
-            morceaux = shapely.intersection(poly, shapely.box(
+            morceaux = shapely.box(
                 x0 + (x1 - x0) * i / nu, y0 + (y1 - y0) * j / nv,
-                x0 + (x1 - x0) * (i + 1) / nu, y0 + (y1 - y0) * (j + 1) / nv))
+                x0 + (x1 - x0) * (i + 1) / nu, y0 + (y1 - y0) * (j + 1) / nv)
+            coupees = np.ones(len(morceaux), dtype=bool)
+            if param.cellules > 200:                     # découpe fine : les cellules du milieu restent entières
+                shapely.prepare(poly)
+                coupees = ~shapely.contains_properly(poly, morceaux)
+            morceaux[coupees] = shapely.intersection(poly, morceaux[coupees])
             morceaux = morceaux[shapely.area(morceaux) > 0]
     tris = _delaunay(morceaux)
     if not len(tris):
         return None
-    UV = _dans_le_sens(tris, sens_face if sens_tri is None else sens_tri, miroir).reshape(-1, 2)
-    if len(UV) > 3 * _MAX_TRI_FACE:
+    UV = _dans_le_sens(tris, sens_tri, miroir).reshape(-1, 2)
+    if 0 < 3 * _MAX_TRI_FACE < len(UV):
         UV = UV[:3 * _MAX_TRI_FACE]
     return _sur_le_bord(param, boucles, UV).reshape(-1, 3, 3)
 

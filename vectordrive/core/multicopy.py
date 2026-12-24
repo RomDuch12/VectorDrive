@@ -59,6 +59,7 @@ class Layout:
     ox: float = 0.0
     oy: float = 0.0
     cells: list[Cell] = field(default_factory=list)
+    asked: int = 0                                       # exemplaires demandés : plus que `cells` au-delà de MAX_COPIES
 
     @property
     def per_plate(self) -> int:
@@ -123,7 +124,8 @@ def layout(bb, box, spec: MultiSpec, count: int | None = None) -> Layout:
         out.oy = y0 + (y1 - y0 - bh) * (1.0 if spec.place.startswith('haut') else 0.0 if spec.place.startswith('bas') else 0.5)
     if count is None:
         count = spec.total if spec.total > 0 else (spec.planes * per if spec.planes > 0 else per)
-    for n in range(min(max(count, 0), MAX_COPIES)):
+    out.asked = max(count, 0)
+    for n in range(min(out.asked, MAX_COPIES)):
         plate, rest = divmod(n, per)
         j, i = divmod(rest, cols)
         back = spec.optimised and j % 2 == 1

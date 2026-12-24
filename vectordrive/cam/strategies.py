@@ -38,6 +38,8 @@ def _leaves(items):
 
 #: objets retenus pour le calcul en cours (mode sélection, `compute_all(only=…)`) ; None : tous.
 #: Variable de contexte : un calcul dans un fil de fond ne restreint pas l'interface.
+import functools as _functools  # noqa: E402
+import operator as _operator  # noqa: E402
 import contextvars as _cv
 _ONLY = _cv.ContextVar('vectordrive_cam_only', default=None)
 #: calques déjà lus par le calcul de toutes les opérations (`_Leaves`, le dessin n'y change pas) ; None : lus à chaque fois
@@ -330,6 +332,60 @@ def opening(geom, d: float, quad_segs: int = 16):
         return shapely.Polygon()
     out = shapely.multipolygons(polys)
     return out if out.is_valid else shapely.union_all(back)
+
+
+def _slices(sizes, most: int) -> list:
+    """[(de, à)] : des tranches d'éléments voisins, d'au moins `most` points chacune, au plus une par fil et demi."""
+    import numpy as np
+    from ..core import workers
+    if not len(sizes):
+        return []
+    total = np.cumsum(sizes)
+    n = int(max(1, min(workers.count() * 3 // 2, total[-1] // most, len(sizes))))
+    cuts = np.searchsorted(total, total[-1] * np.arange(1, n) / n, side='left') + 1
+    at = np.unique(np.r_[0, np.minimum(cuts, len(sizes)), len(sizes)]).tolist()
+    return list(zip(at, at[1:]))
+
+
+def without_slivers(geom, d: float = 0.005, quad_segs: int = 16):
+    """`geom.buffer(-d).buffer(d)` d'une surface valide, au bit près : le retrait partie par partie (`opening` dit
+    pourquoi c'est le même), partagé entre les fils, l'agrandissement d'un seul coup. Des dizaines de milliers de
+    lamelles (la différence de deux bords presque confondus) retirées ensemble prenaient 5 s (24/12)."""
+    import numpy as np
+    import shapely
+    from ..core import workers
+    parts = shapely.get_parts(geom)
+    if len(parts) <= MANY_PARTS or geom.geom_type != 'MultiPolygon':
+        return geom.buffer(-d, quad_segs=quad_segs).buffer(d, quad_segs=quad_segs)
+    cuts = _slices(shapely.get_num_coordinates(parts), 5000)
+    thin = workers.pmap(lambda c: shapely.buffer(parts[c[0]:c[1]], -d, quad_segs=quad_segs), cuts)
+    return _polys(np.concatenate(thin)).buffer(d, quad_segs=quad_segs)
+
+
+def area_outside(geom, cover) -> float:
+    """L'aire de `geom.difference(cover)` (au dernier chiffre près : la somme n'est pas dans le même ordre), chaque partie
+    contre ses seules voisines, partagées entre les fils."""
+    import numpy as np
+    import shapely
+    from ..core import workers
+    parts, near = shapely.get_parts(geom), shapely.get_parts(cover)
+    if len(parts) <= MANY_PARTS or geom.geom_type != 'MultiPolygon':
+        return geom.difference(cover).area
+    i, j = shapely.STRtree(near).query(parts)
+    order = np.argsort(i, kind='stable')
+    i, j = i[order], j[order]
+    first = np.searchsorted(i, np.arange(len(parts) + 1))
+    left = float(shapely.area(parts[first[1:] == first[:-1]]).sum())     # rien autour : la partie entière
+
+    def slice_area(cut) -> float:
+        a, b = cut
+        rows = slice(first[a], first[b])
+        if first[a] == first[b]:
+            return 0.0
+        who, ranks = np.unique(i[rows], return_inverse=True)
+        around = shapely.multipolygons(near[j[rows]], indices=ranks)
+        return float(shapely.area(shapely.difference(parts[who], around)).sum())
+    return left + sum(workers.pmap(slice_area, _slices(shapely.get_num_coordinates(parts), 5000)))
 
 
 #: une pièce d'au moins autant de trous est retirée par décomposition au-delà de HOLES_SPLIT_D mm
@@ -1499,7 +1555,7 @@ def rapid_retracts(moves: list, safe: float, clear: float | None = None) -> int:
     prev = None
     while i < count:
         m = moves[i]
-        if prev is None or m.is_arc or m.z <= prev.z + 1e-9 or abs(m.x - prev.x) > 1e-9 or abs(m.y - prev.y) > 1e-9:
+        if prev is None or m.z <= prev.z + 1e-9 or m.is_arc or abs(m.x - prev.x) > 1e-9 or abs(m.y - prev.y) > 1e-9:
             prev = m
             i += 1
             continue
@@ -1518,20 +1574,14 @@ def rapid_retracts(moves: list, safe: float, clear: float | None = None) -> int:
     return n
 
 
-def faced_zone(tp, setup, tol: float = 0.01, moves=None):
-    """Zone couverte par un parcours de surfaçage : (surface XY, cote du fond) ; None : rien de surfacé.
-    `moves` : ses mouvements, s'ils ne sont pas ceux du parcours (`faced_warm`)."""
-    from shapely import union_all
-    from shapely.geometry import LineString, Point
+def _floor_runs(tool, moves) -> tuple | None:
+    """(cote du fond, rayon de l'outil, [points de chaque tronçon au fond]) d'un parcours ; None : rien de surfacé."""
     from .model import split_moves
-    tool = setup.tool(tp.tool_id)
-    moves = list(split_moves(tp.moves if moves is None else moves))
-    cuts = [m for m in moves if m.kind != 'rapid']
-    if tool is None or tool.diameter <= 0 or not cuts:
+    moves = list(split_moves(moves))
+    floor = min((m.z for m in moves if m.kind != 'rapid'), default=None)
+    if tool is None or tool.diameter <= 0 or floor is None:
         return None
-    floor = min(m.z for m in cuts)
-    r = tool.diameter / 2
-    parts, run, prev = [], [], None
+    runs, run, prev = [], [], None
     for m in moves:
         here = (m.x, m.y)
         if prev is not None and m.kind != 'rapid' and not m.is_arc and abs(m.z - floor) < 1e-6 \
@@ -1541,14 +1591,57 @@ def faced_zone(tp, setup, tol: float = 0.01, moves=None):
             if here != run[-1]:
                 run.append(here)
         elif run:
-            parts.append(LineString(run) if len(run) > 1 else Point(run[0]))
+            runs.append(run)
             run = []
         prev = (m.x, m.y, m.z)
     if run:
-        parts.append(LineString(run) if len(run) > 1 else Point(run[0]))
-    if not parts:
+        runs.append(run)
+    return (floor, tool.diameter / 2, runs) if runs else None
+
+
+def faced_zone(tp, setup, tol: float = 0.01, moves=None, runs=None):
+    """Zone couverte par un parcours de surfaçage : (surface XY, cote du fond) ; None : rien de surfacé.
+    `moves` : ses mouvements, s'ils ne sont pas ceux du parcours (`faced_warm`) ; `runs` : `_floor_runs` déjà fait."""
+    from shapely import union_all
+    from shapely.geometry import LineString, Point
+    if runs is None:
+        runs = _floor_runs(setup.tool(tp.tool_id), tp.moves if moves is None else moves)
+    if runs is None:
         return None
+    floor, r, parts = runs
+    parts = [LineString(run) if len(run) > 1 else Point(run[0]) for run in parts]
     return union_all([g.buffer(r, quad_segs=8) for g in parts]), floor
+
+
+class _LowZone:
+    """La zone vidée d'un parcours (`faced_zone`), faite à la première demande : 300 opérations, 100 poches dont pas une
+    n'est survolée, c'était 1 s de surfaces pour rien (24/12). Tout ce qu'il faut pour la faire est pris d'emblée
+    (`_floor_runs`) : ni le parcours ni la fiche de l'outil n'y sont relus. `floor` : sa cote ; `box` : son encombrement,
+    au moins."""
+    __slots__ = ('floor', 'box', 'geom', '_runs')
+
+    def __init__(self, runs: tuple):
+        self.floor, r, parts = runs
+        r += 1e-6
+        xs, ys = zip(*(p for run in parts for p in run))
+        self.box = (min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r)
+        self.geom, self._runs = None, runs
+
+    def solid(self):
+        """La surface, gardée (deux fils qui la font ensemble : la première)."""
+        runs = self._runs
+        if self.geom is None and runs is not None:
+            geom = faced_zone(None, None, runs=runs)[0]
+            with _FACED_LOCK:
+                if self.geom is None:
+                    self.geom = geom
+            self._runs = None
+        return self.geom
+
+
+def _solid(zone):
+    """La surface d'une zone, faite ou à faire."""
+    return zone.solid() if isinstance(zone, _LowZone) else zone
 
 
 def _links_up(moves, safe: float) -> list:
@@ -1570,27 +1663,40 @@ def _links_up(moves, safe: float) -> list:
     return out
 
 
-def _zones_under(got: list, moves, op, r: float) -> list:
+def _zones_under(got: list, moves, op, r: float, make: bool = True) -> list | None:
     """Parmi les zones vidées d'une prise (`got`), celles dont dépendent les liaisons du parcours : aucune si pas une
     liaison n'a ses deux bouts sur une zone (elle ne serait pas couverte), sinon celles que touche l'encombrement de ces
     liaisons élargi du rayon de l'outil. 300 opérations dont 100 poches (22/12) : l'union des 100 zones refaite pour
     chaque parcours dépassait la mémoire gardée (`FACED_COORDS`), 4 s de fenêtre sans réponse à chaque recalcul d'une
-    ligne."""
+    ligne. Seules les zones près d'une liaison sont faites (`_LowZone`) ; `make` faux : None s'il en manque une."""
     import numpy as np
     import shapely
     links = _links_up(moves, op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0))
     if not links:
         return []
     ends = np.array(links, dtype=float)                  # (liaison, départ / arrivée, x / y)
-    zones = np.array([z[0] for z in got], dtype=object)
-    box = shapely.bounds(zones)
+    box = np.array([z[0].box if isinstance(z[0], _LowZone) else z[0].bounds for z in got], dtype=float).reshape(-1, 4)
     pts, pad = shapely.points(ends.reshape(-1, 2)), 0.01  # (0,01 mm : au-delà de l'arrondi des zones)
 
     def touched(x0, y0, x1, y1):
         return (box[:, 0] <= x1) & (box[:, 2] >= x0) & (box[:, 1] <= y1) & (box[:, 3] >= y0)
+
+    def exact(ranks) -> bool:                            # ces zones faites, leur encombrement au juste
+        for k in ranks:
+            z = got[k][0]
+            if isinstance(z, _LowZone):
+                if z.geom is None and not make:
+                    return False
+                box[k] = z.solid().bounds
+        return True
     lo, hi = ends.min(axis=(0, 1)) - pad, ends.max(axis=(0, 1)) + pad
+    x, y = ends[..., 0].ravel(), ends[..., 1].ravel()
+    ranks = [k for k in np.flatnonzero(touched(*lo, *hi)).tolist() if (
+        (x >= box[k, 0] - pad) & (x <= box[k, 2] + pad) & (y >= box[k, 1] - pad) & (y <= box[k, 3] + pad)).any()]
+    if not exact(ranks):
+        return None
     on = np.zeros(len(pts), dtype=bool)
-    for z in zones[touched(*lo, *hi)]:
+    for z in [_solid(got[k][0]) for k in ranks]:
         with _ZONE_LOCK:                                 # zone gardée d'un calcul à l'autre : un seul fil à la fois
             shapely.prepare(z)
             on |= shapely.dwithin(z, pts, pad)
@@ -1600,6 +1706,8 @@ def _zones_under(got: list, moves, op, r: float) -> list:
     if not len(kept):
         return []
     lo, hi = kept.min(axis=(0, 1)) - r - pad, kept.max(axis=(0, 1)) + r + pad
+    if not exact(np.flatnonzero(touched(*lo, *hi)).tolist()):
+        return None
     return [got[k] for k in np.flatnonzero(touched(*lo, *hi))]
 
 
@@ -1679,14 +1787,16 @@ def flat_floor(op, tool) -> bool:
 
 
 def low_zone_of(tp, setup, moves=None):
-    """`faced_zone(tp)`, gardée avec le parcours tant que ses mouvements sont les mêmes : la même liste, autant de
+    """`faced_zone(tp)` (`_LowZone` : la surface à la demande ; None : rien de vidé), gardée avec le parcours tant que
+    ses mouvements sont les mêmes : la même liste, autant de
     mouvements, la même somme de leurs cotes (un parcours déplacé ou retaillé sur place est refait). `moves` : ceux
     d'où `apply_faced_all` repartira, s'ils ne sont pas encore remis dans le parcours (`faced_warm`)."""
     moves = tp.moves if moves is None else moves
     mark = (len(moves), round(sum(m.x + 2.0 * m.y + 3.0 * m.z for m in moves), 6))
     memo = getattr(tp, '_low_zone', None)
     if memo is None or memo[0] is not moves or memo[1] != mark:
-        memo = (moves, mark, faced_zone(tp, setup, moves=moves))
+        runs = _floor_runs(setup.tool(tp.tool_id), moves)
+        memo = (moves, mark, None if runs is None else _LowZone(runs))
         tp._low_zone = memo
     return memo[2]
 
@@ -1754,7 +1864,7 @@ def apply_faced_all(setup, toolpaths) -> None:
             floor = max(f for _z, f, _p in got)          # (la cote : celle de toutes les zones)
             tool = setup.tool(tp.tool_id)
             near = _zones_under(got, tp.moves, op, tool.diameter / 2) if tool is not None else []
-            n = apply_faced(tp, op, setup, lambda near=near: _faced_union([z for z, _f, _p in near]), floor) \
+            n = apply_faced(tp, op, setup, lambda near=near: _faced_union([_solid(z) for z, _f, _p in near]), floor) \
                 if near else 0
             if n:
                 low = max(0.0, floor) + float(op.safe_z_faced or 0.0)
@@ -1762,7 +1872,7 @@ def apply_faced_all(setup, toolpaths) -> None:
                 note = LOW_NOTES[1] if any(p for _z, _f, p in got) else LOW_NOTES[0]
                 tp.warnings.append(f'{note} : {n} liaison(s) à {low:g} mm, {safe:g} mm ailleurs')
         if mine is not None:
-            zones.setdefault(hold, []).append((mine[0], mine[1], op.kind != 'surfacage'))
+            zones.setdefault(hold, []).append((mine, mine.floor, op.kind != 'surfacage'))
     for tp in toolpaths:
         op = ops.get(tp.op_id)
         if op is not None:
@@ -3928,11 +4038,15 @@ def inscribed_radii(geom, tol: float = 0.01):
     """(parties polygonales de la région, rayon du plus grand disque qui
     tient dans chacune, majoré de 2 × `tol`) : un retrait plus grand que le
     rayon d'une partie la fait disparaître. Rayons None si incalculables."""
+    import numpy as np
     import shapely
+    from ..core import workers
     parts = shapely.get_parts(geom)
     parts = parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)]
     try:
-        radii = shapely.length(shapely.maximum_inscribed_circle(parts, tol)) + 2 * tol if len(parts) else []
+        cuts = _slices(shapely.get_num_coordinates(parts), 2000)
+        got = workers.pmap(lambda c: shapely.length(shapely.maximum_inscribed_circle(parts[c[0]:c[1]], tol)), cuts)
+        radii = np.concatenate(got) + 2 * tol if len(parts) else []
     except Exception:                                    # shapely sans cercle inscrit, géométrie exotique
         radii = None
     return parts, radii
@@ -3945,6 +4059,16 @@ def inscribed_radius(geom, tol: float = 0.01) -> float:
     if radii is None:
         return math.inf
     return float(max(radii)) if len(radii) else 0.0
+
+
+#: région d'au plus … points : ses retraits se font sur place (24/12 : 100 poches d'une lettre, un quart du calcul
+#: passait à attendre les fils)
+FEW_POINTS = 1000
+
+
+def _few_points(geom) -> bool:
+    import shapely
+    return int(shapely.get_num_coordinates(geom)) <= FEW_POINTS
 
 
 def erosions(geom, dists, qs: int, then=None) -> list:
@@ -3973,7 +4097,7 @@ def erosions(geom, dists, qs: int, then=None) -> list:
             return _erode_parts(alive, d, qs)
     out = []
     dists = [d for d in dists if d < reach]
-    batch = max(1, workers.count())
+    batch = 1 if _few_points(geom) else max(1, workers.count())      # (un par un : arrêt au premier vide)
 
     def one(d):
         g = geom if d <= 0 else at(d)
@@ -4052,7 +4176,7 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     else:
         core = erode(reg, R + op.stock, qs)              # les centres de l'outil d'avant
         done = core.buffer(R, quad_segs=qs)              # vidé par l'outil d'avant
-    rest = reg.buffer(-op.stock, quad_segs=qs).difference(done).buffer(-0.005).buffer(0.005)
+    rest = without_slivers(reg.buffer(-op.stock, quad_segs=qs).difference(done))
     band = None
     if relief is not None:                               # la plus large des bandes des outils d'avant (relief7)
         reach = max([R + op.stock] + G.earlier_lines(setup, op, 0.0, op.stock)) + 1e-6
@@ -4099,7 +4223,7 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     else:
         order = [pts for s in reversed(shells) for pts in rings_of(s, region_right)]
         mill_rings(em, order, levels(depth, op.step_down or tool.step_down), allowed.buffer(1e-6))
-    left = rest.difference(centers.buffer(r)).area
+    left = area_outside(rest, centers.buffer(r))
     if left > 0.01:
         tp.warnings.append(f'reste matière : {left:.2f} mm² hors de portée de cet outil (coins à son rayon)')
 
@@ -5112,7 +5236,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     stock = max(0.0, float(op.stock or 0.0))
     target = reg.buffer(-stock, quad_segs=qs) if stock > 0 else reg
     rest = target.difference(done) if done is not None else target
-    rest = rest.buffer(-0.005, quad_segs=qs).buffer(0.005, quad_segs=qs)
+    rest = without_slivers(rest, quad_segs=qs)
     rf = max(floor_radius(op, tool), 1e-3)
     seg = max(0.02, min(0.2, rf / 2))
     m = max(1e-4, min(2 * tol, 0.05))                    # l'outil qui frôle le reste (arcs aplatis compris) : inutile
@@ -5130,7 +5254,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
         if not (op.finish and op.stock > 0):
             return 0
         left = reg.difference(done) if done is not None else reg
-        left = left.buffer(-0.005, quad_segs=qs).buffer(0.005, quad_segs=qs)     # sans les lamelles des arcs
+        left = without_slivers(left, quad_segs=qs)       # sans les lamelles des arcs
         if left.is_empty:
             return 0
         keep = left.buffer(max(max(r, rf) - m, rf / 2), quad_segs=qs)
@@ -5167,8 +5291,12 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     tp.warnings.append(f'poche, seulement le reste : {rest.area:.2f} mm² laissés par les poches d\'avant')
     parts = [p for p in shapely.get_parts(reg) if p.geom_type == 'Polygon' and p.intersects(rest)]
     work = shapely.union_all(parts) if parts else reg     # seules les formes où il reste de la matière
-    near_wall = rest.buffer(max(max(r, rf) - m, rf / 2), quad_segs=qs)   # passe du bord : son flanc touche le reste
-    near_floor = rest.buffer(max(rf - m, rf / 2), quad_segs=qs)          # les autres : leur pointe (le fond) le touche
+    from ..core import workers
+    wall, floor = max(max(r, rf) - m, rf / 2), max(rf - m, rf / 2)
+    grown = dict(zip(dict.fromkeys((wall, floor, max(r, rf) + step)), workers.pmap(
+        lambda d: rest.buffer(d, quad_segs=qs), dict.fromkeys((wall, floor, max(r, rf) + step)))))
+    near_wall = grown[wall]                              # passe du bord : son flanc touche le reste
+    near_floor = grown[floor]                            # les autres : leur pointe (le fond) le touche
     shapely.prepare(near_wall)
     shapely.prepare(near_floor)
     region_right = not op.climb
@@ -5201,7 +5329,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
         tp.warnings.append('poche, seulement le reste : rien que cet outil atteigne')
         finish_walls()
         return True
-    zone = rest.buffer(max(r, rf) + step, quad_segs=qs)
+    zone = grown[max(r, rf) + step]
     pieces = [p for p in shapely.get_parts(zone) if not p.is_empty]
     owners = shapely.STRtree(pieces).nearest(shapely.points([c[1][0][:2] for c in chains])).tolist()
     groups: list = [[] for _p in pieces]
@@ -5222,7 +5350,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     for zi, gi, g in _pass_plan(op, zs, groups):
         with progress.span(gi / len(groups), (gi + 1) / len(groups)):
             mill_chains(em, g, zs, inside, angle, helix, only=zi, max_link=max_link)
-    left = rest.difference(first.buffer(max(r, rf), quad_segs=qs)).area
+    left = area_outside(rest, first.buffer(max(r, rf), quad_segs=qs))
     if left > 0.01:
         tp.warnings.append(f'poche, seulement le reste : {left:.2f} mm² hors de portée de cet outil '
                            '(coins plus fins que son rayon)')
@@ -5276,7 +5404,9 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
         return
     from ..core import workers
     # premier anneau et zone permise au centre de l'outil : en même temps (fils de calcul). La surépaisseur en est exclue : une liaison au fond ne l'entame pas
-    first, allowed = workers.pmap(lambda d: erode(reg, d, qs), [r + op.stock, r + op.stock - 1e-6])
+    dists = [r + op.stock, r + op.stock - 1e-6]
+    first, allowed = [erode(reg, d, qs) for d in dists] if _few_points(reg) else \
+        workers.pmap(lambda d: erode(reg, d, qs), dists)
     if first.is_empty:
         tp.warnings.append('poche : outil trop gros pour la forme')
         return
@@ -5881,15 +6011,59 @@ def _helix(em: Emitter, cx: float, cy: float, r: float, z_from: float, z_to: flo
     """Hélice de rayon r autour de (cx, cy), de z_from à z_to, `pitch` par
     tour, depuis l'angle `a0` (radians ; 0 : le point (cx + r, cy)) ;
     aplatie tous les `step_deg`. Rend l'angle d'arrivée."""
+    a, steps, apart = _helix_steps(r, z_from, z_to, pitch, ccw, step_deg, a0)
+    _around(em, cx, cy, steps, apart)
+    return a
+
+
+def _shortest(steps: list) -> float:
+    return min((math.dist(p, q) for p, q in zip(steps, steps[1:])), default=math.inf)
+
+
+@_functools.lru_cache(maxsize=32, typed=True)
+def _helix_steps(r: float, z_from: float, z_to: float, pitch: float, ccw: bool, step_deg: float, a0: float) -> tuple:
+    """(angle d'arrivée, points de `_helix` depuis son axe, le plus court pas) : les mêmes pour tous les trous de même
+    rayon (4 000 trous : 6 millions de sinus et de cosinus)."""
     turns = abs(z_to - z_from) / max(pitch, 1e-6)
     n = max(1, int(math.ceil(turns * 360.0 / step_deg)))
     sign = 1.0 if ccw else -1.0
-    a = a0
+    a, steps = a0, []
     for k in range(1, n + 1):
         t = k / n
         a = a0 + sign * math.radians(turns * 360.0 * t)
-        em.feed(cx + r * math.cos(a), cy + r * math.sin(a), z_from + (z_to - z_from) * t)
-    return a
+        steps.append((r * math.cos(a), r * math.sin(a), z_from + (z_to - z_from) * t))
+    return a, steps, _shortest(steps)
+
+
+@_functools.lru_cache(maxsize=32, typed=True)
+def _circle_steps(r: float, z: float, a0: float, ccw: bool, step_deg: float) -> tuple:
+    """(points de `_circle_at` depuis le centre, le plus court pas)"""
+    n = int(math.ceil(360.0 / step_deg))
+    sign = 1.0 if ccw else -1.0
+    steps = []
+    for k in range(1, n + 1):
+        a = a0 + sign * 2 * math.pi * k / n
+        steps.append((r * math.cos(a), r * math.sin(a), z))
+    return steps, _shortest(steps)
+
+
+def _around(em: Emitter, cx: float, cy: float, steps: list, apart: float) -> None:
+    """`em.feed` de chaque point de `steps`, autour de (cx, cy). `apart`, leur plus court pas : loin au-dessus de ce que
+    `feed` saute, les mouvements sont posés d'un trait."""
+    if not steps:
+        return
+    if not apart > 1e-6 or not max(abs(cx), abs(cy)) < 1e6:
+        for x, y, z in steps:
+            em.feed(cx + x, cy + y, z)
+        return
+    x, y, z = steps[0]
+    em.feed(cx + x, cy + y, z)                           # (le premier : peut-être déjà là)
+    if em.fin:
+        em.moves += [Move('feed', cx + x, cy + y, z, fin=True) for x, y, z in steps[1:]]
+    else:
+        em.moves += [Move('feed', cx + x, cy + y, z) for x, y, z in steps[1:]]
+    x, y, z = steps[-1]
+    em.pos = (cx + x, cy + y, z)
 
 
 def tangent_arc(p, tangent, center, sweep_deg: float, arrive: bool, step_deg: float = 10.0) -> list:
@@ -5911,11 +6085,7 @@ def tangent_arc(p, tangent, center, sweep_deg: float, arrive: bool, step_deg: fl
 def _circle_at(em: Emitter, cx: float, cy: float, r: float, z: float, ccw: bool, step_deg: float = 10.0) -> None:
     """Un tour complet à la cote z, depuis la position courante sur le cercle."""
     a0 = math.atan2(em.pos[1] - cy, em.pos[0] - cx)
-    n = int(math.ceil(360.0 / step_deg))
-    sign = 1.0 if ccw else -1.0
-    for k in range(1, n + 1):
-        a = a0 + sign * 2 * math.pi * k / n
-        em.feed(cx + r * math.cos(a), cy + r * math.sin(a), z)
+    _around(em, cx, cy, *_circle_steps(r, z, a0, ccw, step_deg))
 
 
 def _near_order(holes, here):
@@ -6369,6 +6539,9 @@ def stock_top(doc, setup, op) -> float:
     return float(st.top) if stock2d.box_for(doc, setup) is not None else 0.0
 
 
+_FIN = _operator.attrgetter('fin')
+
+
 def stock_rise(doc, setup, op) -> float:
     """La surépaisseur `stock_top` si l'opération la traverse (`RISE_KINDS`) : sa première passe part du haut du
     brut ; sinon 0."""
@@ -6380,7 +6553,7 @@ def compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> T
     """Parcours d'une opération ; le haut du brut connu à ce calcul gardé avec lui (`travel.stamp` : l'écran ne
     trace en déplacement que ce qui est prouvé au-dessus)."""
     tp = _compute(doc, setup, op, here)
-    tp.finishes = any(m.fin for m in reversed(tp.moves))     # le parcours entier : ses morceaux iront à son avance
+    tp.finishes = any(map(_FIN, reversed(tp.moves)))     # le parcours entier : ses morceaux iront à son avance
     from . import travel
     travel.stamp(tp, op, setup, doc)
     return tp
@@ -6733,11 +6906,7 @@ def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here
                 op.safe_z, op.clear_z = op.safe_z + top, op.clear_z + top
             tp = linkprev.remaining_only(tp, list(previous), setup, op)
         tp.cycles = without_shape_cycles(tp.cycles)
-        later = linkprev.later_bigger(setup, op)
-        if later:
-            tp.warnings.append(f'lier au parcours précédent : « {later} », avec un outil plus gros, '
-                               'est usiné après — placer les gros outils avant (gamme du plus gros '
-                               'au plus fin)')
+        linkprev.say_later(setup, op, tp)
     return tp
 
 
@@ -6941,6 +7110,9 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
                 if tp.skipped_pockets:                   # poches sautées : dites si rien d'après ne les reprend (19/12)
                     from . import finish
                     finish.say_skipped(doc, setup, op, tp)
+                if linked and tp.moves:
+                    from . import linkprev
+                    linkprev.say_later(setup, op, tp)
                 LAST_RUN['reused'] += 1
             else:
                 with progress.span(i / len(ops), (i + 1) / len(ops)):
@@ -7140,9 +7312,11 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
             low = max(0.0, max(f for _z, f in got)) + float(op.safe_z_faced or 0.0)
             safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
             if low < safe - 1e-9 and not any(m.kind != 'rapid' and m.z > low - 1e-9 for m in moves):
-                near = _zones_under(got, moves, op, tool.diameter / 2)        # (les mêmes que `apply_faced_all`)
+                near = _zones_under(got, moves, op, tool.diameter / 2, not dry)   # (les mêmes que `apply_faced_all`)
+                if near is None:
+                    return 1
                 if near:
-                    union = _faced_union([z for z, _f in near], make=not dry)
+                    union = _faced_union([_solid(z) for z, _f in near], make=not dry)
                     if union is None or _faced_inner(union, tool.diameter, make=not dry) is None:
                         return 1                         # (à sec : il en manque une)
                     n += 1
@@ -7151,7 +7325,7 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
             if mine is False:
                 return 1
             if mine is not None:
-                zones.setdefault(hold, []).append((mine[0], mine[1]))
+                zones.setdefault(hold, []).append((mine, mine.floor))
     return 0 if dry else n
 #: opérations jamais gardées : dépendent de l'heure, d'un compteur, d'un fichier sur le disque (modèle
 #: STEP de la surface 3D) — les stratégies des plugins non plus

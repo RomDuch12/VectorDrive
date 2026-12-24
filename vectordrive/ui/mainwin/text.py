@@ -30,16 +30,18 @@ class TextMixin:
         if not exec_dialog:
             return dlg
         if dlg.exec():
-            self.apply_variables(dlg.table())
+            self.apply_variables(dlg.table(), dlg.renames)
         return dlg
 
-    def apply_variables(self, table) -> list:
-        """Garde le tableau et affiche son état courant ; rend les textes changés."""
+    def apply_variables(self, table, renames=()) -> list:
+        """Garde le tableau et affiche son état courant ; `renames` : les variables renommées, que les textes suivent.
+        Rend les textes changés."""
         from ...core import variables as V
         from ...core.document import drop_source_object
         doc = self.canvas.doc
         self.push_undo(tr('Variables'), keys=('variables',))
         V.store(doc, table)
+        V.rename_in_texts(doc, renames)
         changed = V.apply_row(doc, table.current)
         for t in changed:
             drop_source_object(t)
@@ -225,6 +227,8 @@ class TextMixin:
     def _place_on_arcs(self, texts: list, center, rows: list) -> None:
         from ...core import text as TX
         for t, (radius, angle, cw, mode) in zip(texts, rows):
+            if not t.extra.get('arc_warp'):              # posé là pour la première fois : à l'endroit
+                t.extra.pop('path_mirror', None)
             t.extra.pop('arc', None)
             t.extra.pop('on_path', None)
             t.extra['arc_warp'] = {'center': list(center), 'radius': float(radius), 'angle': float(angle),

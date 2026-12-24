@@ -25,7 +25,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyList, PyTuple};
 
 /// Version des fonctions de simplification (lue par `cam/simplify_native.py`).
-pub const SIMPLIFY_API: i32 = 1;
+pub const SIMPLIFY_API: i32 = 2;
 
 /// Au-delà, un carré pourrait déborder : laissé au code Python.
 const LIMIT: f64 = 1e150;
@@ -87,12 +87,57 @@ fn kept(p: &[[f64; 3]], tol: f64, out: &mut Vec<usize>) {
     out.push(n - 1);
 }
 
+/// Les rangs qui manquent à `out` pour qu'aucun point ne soit à plus de `tol` du trajet : `simplify_native.within`,
+/// mêmes opérations dans le même ordre (le premier tri additionne ses écarts sur une courbe douce).
+fn within(p: &[[f64; 3]], tol: f64, out: &mut Vec<usize>) -> PyResult<()> {
+    if out.len() == p.len() || !p.iter().flatten().all(|v| v.abs() < 1e60) {
+        return Ok(());
+    }
+    let lim = tol + 1e-9;
+    let mut todo: Vec<(usize, usize)> = alloc(out.len())?;
+    todo.extend(out.windows(2).map(|w| (w[0], w[1])).filter(|(a, b)| b - a > 1));
+    let before = out.len();
+    while let Some((a, b)) = todo.pop() {
+        let (o, e) = (p[a], p[b]);
+        let d = [e[0] - o[0], e[1] - o[1], e[2] - o[2]];
+        let l2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        let (mut far, mut at) = (-1.0, a);
+        for (k, q) in p.iter().enumerate().take(b).skip(a + 1) {
+            let mut v = [q[0] - o[0], q[1] - o[1], q[2] - o[2]];
+            if l2 > 0.0 {
+                let t = ((v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / l2).clamp(0.0, 1.0);
+                v = [v[0] - t * d[0], v[1] - t * d[1], v[2] - t * d[2]];
+            }
+            let e2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            if e2 > far {
+                (far, at) = (e2, k);
+            }
+        }
+        if far > lim * lim {
+            out.push(at); // au plus un par point : la capacité `n` suffit
+            for s in [(a, at), (at, b)] {
+                if s.1 - s.0 > 1 {
+                    todo.push(s);
+                }
+            }
+        }
+    }
+    if out.len() > before {
+        out.sort_unstable();
+    }
+    Ok(())
+}
+
 fn kept_gil(py: Python<'_>, p: &[[f64; 3]], tol: f64) -> PyResult<Vec<usize>> {
     let mut out = alloc(p.len())?;
     if p.len() >= GIL_MIN {
-        py.allow_threads(|| kept(p, tol, &mut out));
+        py.allow_threads(|| {
+            kept(p, tol, &mut out);
+            within(p, tol, &mut out)
+        })?;
     } else {
         kept(p, tol, &mut out);
+        within(p, tol, &mut out)?;
     }
     Ok(out)
 }

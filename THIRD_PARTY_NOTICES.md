@@ -47,8 +47,9 @@ fermée.
   conservées) : `src/offset.rs`, le point qui sert à reconnaître un contour
   parasite du décalage est pris hors des trous du contour (et hors des îles
   d'un trou) et sur le contour aplati à 1 µm au plus ; un retrait retire
-  aussi la bande des tracés ouverts. Modifications signalées par le
-  commentaire « VectorDrive : ».
+  aussi la bande des tracés ouverts ; `src/boolean.rs`, un contour fait
+  d'une seule courbe qui se referme est gardé (coupé en deux) au lieu d'être
+  jeté. Modifications signalées par le commentaire « VectorDrive : ».
   **Copie** de vectorcraft-geom 0.11.0 dans `natif/vendor/vectorcraft-geom`
   (sources inchangées, licences et NOTICE d'origine conservées) : l'extension
   se construit depuis ce dépôt seul — sous macOS, `vectordrive/vdpathops.abi3.so`.

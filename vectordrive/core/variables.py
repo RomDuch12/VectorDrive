@@ -190,7 +190,9 @@ def split_lines(text: str, line_sep: str | None = None) -> list[str]:
         out = text.split(line_sep)
         out = [ln.strip('\r\n') for ln in out]
     else:
-        out = text.splitlines()
+        out = re.split(r'\r\n|\r|\n', text)           # (pas les autres marques de `splitlines`, qui sont dans un texte)
+        if not out[-1]:
+            out.pop()
     return out
 
 
@@ -224,10 +226,50 @@ def _sep_cells(line: str, sep: str) -> list[str]:
     """Une ligne en colonnes. Un séparateur d'un seul caractère respecte les guillemets, comme à la sortie d'un tableur."""
     if len(sep) == 1:
         import csv
-        for row in csv.reader([line], delimiter=sep):
+        import io
+        for row in csv.reader(io.StringIO(line, newline=''), delimiter=sep):
             return row
         return ['']
     return line.split(sep)
+
+
+#: lignes au plus d'une cellule entre guillemets
+CELL_LINES = 50
+
+
+def _joined(lines: list[str], sep: str) -> list[str]:
+    """Les lignes d'un tableur : une cellule entre guillemets peut tenir sur plusieurs (Alt+Entrée dans Excel), ses
+    lignes sont réunies. Un guillemet jamais refermé reste une lettre : il n'avale pas la suite du fichier."""
+    import csv
+    out, i = [], 0
+
+    def whole(text: str) -> bool:
+        try:
+            return len(list(csv.reader(text.split('\n'), delimiter=sep, strict=True))) == 1
+        except csv.Error:
+            return False
+    while i < len(lines):
+        n = 1
+        if lines[i].count('"') % 2 and not whole(lines[i]):
+            quotes = 1
+            for k in range(1, min(CELL_LINES, len(lines) - i)):
+                quotes += lines[i + k].count('"')
+                if quotes % 2 == 0 and whole('\n'.join(lines[i:i + k + 1])):
+                    n = k + 1
+                    break
+        out.append('\n'.join(lines[i:i + n]))
+        i += n
+    return out
+
+
+def _guess_sep(lines: list[str]) -> str:
+    """Tabulation ou point-virgule s'ils coupent toutes les lignes en autant de colonnes (« Nom;Adresse, ville, pays »),
+    sinon le plus fréquent de la première ligne."""
+    for sep in ('\t', ';'):
+        counts = {len(_sep_cells(ln, sep)) for ln in _joined(lines[:50], sep)[:20]}
+        if len(counts) == 1 and counts != {1}:
+            return sep
+    return max(('\t', ';', ','), key=lambda c: lines[0].count(c))
 
 
 def _own_names(names: list) -> list:
@@ -248,7 +290,16 @@ def parse_data(text: str, *, sep: str | None = None, header: bool = True, start:
     première ligne porte les noms (sinon VAR1, VAR2…) ; `start` : le numéro de
     la première ligne lue ; `line_sep` : autre séparateur de lignes ; `widths` :
     colonnes de largeur constante ; `group` : une seule des lignes identiques qui se suivent."""
-    lines = [ln for ln in split_lines(text, line_sep)[max(int(start), 0):] if ln.strip()]
+    lines = split_lines(text, line_sep)[max(int(start), 0):]
+    if not widths and lines and re.fullmatch(r'"?sep=(.)"?', lines[0].strip()):      # note pour Excel
+        sep = sep or lines[0].strip().strip('"')[4]
+        lines = lines[1:]
+    if widths or line_sep or sep is not None and len(sep) != 1:
+        lines = [ln for ln in lines if ln.strip()]
+    else:
+        if sep is None:
+            sep = _guess_sep([ln for ln in lines if ln.strip()] or [''])
+        lines = [ln for ln in _joined(lines, sep) if ln.strip()]
     if not lines:
         return VarTable()
     if widths:
@@ -257,6 +308,7 @@ def parse_data(text: str, *, sep: str | None = None, header: bool = True, start:
         if sep is None:
             sep = max(('\t', ';', ','), key=lambda c: lines[0].count(c))
         cells = [[c.strip() for c in _sep_cells(ln, sep)] for ln in lines]
+        cells = [r for i, r in enumerate(cells) if any(r) or not i and header] or [['']]     # « ;; » : ligne vide aussi
     width = max(len(r) for r in cells)
     if header:
         names = cells[0] + [f'VAR{i + 1}' for i in range(len(cells[0]), width)]
@@ -275,6 +327,20 @@ def variable_texts(doc) -> list:
     from .document import Text
     return [t for t in doc.iter_leaves() if isinstance(t, Text)
             and ('template' in t.extra or TOKEN.search(t.text or ''))]
+
+
+def rename_in_texts(doc, renames) -> int:
+    """Les marques des textes suivent les variables renommées ([(ancien nom, nouveau)], dans l'ordre) : sinon
+    « |ancien| » serait gravé tel quel. Rend le nombre de textes changés."""
+    n = 0
+    for t in variable_texts(doc) if renames else ():
+        old = tpl = t.extra.get('template', t.text)
+        for a, b in renames:
+            tpl = TOKEN.sub(lambda m, a=a, b=b: f'|{b}|' if m.group(1).strip() == a else m.group(0), tpl)
+        if tpl != old:
+            t.extra = dict(t.extra, template=tpl)
+            n += 1
+    return n
 
 
 def apply_row(doc, k: int | None = None, now=None) -> list:

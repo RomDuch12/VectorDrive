@@ -746,13 +746,19 @@ def outline_for(t) -> 'Path':
     if t.extra.get('chars') and t.extra.get('chars_text') != t.text:
         set_char_fx(t, fx)                               # le texte a changé : ils se rapportent maintenant à lui
     warp = t.extra.get('arc_warp')
+    back = None                                          # retourné par un miroir : posé sur la courbe retournée, puis
+    if t.extra.get('path_mirror') and (warp or t.extra.get('on_path') is not None):      # retourné avec elle (24/12)
+        from .geom import Affine
+        back = Affine(-1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     if warp:
         plain, kept = _no_springs(shown, fx)
         first = len(plain.split('\n')[0])
-        return arc_warp(plain, t.font, t.size, tuple(warp['center']), warp['radius'],
-                        warp.get('angle', 90.0),
-                        warp.get('clockwise', True), warp.get('mode', 'simple'), t.spacing,
-                        fx={i: f for i, f in kept.items() if i < first})
+        center, angle = tuple(warp['center']), warp.get('angle', 90.0)
+        got = arc_warp(plain, t.font, t.size, back.apply(center) if back else center, warp['radius'],
+                       180.0 - angle if back else angle,
+                       warp.get('clockwise', True), warp.get('mode', 'simple'), t.spacing,
+                       fx={i: f for i, f in kept.items() if i < first})
+        return got.transformed(back) if back else got
     arc = t.extra.get('arc')
     if arc:
         t.extra['on_path'] = arc_contour(tuple(arc['center']), arc['radius'], t.size, arc.get('position', 'top'),
@@ -764,9 +770,11 @@ def outline_for(t) -> 'Path':
             t.spacing = fit_width(_no_springs(shown, fx)[0], t.font, t.size, math.radians(sweep) * r)['spacing']
     if t.extra.get('on_path') is not None:
         plain, kept = _no_springs(shown, fx)
-        return on_path(plain, t.font, t.size, t.extra['on_path'], align=t.align,
-                       spacing=t.spacing,
-                       start=float(t.extra.get('path_offset', 0.0) or 0.0), fx=kept)
+        curve = t.extra['on_path']
+        got = on_path(plain, t.font, t.size, curve.transformed(back) if back else curve, align=t.align,
+                      spacing=t.spacing,
+                      start=float(t.extra.get('path_offset', 0.0) or 0.0), fx=kept)
+        return got.transformed(back) if back else got
     mode = t.extra.get('spacing_mode', 'typo')
     p = layout(shown, t.font, t.size, align=t.align, spacing=t.spacing,
                line_spacing=t.line_spacing, width_ratio=t.width_ratio, kerning=mode in KERNED,

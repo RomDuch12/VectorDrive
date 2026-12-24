@@ -239,6 +239,8 @@ class Item:
                 if c.extra is self.extra:
                     c.extra = dict(self.extra)
                 c.extra[key] = (dial if key == 'dial' else graduation).transformed(gd, m)
+        if isinstance(self.extra, dict) and not m.is_identity and any(k in self.extra for k in POSED):
+            turned(self.extra, c, m)
         fd = self.extra.get('forme') if isinstance(self.extra, dict) else None
         if isinstance(fd, dict) and not m.is_identity and getattr(c, 'path', None) is not None:
             from .forms import transformed
@@ -249,6 +251,49 @@ class Item:
                 c.extra.pop('forme', None)
             else:
                 c.extra['forme'] = nd
+
+
+#: objets refaits depuis leurs réglages, qui ne disent pas leur orientation : elle est gardée à côté (`extra['pose']`)
+POSED = ('barcode', 'codeplate', 'braille', 'halftone')
+#: tailles d'un code-barres, qui suivent un agrandissement (la fenêtre montre celles du dessin)
+CODE_SIZES = ('module', 'height', 'text_height')
+
+
+def turned(extra: dict, c: Item, m: Affine) -> None:
+    """`c`, l'objet aux réglages `extra` transformé par `m` : sa rotation et son miroir cumulés ; l'échelle d'un
+    code-barres dans ses tailles. Un étirement ne se garde pas : l'objet modifié reprend ses proportions."""
+    from .forms import _similarity
+    sim = _similarity(m)
+    if sim is None or (m.a, m.b, m.c, m.d) == (1.0, 0.0, 0.0, 1.0):
+        return
+    s = sim[0]
+    new = dict(c.extra)
+    a, b, cc, d = new.pop('pose', None) or (1.0, 0.0, 0.0, 1.0)
+    pose = [(m.a * a + m.c * b) / s, (m.b * a + m.d * b) / s, (m.a * cc + m.c * d) / s, (m.b * cc + m.d * d) / s]
+    pose = [float(round(v)) if abs(v - round(v)) < 1e-9 else v for v in pose]
+    if pose != [1.0, 0.0, 0.0, 1.0]:
+        new['pose'] = pose
+    if abs(s - 1.0) > 1e-9 and isinstance(extra.get('barcode'), dict):
+        new['barcode'] = {k: v * s if k in CODE_SIZES and isinstance(v, (int, float)) else v
+                          for k, v in extra['barcode'].items()}
+    c.extra = new
+
+
+def pose_of(it: Item) -> Affine:
+    """L'orientation gardée par `turned`, sans déplacement."""
+    p = it.extra.get('pose') if isinstance(it.extra, dict) else None
+    return Affine(*(float(v) for v in p), 0.0, 0.0) if isinstance(p, (list, tuple)) and len(p) == 4 else IDENTITY
+
+
+def placed_like(new: Item, old: Item, top: bool = False) -> Item:
+    """`new`, refait droit, mis dans l'orientation de `old`, le même coin (bas gauche, ou haut gauche si `top`, vu
+    dans le sens de l'objet) à la même place."""
+    pose = pose_of(old)
+    straight = pose.inverse()
+    ob, nb, k = old.transformed(straight).bbox(), new.bbox(), 3 if top else 1
+    if ob is None or nb is None:
+        return new
+    return new.transformed(pose @ Affine.translation(ob[0] - nb[0], ob[k] - nb[k]))
 
 
 @dataclass
@@ -331,6 +376,9 @@ class Text(Item):
         c.extra = dict(c.extra)
         sim = _similarity(m)
         s = sim[0] if sim else 1.0
+        if m.a * m.d - m.b * m.c < 0:                    # miroir : gardé quand le texte est refait (`outline_for`)
+            if not c.extra.pop('path_mirror', False):
+                c.extra['path_mirror'] = True
         if abs(s - 1.0) > 1e-9:
             c.size, c.spacing = self.size * s, self.spacing * s
             c.matrix = c.matrix @ Affine.scaling(1.0 / s, 1.0 / s)

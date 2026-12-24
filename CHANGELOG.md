@@ -9543,3 +9543,66 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 
 - **Lier au parcours précédent** : retoucher une opération refait celles qui lui sont liées, et elles seules. Les autres parcours restent, et Refaire rend les parcours d'alors sans calcul.
 - Une autre opération changée, éteinte ou déplacée entre-temps est toujours recalculée avant l'écriture du programme.
+### v1.337.0 — Trou d’entrée non percé signalé, copies d’un enregistrement arrêté reprises
+
+- **Usinage trochoïdal, entrée « Trou déjà percé »** : la vérification signale chaque descente droite où aucune opération d’avant n’a percé de trou, ou un trou trop petit ou pas assez profond.
+- **Fusionner les parcours** : une opération liée, ou qui ne prend que le reste, demeure après celles dont elle reprend la matière.
+- **Inverser le sens d’un parcours** : Ctrl+Z et Ctrl+Y.
+- **Enregistrement arrêté en route** : la copie entière restée à côté du dessin est proposée à l’ouverture.
+- **Cote en ordonnée** d’une pièce tournée ou retournée : sa valeur reste celle de la pièce.
+- **Textes sur courbe ou sur arc, codes-barres, plaques codées, braille, photos en points** : modifiés après une rotation ou un miroir, ils gardent leur orientation.
+- **Variables** : renommer une variable renomme aussi sa marque dans les textes ; une série plus courte ne laisse plus de vieux numéros à la suite.
+- **Session** : un dessin dont le partage ne répond pas au lancement reste dans la session, avec ses parcours.
+- **Divers** : pas de Défaire vide quand une commande ne change rien ; Approximation ne rend plus un tracé plus lourd ; marge d’un code linéaire en négatif signalée ; réponse illisible ou vide de l’assistant expliquée.
+### v1.338.0 — Décaler, réunir, soustraire : des boucles et des filets disparaissaient
+
+- Une goutte ou un pétale (un contour fermé fait d'une seule courbe) disparaissait quand on le décalait, le réunissait ou le soustrayait. Il est gardé.
+- La boucle d'une courbe qui se croise elle-même n'est plus perdue par ces mêmes opérations.
+- Un filet fermé épais de 2 à 10 µm, décalé en même temps qu'une autre forme, n'est plus oublié.
+- Décaler : dans de rares cas, un petit raccord droit passait trop près du tracé. Le calcul de secours prend alors la suite.
+### v1.339.0 — L’assistant choisit un outil dans votre bibliothèque
+
+- **Assistant IA, outils d’usinage** : il cherche dans Mes outils et dans les bibliothèques des plugins (nature, diamètre, angle, longueur, mots), copie l’outil choisi tel quel dans le dessin et vous dit lequel. La bibliothèque n’est jamais modifiée. Ctrl+Z retire l’outil.
+- **Si rien ne convient**, il crée un outil dans le dessin avec ses cotes, mais sa broche, son avance et sa plongée restent **à remplir** par vous. L’outil et ses opérations sont signalés en orange.
+- **Aucun programme ne s’écrit** avec un tel outil tant que ces valeurs manquent, même si la vérification avant l’écriture est coupée. L’assistant ne peut pas les donner à votre place.
+### v1.340.0 — Multicopie par calque, limites dites, mise à jour sur place plus sûre
+
+- **Multicopie** d’une sélection sur plusieurs calques : chaque copie va dans le calque de son objet ; sur plusieurs plans, un calque par plan et par calque d’origine.
+- **Opération liée** : l’avertissement « usiné après » disparaît quand l’opération citée est éteinte, et revient avec elle.
+- **Limites dites** : multicopie de plus de 20 000 exemplaires, festons élargis, motif de hachure trop serré, contours trop longs pour la recherche de boucles.
+- **Onglet fermé juste avant un arrêt brutal** : il ne revient plus en double ; il est dans « Rouvrir un onglet fermé ».
+- **Mise à jour portable sur place** : si un fichier ne peut pas être remplacé, la version d’avant est remise et l’application le dit au démarrage.
+### v1.341.0 — Trochoïdal : l'agressivité réglée par matière, l'avance expliquée
+
+- **À savoir avant de recalculer** : en mode automatique, l'avance de la fiche de l'outil est maintenant relevée jusqu'à 2 fois (avant : 1,5 fois) quand le copeau est aminci. Les parcours trochoïdaux en avance automatique changent donc **au prochain calcul** ; le retour, réglé sur l'avance, suit. Seuls les petits engagements sont concernés (moins de 42° environ : curseur vers Prudent, ou petite avance par boucle). Un parcours déjà calculé garde son avance tant que vous ne le recalculez pas. Une avance donnée à la main ne change jamais.
+- Le formulaire montre le calcul de l'avance : fiche de l'outil × amincissement du copeau (ou plafond) × curseur.
+- Les crans Prudent, Courant et Poussé se règlent matière par matière : bouton « Tableau… » du formulaire (avance par boucle en % du diamètre, profondeur en % de la longueur utile). Toutes les matières partent des valeurs d'avant ; mettez-y celles de vos essais. On peut ajouter une matière et revenir aux valeurs d'origine.
+- La matière du dessin est prise d'office, et le formulaire la dit.
+- Le tableau est gardé aux mises à jour. Une opération déjà enregistrée garde ses valeurs : son formulaire signale l'écart et propose « Reprendre le tableau ».
+### v1.342.0 — Reste de matière, axe en V, perçage à la fraise et grands dessins plus rapides
+
+- Reste de matière et poche du reste : jusqu'à deux fois plus rapides sur un gros dessin.
+- Gravure en V sur l'axe : près de deux fois plus rapide.
+- Perçage à la fraise de milliers de trous : un tiers de temps en moins.
+- Balayage entre deux chemins : six fois plus rapide.
+- Étirer un petit coin d'un grand dessin : immédiat.
+- Copier ou aligner des milliers d'objets : un quart de temps en moins.
+- Les parcours et les tracés obtenus sont exactement les mêmes qu'avant.
+### v1.343.0 — Fichiers reçus et envoyés : plus rien de perdu sans un mot
+
+- **Fichier coupé** (téléchargement ou copie interrompus) : un DXF, un EPS, un STEP, un HPGL ou une image dont la fin manque est signalé à l’ouverture ; s’il n’en reste rien, le message dit quoi faire.
+- **EPS** : les calculs simples (unités en mm du fichier, valeurs nommées), les coins arrondis et les encres nommées d’Illustrator sont lus ; un tracé qui ne l’est pas est signalé.
+- **SVG lu** : images, textes sur courbe, détourages et copies non repris sont signalés ; toutes les couleurs nommées et `hsl()` sont reconnues.
+- **SVG écrit** : un caractère interdit dans un nom de calque ne rend plus le fichier illisible ; les trous d’une forme remplie restent ouverts dans les autres logiciels.
+- **SVG, EPS, DXF** : les images du dessin, que ces formats ne gardent pas, sont signalées à l’enregistrement et à l’export.
+- **Conversion** : convertir un fichier dans son propre format ne remplace plus l’original ; un lot n’écrase plus un de ses propres dessins, et dit ce qui n’a pas été lu ou écrit.
+- **Images** : la résolution notée par l’appareil ou le scanner est suivie quand elle est la seule du fichier (la taille proposée peut changer) ; un TIFF de plusieurs pages est signalé.
+- **Variables** : une cellule de tableur sur plusieurs lignes reste une seule valeur ; le point-virgule est reconnu même si les textes contiennent des virgules ; les lignes vides (« ;; ») ne font plus de plaque vide.
+- **PDF** : le titre garde ses accents.
+### v1.344.0 — Usinage 3D : la fraise mordait la pièce ; fichiers 3D mieux lus
+
+- Finition 3D, spirale et relief : sur une surface bombée, la fraise pouvait passer sous la surface (0,1 mm sur un rayon de 20 mm, 0,5 mm sur un rayon de 100 mm). Le trajet reste maintenant à la tolérance. **Recalculez les parcours 3D gardés dans vos fichiers.**
+- Usinage 3D : une paroi droite n'est plus entamée. L'écart allait jusqu'à un ou deux pas de calcul. Une nervure plus fine que le pas n'est plus coupée.
+- Relief depuis une image : une image en miroir, retournée ou tournée est usinée comme on la voit.
+- STEP : une pièce en pouces n'est plus lue 25,4 fois trop petite. Une face très percée n'est plus coupée, les surfaces ondulées sont plus fidèles. Les sphères, les tubes et d'autres faces qui manquaient sont lus.
+- OBJ : un polygone en creux n'est plus rempli ; les fichiers à tabulations sont lus. STL : des octets en trop à la fin ou un texte en majuscules ne gênent plus, un fichier texte coupé est refusé.

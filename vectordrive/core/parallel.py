@@ -697,15 +697,17 @@ EXACT_LIMIT = 4000
 CHECK_FLAT = 0.002
 
 
-def misses(res: Path, path: Path, r: float) -> bool:
-    """Un sommet de `res` (décalage ou contour de trait de `path` à la distance r) est plus près de `path` que r, à 1 % et 5 µm près :
-    une bande n'a pas couvert tout son contour et le résultat garde un morceau collé au tracé. Relevé sur de vrais dessins : la parallèle
-    d'une Bézier qui se recoupe laisse un trou dans sa bande (règle pair-impair) ; un retrait de 1 mm gardait jusqu'à 1,9 mm² de
-    matière sur le tracé, sous l'écart permis des aires. Tout sommet d'un résultat juste est à r au moins du tracé."""
+def misses(res: Path, path: Path, r: float, sides: bool = True) -> bool:
+    """Un sommet de `res`, ou (`sides`) un point de ses côtés (décalage ou contour de trait de `path` à la distance r)
+    est plus près de `path` que r, à 1 % et 5 µm près : une bande n'a pas couvert tout son contour et le résultat garde
+    un morceau collé au tracé. Relevé sur de vrais dessins : la parallèle d'une Bézier qui se recoupe laisse un trou dans
+    sa bande (règle pair-impair) ; un retrait de 1 mm gardait jusqu'à 1,9 mm² de matière sur le tracé, sous l'écart permis
+    des aires. Tout point d'un résultat juste est à r au moins du tracé. Le contour d'un trait ne contrôle que les
+    sommets : son secours, à quelques µm partout, vaut moins qu'une encoche de cette taille."""
     if r < 1e-9 or not res.contours:
         return False
     lim = r - (0.01 * r + 0.005)
-    got = decal_native.misses(res, path, CHECK_FLAT, lim)
+    got = decal_native.misses(res, path, CHECK_FLAT, lim, sides)
     if got is not None:
         return got
     import shapely
@@ -713,6 +715,10 @@ def misses(res: Path, path: Path, r: float) -> bool:
     pts = [np.asarray(p, dtype=float)[:, :2] for p in res.flatten(CHECK_FLAT) if len(p)]
     if not src or not pts:
         return False
+    for p in list(pts) if sides else ():                 # un raccord droit peut couper dessous entre deux bouts justes
+        a, b = p[:-1], p[1:]
+        long = np.hypot(*(b - a).T) > 0.1 * lim
+        pts += [a[long] + (b - a)[long] * t for t in (0.25, 0.5, 0.75)]
     segs = np.concatenate([np.stack([p[:-1], p[1:]], axis=1) for p in src])
     tree = shapely.STRtree(shapely.linestrings(segs))
     _i, near = tree.query_nearest(shapely.points(np.concatenate(pts)), return_distance=True, all_matches=False)
@@ -762,8 +768,8 @@ def stroke_checked(path: Path, width: float, tol: float = TOL) -> tuple[Path, bo
         raise
     except Exception:
         return ref, False
-    per = path.length()
-    if abs(pathops.area(new) - pathops.area(ref)) <= min(0.012, 0.25 * r) * per + 1e-6 and not misses(new, path, r):
+    room = min(0.012, 0.25 * r) * path.length() + 1e-6
+    if abs(pathops.area(new) - pathops.area(ref)) <= room and not misses(new, path, r, False):
         return new, True
     return ref, False
 

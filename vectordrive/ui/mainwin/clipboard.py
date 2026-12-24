@@ -53,8 +53,15 @@ class ClipboardMixin:
 
     def _clip_data(self, fn):
         """`fn()`, dans le fil de calcul si la copie est grosse ; None : annulé."""
+        from ...core import memory
         n = sum(s.path.segment_count() if isinstance(s, Shape) else 50 for s in _leaves(self._clipboard))
-        return self._tracked(tr('Copier'), fn) if n > self.CLIP_THREAD_SEGMENTS else fn()
+        if n <= self.CLIP_THREAD_SEGMENTS:
+            return fn()
+
+        def work():
+            with memory.bulk():                          # (les collectes prenaient le quart du temps)
+                return fn()
+        return self._tracked(tr('Copier'), work)
 
     def cut(self) -> None:
         tool = self.typing_tool()

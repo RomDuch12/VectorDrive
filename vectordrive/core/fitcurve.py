@@ -231,7 +231,10 @@ def approximate_contour(c: Contour, tol: float, corner: float = 35.0, curves: bo
     if c.closed and math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) > 1e-9:
         pts.append(pts[0])
     pts = _clean(pts)
-    return Contour(_fit_polyline(pts, tol, corner, c.closed), c.closed)
+    new = Contour(_fit_polyline(pts, tol, corner, c.closed), c.closed)
+    # déjà en courbes, autant ou plus de segments qu'avant : le tracé d'origine est meilleur (24/12)
+    return c if len(new.segments) >= len((c.close() if c.closed else c).segments) and any(
+        not isinstance(s, Line) for s in c.segments) else new
 
 
 def _fit_polyline(pts, tol, corner, closed) -> list:

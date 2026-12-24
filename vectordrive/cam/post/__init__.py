@@ -711,7 +711,8 @@ def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str 
     if tol > 0 and getattr(fn, 'arcs', False) and not rotary(machine):   # axe rotatif : segments
         from ..arcfit import fit_toolpaths
         toolpaths = fit_toolpaths(toolpaths, tol)
-    refused = double_wrap(toolpaths, setup, machine)
+    from ..model import unfilled                        # outil créé par l'assistant, vitesses vides : jamais écrit
+    refused = double_wrap(toolpaths, setup, machine) + [f'export refusé : {t}' for t in unfilled(setup, toolpaths)]
     if refused:                                        # rien n'est écrit
         return PostResult('', refused, '.nc')
     extra = {}

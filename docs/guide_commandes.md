@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.336.0
+# Guide des commandes — VectorDrive 1.344.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 
@@ -93,7 +93,9 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 - **Prudent (0 %)** : ae 5 % du diamètre, ap la moitié de la longueur utile, copeau aux 8 dixièmes de celui de la fiche, retour à la vitesse de coupe.
 - **Courant (50 %)** : ae 10 %, ap toute la longueur utile, copeau de la fiche, retour 1,5 fois plus vite.
 - **Poussé (100 %)** : ae 15 %, ap toute la longueur utile, copeau de la fiche, retour 2 fois plus vite, sans ralentir dans les angles.
-- **Ses bornes** : Jamais plus que la longueur utile, le copeau de la fiche, ou 1,5 fois son avance. Avec une fraise longue (plus de 4 fois son diamètre) ou fine (moins de 2 mm), le haut du curseur est tenu, et le formulaire le dit.
+- **Par matière** : Ces ae et ap sont les valeurs d’origine, les mêmes pour toutes les matières. Le bouton Tableau… du formulaire les change, matière par matière, d’après vos essais. La matière du dessin est prise d’office. Une opération enregistrée garde ses valeurs tant que vous ne reprenez pas le tableau.
+- **L’avance** : Un petit engagement amincit le copeau. L’avance de la fiche est donc relevée, jusqu’à 2 fois ; le formulaire montre le calcul.
+- **Ses bornes** : Jamais plus que la longueur utile, le copeau de la fiche, ou 2 fois son avance. Avec une fraise longue (plus de 4 fois son diamètre) ou fine (moins de 2 mm), le haut du curseur est tenu, et le formulaire le dit.
 - **Changer ae ou ap** : Écrire la valeur voulue : elle reste, le curseur règle les autres. Le bouton Auto la rend au calcul.
 - **À vérifier** : Ce sont des points de départ, pas une table de coupe. Suivez le fabricant de l’outil, essayez à vide, puis dans une chute.
 

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from .geom import Conic, Contour, Cubic, Line, Path
+from .geom import Conic, Contour, Cubic, Line, Path, RunCubic
 
 
 def _in(p, rect) -> bool:
@@ -24,9 +24,15 @@ def stretch_contour(c: Contour, rect, dx: float, dy: float) -> tuple[Contour, in
     """Contour étiré, et le nombre de nœuds déplacés."""
     def mv(p):
         return (p[0] + dx, p[1] + dy)
+    x0, x1 = min(rect[0], rect[2]), max(rect[0], rect[2])
+    y0, y1 = min(rect[1], rect[3]), max(rect[1], rect[3])
+    if not any(x0 <= p[0] <= x1 and y0 <= p[1] <= y1 or type(s) is RunCubic
+               for s in c.segments for p in (s.start, s.end)):
+        return Contour(list(c.segments), c.closed), 0    # aucun nœud pris : les mêmes segments (jamais modifiés)
     out, n = [], 0
     for s in c.segments:
-        a, b = _in(s.start, rect), _in(s.end, rect)
+        p, q = s.start, s.end
+        a, b = x0 <= p[0] <= x1 and y0 <= p[1] <= y1, x0 <= q[0] <= x1 and y0 <= q[1] <= y1
         n += a
         if isinstance(s, Line):
             out.append(Line(mv(s.p0) if a else s.p0, mv(s.p1) if b else s.p1))
@@ -44,8 +50,12 @@ def stretch_contour(c: Contour, rect, dx: float, dy: float) -> tuple[Contour, in
 
 
 def stretch_path(path: Path, rect, dx: float, dy: float) -> tuple[Path, int]:
-    """Tracé étiré (contours ouverts et fermés) ; nombre de nœuds déplacés."""
+    """Tracé étiré (contours ouverts et fermés ; le tracé donné si aucun nœud n'est pris) ; nombre de nœuds déplacés."""
     cs, n = [], 0
+    box = path.bbox()                                    # (gardée avec le tracé)
+    if box and (box[0] > max(rect[0], rect[2]) + 1e-6 or box[2] < min(rect[0], rect[2]) - 1e-6
+                or box[1] > max(rect[1], rect[3]) + 1e-6 or box[3] < min(rect[1], rect[3]) - 1e-6):
+        return path, 0                                   # loin de la fenêtre : rien à y chercher
     for c in path.contours:
         nc, k = stretch_contour(c, rect, dx, dy)
         cs.append(nc)

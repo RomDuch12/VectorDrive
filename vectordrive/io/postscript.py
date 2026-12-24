@@ -10,6 +10,8 @@ auteur), adaptée pour **garder les Bézier** au lieu de les aplatir :
   v/V, y/Y, h, f/F, s/S, b/B, n/N…), matrice (concat, cm, scale,
   translate), gsave/grestore (matrice, couleurs et tracé en cours) ; blocs `{…}` sautés ; un abrégé que le
   prologue du fichier définit simplement vaut ce qu'il définit (`ps_prologue`) ;
+* les calculs simples (`10 2 mul`, `20 dup`, `/x 20 def`, `/mm {2.83 mul} def`) sont faits ; boucles, conditions et
+  procédures ne sont pas exécutées ;
 * un détourage n'est pas dessiné et n'est pas appliqué ; le tracé qui le suit, lui, est dessiné, et un tracé qui
   sert à la fois de détourage et de forme peinte aussi ;
 * textes vifs, images, dégradés et dessins faits par une procédure du fichier ne sont pas repris : le compte rendu
@@ -23,6 +25,7 @@ from __future__ import annotations
 
 import math
 import pathlib
+import re
 import struct
 
 from ..core import memory
@@ -37,7 +40,8 @@ PT_MM = 25.4 / 72.0
 
 _PS_PATH = {'m': 2, 'mo': 2, 'moveto': 2, 'l': 2, 'L': 2, 'li': 2, 'lineto': 2,
             'c': 6, 'C': 6, 'cv': 6, 'curveto': 6, 'v': 4, 'V': 4, 'y': 4, 'Y': 4,
-            'rmoveto': 2, 'rlineto': 2, 'rcurveto': 6, 're': 4, 'arc': 5, 'arcn': 5}
+            'rmoveto': 2, 'rlineto': 2, 'rcurveto': 6, 're': 4, 'arc': 5, 'arcn': 5,
+            'arct': 5, 'arcto': 5}
 _PS_END = {'f', 'F', 'ef', 'eof', 's', 'S', 'b', 'B', 'n', 'N', '@', 'fill', 'stroke',
            'eofill', 'closepath_stroke', 'sf', 'ef*', 'f*', 'B*', 'b*'}
 #: opérateurs qui peignent une surface : le remplissage ferme alors chaque tracé de lui-même
@@ -57,6 +61,12 @@ _BUILTIN = frozenset((*_PS_PATH, *_PS_END, *_PS_CLIP, *_PS_CLIP_NEWPATH, *SHOW, 
                       'setrgbcolor', 'setgray', 'setcmykcolor', 'K', 'k', 'G', 'g', 'XA', 'Xa', 'ct', 'concat', 'cm',
                       'matrix', 'currentmatrix', 'setmatrix', 'scale', 'translate', 'rotate', 'np', 'newpath', 'cp',
                       'closepath', 'h', 'H', 'showpage', 'initgraphics', 'grestoreall'))
+#: calculs sur les nombres en attente : ce qu'il en faut
+_PS_MATH = {'add': 2, 'sub': 2, 'mul': 2, 'div': 2, 'exch': 2, 'neg': 1, 'abs': 1, 'dup': 1, 'pop': 1}
+#: ce qui place ou agrandit la suite
+_PS_PLACE = ('scale', 'translate', 'rotate', 'concat')
+#: une valeur nommée par le prologue, seule sur sa ligne : « /marge 20 def »
+_PS_VALUE = re.compile(rb'^[ \t]*+/([^\s/\[\]{}()<>%]+)[ \t]+([-+]?(?:\d++(?:\.\d*+)?|\.\d++))[ \t]+def\b', re.M)
 _PS_BODY = ('%%EndPageSetup', '%%EndSetup', '%%EndProlog')
 
 
@@ -178,7 +188,36 @@ class _State:
         self.kept: list[Affine] = []                     # matrices retenues (currentmatrix)
         self.named: dict[str, Affine] = {}               # « /nom matrix currentmatrix def »
         self.literal = ''
+        self.numbers: dict[str, float] = {}              # « /x 20 def »
+        self.space = ''                                  # couleurs de setcolor : DeviceRGB…
+        self.adrift = False                              # échelle ou place qu'on n'a pas su lire (dit)
         self.array = 0                                   # nombres du dernier tableau, en haut des opérandes
+
+    def compute(self, text: str, stack: list[float]) -> bool:
+        """Un calcul simple sur les nombres en attente, ou le nom de l'un d'eux ; faux : `text` est autre chose."""
+        if self.string or self.array:                    # un texte ou un tableau attend aussi : on ne sait plus lequel
+            return False
+        if text in self.numbers:
+            stack.append(self.numbers[text])
+            return True
+        need = _PS_MATH.get(text)
+        if need is None or len(stack) < need:
+            return False
+        b = stack.pop()
+        if need == 2:
+            a = stack.pop()
+            if text == 'div' and not b:
+                return False
+            stack += (b, a) if text == 'exch' else \
+                (a + b if text == 'add' else a - b if text == 'sub' else a * b if text == 'mul' else a / b,)
+        elif text != 'pop':
+            stack += (b, b) if text == 'dup' else (-b if text == 'neg' else abs(b),)
+        return True
+
+    def lose_place(self):
+        """Une échelle ou un déplacement dont les nombres viennent d'un calcul non fait : dit une fois."""
+        self.unread += not self.adrift
+        self.adrift = True
 
     def spend(self, n: int):
         self.work += n
@@ -325,14 +364,25 @@ def read_bytes(raw: bytes) -> tuple[list[Shape], list[str]]:
         if i >= 0:
             start = max(start, i + len(mark))
     st = _State()
+    st.numbers = _named_values(ps[:start])
     prologue = Prologue(ps[:start + 65536])
-    stopped = False
+    stopped = cut = False
     try:
-        _Reader(st, ps[start:], prologue).run()
+        reader = _Reader(st, ps[start:], prologue)
+        reader.run()
+        # ces marques finissent le dessin (Illustrator écrit ses données à lui après elles) ; elles manquent parfois à
+        # un fichier entier : il faut aussi qu'il s'arrête au milieu d'une instruction, d'un tracé ou d'un gsave
+        cut = (reader.pending or st.stack or st.b is not None or b'%%Creator: VectorDrive' in ps[:1024]) \
+            and b'showpage' not in ps[-65536:] and ps.find(b'%%EOF', start) < 0 and ps.find(b'%%Trailer', start) < 0
         st.end()
     except _TooMuch:
         stopped = True
     report = []
+    if cut:
+        from . import file_check
+        if not (st.shapes or st.texts or st.images):
+            raise file_check.incomplete()
+        report.append(file_check.cut_note())
     if stopped or prologue.limited:
         report.append(tr('fichier trop complexe, lu en partie : à comparer avec l’original'))
     if st.texts:
@@ -351,6 +401,17 @@ def read_bytes(raw: bytes) -> tuple[list[Shape], list[str]]:
     return st.items(), report
 
 
+def _named_values(head: bytes) -> dict:
+    """Les nombres que le prologue nomme, hors de ses procédures."""
+    out, at, depth = {}, 0, 0
+    for m in _PS_VALUE.finditer(head):
+        depth += head.count(b'{', at, m.start()) - head.count(b'}', at, m.start())
+        at = m.start()
+        if depth == 0:
+            out[m.group(1).decode('latin-1')] = float(m.group(2))
+    return out
+
+
 class _Reader:
     """Lit les opérateurs du dessin ; les données d'image sont sautées (une accolade isolée y ferait sauter toute la
     suite), les abrégés simples du prologue sont remplacés par ce qu'ils valent."""
@@ -360,6 +421,7 @@ class _Reader:
         self.skipper = DataSkipper(body)
         self.inline = False                              # entre BI et ID
         self.block = (0, True)                           # fin du bloc %%BeginData en cours ; est-elle sûre ?
+        self.pending = False                             # fini au milieu d'une instruction
         self.proc = (0, 0)                               # dernière procédure écrite dans le dessin
         self.kinds: dict[str, int] = {}                  # mots de tracé rencontrés (`flux_native.PS_KINDS`)…
         self.words = None                                # … prêts pour le moteur natif
@@ -374,7 +436,7 @@ class _Reader:
         st, prologue = self.st, self.prologue
         stack: list[float] = []
         array: list[float] | None = None
-        depth = opened = 0
+        depth = opened = named = 0
         for m in TOKEN.finditer(self.body, start):
             tok = m.group()
             if tok[:1] == b'%':
@@ -404,6 +466,7 @@ class _Reader:
             if tok[:1] in b'(<':
                 if tok[:2] != b'<<' and tok[1:-1].strip():
                     st.string = True
+                    named = len(stack)
                 continue
             text = tok.decode('latin-1')
             try:
@@ -436,6 +499,22 @@ class _Reader:
                     return pos
                 stack.clear()
                 continue
+            if st.compute(text, stack):
+                continue
+            if text in ('x', 'X') and st.string and len(stack) == 5 and named == 4:    # Illustrator : « c m j n (nom)
+                # teinte x », une encre nommée
+                st.paint[text == 'x'] = from_operands([v * (1.0 - stack[-1]) for v in stack[-5:-1]])
+                st.string = False
+                stack.clear()
+                continue
+            calc = prologue.numeric(text)                # « /mm {2.83 mul} def » : 10 mm 20 mm moveto
+            if calc:
+                for w in calc:
+                    if isinstance(w, float):
+                        stack.append(w)
+                    elif not st.compute(w, stack):
+                        stack.clear()
+                continue
             seq = prologue.simple(text) if text not in ('n', 'N') else None
             if seq:
                 for op in seq:
@@ -456,6 +535,7 @@ class _Reader:
                 self.procedure(prologue.effect(text), stack)
             else:
                 _operator(st, text, stack)
+        self.pending = bool(stack or array or depth)
         return None
 
     def follow(self, word: str, op: str, at: int) -> int:
@@ -482,6 +562,8 @@ class _Reader:
             effect = self.prologue.effect_of(self.body[a:b])
             if not effect.all & IMAGE and text not in ('if', 'ifelse'):
                 self.procedure(effect, [])
+            elif effect.all & BUILD and effect.all & PAINT:                  # un dessin sous condition : pas lu
+                self.st.unread += 1
             return bool(effect.all & IMAGE)
         if text in _PS_IMAGE or self.prologue.is_image(text):
             return True
@@ -537,6 +619,27 @@ def _arc(b: PathBuilder, x: float, y: float, r: float, a0: float, a1: float, sig
         b.quad_to(c.p1, c.p2, c.w)
 
 
+def _corner(b: PathBuilder, p0, x1: float, y1: float, x2: float, y2: float, r: float) -> None:
+    """`arct`, `arcto` : un trait vers (x1, y1), arrondi au rayon `r` pour repartir vers (x2, y2)."""
+    ux, uy, vx, vy = p0[0] - x1, p0[1] - y1, x2 - x1, y2 - y1
+    lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+    cross = ux * vy - uy * vx
+    if r <= 0 or not lu or not lv or abs(cross) < 1e-9 * lu * lv:            # alignés : le trait seul
+        b.line_to((x1, y1))
+        return
+    ux, uy, vx, vy = ux / lu, uy / lu, vx / lv, vy / lv
+    half = math.acos(max(-1.0, min(1.0, ux * vx + uy * vy))) / 2.0
+    t, h = r / math.tan(half), r / math.sin(half)
+    bx, by = ux + vx, uy + vy
+    n = math.hypot(bx, by)
+    center = (x1 + bx / n * h, y1 + by / n * h)
+    start = (x1 + ux * t, y1 + uy * t)
+    b.line_to(start)
+    turn = math.degrees(math.pi - 2.0 * half) * (-1.0 if cross > 0 else 1.0)
+    for c in arc_conics(center, r, r, math.degrees(math.atan2(start[1] - center[1], start[0] - center[0])), turn):
+        b.quad_to(c.p1, c.p2, c.w)
+
+
 def _rect(b: PathBuilder, x: float, y: float, w: float, h: float) -> None:
     b.move_to((x, y))
     for q in ((x + w, y), (x + w, y + h), (x, y + h)):
@@ -577,8 +680,17 @@ def _operator(st: _State, op: str, stack: list[float]) -> None:
                 _rect(b, *a)
             elif op in ('arc', 'arcn'):
                 _arc(b, *a, 1 if op == 'arc' else -1)
+            elif op in ('arct', 'arcto'):
+                if pos:
+                    _corner(b, pos, *a)
+                else:
+                    st.mark(gap=True)
+        else:                                            # ses nombres viennent d'un calcul non fait : dit
+            st.mark(gap=True)
         stack.clear()
         st.array = 0
+        if need == 5 and op == 'arcto':                  # rend ses deux points de contact, d'ordinaire jetés
+            stack += (0.0,) * 4
         return
     if op in SHOW or op in _PS_SHOW:
         # `sh` sans texte : autre chose, ou rien à montrer
@@ -586,8 +698,13 @@ def _operator(st: _State, op: str, stack: list[float]) -> None:
         st.string = st.astray = False
     elif op in ('def', 'put', 'print', 'pdfmark'):       # le texte en attente n'était pas à montrer
         st.string = False
-        if op == 'def' and st.literal and st.kept:
-            st.named[st.literal] = st.kept.pop()
+        if op == 'def' and st.literal:
+            if st.kept:
+                st.named[st.literal] = st.kept.pop()
+            elif len(stack) == 1 and not st.array:
+                st.numbers[st.literal] = stack[0]
+            else:                                        # autre chose que ce nombre désormais
+                st.numbers.pop(st.literal, None)
         st.literal = ''
     elif op in ('To', 'TO'):                             # Illustrator ≤ 8 : un objet texte, de To à TO
         st.texts += op == 'TO'
@@ -632,6 +749,17 @@ def _operator(st: _State, op: str, stack: list[float]) -> None:
         if len(stack) >= n:
             c = from_operands(stack[-n:])
             st.paint[:] = [c, c]
+    elif op == 'sethsbcolor':
+        if len(stack) >= 3:
+            import colorsys
+            c = from_operands(colorsys.hsv_to_rgb(*(max(0.0, min(1.0, v)) for v in stack[-3:])))
+            st.paint[:] = [c, c]
+    elif op == 'setcolorspace':
+        st.space = st.literal
+    elif op == 'setcolor':                               # une encre (Separation) : sa couleur n'est pas lue
+        if len(stack) in (3, 4) or len(stack) == 1 and st.space == 'DeviceGray':
+            c = from_operands(stack)
+            st.paint[:] = [c, c]
     elif op in ('K', 'k', 'G', 'g', 'XA', 'Xa'):         # Illustrator : trait (majuscule) ou fond
         n = {'K': 4, 'k': 4, 'G': 1, 'g': 1, 'XA': 3, 'Xa': 3}[op]
         if len(stack) >= n:
@@ -639,6 +767,8 @@ def _operator(st: _State, op: str, stack: list[float]) -> None:
     elif op in ('ct', 'concat', 'cm'):
         if len(stack) >= 6:
             st.ctm = st.ctm @ Affine(*stack[-6:])
+        elif op == 'concat':
+            st.lose_place()
     elif op == 'matrix':                                 # « matrix currentmatrix … setmatrix » : l'ellipse de ReportLab
         st.kept.append(Affine())
     elif op == 'currentmatrix':
@@ -654,6 +784,8 @@ def _operator(st: _State, op: str, stack: list[float]) -> None:
         st.ctm = st.ctm @ Affine.translation(stack[-2], stack[-1])
     elif op == 'rotate' and stack:
         st.ctm = st.ctm @ Affine.rotation(stack[-1])
+    elif op in _PS_PLACE:                                # ses nombres viennent d'un calcul non fait
+        st.lose_place()
     elif op in ('np', 'newpath', 'showpage', 'initgraphics') or op in _PS_CLIP_NEWPATH:
         st.end(keep=False)
     elif op in ('cp', 'closepath', 'h', 'H'):

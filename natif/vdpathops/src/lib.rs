@@ -15,7 +15,7 @@
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use vectorcraft_geom::kurbo::{BezPath, Cap, Join, PathEl, Point};
+use vectorcraft_geom::kurbo::{BezPath, Cap, CubicBez, Join, ParamCurve, PathEl, Point, QuadBez};
 use vectorcraft_geom::{FillRule, PathData};
 use vectorcraft_pathops as po;
 
@@ -28,6 +28,7 @@ mod isoline;
 mod simplify;
 mod gil;
 mod geom;
+mod reste;
 mod decal;
 mod post;
 mod texte;
@@ -48,9 +49,30 @@ fn pt(v: &[f64], i: usize) -> PyResult<Point> {
     }
 }
 
+/// Un contour fermé fait d'une seule courbe (une goutte, un pétale) : le moteur n'y voit qu'un point et l'oubliait
+/// (aire nulle, forme perdue par un décalage ou un booléen). Coupée en deux au milieu, la même courbe est gardée.
+fn split_loop(bp: &mut BezPath) {
+    let [.., PathEl::MoveTo(a), last] = *bp.elements() else { return };
+    let whole = match last {
+        PathEl::CurveTo(b, c, d) => CubicBez::new(a, b, c, d),
+        PathEl::QuadTo(b, c) => QuadBez::new(a, b, c).raise(),
+        _ => return,
+    };
+    // (le moteur confond des bouts plus proches ; une courbe réduite à un point reste un point)
+    if a.distance(whole.p3) < 1e-7 && a.distance(whole.p1).max(a.distance(whole.p2)) > 1e-6 {
+        let (p, q) = whole.subdivide();
+        bp.pop();
+        bp.curve_to(p.p1, p.p2, p.p3);
+        bp.curve_to(q.p1, q.p2, q.p3);
+    }
+}
+
 fn to_bez(ops: &[Op]) -> PyResult<BezPath> {
     let mut bp = BezPath::new();
     for (code, v) in ops {
+        if *code == 4 {
+            split_loop(&mut bp);
+        }
         match code {
             0 => bp.move_to(pt(v, 0)?),
             1 => bp.line_to(pt(v, 0)?),
@@ -175,6 +197,7 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     simplify::register(m)?;
     gil::register(m)?;
     geom::register(m)?;
+    reste::register(m)?;
     decal::register(m)?;
     post::register(m)?;
     texte::register(m)?;

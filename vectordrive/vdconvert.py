@@ -610,7 +610,7 @@ def convert(src, fmt: str, out_dir=None, keep: bool = True) -> tuple:
     folder = pathlib.Path(out_dir) if out_dir else p.parent
     folder.mkdir(parents=True, exist_ok=True)
     dest = folder / f'{p.stem}.{fmt}'
-    if keep and dest.exists():
+    if dest.exists() and (keep or dest.samefile(p)):         # jamais l'original lui-même
         n = 2
         while (folder / f'{p.stem} ({n}).{fmt}').exists():
             n += 1

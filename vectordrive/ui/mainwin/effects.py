@@ -195,6 +195,11 @@ class EffectsMixin:
         g = self._minimal_group(g, tr('Hachures'))
         if g is not None:
             self._replace_selection([g], used=self._closed_leaves())
+        few = HT.skipped_lines(source, spec)
+        if few:                                          # (avant : hachures absentes ou en partie, sans un mot)
+            from ...core.hatch_patterns import MAX_FAMILY_LINES
+            self.statusBar().showMessage(tr('Motif trop serré : {0} famille(s) de plus de {1} traits non tracée(s) — '
+                                            'agrandir l’échelle').format(few, MAX_FAMILY_LINES), 15000)
 
     def edit_hatch(self, g: Group) -> None:
         from ...core import hatch as HT

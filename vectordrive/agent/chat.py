@@ -740,13 +740,21 @@ def _post(url: str, key: str, body: dict) -> dict:
     try:
         opener = urllib.request.build_opener(_NoRedirect())
         with opener.open(req, timeout=TIMEOUT_S) as r:   # noqa: S310 — adresse réglée par l'utilisateur, vérifiée
-            return json.loads(r.read().decode('utf-8'))
+            raw = r.read()
+        try:
+            return json.loads(raw.decode('utf-8'))
+        except ValueError:                               # la page d'un proxy, d'un autre service…
+            raise BadAnswer() from None
     except urllib.error.HTTPError as ex:
         try:
             detail = ex.read().decode('utf-8', 'replace')[:300]
         except OSError:
             detail = ''
         raise ProviderError(ex.code, detail) from None
+
+
+class BadAnswer(Exception):
+    """La réponse n'est pas celle d'un service d'assistant (page d'un proxy, autre adresse)."""
 
 
 class ProviderError(Exception):
@@ -803,8 +811,12 @@ class _Chat:
             self.conv.before_turn(self.messages[1:])
             data = self.post({'model': self.conv.model, 'messages': self.messages, 'tools': self.tools,
                               'tool_choice': 'auto', 'max_tokens': MAX_TOKENS})
+            got = data.get('choices') if isinstance(data, dict) else None
+            if not isinstance(got, list) or not all(isinstance(c, dict) and isinstance(
+                    c.get('message') or {}, dict) for c in got):
+                raise BadAnswer()
             self.conv.usage(_usage_chat(data))
-            choice = (data.get('choices') or [{}])[0]
+            choice = (got or [{}])[0]
             msg = choice.get('message') or {}
             content = msg.get('content') or ''
             if isinstance(content, list):                # des morceaux typés : le texte seulement

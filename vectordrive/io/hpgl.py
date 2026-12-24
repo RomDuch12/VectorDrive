@@ -29,6 +29,7 @@ _ETX = '\x03'                                             # fin de texte par dé
 _TEXT_OPS = ('LB', 'BL', 'WD')                            # suivis d'un texte, jusqu'au caractère de fin
 _DEVICE = re.compile(r'\x1b\.(?:[@HIMNPQST][^:]*:|.)', re.S)      # réglages du traceur : ESC.Y, ESC.@…:
 _ENTER = re.compile(r'\x1b%-?\d*B')                       # entrée en HP-GL/2
+_PJL = re.compile(r'@PJL ENTER LANGUAGE ?= ?HPGL2?[ \t]*\r?\n', re.I)     # entrée par le pilote, sans ESC%…B
 _LEAVE = re.compile(r'\x1b%-?\d*[AX]')                    # retour au PCL, fin de travail
 _ROTATIONS = {0: (1, 0, 0, 1), 90: (0, 1, -1, 0), 180: (-1, 0, 0, -1), 270: (0, -1, 1, 0)}
 
@@ -38,6 +39,10 @@ def _unwrap(text: str) -> str | None:
     HP-GL/2. None : il n'y a là que du PCL."""
     if '\x1b%' in text:
         parts, pos = [], 0
+        m = _PJL.search(text)
+        if m and not _ENTER.search(text, m.end()):
+            e = text.find('\x1b%', m.end())
+            return _DEVICE.sub('', text[m.end():e if e >= 0 else len(text)])
         while True:
             m = _ENTER.search(text, pos)
             if m is None:
@@ -597,6 +602,9 @@ def read(path) -> Document:
         items += [t for pen, t in st.texts if pen == p]
         layers.append(Layer(name=f'Plume {p}', tool=tool, items=items))
     doc.layers = layers
+    if st.down and text.rstrip()[-1:] in tuple('0123456789,.-'):     # finit au milieu d'un trait, plume baissée
+        from .file_check import cut_note
+        doc.report.append(cut_note())
     if st.texts:
         doc.report.append(f'{len(st.texts)} texte(s) HPGL repris en {LABEL_FONT} : même place et même largeur, mais '
                           'le traceur les dessinait avec sa propre police')

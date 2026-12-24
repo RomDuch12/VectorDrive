@@ -19,14 +19,17 @@ demandé vaut une fois l'outil au fond."""
 from __future__ import annotations
 
 import copy
+import json
 import math
+import re
+import unicodedata
 from functools import lru_cache
 from types import SimpleNamespace
 
 import numpy as np
 
 from . import troch_native
-from .model import Move, Rate, op_feed, troch_auto
+from .model import Move, Operation, Rate, op_feed, troch_auto
 
 #: géométries : ce qu'on usine
 GEOMETRIES = ('rainure', 'detourage', 'poche')
@@ -39,7 +42,9 @@ WIDTH_RATIO = 1.5
 #: plus grand angle accepté : au-delà de 120° ce n'est plus du trochoïdal
 ANGLE_MAX = 120.0
 #: mode automatique : l'avance de la fiche, relevée de l'amincissement du copeau, jamais plus que tant de fois
-THIN_MAX = 1.5
+THIN_MAX = 2.0
+#: … et dans un parcours calculé avant ce plafond (`Operation.troch_rule` 0), tant qu'il n'est pas recalculé
+THIN_BEFORE = 1.5
 #: … et le retour, qui ne coupe pas, tant de fois plus vite que la coupe
 BACK_RATIO = 1.5
 #: le champ du pas, selon son unité
@@ -56,6 +61,15 @@ NOTCHES = (('prudent', 'Prudent', 0), ('courant', 'Courant', 50), ('pousse', 'Po
 #: garde ce copeau) et retour (fois l'avance de coupe)
 PUSH = {'pct': (5.0, STEP_PCT, 15.0), 'down': (0.5, 1.0, 1.0), 'chip': (0.8, 1.0, 1.0), 'corner': (0.7, 1.0, 1.0),
         'back': (1.0, BACK_RATIO, 2.0)}
+#: le tableau des crans par matière : ce que l'utilisateur y règle, sa clé dans les réglages, ses bornes (ap jamais plus
+#: que la longueur utile)
+TABLE_KEYS = ('pct', 'down')
+TABLE_KEY = 'fao/trochoidal_crans'
+TABLE_LIMITS = {'pct': (0.2, 75.0), 'down': (0.05, 1.0)}
+#: matières du tableau (noms et motifs de `io.mail_request.MATERIALS`) ; toutes partent de
+#: `PUSH` ; '' : « Autre matière »
+MATERIALS = ('Laiton', 'Aluminium', 'Acier', 'Inox', 'Cuivre', 'Bronze', 'Composite aluminium', 'PMMA', 'Polycarbonate',
+             'PVC', 'Stratifié', 'Plastique', 'Bois')
 #: fraise longue : au-delà de tant de fois le Ø, le haut du curseur se resserre, jusqu'à `PUSH_LEAST`
 SLENDER, PUSH_LEAST = 4.0, 50
 #: fraise fine (Ø, mm) : le curseur ne dépasse pas `PUSH_THIN`
@@ -153,13 +167,130 @@ def push_most(tool) -> tuple:
     return most, 'longue' if most < 100 else ''
 
 
+# --- les crans par matière -----------------------------------------------------------------
+def folded(text: str) -> str:
+    """Un nom de matière sans accents, casse ni espaces doubles."""
+    plain = unicodedata.normalize('NFD', str(text or '').casefold())
+    return ' '.join(''.join(c for c in plain if unicodedata.category(c) != 'Mn').split())
+
+
+def plain_row() -> dict:
+    """Les crans d'origine, les mêmes pour toutes les matières."""
+    return {k: PUSH[k] for k in TABLE_KEYS}
+
+
+def clean_row(row, base: dict | None = None) -> dict:
+    """Une ligne du tableau bornée ; une valeur manquante ou illisible : celle de `base` (d'office, l'origine)."""
+    base, out = base or plain_row(), {}
+    for k in TABLE_KEYS:
+        got = row.get(k) if isinstance(row, dict) else None
+        got = got if isinstance(got, (list, tuple)) and len(got) == len(NOTCHES) else base[k]
+        vals = []
+        for v, b in zip(got, base[k]):
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = b
+            vals.append(min(TABLE_LIMITS[k][1], max(TABLE_LIMITS[k][0], v)) if math.isfinite(v) else b)
+        out[k] = tuple(vals)
+    return out
+
+
+def ordered_table(table: dict) -> dict:
+    """Le tableau dans son ordre : les matières connues, celles de l'utilisateur, « Autre matière »."""
+    own = sorted((n for n in table if n and n not in MATERIALS), key=folded)
+    return {n: table.get(n) or plain_row() for n in (*MATERIALS, *own, '')}
+
+
+def load_table(settings) -> dict:
+    """{matière: {'pct': (…), 'down': (…)}} : le tableau de l'utilisateur ; illisible : celui d'origine."""
+    raw = settings.value(TABLE_KEY, '') if settings is not None else ''
+    try:
+        data = json.loads(raw) if isinstance(raw, str) and raw else {}
+    except ValueError:
+        data = {}
+    return ordered_table({str(n): clean_row(r) for n, r in data.items()} if isinstance(data, dict) else {})
+
+
+def save_table(settings, table: dict) -> None:
+    """Garde ce que l'utilisateur a changé ou ajouté (les réglages survivent aux mises à jour)."""
+    keep = {n: {k: list(v) for k, v in clean_row(r).items()} for n, r in table.items()
+            if clean_row(r) != plain_row() or (n and n not in MATERIALS)}
+    settings.setValue(TABLE_KEY, json.dumps(keep, ensure_ascii=False))
+
+
+def drawing_material(doc) -> str:
+    """La matière que dit le dessin : celle de sa plaque, sinon de son brut (2D, puis 3D) ; '' : aucune."""
+    extra = getattr(doc, 'extra', None)
+    fao = extra.get('fao') if isinstance(extra, dict) else None
+    fao = fao if isinstance(fao, dict) else {}
+    said = [getattr(getattr(doc, 'plate', None), 'material', '')]
+    said += [(fao.get(k) or {}).get('material') for k in ('stock2d', 'stock3d') if isinstance(fao.get(k), dict)]
+    return next((str(v).strip() for v in said if str(v or '').strip()), '')
+
+
+def material_row(text: str, table: dict) -> str:
+    """La ligne du tableau pour la matière `text` : le même nom, sinon la seule matière que `text` cite (« Laiton
+    CuZn39 » : Laiton ; « acier inoxydable » : Inox) ; aucune, ou plusieurs : '' (« Autre matière »)."""
+    want = folded(text)
+    if not want:
+        return ''
+    for n in table:
+        if n and folded(n) == want:
+            return n
+    from ..io.mail_request import MATERIALS as KNOWN     # les mêmes noms que ceux lus dans une demande
+    words, found = dict(KNOWN), []
+    for n in table:
+        if n:
+            pat = words.get(n) if n in MATERIALS else None
+            where, pat = (str(text), pat) if pat else (want, re.escape(folded(n)))
+            found += [(n, m.start(), m.end()) for m in re.finditer(rf'(?<![\w])(?:{pat})(?![\w])', where, re.I)]
+    # un nom dans un plus long (« alu » dans « composite alu ») ne compte pas
+    names = {n for n, a, b in found if not any(c <= a and b <= d and d - c > b - a for _m, c, d in found)}
+    return names.pop() if len(names) == 1 else ''
+
+
+def taken(name: str, table: dict) -> dict:
+    """La ligne `name` du tableau, telle qu'une opération la garde (`Operation.troch_table`)."""
+    name = name if name in table else ''
+    return {'mat': name, **{k: list(v) for k, v in clean_row(table.get(name)).items()}}
+
+
+def adopted(doc, settings) -> dict:
+    """Ce que prend une opération neuve : la ligne de la matière du dessin."""
+    table = load_table(settings)
+    return taken(material_row(drawing_material(doc), table), table)
+
+
+def aged(ops) -> set:
+    """Les opérations à l'avance automatique calculées avant le plafond d'aujourd'hui."""
+    return {o.id for o in ops if troch_auto(o) and not _f(o, 'feed') > 0 and o.troch_rule < Operation.troch_rule}
+
+
+def renew(ops) -> list:
+    """Avant un calcul : ces opérations (`aged`) passent au plafond d'aujourd'hui ; rend celles qui changent."""
+    ids = aged(ops)
+    changed = [o for o in ops if o.id in ids]
+    for o in changed:
+        o.troch_rule = Operation.troch_rule
+    return changed
+
+
+def thin_max(op) -> float:
+    """L'avance automatique ne dépasse pas tant de fois celle de la fiche."""
+    return THIN_MAX if int(_f(op, 'troch_rule')) >= 1 else THIN_BEFORE
+
+
 def pushed(op, tool) -> SimpleNamespace:
-    """Ce que règle le curseur d'agressivité de l'opération pour cet outil : `PUSH`, entre ses crans."""
+    """Ce que règle le curseur d'agressivité de l'opération pour cet outil : `PUSH`, ae et ap tels que l'opération les a
+    pris au tableau de sa matière (`troch_table`), entre les crans."""
     most, why = push_most(tool)
     asked = min(100, max(0, int(_f(op, 'troch_push'))))
     at = min(asked, most)
+    table = getattr(op, 'troch_table', None)
+    notches = {**PUSH, **clean_row(table)} if table else PUSH
     return SimpleNamespace(at=at, most=most, why=why, held=asked > most,
-                           **{k: float(np.interp(at, (0, 50, 100), v)) for k, v in PUSH.items()})
+                           **{k: float(np.interp(at, (0, 50, 100), v)) for k, v in notches.items()})
 
 
 def resolved(op, tool):
@@ -211,16 +342,21 @@ def _step(by: str, pct: float, pitch: float, angle: float, loop: float, D: float
 
 def thinning(op, tool) -> float:
     """Mode automatique : ce qui multiplie l'avance de la fiche de l'outil. Sous 90° d'engagement le copeau est plus
-    mince que l'avance par dent (× sinus de l'angle) ; l'avance le compense, au plus × `THIN_MAX` ; le bas du curseur
+    mince que l'avance par dent (× sinus de l'angle) ; l'avance le compense, au plus × `thin_max` ; le bas du curseur
     vise un copeau plus mince que celui de la fiche."""
     D = float(getattr(tool, 'diameter', 0.0) or 0.0)
     if D <= 0:
         return 1.0
-    chip = pushed(op, tool).chip
+    chip, most = pushed(op, tool).chip, thin_max(op)
     op = resolved(op, tool)
     loop = max(_reference(op, D)[3], 0.03 * D)
     angle = _step(op.troch_by, _f(op, 'troch_pct'), _f(op, 'troch_pitch'), _f(op, 'troch_angle'), loop, D)[1]
-    return chip * min(THIN_MAX, 1 / math.sin(math.radians(min(90.0, max(1.0, angle)))))
+    return chip * min(most, slimming(angle))
+
+
+def slimming(angle: float) -> float:
+    """Ce que l'avance doit gagner pour rendre au copeau l'épaisseur que lui ôte un engagement de `angle` °."""
+    return 1 / math.sin(math.radians(min(90.0, max(1.0, angle))))
 
 
 def settings(op, tool, depth: float | None = None):
@@ -272,6 +408,7 @@ def settings(op, tool, depth: float | None = None):
     s.feed = op_feed(op, tool)
     s.sheet = _f(op, 'feed') or float(getattr(tool, 'feed', 0.0) or 0.0)     # donnée par l'opération ou la fiche
     s.gain = s.feed / s.sheet if s.sheet > 0 else 1.0    # mode automatique : l'amincissement du copeau
+    s.thin, s.thin_max = slimming(s.angle), thin_max(op)     # … ce qu'il demande, et le plafond
     if s.auto and s.sheet <= 0:
         s.notes.append('usinage trochoïdal : la fiche de l’outil n’a pas d’avance — la donner dans « Vitesses »')
     if s.auto:                                           # dans les angles : l'avance de la fiche, sans la compenser

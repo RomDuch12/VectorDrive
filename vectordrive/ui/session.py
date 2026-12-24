@@ -254,7 +254,7 @@ def snapshot(win) -> dict:
         snap = native.snapshot(t.doc) if keep_doc and not t.pristine() else None
         docs.append((entry, snap, list(t.toolpaths) if t.toolpaths else None))
     r = win.ribbon
-    return {'docs': docs, 'serial': next(_SERIAL),
+    return {'docs': docs, 'serial': next(_SERIAL), 'pris': time.time(),
             'written': dict(getattr(win, '_session_written', {}) or {}), 'win': win,
             'names': win.__dict__.setdefault('_session_names', {}),
             'abris': [mark for _n, _f, mark in getattr(win, '_safe_drops', ()) if mark],
@@ -281,6 +281,12 @@ def _there(path) -> bool:
     if threading.current_thread() is threading.main_thread():
         return True
     return netguard.probe(os.stat, path, None) is not None
+
+
+def _away(path) -> bool:
+    """Le fichier est sur un partage qui vient de ne pas répondre (pas : effacé, le partage répondant)."""
+    from ..core import netguard
+    return bool(path) and netguard.is_remote(path) and netguard.is_down(path)
 
 
 def _stamp_seen(win, path):
@@ -427,13 +433,17 @@ def _write(snap: dict, folder: pathlib.Path, where: str, serial: int) -> pathlib
     names: dict = {}
     pending = list(snap.get('pending') or [])            # (15/12) entrées de la session encore en lecture : gardées
     pending += [dict(u['e'], rank=u['k']) for u in snap.get('unread') or ()      # (de ce dossier-ci) et pas
-                if u['dir'] == where and (folder / u['e']['file']).exists()]     # lisibles à la reprise
+                if u['dir'] == where and (not u['e'].get('file') or (folder / u['e']['file']).exists())]    # lisibles à
+    here = {os.path.normcase(e['path']) for e, _s, _p in snap['docs'] if e.get('path')}      # la reprise ; rouvert
+    pending = [p for p in pending if p.get('file') or not p.get('path')                      # depuis : plus en attente
+               or os.path.normcase(p['path']) not in here]
     taken = {p['file'] for p in pending if p.get('file')}               # telles quelles, leurs fichiers aussi
     files = snap.get('names')
     files = {} if files is None else files               # {(dossier, uid de l'onglet) : nom de son dessin}
     for n, (entry, doc_snap, paths) in enumerate(snap['docs']):
         e = dict(entry)
         uid = e.pop('uid', None) or str(n)
+        e['onglet'] = uid                                # fermé et gardé ensuite, avant un arrêt : reconnu (`_closed`)
         if doc_snap is not None:
             e['file'] = _drawing_name(files, uid, n, folder, taken)
             src = native.vnd_source(doc_snap)
@@ -471,6 +481,8 @@ def _write(snap: dict, folder: pathlib.Path, where: str, serial: int) -> pathlib
     _SOURCE_NAMES = names
     index = {'version': VERSION, 'app': __version__, 'saved': dt.datetime.now().isoformat(timespec='seconds'), 'docs': entries,
              'ribbon': snap.get('ribbon', ''), 'geometry': snap.get('geometry', ''), 'state': snap.get('state', '')}
+    if snap.get('pris'):
+        index['pris'] = snap['pris']                     # quand cet état a été relevé
     if snap.get('abris'):                                # dessins d'ici dont l'abri n'est pas encore effacé
         index['abris'] = snap['abris']                   # (`MainWindow._once_safe`)
     text = json.dumps(index, ensure_ascii=False, indent=1).encode('utf-8')
@@ -540,6 +552,21 @@ def restore(win, folder) -> int:
     return job.finish()
 
 
+def _closed(folder: pathlib.Path, index: dict) -> set:
+    """Les onglets de la session fermés après son dernier enregistrement, juste avant un arrêt brutal : gardés entiers
+    dans « Rouvrir un onglet fermé », ils ne reviennent pas en plus (24/12). Au moindre doute (heure inconnue, copie
+    abîmée) : rouvert, comme avant."""
+    from . import closed_store
+    taken = index.get('pris')
+    ids = {e.get('onglet') for e in index['docs'] if e.get('onglet')}
+    if not isinstance(taken, (int, float)) or not ids or folder.parent.name == 'session_maj':
+        return set()
+    try:
+        return {k.uid for k in closed_store.entries() if k.uid in ids and k.when > taken and not closed_store.broken(k)}
+    except OSError:
+        return set()
+
+
 class Reopen:
     """La session rouverte. D'un tenant (`steps` faux : comme avant, chaque onglet affiché à son tour) ou pas à pas
     (`steps`, `run_steps` : fenêtre montrée au lancement — 15/12, 8 onglets de 20 000 objets = 6,8 s d'un seul
@@ -555,9 +582,11 @@ class Reopen:
 
     def __init__(self, win, folder, index: dict, steps: bool = False):
         self.win, self.folder, self.index, self.steps = win, pathlib.Path(folder), index, steps
-        docs = list(enumerate(index['docs']))
+        gone = _closed(self.folder, index)
+        docs = [(k, e) for k, e in enumerate(index['docs']) if e.get('onglet') not in gone]
         cur = next((k for k, e in docs if e.get('current')), None) if steps else None
-        self.todo = docs if cur is None else [docs[cur]] + [x for x in docs if x[0] != cur]   # [(rang, entrée)]
+        front = [x for x in docs if x[0] == cur]
+        self.todo = front + [x for x in docs if x[0] != cur]                                  # [(rang, entrée)]
         self.restored, self.missing, self.current = 0, [], None
         self.aside: list = []                            # dessins abîmés, mis de côté (`_spare`)
         self.unread = 0                                  # pas lisibles à l'instant : au prochain lancement
@@ -618,6 +647,9 @@ class Reopen:
         leur propre garde (`MainWindow.reopen_after_update`)."""
         from . import closed_store
         name = e.get('file')
+        if not name and self.folder.parent.name != 'session_maj' and _away(e.get('path')):
+            self._later(k, e)                              # rien n'est perdu : son partage ne répond pas (24/12)
+            return
         if not name or not (self.folder / name).exists() or self.folder.parent.name == 'session_maj':
             return
         if closed_store.broken(closed_store.Kept({'file': name}, self.folder)):
@@ -632,6 +664,10 @@ class Reopen:
                 return
             except OSError:                                # tenu : gardé comme les autres
                 pass
+        self._later(k, e)
+
+    def _later(self, k: int, e: dict) -> None:
+        """L'entrée `e` gardée telle quelle dans la session : reprise au prochain lancement."""
         self.win.__dict__.setdefault('_session_unread', []).append(
             {'k': k, 'e': dict(e, current=False), 'dir': os.path.normcase(os.path.abspath(self.folder))})
         self.unread += 1

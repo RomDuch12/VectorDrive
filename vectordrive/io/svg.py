@@ -29,6 +29,10 @@ UNIT_MM = {'mm': 1.0, 'cm': 10.0, 'in': 25.4, 'pt': 25.4 / 72, 'pc': 25.4 / 6,
 _NUM = re.compile(r'[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?')
 
 
+#: caractères interdits dans un XML : un seul, dans un nom de calque, et le fichier ne s'ouvre plus nulle part
+_NOT_XML = re.compile('[^\\t\\n\\r\\x20-\\ud7ff\\ue000-\\ufffd\\U00010000-\\U0010ffff]')
+
+
 class SvgError(ValueError):
     pass
 
@@ -540,6 +544,8 @@ def read_data(raw: bytes, source: str = '') -> Document:
     def walk(el, m: Affine, layer_name: str, out: list, depth=0, paint=FIRST, port=port):
         tag = el.tag.replace(SVG_NS, '') if isinstance(el.tag, str) else ''
         st = _style(el)
+        if (el.get('clip-path') or el.get('mask') or st.get('clip-path') or st.get('mask') or 'none') != 'none':
+            left['clip'] += 1
         paint = _inherit(el, st, paint)                  # trait et fond, visibilité, police : hérités
         color = parse_css(paint['stroke']) or parse_css(paint['fill'])
         if st.get('display') == 'none' or tag in ('defs', 'symbol', 'clipPath', 'mask',
@@ -565,7 +571,9 @@ def read_data(raw: bytes, source: str = '') -> Document:
             ref = ids.get((el.get(XLINK) or el.get('href') or '').lstrip('#'))
             if ref is not None and (id(ref) in using or (using and uses[0] >= USE_MAX)):
                 uses[1] += 1                             # se cite lui-même, ou trop de copies imbriquées : pas suivi
-            elif ref is not None:
+            elif ref is None:
+                left['use'] += 1
+            else:
                 uses[0] += bool(using)                   # (une copie à plat dans le dessin ne compte pas)
                 using.add(id(ref))
                 at = mm @ Affine.translation(*spot(el, port))
@@ -589,7 +597,17 @@ def read_data(raw: bytes, source: str = '') -> Document:
             return
         if paint['visibility'] in ('hidden', 'collapse'):
             return
+        if tag == 'image':
+            left['image'] += 1
+            return
+        if tag == 'foreignObject':
+            left['text'] += 1
+            return
         if tag == 'text':
+            if any(ch.tag == SVG_NS + 'textPath' for ch in el.iter()):
+                left['text'] += 1
+                return
+            left['spread'] += _spread(el)
             try:
                 t = _svg_text(el, mm, font_notes, paint, port)
             except Exception as ex:                      # texte abîmé : signalé, le reste continue
@@ -605,12 +623,22 @@ def read_data(raw: bytes, source: str = '') -> Document:
             out.append(Shape(path=p, name=el.get('id') or '', tool=colors.tool(color)))
 
     texts, font_notes = [0], set()
+    left = dict.fromkeys(('image', 'text', 'use', 'clip', 'spread'), 0)      # ce qui n'est pas repris : dit
     uses, using = [0, 0], set()                          # copies suivies et laissées ; `<use>` en cours de lecture
     walk(root, top, 'Calque 1', [])
+    from ..i18n import tr
     if uses[1]:
-        from ..i18n import tr
         doc.report.insert(0, tr('SVG : {0} copie(s) <use> non lue(s) (copies qui se citent elles-mêmes, ou plus de '
                                 '{1} copies imbriquées) — dessin partiel').format(uses[1], USE_MAX))
+    for key, words in (('image', tr('{0} image(s) du SVG ignorée(s)')),
+                       ('text', tr('{0} texte(s) du SVG non lu(s) (sur une courbe, ou en HTML) : à vectoriser dans le '
+                                   'logiciel d’origine')),
+                       ('use', tr('{0} copie(s) d’un objet absent du SVG')),
+                       ('clip', tr('{0} détourage(s) du SVG non appliqué(s) : les formes sont entières')),
+                       ('spread', tr('{0} texte(s) du SVG écrit(s) d’un trait, alors que leurs morceaux avaient chacun '
+                                     'leur place : à comparer avec l’original'))):
+        if left[key]:
+            doc.report.append(words.format(left[key]))
     if texts[0]:
         doc.report.append(f'{texts[0]} texte(s) SVG repris en textes vivants')
         doc.report.extend(sorted(font_notes))
@@ -672,6 +700,21 @@ def _svg_font(families: str | None, notes: set) -> tuple[str, float]:
         m = fonts.metrics(*f)
         ratio = m['cap'] / m['upem']
     return 'Arial', ratio
+
+
+def _spread(el) -> bool:
+    """Des morceaux d'une même ligne du texte ont chacun leur abscisse (colonnes, lettres espacées une à une)."""
+    y, seen = el.get('y'), bool((el.text or '').strip())
+    for ch in el.iter():
+        if len((ch.get('x') or '').replace(',', ' ').split()) > 1:
+            return True
+        if ch is el:
+            continue
+        if ch.get('x') and seen and ch.get('dy') is None and ch.get('y') in (None, y):
+            return True
+        y = ch.get('y') or y
+        seen = seen or bool(''.join(ch.itertext()).strip())
+    return False
 
 
 def _svg_text(el, mm: Affine, notes: set, given: dict, port=None):
@@ -794,14 +837,15 @@ def to_string(doc: Document, *, include_plate: bool = True, note: bool = False) 
         if not p:
             return
         color = doc.item_color(it)
-        fill = color if getattr(it, 'filled', False) else 'none'
+        # pair-impair, comme à l'écran : sans cela un autre logiciel bouche les trous de même sens
+        fill = f'{color}" fill-rule="evenodd' if getattr(it, 'filled', False) else 'none'
         lines.append(f'{indent}<path d="{path_d(p, H)}" fill="{fill}" stroke="{color}" '
                      f'stroke-width="0.1"/>')
 
     for L in doc.layers:
         if not L.visible:
             continue
-        name = L.name.replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;')
+        name = _NOT_XML.sub('', L.name).replace('&', '&amp;').replace('"', '&quot;').replace('<', '&lt;')
         lines.append(f'<g inkscape:groupmode="layer" inkscape:label="{name}">')
         for it in L.items:
             emit(it, '  ')

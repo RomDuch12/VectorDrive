@@ -809,6 +809,10 @@ class ShapesMixin:
         shapes = [sh for sh, _src in got]
         if not shapes:
             return
+        if len(got) == len(sel) and all(isinstance(it, Shape) for it in sel) and all(
+                C.same_shape(a, b) for a, b in zip(sel, shapes)):
+            self.statusBar().showMessage(tr('Rien à changer.'), 4000)
+            return
         rep = {id(it): [] for it in sel}                 # chaque forme dans le calque, au rang de l'objet d'où vient
         for sh, src in got:                              # son contour extérieur ; images et textes sans tracé restent
             rep[id(src.top)].append(sh)
@@ -939,7 +943,8 @@ class ShapesMixin:
         if nb is None or ob is None:                         # (vide : l'objet reste tel qu'il était)
             self._nothing_placed()
             return
-        new = new.transformed(Affine.translation(ob[0] - nb[0], ob[3] - nb[3]))
+        from ...core.document import placed_like
+        new = placed_like(new, old, top=True)                # tourné, il le reste (24/12)
         self.push_undo()
         out = self._replace_in_layers([old], {id(old): [new]})
         self.canvas.invalidate()

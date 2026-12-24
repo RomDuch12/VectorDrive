@@ -304,7 +304,7 @@ def selection_document(src, items: list):
     return doc
 
 
-def export_items(win, items: list, path: str, options: dict | None = None, selection: bool = False) -> None:
+def export_items(win, items: list, path: str, options: dict | None = None, selection: bool = False) -> list:
     """Écrit `items` (copies, à leur place, dans leurs calques) dans `path`,
     selon son extension : image (réglages des images), VND (textes vivants ou
     non), autre format. `selection` : c'est la sélection seule — dans un
@@ -337,8 +337,10 @@ def export_items(win, items: list, path: str, options: dict | None = None, selec
                                  tool_colors=bool(getattr(win.canvas, 'tool_colors', True)),   # comme à l'écran
                                  orientation=bool(getattr(win.canvas, 'show_direction', False)))
         raster.write(doc, path, spec)
-        return
+        return []
+    n = len(doc.report)
     registry.save_document(doc, path)
+    return doc.report[n:]                                # ce que ce format n'a pas gardé
 
 
 def verify_export(path: str, expected: int | None = None) -> tuple[bool, str]:
@@ -407,15 +409,15 @@ def run(win) -> str | None:
     if not win.vnd_partial_guard(path):
         return None
     items = sel if only else [it for L in win.canvas.doc.layers for it in L.items]
-    expected = None
+    expected, left = None, None
     try:
         if fmt.export is not None and not only:
             fmt.export(win, path)                       # format d'un plugin : sa fenêtre de réglages
         else:
             from .progress import Cancelled, run
             try:                                         # dans le fil de calcul : la fenêtre reste vivante
-                run(win, tr('Exporter : {0}').format(pathlib.Path(path).name), export_items, win, items, path,
-                    cur['options'], only)
+                left = run(win, tr('Exporter : {0}').format(pathlib.Path(path).name), export_items, win, items,
+                           path, cur['options'], only)
             except Cancelled:
                 return None
             written = selection_document(win.canvas.doc, items)
@@ -453,7 +455,7 @@ def run(win) -> str | None:
     if expected is not None:                             # image retouchée à l'écran, écrite telle quelle : dit (19/12)
         from ..core.underlay import file_note
         note = file_note(written, path)
-        text += '\n' + note if note else ''
+        text += ''.join(f'\n{n}' for n in (*(left or ())[:3], note) if n)
     box = done_message(win, tr('Exporter'), text, path)
     if not ok:
         box.setIcon(QMessageBox.Icon.Warning)

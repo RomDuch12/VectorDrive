@@ -264,7 +264,7 @@ class TextLayoutMixin:
             QMessageBox.information(self, tr('Texte sur courbe'), tr('Un texte sur courbe tient sur une seule ligne.'))
             return
         self.push_undo(tr('Texte sur courbe'))
-        for k in ('box', 'fit', 'arc', 'arc_warp', 'path_offset'):
+        for k in ('box', 'fit', 'arc', 'arc_warp', 'path_offset', 'path_mirror'):
             t.extra.pop(k, None)
         t.extra['on_path'] = curve.path.contours[0]
         t.outline = TX.outline_for(t)
@@ -379,7 +379,7 @@ class TextLayoutMixin:
         self.push_undo(tr('Texte en arc'))
         t = target
         t.text, t.font, t.size, t.spacing, t.align = v['text'], v['font'], v['height'], v['spacing'], 'center'
-        for k in ('fit', 'box', 'arc_warp'):
+        for k in ('fit', 'box', 'arc_warp', 'path_mirror'):
             t.extra.pop(k, None)
         t.extra['arc'] = arc
         t.outline = TX.outline_for(t)

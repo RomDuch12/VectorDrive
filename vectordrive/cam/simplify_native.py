@@ -21,8 +21,8 @@ try:
 except ImportError:                              # pragma: no cover
     _mod = None
 
-#: version des fonctions de simplification attendue du moteur natif
-API = 1
+#: version des fonctions de simplification attendue du moteur natif (2 : points remis, `within`)
+API = 2
 #: forcer le calcul Python (comparaison, diagnostic)
 FORCE_PYTHON = os.environ.get('VECTORDRIVE_SIMPLIFIE_PYTHON', '').strip() not in ('', '0')
 #: le moteur natif, ou None : repli Python (les essais le remplacent par None pour comparer)
@@ -31,6 +31,39 @@ NATIVE = _mod if _mod is not None and getattr(_mod, 'SIMPLIFY_API', 0) >= API an
 _LOCK = threading.Lock()
 _SURE = None                                     # le moteur dont la sonde a réussi
 _ERRORS = (TypeError, ValueError, OverflowError, BufferError, MemoryError)
+
+
+def within(pts: list, kept: list, tol) -> list:
+    """`kept` (rangs croissants dans `pts`, premier et dernier compris) complété des rangs qu'il faut pour qu'aucun
+    point ne soit à plus de `tol` du trajet : entre deux points gardés, le plus éloigné est remis, et ainsi de suite
+    de part et d'autre. Le premier tri ne regarde qu'un point à la fois : sur une courbe douce, les écarts
+    s'additionnaient (24/12 : 0,5 mm mordu dans un dôme de rayon 100). Rien à remettre : `kept` lui-même. Même calcul
+    dans le moteur natif (`simplify.rs`)."""
+    todo = [(a, b) for a, b in zip(kept, kept[1:]) if b - a > 1]
+    if not todo:
+        return kept
+    try:
+        P = np.array(pts, dtype=np.float64)
+        lim = float(tol) + 1e-9                      # l'arrondi ne remet pas un point jugé à la tolérance
+    except (TypeError, ValueError, OverflowError):
+        return kept
+    if not np.abs(P).max() < 1e60:                   # valeurs folles : les carrés déborderaient
+        return kept
+    add = []
+    while todo:
+        a, b = todo.pop()
+        d, v = P[b] - P[a], P[a + 1:b] - P[a]
+        L2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+        if L2 > 0:
+            t = np.clip((v[:, 0] * d[0] + v[:, 1] * d[1] + v[:, 2] * d[2]) / L2, 0.0, 1.0)
+            v = v - t[:, None] * d
+        e2 = v[:, 0] * v[:, 0] + v[:, 1] * v[:, 1] + v[:, 2] * v[:, 2]
+        k = int(e2.argmax())
+        if e2[k] > lim * lim:
+            k += a + 1
+            add.append(k)
+            todo += [s for s in ((a, k), (k, b)) if s[1] - s[0] > 1]
+    return sorted(kept + add) if add else kept
 
 
 def _tol(tol):

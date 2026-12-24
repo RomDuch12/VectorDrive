@@ -427,12 +427,12 @@ class Unreadable(Base):
 
 class Rest(Base):
     def test_an_older_version_still_reads_the_session(self):
-        """La forme lue par la 1.224.0 est inchangée : même numéro, mêmes clés ; une clé de plus, qu'elle ignore."""
+        """La forme lue par la 1.224.0 est inchangée : même numéro, mêmes clés ; deux de plus, qu'elle ignore."""
         self.update_from_1224()
         self.close(self.open())
         index = json.loads((self.app / 'donnees' / 'session' / 'session.json').read_text(encoding='utf-8'))
         self.assertEqual(index['version'], GIVEN['session']['version'])
-        self.assertEqual(set(index) - set(GIVEN['session']), {'app'})
+        self.assertEqual(set(index) - set(GIVEN['session']), {'app', 'pris'})
         st = QSettings(str(self.app / 'VectorDrive.ini'), QSettings.Format.IniFormat)
         self.assertEqual(st.value('panneaux_colonnes/partage/couleur'), 'symbols|dessus')
 

@@ -176,6 +176,9 @@ def spec_of(g: Group) -> PlateSpec:
         dy = (cb[1] + cb[3]) / 2 - d['placed'][1]
         spec.code_frame = [spec.code_frame[0] + dx, spec.code_frame[1] + dy,
                            spec.code_frame[2] + dx, spec.code_frame[3] + dy]
+        if spec.text_frame:                              # (une rotation fige le texte : il n'a plus de cadre à lui)
+            spec.text_frame = [spec.text_frame[0] + dx, spec.text_frame[1] + dy,
+                               spec.text_frame[2] + dx, spec.text_frame[3] + dy]
     text = next((c for c in g.children if isinstance(c, Text)), None)
     if text is not None and 'box' in text.extra:
         b = text.extra['box']
@@ -186,10 +189,12 @@ def spec_of(g: Group) -> PlateSpec:
 
 def rebuild(g: Group, data: str | None = None, **changes) -> Group:
     """La plaque refaite (nouvelle donnée, ou autre réglage) : code et texte
-    toujours d'accord."""
-    spec = spec_of(g)
+    toujours d'accord, dans son orientation."""
+    from .document import pose_of
+    pose = pose_of(g)
+    spec = spec_of(g.transformed(pose.inverse()))
     if data is not None:
         spec.data = data
     for k, v in changes.items():
         setattr(spec, k, v)
-    return build(spec, g.tool)
+    return build(spec, g.tool).transformed(pose)

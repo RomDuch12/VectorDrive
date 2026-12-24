@@ -160,6 +160,22 @@ def _cuts(E, k0: int, k1: int, spacing: float):
         yield k, k * spacing, xs[a:b]
 
 
+def skipped(polys, lines, scale: float = 1.0, angle: float = 0.0) -> int:
+    """Combien de familles `segments` laisse de côté : plus de `MAX_FAMILY_LINES` traits (motif trop serré)."""
+    pts = [np.asarray(P, float) for P in polys if len(P) >= 3]
+    if not pts:
+        return 0
+    pts, n = np.concatenate(pts), 0
+    for fam in lines:
+        spacing = abs(fam.delta[1] * scale)
+        if not math.isfinite(spacing) or spacing < 1e-9 or (fam.dashes and not any(d >= 0 for d in fam.dashes)):
+            continue
+        ang = math.radians(fam.angle + angle)
+        v = pts[:, 1] * math.cos(ang) - pts[:, 0] * math.sin(ang)
+        n += float(v.max() - v.min()) / spacing > MAX_FAMILY_LINES
+    return n
+
+
 def segments(polys, lines, scale: float = 1.0, angle: float = 0.0, origin=(0.0, 0.0)):
     """(traits [(a, b)], points [p]) des familles `lines` dans les contours
     fermés `polys` (tableaux numpy de points, règle pair-impair) ; `scale`,

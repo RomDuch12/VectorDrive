@@ -60,7 +60,7 @@ INTENTS = {
     'cam': ('prepare CAM (machine, operations, computation, program)', ('cam',),
             ('fao', 'usin', 'operation', 'parcours', 'fraise', 'fraisage', 'gravure', 'grave', 'poche', 'contourn',
              'perc', 'machine', 'programme', 'gcode', 'g-code', 'laser', 'datron', 'cam', 'toolpath', 'mill',
-             'outil', 'profondeur', 'passe', 'vitesse', 'avance', 'engrav', 'pocket', 'drill')),
+             'outil', 'foret', 'bibliotheque', 'profondeur', 'passe', 'vitesse', 'avance', 'engrav', 'pocket', 'drill')),
     'step': ('make a STEP part', ('step',), ('step', '3d', 'piece', 'extru', 'vis ', 'ecrou', 'rondelle',
                                              'catalogue', 'assemblage', 'solide', 'screw', 'nut', 'washer', 'part')),
     'folders': ('look in the indexed folders', ('folders',), ('dossier', 'fichier', 'semblable', 'similaire',

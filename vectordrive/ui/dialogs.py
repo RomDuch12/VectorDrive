@@ -707,6 +707,8 @@ class BarcodeDialog(QDialog):
         self.text.textChanged.connect(self._update)
         self.module.valueChanged.connect(self._update)
         self.checksum.toggled.connect(self._update)
+        self.invert.toggled.connect(self._update)
+        self.quiet.valueChanged.connect(self._update)
         _buttons(self, form)
         self._ok = self.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
         self._update()
@@ -750,7 +752,12 @@ class BarcodeDialog(QDialog):
         w = len(m[0]) * spec.module
         h = spec.height if linear else len(m) * spec.module
         self.info.setStyleSheet('color: #1f3d73;')
-        self.info.setText(tr('{0} × {1} modules — {2:.2f} × {3:.2f} mm').format(len(m[0]), len(m), w, h))
+        said = tr('{0} × {1} modules — {2:.2f} × {3:.2f} mm').format(len(m[0]), len(m), w, h)
+        if linear and spec.invert and spec.quiet < codes.QUIET_LINEAR:
+            said += '\n' + tr('Marge du négatif trop petite pour un code linéaire : {0} modules au moins, sinon il ne '
+                              'se lit pas').format(codes.QUIET_LINEAR)
+            self.info.setStyleSheet('color: #a33;')
+        self.info.setText(said)
         self._ok.setEnabled(bool(spec.text))
 
 
@@ -993,6 +1000,7 @@ class HalftoneDialog(QDialog):
         form.addRow(tr('Taille minimale gravée'), self.min_size)
         form.addRow(self.info)
         _buttons(self, form)
+        self._ok = self.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
         for w in (self.width, self.pitch):
             w.valueChanged.connect(self._update)
         self.source.textChanged.connect(self._update)
@@ -1009,6 +1017,7 @@ class HalftoneDialog(QDialog):
     def _update(self) -> None:
         from ..io import heif, raster
         size = raster.pixel_size(self.source.text())     # HEIC compris
+        self._ok.setEnabled(size is not None)            # sans image lisible : rien à tramer
         if size is None:
             self.info.setText(heif.problem(self.source.text()) or tr('Choisir une image.'))
             return

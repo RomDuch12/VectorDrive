@@ -224,6 +224,19 @@ def _match_rails(a, b, closed: bool):
 
 
 def two_rails_field(A, B, prof1, prof2=None, proportional: bool = False):
+    """`two_rails_python`, par le moteur natif (`reste_native.rails`) quand il le peut."""
+    slow = two_rails_python(A, B, prof1, prof2, proportional)
+
+    def field(X, Y):
+        from . import reste_native
+        got = None
+        if X.ndim == 2 and X.size and (X == X[0]).all() and (Y == Y[:, :1]).all():       # une grille, comme toujours
+            got = reste_native.rails(A, B, prof1, prof2, proportional, X[0], Y[:, 0])
+        return slow(X, Y) if got is None else got
+    return field
+
+
+def two_rails_python(A, B, prof1, prof2=None, proportional: bool = False):
     """field(X, Y) du balayage entre les chemins échantillonnés A et B (n × 2,
     mêmes stations) : chaque quadrilatère A_i A_i+1 B_i+1 B_i inversé en
     (u, v) bilinéaire ; v = position sur la section (0 sur A, 1 sur B)."""

@@ -51,6 +51,7 @@ def dispose(w):
         t.modified = False
     w.modified = False
     w.session_dir = None
+    w._keeps_closed = lambda: False                                     # ni garder ses onglets « à rouvrir » (1483)
     w.close()
     w.deleteLater()
     app.processEvents()

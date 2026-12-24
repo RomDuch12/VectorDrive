@@ -397,6 +397,11 @@ def remove_contours(path: Path, mode: str = 'holes', min_size: float = 0.0) -> P
     return Path([c for c, d in zip(cs, depth) if d % 2 == 1 or d < 0])
 
 
+def same_shape(a, b) -> bool:
+    """Le même tracé, rempli pareil : la commande n'a rien changé à cette forme."""
+    return isinstance(a, Shape) and isinstance(b, Shape) and a.path == b.path and bool(a.filled) == bool(b.filled)
+
+
 def explode(path: Path) -> list[Path]:
     """Un tracé par segment (traits ouverts d'un seul segment)."""
     out = []

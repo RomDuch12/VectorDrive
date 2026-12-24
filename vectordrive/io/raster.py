@@ -51,6 +51,78 @@ def image_size_mm(img, default_dpi: float = 96.0) -> tuple[float, float]:
     return img.width() / dx, img.height() / dy
 
 
+def _jpeg_facts(raw: bytes) -> tuple:
+    """((ppp en x, en y) de l'EXIF ou None, la fin du fichier est-elle là ?) d'un JPEG. La résolution de l'EXIF ne sert
+    que si l'en-tête JFIF n'en donne pas ; 72 y veut dire « inconnue » (norme EXIF)."""
+    at, dpi, jfif = 2, None, False
+    while at + 4 <= len(raw) and raw[at] == 0xFF:
+        kind, size = raw[at + 1], int.from_bytes(raw[at + 2:at + 4], 'big')
+        if kind == 0xFF:
+            at += 1
+            continue
+        part = raw[at + 4:at + 2 + size]
+        if kind == 0xE0 and part[:5] == b'JFIF\0' and len(part) >= 12:
+            jfif = part[7] in (1, 2) and part[8:12] != b'\0\1\0\1'
+        elif kind == 0xE1 and part[:6] == b'Exif\0\0' and dpi is None:
+            dpi = _exif_dpi(part[6:])
+        elif kind == 0xDA:                               # les pixels : FF D9 n'y est jamais que la fin
+            return (None if jfif else dpi), raw.find(b'\xff\xd9', at + 2 + size) >= 0
+        at += 2 + size
+    return (None if jfif else dpi), True                 # forme inhabituelle : on ne dit rien
+
+
+def _exif_dpi(tiff: bytes):
+    order = {b'II': '<', b'MM': '>'}.get(tiff[:2])
+    if order is None:
+        return None
+    try:
+        at = struct.unpack_from(order + 'I', tiff, 4)[0]
+        got = {}
+        for k in range(struct.unpack_from(order + 'H', tiff, at)[0]):
+            tag, _type, _n, value = struct.unpack_from(order + 'HHII', tiff, at + 2 + 12 * k)
+            if tag in (0x011A, 0x011B):
+                a, b = struct.unpack_from(order + 'II', tiff, value)
+                got[tag] = a / b
+            elif tag == 0x0128:
+                got[tag] = struct.unpack_from(order + 'H', tiff, at + 2 + 12 * k + 8)[0]
+        k = MM_PER_INCH / 10.0 if got.get(0x0128) == 3 else 1.0              # par cm
+        x, y = got[0x011A] * k, got[0x011B] * k
+    except (struct.error, ZeroDivisionError, KeyError):
+        return None
+    return (x, y) if 10.0 <= x <= 10000.0 and 10.0 <= y <= 10000.0 and (round(x), round(y)) != (72, 72) else None
+
+
+def _facts(path, fmt: bytes, img) -> list:
+    """Ce que Qt ne dit pas d'une image lue : résolution notée dans l'EXIF seul (posée sur `img`), pages suivantes d'un
+    TIFF, fin manquante (le bas de l'image est alors gris ou noir, sans erreur)."""
+    from ..i18n import tr
+    notes, cut = [], False
+    if fmt in (b'jpg', b'jpeg'):
+        dpi, whole = _jpeg_facts(pathlib.Path(path).read_bytes())
+        cut = not whole
+        if dpi:
+            img.setDotsPerMeterX(round(dpi[0] / MM_PER_INCH * 1000.0))
+            img.setDotsPerMeterY(round(dpi[1] / MM_PER_INCH * 1000.0))
+    elif fmt == b'gif':
+        with open(path, 'rb') as f:
+            f.seek(max(0, pathlib.Path(path).stat().st_size - 1024))
+            cut = not f.read().rstrip(b'\0').endswith(b';')
+    elif fmt == b'bmp':
+        with open(path, 'rb') as f:
+            head = f.read(54)
+        if len(head) == 54 and struct.unpack_from('<I', head, 14)[0] >= 40:
+            start, (w, h) = struct.unpack_from('<I', head, 10)[0], struct.unpack_from('<ii', head, 18)
+            bits, packed = struct.unpack_from('<HI', head, 28)
+            cut = packed in (0, 3) and pathlib.Path(path).stat().st_size < start + (w * bits + 31) // 32 * 4 * abs(h)
+    elif fmt == b'tiff':
+        pages = safe_image.reader(path).imageCount()     # (un lecteur neuf : celui-ci a fini sa lecture)
+        if pages > 1:
+            notes.append(tr('{0} pages dans ce fichier : seule la première est lue').format(pages))
+    if cut:
+        notes.insert(0, tr('image coupée avant la fin (téléchargement ou copie interrompus) : le bas manque'))
+    return notes
+
+
 #: pixels au-delà desquels une image est réduite à l'ouverture (≈ 7 000 × 7 000, 200 Mo décodés)
 MAX_PIXELS = 50_000_000
 #: pixels au-delà desquels une image n'est pas lue du tout ; un JPEG, réduit pendant le décodage, n'a pas cette limite
@@ -94,11 +166,17 @@ def load_image(path, max_pixels: int | None = None):
     img = r.read()
     if img.isNull():
         raise ValueError(f'image illisible : {pathlib.Path(path).name} ({r.errorString()})')
+    fmt = bytes(r.format())
+    more = _facts(path, fmt, img)
+    if r.transformation().value & 4:                     # la résolution tourne avec l'image
+        dx, dy = img.dotsPerMeterX(), img.dotsPerMeterY()
+        img.setDotsPerMeterX(dy)
+        img.setDotsPerMeterY(dx)
     if size.isValid() and r.transformation().value & 4:  # tournée d'un quart de tour : côtés échangés
         size = QSize(size.height(), size.width())
         if note:
             note = note.replace(f'à {w} × {h} px', f'à {h} × {w} px')
-    return img, (size if size.isValid() else img.size()), note
+    return img, (size if size.isValid() else img.size()), ' ; '.join([*more, *filter(None, [note])]) or None
 
 
 def read_qimage(path, max_pixels: int | None = None):

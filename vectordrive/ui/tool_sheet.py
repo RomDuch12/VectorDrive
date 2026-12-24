@@ -235,6 +235,8 @@ class ToolSheet(QWidget):
                 elif genre == 'int':
                     w.setValue(int(v or 0))
                 else:
+                    if key in model.FILL_LABELS:         # créé par l'assistant, sans elle (24/12)
+                        w.setSpecialValueText(tr('à remplir') if key in model.to_fill(t) else '')
                     w.setValue(float(v or 0.0))
             self._shown = {key: self._value(key, genre) for key, genre in FIELDS}
             self._sync_kind()

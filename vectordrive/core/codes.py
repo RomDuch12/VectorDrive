@@ -50,6 +50,9 @@ class BarcodeSpec:
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
 
 
+#: marge claire de chaque côté d'un code linéaire (modules), que demandent les lecteurs
+QUIET_LINEAR = 10
+
 STYLES = (('runs', 'Rangées fusionnées'), ('squares', 'Carrés'), ('outline', 'Contour fusionné'),
           ('dots', 'Points'))
 

@@ -68,6 +68,7 @@ class Crossing:
 @dataclass
 class Report:
     crossings: list = field(default_factory=list)
+    skipped: int = 0                                     # contours trop longs (`MAX_SEGMENTS`) : boucles pas cherchées
 
     def count(self, kind: str | None = None) -> int:
         return sum(1 for c in self.crossings if kind is None or c.kind == kind)
@@ -243,6 +244,7 @@ def find(items, *, progress_cb=None) -> Report:
     for k, (top, c) in enumerate(cs):                   # boucles
         progress.step(k, 2 * max(1, n), 'Intersections : contour {0} sur {1}')
         if len(c.segments) > MAX_SEGMENTS:
+            rep.skipped += 1
             continue
         for ga, gb in self_crossings(c):
             x, y = point_at(c, ga)

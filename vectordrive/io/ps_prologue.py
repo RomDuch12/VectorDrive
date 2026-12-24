@@ -39,6 +39,9 @@ _STYLE = frozenset(('setlinewidth', 'setlinecap', 'setlinejoin', 'setmiterlimit'
 _NUMBER = re.compile(r'[-+]?(?:\d++(?:\.\d*+)?|\.\d++)(?:[eE][-+]?\d++)?')
 _IMAGE_NAME = re.compile(r'(?i)image(?:mask)?$')         # doNimage, beginimage, cairo_image…
 
+#: calculs qu'une procédure peut faire sur les nombres donnés avant elle (« /mm {2.83 mul} def »)
+MATH = frozenset(('add', 'sub', 'mul', 'div', 'neg', 'abs', 'dup', 'exch', 'pop'))
+
 #: un abrégé simple, une fois développé : nombre d'opérateurs et profondeur d'abrégés d'abrégés
 MAX_OPS, MAX_DEPTH = 64, 32
 
@@ -109,6 +112,7 @@ class Prologue:
         self._over: set[str] = set()                     # abrégés trop longs ou trop profonds
         self.limited = False                             # l'un d'eux a servi
         self._known = {}
+        self._calc: dict[str, tuple] = {}
         self._blocks: dict[int, _Node] | None = None
         self._masks: dict = {}                           # nom ou bloc → (tout, sans les « if », à coup sûr)
         self._effects: dict[str, Effect] = {}
@@ -131,6 +135,19 @@ class Prologue:
             seq = None
         self._known[name] = seq
         return seq
+
+    def numeric(self, name: str) -> tuple:
+        """Les nombres et les calculs (`MATH`) d'une procédure qui ne fait que calculer ; () sinon."""
+        if name not in self._defs:
+            return ()
+        got = self._calc.get(name)
+        if got is None:
+            bodies = {tuple(w for w in self._words[a:b] if w != 'bind') if b - a <= MAX_OPS else ()
+                      for a, b in self._defs[name]}
+            words = bodies.pop() if len(bodies) == 1 else ()
+            ok = any(w in MATH for w in words) and all(w in MATH or _NUMBER.fullmatch(w) for w in words)
+            got = self._calc[name] = tuple(w if w in MATH else float(w) for w in words) if ok else ()
+        return got
 
     def _of(self, name: str, depth: int = 0) -> tuple[str, ...] | None:
         if name in self._flat:

@@ -1650,8 +1650,11 @@ def pdf_bytes(content_ops: list[str], W: float, H: float, images: list, title: s
         widgets = f'/Annots [{" ".join(f"{n} 0 R" for n in annots[i])}] ' if annots.get(i) else ''
         objs[i] = (f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {_f(pw)} {_f(ph)}] {res}{widgets}'
                    f'/Contents {i + 2} 0 R >>').encode()
-    title = ''.join(ch for ch in title if 32 <= ord(ch) < 127 and ch not in '()\\')
-    objs.append(f'<< /Producer (VectorDrive) /Title ({title}) >>'.encode())
+    if title.isascii():
+        title = '(' + ''.join(ch for ch in title if 32 <= ord(ch) < 127 and ch not in '()\\') + ')'
+    else:                                                # « Plaque é » perdait ses accents
+        title = '<FEFF' + title.encode('utf-16-be', 'replace').hex().upper() + '>'
+    objs.append(f'<< /Producer (VectorDrive) /Title {title} >>'.encode())
     out = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')
     offsets = []
     for i, body in enumerate(objs, 1):

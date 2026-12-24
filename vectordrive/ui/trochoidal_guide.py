@@ -72,7 +72,13 @@ def chapters() -> list:
                                       'vite.'), '', ''),
             (tr('Poussé (100 %)'), tr('ae 15 %, ap toute la longueur utile, copeau de la fiche, retour 2 fois plus '
                                       'vite, sans ralentir dans les angles.'), '', ''),
-            (tr('Ses bornes'), tr('Jamais plus que la longueur utile, le copeau de la fiche, ou 1,5 fois son avance. '
+            (tr('Par matière'), tr('Ces ae et ap sont les valeurs d’origine, les mêmes pour toutes les matières. Le '
+                                   'bouton Tableau… du formulaire les change, matière par matière, d’après vos essais. '
+                                   'La matière du dessin est prise d’office. Une opération enregistrée garde ses '
+                                   'valeurs tant que vous ne reprenez pas le tableau.'), '', ''),
+            (tr('L’avance'), tr('Un petit engagement amincit le copeau. L’avance de la fiche est donc relevée, jusqu’à '
+                                '2 fois ; le formulaire montre le calcul.'), '', ''),
+            (tr('Ses bornes'), tr('Jamais plus que la longueur utile, le copeau de la fiche, ou 2 fois son avance. '
                                   'Avec une fraise longue (plus de 4 fois son diamètre) ou fine (moins de 2 mm), le '
                                   'haut du curseur est tenu, et le formulaire le dit.'), '', ''),
             (tr('Changer ae ou ap'), tr('Écrire la valeur voulue : elle reste, le curseur règle les autres. Le bouton '

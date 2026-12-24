@@ -221,12 +221,14 @@ def _transformed_shapes(items: list, m: Affine, qt: QTransform, entries: list) -
 def _transformed_each(jobs: list) -> list:
     """`_transformed_shapes` avec une matrice par forme (`Canvas.transform_each`) ; `jobs` : [(forme, matrice, entrée du
     cache d'affichage ou None)]."""
+    from ..core import memory
     from ..core import progress as P
     out = []
-    for k, (it, m, e) in enumerate(jobs):
-        if not k % 500:
-            P.step(k, len(jobs))
-        out += _transformed_shapes([it], m, QTransform(m.a, m.b, m.c, m.d, m.e, m.f), [e])
+    with memory.bulk():                                  # une fois pour toutes : une par forme, les collectes repartaient
+        for k, (it, m, e) in enumerate(jobs):            # entre deux formes (Aligner 20 000 objets : 1 s de plus)
+            if not k % 500:
+                P.step(k, len(jobs))
+            out += _transformed_shapes([it], m, QTransform(m.a, m.b, m.c, m.d, m.e, m.f), [e])
     return out
 
 

@@ -587,12 +587,15 @@ class FilesMixin:
             tol = self._chain_tol(path)
 
             read_stamp: list = []
+            left: list = []                              # copie plus récente laissée par un enregistrement arrêté
 
             def work():
                 if netguard.is_remote(path):             # un partage (15/12) : sa date lue AVANT la lecture, dans ce
                     st = os.stat(path)                   # fil (Ctrl+S la compare ; jamais lue après coup)
                     read_stamp.append((st.st_mtime_ns, st.st_size))
                 d = read_ready(path, tol, True, preread)
+                if suffix == '.vdz' and not netguard.is_remote(path):
+                    left[:] = registry.left_copies(path, newer=True)
                 return d, paint_entries(d)
             doc, shown = self._read_versions(tr('Ouverture de {0}').format(pathlib.Path(path).name), path, work,
                                              ask if preread is None else False, True)
@@ -600,6 +603,8 @@ class FilesMixin:
             again = self.tab_of(path)                    # la fenêtre a vécu pendant la lecture : onglets ouverts ou
             if again != already:                         # fermés entre-temps (fichier reçu…), la place est revue
                 reload_at = again if again >= 0 and not self.docs[again].modified else None
+            if left and self._take_left(path, left, reload_at):
+                return True
             if original:                                 # relu sans son compagnon : à côté de l'onglet qui montre ce
                 reload_at = None                         # travail, et sans chemin (`working`)
         except Cancelled:
@@ -608,6 +613,8 @@ class FilesMixin:
         except Exception as ex:
             if netguard.is_net_error(ex):                # partage muet : tenu pour tel (session, paramètres : les
                 netguard.mark_down(path)                 # onglets suivants du même partage ne sont pas attendus)
+            elif suffix == '.vdz' and self._take_left(path, registry.left_copies(path), reload_at, ex):
+                return True
             near = self._real_file(tr('Ouverture impossible'), path, ex)     # fiche de Mac : le vrai fichier (16/12)
             if near:
                 return self.open_path(near, ask=ask)
@@ -642,6 +649,47 @@ class FilesMixin:
         self.statusBar().showMessage(msg, 10000)
         self._add_recent(path)
         return True
+
+    def _take_left(self, path: str, copies: list, at: int | None, ex: Exception | None = None) -> bool:
+        """Un enregistrement de `path` a été arrêté en route (coupure, fichier tenu par un autre programme) : la copie
+        laissée à côté, si elle est entière, proposée à la place du fichier abîmé (`ex`) ou plus ancien. Reprise : dans
+        un onglet modifié, au nom du fichier ; elle n'est effacée qu'une fois celui-ci enregistré. Refusée : elle reste,
+        et n'est plus proposée pendant cette séance. Rend vrai si elle est reprise."""
+        import datetime
+        refused = self.__dict__.setdefault('_left_refused', set())
+        for f in copies:
+            if str(f) in refused:
+                continue
+            try:
+                doc = read_ready(str(f), self._chain_tol(path))
+            except Exception:                              # noqa: BLE001 — pas entière : l'arrêt l'a coupée elle aussi
+                continue
+            when = datetime.datetime.fromtimestamp(f.stat().st_mtime).strftime('%d/%m/%Y %H:%M')
+            name = pathlib.Path(path).name
+            if ex is not None:
+                text = tr('{0} est abîmé : son dernier enregistrement a été arrêté en route. Une copie entière du {1} '
+                          'est restée à côté.').format(name, when)
+            else:
+                text = tr('Un enregistrement de {0} a été arrêté en route. Une copie entière et plus récente, du {1}, '
+                          'est restée à côté.').format(name, when)
+            if getattr(self, '_refused', None) is not None or getattr(self, '_silent', False):   # un lot, la fermeture
+                self.statusBar().showMessage(f'{text} {f}', 20000)
+                return False
+            if QMessageBox.question(self, tr('Enregistrement interrompu'), text + '\n\n'
+                                    + tr('Ouvrir cette copie ? Elle remplacera le fichier au prochain '
+                                         'enregistrement.')) \
+                    != QMessageBox.StandardButton.Yes:
+                refused.add(str(f))
+                return False
+            doc.source_path = path
+            self._missing_fonts(doc)
+            self._open_in_tab(doc, path, modified=True, at=at)
+            registry.copy_taken(path, f)
+            self._cam_document_changed()
+            self._add_recent(path)
+            self.statusBar().showMessage(tr('Copie reprise : enregistrez {0} pour la garder').format(name), 15000)
+            return True
+        return False
 
     def _paint_ready(self, entries: dict) -> None:
         """Les tracés d'affichage faits dans le fil de calcul (`paint_entries`) donnés au plan de travail, après

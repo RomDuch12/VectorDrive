@@ -215,31 +215,76 @@ class _Modele:
 
     # -- unités --
     def unite(self) -> float:
-        for nom, args in self.e.values():
-            if nom != "*" or 'LENGTH_UNIT' not in args:
-                continue
-            si = args.get('SI_UNIT')
-            if si is not None and len(si) >= 2 and si[1] == 'METRE':
-                return {None: 1000.0, 'MILLI': 1.0, 'CENTI': 10.0,
-                        'DECI': 100.0, 'MICRO': 0.001,
-                        'KILO': 1e6}.get(si[0], 1.0)
-            conv = args.get('CONVERSION_BASED_UNIT')
-            if conv is not None and len(conv) >= 2:
-                try:
-                    mesure = self.args(conv[1])
-                    valeur = mesure[0][1][0] if isinstance(mesure[0], tuple) \
-                        else float(mesure[0])
-                    base = self.e.get(int(mesure[1]))
-                    f_base = 1.0
-                    if base and base[0] == "*" and 'SI_UNIT' in base[1]:
-                        pref = base[1]['SI_UNIT'][0]
-                        f_base = {None: 1000.0, 'MILLI': 1.0,
-                                  'CENTI': 10.0}.get(pref, 1.0)
-                    return float(valeur) * f_base
-                except (IndexError, TypeError, ValueError, KeyError):
-                    pass
+        valeurs = [v for v in map(self._longueur, self._unites('LENGTH_UNIT')) if v]
+        if valeurs:
+            if max(valeurs) > min(valeurs) * (1 + 1e-6):
+                self.notes.append("Plusieurs unités de longueur dans le fichier: la plus employée est prise pour "
+                                  "toutes les pièces — vérifier les dimensions.")
+            return max(valeurs, key=lambda v: sum(abs(v - w) <= 1e-6 * v for w in valeurs))
         self.notes.append("Unité de longueur non trouvée: millimètres "
                           "supposés.")
+        return 1.0
+
+    def _unites(self, genre) -> list:
+        """Les unités de ce genre (LENGTH_UNIT, PLANE_ANGLE_UNIT) dont le
+        fichier se sert: celles des contextes de ses représentations. Un
+        fichier en pouces ou en degrés décrit aussi le millimètre ou le
+        radian qui les définit, souvent avant eux (24/12: pièce en pouces
+        lue 25,4 fois trop petite). Sans contexte lisible: toutes, moins
+        celles qui ne servent qu'à en définir une autre."""
+        def bonne(n):
+            ent = self.e.get(int(n)) if isinstance(n, Ref) else None
+            return ent is not None and ent[0] == "*" and genre in ent[1]
+        sortie = []
+        for nom, args in self.e.values():
+            c = args.get('GLOBAL_UNIT_ASSIGNED_CONTEXT') if nom == "*" else \
+                args[-1:] if nom == 'GLOBAL_UNIT_ASSIGNED_CONTEXT' else None
+            if c and isinstance(c[0], list):
+                sortie += [int(n) for n in c[0] if bonne(n)]
+        if sortie:
+            return sortie
+        toutes = [n for n in self.e if bonne(Ref(n))]
+        bases = set()
+        for n in toutes:
+            conv = self.e[n][1].get('CONVERSION_BASED_UNIT')
+            if conv and len(conv) >= 2 and isinstance(conv[1], Ref):
+                bases.update(int(x) for x in self.args(conv[1]) if isinstance(x, Ref))
+        return [n for n in toutes if n not in bases] or toutes
+
+    def _longueur(self, n, profondeur=0):
+        """Millimètres d'une unité de longueur, ou None."""
+        ent = self.e.get(int(n))
+        if not ent or ent[0] != "*" or profondeur > 4:
+            return None
+        si = ent[1].get('SI_UNIT')
+        if si is not None and len(si) >= 2 and si[1] == 'METRE':
+            return {None: 1000.0, 'MILLI': 1.0, 'CENTI': 10.0,
+                    'DECI': 100.0, 'MICRO': 0.001,
+                    'KILO': 1e6}.get(si[0], 1.0)
+        valeur, base = self._conversion(ent)
+        base = self._longueur(base, profondeur + 1) if base is not None else None
+        return valeur * base if valeur and base else None
+
+    def _conversion(self, ent):
+        """(valeur, unité de base) d'une unité définie par une autre."""
+        try:
+            mesure = self.args(ent[1]['CONVERSION_BASED_UNIT'][1])
+            valeur = mesure[0][1][0] if isinstance(mesure[0], tuple) else mesure[0]
+            return float(valeur), int(mesure[1])
+        except (IndexError, TypeError, ValueError, KeyError):
+            return None, None
+
+    def unite_angle(self) -> float:
+        """Radians d'une unité d'angle du fichier (degrés: π/180)."""
+        for n in self._unites('PLANE_ANGLE_UNIT'):
+            ent = self.e[n]
+            if 'CONVERSION_BASED_UNIT' not in ent[1]:
+                return 1.0
+            valeur, base = self._conversion(ent)
+            si = self.e.get(base, ("", {}))[1] if base is not None else {}
+            if valeur and isinstance(si, dict) and si.get('SI_UNIT', [0])[0] is None:
+                return valeur
+            return math.pi / 180.0
         return 1.0
 
     # -- points, directions, repères --
@@ -302,12 +347,26 @@ class _Modele:
             return self.echantillons(args[1])
         if nom == 'B_SPLINE_CURVE_WITH_KNOTS':
             return self._bspline(args[1], args[2], args[6], args[7], None)
+        if nom in SANS_NOEUDS:
+            return self._bspline(args[1], args[2], *noeuds_dits(nom, args[1], len(args[2])), None)
         if nom == '*' and 'B_SPLINE_CURVE' in args:
             bs = args['B_SPLINE_CURVE']
             kn = args.get('B_SPLINE_CURVE_WITH_KNOTS')
             poids = (args.get('RATIONAL_B_SPLINE_CURVE') or [None])[0]
-            if kn:
-                return self._bspline(bs[0], bs[1], kn[0], kn[1], poids)
+            if not kn:
+                genre = next((g for g in SANS_NOEUDS if g in args), 'QUASI_UNIFORM_CURVE')
+                kn = noeuds_dits(genre, bs[0], len(bs[1]))
+            return self._bspline(bs[0], bs[1], kn[0], kn[1], poids)
+        if nom == 'COMPOSITE_CURVE':
+            sortie = []
+            for r in args[1]:
+                seg = self.args(r)                    # transition, même sens, courbe
+                part = self.echantillons(self.courbe_3d(seg[2]))
+                if not part:
+                    return None
+                part = part if seg[1] == 'T' else part[::-1]
+                sortie += part[1:] if sortie else part
+            return sortie or None
         return None
 
     def _bspline(self, degre, refs_pts, mults, noeuds, poids):
@@ -320,12 +379,28 @@ class _Modele:
             return None
         W = [float(w) for w in poids] if poids else [1.0] * len(P)
         u0, u1 = U[p], U[len(P)]
-        n_ech = max(32, min(400, 24 * (len(P) - p)))
+        n_ech = max(32, min(400, 24 * (len(P) - p)), min(20000, 6 * (len(P) - p)))
         sortie = []
         for i in range(n_ech + 1):
             u = u0 + (u1 - u0) * i / n_ech
             sortie.append(_de_boor(p, U, P, W, u))
         return sortie
+
+
+#: B-splines dont les nœuds sont dits par leur seul nom (ISO 10303-42)
+SANS_NOEUDS = ('BEZIER_CURVE', 'QUASI_UNIFORM_CURVE', 'UNIFORM_CURVE',
+               'BEZIER_SURFACE', 'QUASI_UNIFORM_SURFACE', 'UNIFORM_SURFACE')
+
+
+def noeuds_dits(genre, degre, n):
+    """(multiplicités, nœuds) d'une B-spline de `n` points sans nœuds."""
+    p = int(degre)
+    if genre.startswith('BEZIER'):
+        k = max(1, (n - 1) // p)
+        return [p + 1] + [p] * (k - 1) + [p + 1], list(range(k + 1))
+    if genre.startswith('UNIFORM'):
+        return [1] * (n + p + 1), list(range(-p, n + 1))
+    return [p + 1] + [1] * (n - p - 1) + [p + 1], list(range(n - p + 1))
 
 
 def _net(v: float, n: int = 3) -> float:

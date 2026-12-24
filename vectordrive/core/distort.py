@@ -208,6 +208,11 @@ def _along(P: list[Point], step: float) -> list[Point]:
     return out
 
 
+def scallop_step(path: Path, step: float) -> float:
+    """La largeur des festons de `scallop` sur le plus long contour : plus que `step` au-delà de `MAX_ARCS` festons."""
+    return max([step] + [c.length() / MAX_ARCS for c in path.contours if c.segments])
+
+
 def scallop(path: Path, step: float, bulge: float = 0.5, inward: bool = False) -> Path:
     """Festons : chaque contour devient une suite d'arcs d'une corde ≈ `step`
     mm, bombés vers l'extérieur (vers l'intérieur : `inward` ; contour ouvert :

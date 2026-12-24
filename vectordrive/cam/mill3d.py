@@ -470,6 +470,153 @@ def _simplify(pts: list, tol: float) -> list:
     return simp(pts, tol)
 
 
+#: arêtes où la carte de hauteurs peut manquer la pièce : bord, passage à une face verticale ou de dessous, arête
+#: vive d'au moins cet angle (degrés)
+RIM_ANGLE = 10.0
+#: au-delà de tant de couples (point d'arête, point de la grille), les arêtes sont lues moins serré
+LIFT_WORK = 2e8
+#: saut entre deux points voisins de la carte compensée (en pas) au-delà duquel c'est une paroi, s'il dépasse aussi
+#: deux fois ses voisins (une pente raide mais régulière n'est pas une paroi)
+CLIFF = 0.5
+
+
+def rims(model) -> np.ndarray:
+    """Arêtes (m, 2, 3) de la pièce entre lesquelles la carte de hauteurs, lue aux seuls points de la grille, passe à
+    côté : haut des parois verticales, crêtes, nervures plus fines que le pas (calcul fait une fois par modèle)."""
+    tris = np.asarray(model.triangles, dtype=np.float64).reshape(-1, 3, 3)
+    got = getattr(model, '_rims', None)
+    if got is not None and got[0] == len(tris):
+        return got[1]
+    from ..core.faces3d import edge_order, normals, unique_rows
+    n = len(tris)
+    if not n or not np.isfinite(tris).all():
+        return np.zeros((0, 2, 3))
+    idx = unique_rows(np.round(tris.reshape(-1, 3) * 1000).astype(np.int64))[1].reshape(n, 3)
+    nrm = normals(tris)
+    up = np.where(np.abs(nrm[:, 2]) < 1e-3, 0, np.sign(nrm[:, 2]))
+    order, starts = edge_order(idx)
+    sizes = np.diff(np.r_[starts, 3 * n])
+    keep = sizes != 2                                    # bord, ou plus de deux faces
+    two = starts[~keep]
+    a, b = order[two] % n, order[two + 1] % n
+    keep[~keep] = (up[a] * up[b] <= 0) | (np.einsum('ij,ij->i', nrm[a], nrm[b]) < math.cos(math.radians(RIM_ANGLE)))
+    side, tri = np.divmod(order[starts[keep]], n)
+    E = np.stack([tris[tri, side], tris[tri, (side + 1) % 3]], axis=1)
+    try:
+        model._rims = (n, E)
+    except AttributeError:                               # pièce sans place pour le garder
+        pass
+    return E
+
+
+def lift_edges(T, H, model, g: Grid, tool, stock: float = 0.0, floor: float = -math.inf):
+    """Cotes de pointe T relevées là où l'outil toucherait une arête de la pièce passée entre deux points de la grille
+    (`rims`) : sans cela une paroi était entamée jusqu'à un pas entier, et une nervure plus fine que le pas coupée
+    (24/12). Une arête est de la pièce : T n'est jamais relevée plus qu'il ne faut. H : la carte de la pièce ;
+    `floor` : fond suivi."""
+    from .advanced import compensate, grown, tool_profile
+    if not len(model.triangles):                         # reliefs TypeArt : pas de triangles
+        return T
+    E = rims(model)
+    E = E - [0.0, 0.0, float(np.asarray(model.triangles)[:, :, 2].max())]
+    cut = grown(tool, stock)
+    r = cut.diameter / 2
+    if cut.kind == 'conique' and 0 < cut.angle < 180:    # comme `compensate` : le cône jusqu'où il peut toucher
+        span = max(0.0, -float(np.min(T))) + stock
+        r = max(r, min(cut.body_diameter() / 2, cut.tip / 2 + span * math.tan(math.radians(cut.angle) / 2) + g.res))
+    x1, y1 = g.x0 + (g.nx - 1) * g.res, g.y0 + (g.ny - 1) * g.res
+    lo, hi = E.min(axis=1), E.max(axis=1)
+    E = E[(hi[:, 2] > floor + 1e-9) & (hi[:, 0] > g.x0 - r) & (lo[:, 0] < x1 + r) & (hi[:, 1] > g.y0 - r)
+          & (lo[:, 1] < y1 + r)]
+    if not len(E):
+        return T
+    # un point tous les demi-pas le long des arêtes ; au même endroit (au huitième de pas), le plus haut seul
+    k = np.maximum(1, np.ceil(np.hypot(*(E[:, 1, :2] - E[:, 0, :2]).T) / (g.res / 2))).astype(np.int64)
+    e = np.repeat(np.arange(len(E)), k + 1)
+    t = (np.arange(len(e)) - np.repeat(np.cumsum(k + 1) - k - 1, k + 1)) / k[e]
+    P = E[e, 0] + (E[e, 1] - E[e, 0]) * t[:, None]
+    # là où la carte suit déjà la pièce à un tiers de pas près, rien à ajouter
+    i0 = np.clip(((P[:, 0] - g.x0) / g.res).astype(np.int64), 0, max(0, g.nx - 2))
+    j0 = np.clip(((P[:, 1] - g.y0) / g.res).astype(np.int64), 0, max(0, g.ny - 2))
+    i1, j1 = np.minimum(i0 + 1, g.nx - 1), np.minimum(j0 + 1, g.ny - 1)
+    low = np.minimum(np.minimum(H[j0, i0], H[j0, i1]), np.minimum(H[j1, i0], H[j1, i1]))
+    P = P[(P[:, 2] > floor + 1e-9) & (P[:, 2] > low + g.res / 3)]
+    n = int(math.ceil(r / g.res))
+    q = np.round((P[:, :2] - [g.x0, g.y0]) / (g.res / 8)).astype(np.int64)
+    s = np.lexsort((-P[:, 2], q[:, 1], q[:, 0]))
+    P, q = P[s], q[s]
+    P = P[np.r_[True, (q[1:] != q[:-1]).any(axis=1)]] if len(P) else P
+    if not len(P):
+        return T
+    if len(P) * (2 * n + 2) ** 2 > LIFT_WORK:            # au quart de pas près, par une carte deux fois plus fine
+        k = 2 if 64 * g.nx * g.ny * n * n < 400 * LIFT_WORK else 1             # ou au demi-pas, par la même carte
+        fine = np.full((k * (g.ny - 1) + 1, k * (g.nx - 1) + 1), -np.inf)
+        i, j = (np.round((P[:, a] - o) / g.res * k).astype(np.int64) for a, o in ((0, g.x0), (1, g.y0)))
+        m = (i >= 0) & (i < fine.shape[1]) & (j >= 0) & (j < fine.shape[0])
+        np.maximum.at(fine, (j[m], i[m]), P[m, 2])
+        return np.maximum(T, compensate(fine, g.res / k, cut, pad=-np.inf)[::k, ::k] + stock)
+    out = np.array(T, dtype=np.float64)
+    fx, fy = (P[:, 0] - g.x0) / g.res, (P[:, 1] - g.y0) / g.res
+    i0, j0 = np.floor(fx).astype(np.int64), np.floor(fy).astype(np.int64)
+    r = max(0.0, r - 1e-3)                               # flanc contre la paroi : ne la touche pas
+    top = P[:, 2] + stock
+    flat = out.ravel()
+    for dj in range(-n, n + 2):
+        progress.step(dj + n, 2 * n + 2, "Compensation de l'outil : ligne {0} sur {1}")
+        dy = (j0 + dj - fy) * g.res
+        m = np.flatnonzero((j0 + dj >= 0) & (j0 + dj < g.ny) & (np.abs(dy) <= r))
+        if not len(m):
+            continue
+        row, i, dy2, t = (j0[m] + dj) * g.nx, i0[m], dy[m] ** 2, top[m]
+        off = (i - fx[m]) * g.res
+        w = int(math.ceil(math.sqrt(max(0.0, r * r - float(dy2.min()))) / g.res))
+        for di in range(-w, w + 2):
+            d2 = (off + di * g.res) ** 2 + dy2
+            c = i + di
+            k = np.flatnonzero((d2 <= r * r) & (c >= 0) & (c < g.nx))
+            k = k[t[k] > flat[row[k] + c[k]]]            # le reste ne peut rien relever
+            if not len(k):
+                continue
+            z = t[k] - tool_profile(cut, np.sqrt(d2[k]))
+            at = row[k] + c[k]
+            more = z > flat[at]
+            np.maximum.at(flat, at[more], z[more])
+    return out
+
+
+def cliffs(z, res: float):
+    """Sauts d'une paroi entre points voisins de z (…, n) : tableau (…, n - 1) de vrais et de faux (`CLIFF`)."""
+    with np.errstate(invalid='ignore'):
+        d = np.abs(np.diff(z, axis=-1))
+        side = np.zeros_like(d)
+        side[..., 1:] = d[..., :-1]
+        np.maximum(side[..., :-1], d[..., 1:], out=side[..., :-1])
+        return (d > CLIFF * res) & (d > 2.0 * side)
+
+
+def dilate_max(T):
+    """Le plus haut des quatre voisins de chaque point de la carte."""
+    P = np.pad(T, 1, constant_values=-np.inf)
+    return np.maximum(np.maximum(P[:-2, 1:-1], P[2:, 1:-1]), np.maximum(P[1:-1, :-2], P[1:-1, 2:]))
+
+
+def climb(pts: list, res: float) -> list:
+    """Passe [(x, y, z)] dont chaque paroi (`cliffs`) est montée ou descendue droit, au point le plus bas : une ligne
+    droite entre les deux points entamerait la paroi. Sans paroi : `pts` lui-même."""
+    if len(pts) < 2:
+        return pts
+    jump = cliffs(np.array([p[2] for p in pts]), res)
+    if not jump.any():
+        return pts
+    out = [pts[0]]
+    for a, b, j in zip(pts, pts[1:], jump.tolist()):
+        if j:
+            low, high = (a, b) if a[2] < b[2] else (b, a)
+            out.append((low[0], low[1], high[2]))
+        out.append(b)
+    return out
+
+
 def follow(T, g: Grid, a, b, zl: float) -> list:
     """Liaison de a à b en suivant la carte (pas d'un point de grille) :
     l'outil reste sur la surface compensée, jamais dedans."""
@@ -481,7 +628,7 @@ def follow(T, g: Grid, a, b, zl: float) -> list:
         j, i = g.cell(x, y)
         out.append((x, y, max(float(T[j, i]), zl)))
     out[-1] = tuple(b)
-    return out
+    return climb([tuple(a)] + out, g.res)[1:]
 
 
 class SwapXY:
@@ -522,6 +669,23 @@ def sample(T, g: Grid, xs, ys):
     ax, ay = fx - i0, fy - j0
     return ((T[j0, i0] * (1 - ax) + T[j0, i1] * ax) * (1 - ay)
             + (T[j1, i0] * (1 - ax) + T[j1, i1] * ax) * ay)
+
+
+def sample_clear(T, g: Grid, xs, ys):
+    """`sample`, sauf dans une case que traverse une paroi (`cliffs`) : la plus haute de ses quatre coins, l'outil n'y
+    entre pas."""
+    z = sample(T, g, xs, ys)
+    if g.nx < 2 or g.ny < 2:
+        return z
+    cx, cy = cliffs(T, g.res), cliffs(T.T, g.res).T
+    if not (cx.any() or cy.any()):
+        return z
+    i0 = np.minimum(np.clip((np.asarray(xs) - g.x0) / g.res, 0.0, g.nx - 1.0).astype(np.int64), g.nx - 2)
+    j0 = np.minimum(np.clip((np.asarray(ys) - g.y0) / g.res, 0.0, g.ny - 1.0).astype(np.int64), g.ny - 2)
+    i1, j1 = i0 + 1, j0 + 1
+    cell = cx[:-1] | cx[1:] | cy[:, :-1] | cy[:, 1:]
+    top = np.maximum(np.maximum(T[j0, i0], T[j0, i1]), np.maximum(T[j1, i0], T[j1, i1]))
+    return np.where(cell[j0, i0], top, z)
 
 
 class Turned:
@@ -565,7 +729,7 @@ def turned_map(T, g: Grid, mask, angle: float):
     XX, YY = UU * c - VV * s, UU * s + VV * c
     inside = ((XX >= g.x0 - 1e-9) & (XX <= g.x0 + (g.nx - 1) * g.res + 1e-9)
               & (YY >= g.y0 - 1e-9) & (YY <= g.y0 + (g.ny - 1) * g.res + 1e-9))
-    out = sample(T, g, XX, YY)
+    out = sample_clear(T, g, XX, YY)
     if mask is not None:
         i = np.clip(np.round((XX - g.x0) / g.res).astype(np.int64), 0, g.nx - 1)
         j = np.clip(np.round((YY - g.y0) / g.res).astype(np.int64), 0, g.ny - 1)
@@ -617,7 +781,7 @@ def spiral(em, setup, op, tool, T, g: Grid, levels, mask=None, box=None, skip_do
             box = (g.x0, g.y0, g.x0 + (g.nx - 1) * g.res, g.y0 + (g.ny - 1) * g.res)
     path = spiral_path(box, step_over(op, tool, g.res), g.res, bool(getattr(op, 'spiral_outward', False)),
                        bool(getattr(op, 'climb', True)))
-    surface = sample(T, g, path[:, 0], path[:, 1])
+    surface = sample_clear(T, g, path[:, 0], path[:, 1])
     alive = np.ones(len(path), dtype=bool)
     if mask is not None:
         j = np.clip(np.round((path[:, 1] - g.y0) / g.res).astype(np.int64), 0, g.ny - 1)
@@ -633,9 +797,11 @@ def spiral(em, setup, op, tool, T, g: Grid, levels, mask=None, box=None, skip_do
         for a, b in _runs(run):
             if b - a < 2:
                 continue
-            pts = _simplify([(x, y, h) for (x, y), h in zip(path[a:b].tolist(), z[a:b].tolist())], setup.tolerance)
+            pts = [(x, y, h) for (x, y), h in zip(path[a:b].tolist(), z[a:b].tolist())]
+            pts = _simplify(climb(pts, g.res), setup.tolerance)
             if last is not None and math.dist(last[:2], pts[0][:2]) <= 2 * g.res:
-                em.feed(*pts[0])
+                for p in climb([last, pts[0]], g.res)[1:]:
+                    em.feed(*p)
             else:
                 em.travel(pts[0][0], pts[0][1])
                 em.plunge(pts[0][2])
@@ -747,7 +913,10 @@ def _raster_rows(em, setup, op, tool, T, g: Grid, levels, mask, nearest: bool = 
                 if b - a < min_run:
                     continue
                 idx = range(a, b) if forward else range(b - 1, a - 1, -1)
-                pts = _SIMP.row(xs, y, zrow, idx, setup.tolerance)  # moteur natif : mêmes points
+                if b - a > 1 and cliffs(zrow[a:b], g.res).any():   # une paroi : montée droit, pas en biais dedans
+                    pts = _simplify(climb([(float(xs[i]), y, float(zrow[i])) for i in idx], g.res), setup.tolerance)
+                else:
+                    pts = _SIMP.row(xs, y, zrow, idx, setup.tolerance)  # moteur natif : mêmes points
                 if pts is None:
                     pts = _simplify([(float(xs[i]), y, float(zrow[i])) for i in idx], setup.tolerance)
                 if nearest:
@@ -1305,9 +1474,18 @@ def waterline(em, setup, op, tool, T, g: Grid, levels, mask=None) -> int:
     if mask is not None:
         allow = iso_region(np.where(dilate(mask, 1), -1.0, 1.0), g)
     n = 0
+    cx, cy = cliffs(T, g.res), cliffs(T.T, g.res).T       # parois : la courbe passe au point le plus bas, pas dedans
+    foot = np.zeros(T.shape, dtype=bool)
+    foot[:, :-1] |= cx & (T[:, :-1] < T[:, 1:])
+    foot[:, 1:] |= cx & (T[:, 1:] < T[:, :-1])
+    foot[:-1] |= cy & (T[:-1] < T[1:])
+    foot[1:] |= cy & (T[1:] < T[:-1])
+    high = np.maximum(T, dilate_max(T))
     for zi, z in enumerate(levels):
         progress.step(zi, len(levels), 'Niveaux constants : cote {0} sur {1}')
-        reg = iso_region(T - z, g, tol / 4)
+        F = T - z
+        low = np.maximum(F, 0.1 * np.minimum(z - high, -1e-9))              # à un dixième de pas près
+        reg = iso_region(np.where(foot & (F < 0), low, F), g, tol / 4)
         if reg.is_empty:
             continue
         lines = shapely.boundary(reg)

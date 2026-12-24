@@ -358,6 +358,30 @@ def confirm_values(tool) -> None:
         tool.extra = {k: v for k, v in tool.extra.items() if k != TO_SET}
 
 
+#: marque (`extra`) d'un outil créé par l'assistant : la broche et les avances que l'utilisateur doit donner (24/12) ;
+#: gardée, elle ne compte que tant qu'une de ces valeurs est à 0
+TO_FILL = 'a_remplir'
+FILL_LABELS = {'spindle': 'broche', 'feed': 'avance', 'plunge': 'plongée'}
+
+
+def to_fill(tool) -> list:
+    """Les valeurs encore vides d'un outil créé sans elles (`TO_FILL`), de `FILL_LABELS` ; [] : rien à remplir."""
+    extra = getattr(tool, 'extra', None)
+    want = extra.get(TO_FILL) if isinstance(extra, dict) else None
+    if not isinstance(want, (list, tuple)):
+        return []
+    none = {'laser': ('spindle', 'plunge'), 'couteau': ('spindle',)}.get(tool.kind, ())      # sans objet
+    return [k for k in FILL_LABELS if k in want and k not in none and as_number(getattr(tool, k, 0.0)) <= 0]
+
+
+def unfilled(setup, toolpaths) -> list:
+    """Les outils de ces parcours dont la broche ou une avance attend l'utilisateur, un texte chacun : rien ne s'écrit
+    (`post.run` refuse, vérification coupée ou non). Une vitesse donnée dans l'opération seule n'y change rien."""
+    tools = [setup.tool(i) for i in dict.fromkeys(tp.tool_id for tp in toolpaths if tp.moves or tp.cycles)]
+    return [f'outil « {t.name} » créé sans ses vitesses ({", ".join(FILL_LABELS[k] for k in to_fill(t))}) : '
+            'remplissez-les dans la fiche de l’outil (panneau FAO, outils du dessin)' for t in tools if to_fill(t)]
+
+
 def couple(tool) -> str:
     """Le couple F-T d'un laser, écrit comme dans TauDrive (`engrave/couples.Couple.key`) : « 200-60 » = 200 kHz,
     60 ns ; '' sans durée d'impulsion réglée (ou pour un autre outil)."""
@@ -466,6 +490,10 @@ class Operation:
     # usinage trochoïdal (`cam.trochoidal`, nature 'trochoidal'), à part de l'ancienne case du détourage ci-dessus
     troch_mode: str = 'auto'        # 'auto' : pas, passes, avances, entrée, finition d'office ; 'manuel' : au choix
     troch_push: int = 50            # mode automatique, curseur d'agressivité : 0 prudent, 50 courant, 100 poussé
+    #: … ses crans, pris dans le tableau de la matière à la création (`cam.trochoidal.adopted`) et gardés ici ; vide :
+    #: ceux d'origine (`cam.trochoidal.PUSH`)
+    troch_table: dict = field(default_factory=dict)
+    troch_rule: int = 1             # avance automatique : 1, au plus 2 fois celle de la fiche ; 0 (d'avant) : 1,5 fois
     troch_geom: str = 'rainure'     # 'rainure' (le long du tracé), 'detourage' (`side`), 'poche' (îlots gardés)
     troch_side: str = 'axe'         # rainure : 'axe' (sur le tracé), 'gauche' ou 'droite' de son sens
     troch_slot: float = 0.0         # largeur de la rainure (mm, 0 : 1,5 × Ø)
@@ -641,10 +669,18 @@ class Operation:
     id: str = field(default_factory=new_id)
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        d = asdict(self)
+        for k in ('troch_table', 'troch_rule'):          # d'avant, ou un autre parcours : écrit comme avant (l'empreinte
+            if self.kind != 'trochoidal' or not d[k]:    # d'une opération enregistrée ne change pas)
+                del d[k]
+        return d
 
     @classmethod
     def from_dict(cls, d: dict) -> 'Operation':
+        if 'troch_rule' not in d and d.get('kind') == 'trochoidal':     # d'avant : jusqu'au prochain calcul, l'avance
+            d = dict(d, troch_rule=0)                                   # du parcours enregistré (`trochoidal.renew`)
+        if not isinstance(d.get('troch_table', {}), dict):
+            d = dict(d, troch_table={})
         if d.get('kind') == 'fer_dorer' and 'emboss_side' not in d:     # d'avant le choix du côté : le galbe était autour des formes
             d = dict(d, emboss_side='autour')
         if 'prism_rule' not in d:                                       # d'avant : le parcours enregistré ne change pas
@@ -1016,18 +1052,28 @@ def holder_of(tool, setup) -> tuple[float, float]:
     return so, hd
 
 
-def group_by_tool(ops: list, anchor: int | None = None) -> list:
+def group_by_tool(ops: list, anchor: int | None = None, linked: bool = True) -> list:
     """Opérations regroupées par outil (TypeEdit : fusionner les parcours) :
     celles de l'outil de l'opération `anchor` mises à sa suite, dans leur
     ordre ; sans `anchor`, toutes, chaque outil à la place de sa première
     opération. Les instructions machine (sans outil) restent où elles sont
     par rapport à l'opération qui les suit. Ordre relatif d'un même outil
-    gardé."""
+    gardé. Une opération liée au parcours précédent, ou qui reprend sa matière,
+    ne passe jamais devant une opération qu'elle suivait : elle usinerait en
+    pleine matière (24/12) ; `linked` faux : comme les autres."""
+    def tied(o) -> bool:
+        return linked and bool(o.link_previous or getattr(o, 'rest_previous', False))
     if anchor is not None:
         tool = ops[anchor].tool_id
         if not tool:
             return list(ops)
-        moved = {i for i, o in enumerate(ops) if i > anchor and o.tool_id == tool and o.kind != 'instruction'}
+        moved, passed = set(), False                     # `passed` : une opération est restée entre les deux
+        for i, o in enumerate(ops):
+            if i > anchor and o.kind != 'instruction':
+                if o.tool_id == tool and not (passed and tied(o)):
+                    moved.add(i)
+                else:
+                    passed = True
         rest = [o for i, o in enumerate(ops) if i not in moved]
         return rest[:anchor + 1] + [ops[i] for i in sorted(moved)] + rest[anchor + 1:]
     blocks: list = []                                   # [outil, opérations] dans l'ordre des premières
@@ -1036,7 +1082,7 @@ def group_by_tool(ops: list, anchor: int | None = None) -> list:
         if o.kind == 'instruction' or not o.tool_id:
             pending.append(o)
             continue
-        blk = next((b for b in blocks if b[0] == o.tool_id), None)
+        blk = next((b for b in (blocks[-1:] if tied(o) else blocks) if b[0] == o.tool_id), None)
         if blk is None:
             blocks.append([o.tool_id, pending + [o]])
         else:

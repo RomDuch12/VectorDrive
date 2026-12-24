@@ -98,6 +98,8 @@ def _convert_one(src: str, dst: str, overwrite: bool, proof: bool, live_texts: b
         if isinstance(doc.extra, dict) and dst_p.suffix.lower() == '.vdz':
             doc.extra.pop('compagnon', None)           # lu du compagnon de la source : un VDZ n'en a pas
         dst_p.parent.mkdir(parents=True, exist_ok=True)
+        read = list(doc.report)
+        n_read = len(read)
         registry.save_document(doc, dst_p)
         note = None
         if companion.te_native(dst_p):                 # comme Enregistrer (réglage « vnd/compagnon ») : à côté, ce
@@ -105,6 +107,11 @@ def _convert_one(src: str, dst: str, overwrite: bool, proof: bool, live_texts: b
                 companion.sync(doc, dst_p, mode=companion_mode)    # de plusieurs couleurs…) ; « jamais » : retiré
             except FileExistsError as ex:              # un x.vdz qui n'est pas un compagnon : fichier écrit, dit
                 note = str(ex)
+        said = [r for r in (*read, *(doc.report[n_read:] if not companion.te_native(dst_p) else ()))
+                if not r.startswith('compagnon ')]
+        if said:                                         # ce qui n'a pas été lu ou écrit : dit, comme à l'ouverture
+            more = f' (+ {len(said) - 3} autre(s) remarque(s))' if len(said) > 3 else ''
+            note = ' ; '.join(x for x in (note, *said[:3]) if x) + more
         plain = underlay.file_note(doc, dst_p)         # image retouchée à l'écran, écrite telle quelle : dit (19/12)
         if proof:
             from . import proof as P
@@ -131,7 +138,9 @@ def convert(paths, out_dir, fmt_key: str, *, overwrite: bool = False, proof: boo
     res = BatchResult()
     jobs = []
     seen: dict = {}
-    for src in (pathlib.Path(p) for p in paths):
+    paths = [pathlib.Path(p) for p in paths]
+    sources = {str(p.resolve()).lower() for p in paths}
+    for src in paths:
         rel = src.name
         if keep_tree_from is not None:
             try:
@@ -142,6 +151,10 @@ def convert(paths, out_dir, fmt_key: str, *, overwrite: bool = False, proof: boo
         key = str(dst).lower()
         if key in seen:                              # deux sources (x.vnd, x.gvt) pour une même sortie
             res.skipped.append((str(src), f'même fichier de sortie que {pathlib.Path(seen[key]).name}'))
+            continue
+        real = str(dst.resolve()).lower()
+        if overwrite and real in sources and real != str(src.resolve()).lower():
+            res.skipped.append((str(src), f'écraserait {dst.name}, un autre dessin du lot'))
             continue
         seen[key] = str(src)
         jobs.append((str(src), str(dst), overwrite, proof, live_texts, companion_mode, underlay.rule()))

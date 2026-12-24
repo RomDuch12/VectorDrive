@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.336.0
+# Command guide — VectorDrive 1.344.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 
@@ -93,7 +93,9 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 - **Careful (0 %)** : ae 5 % of the diameter, ap half the cutting length, chip 8 tenths of the one in the tool data, return at cutting speed.
 - **Usual (50 %)** : ae 10 %, ap the whole cutting length, chip of the tool data, return 1.5 times faster.
 - **Pushed (100 %)** : ae 15 %, ap the whole cutting length, chip of the tool data, return 2 times faster, without slowing in corners.
-- **Its limits** : Never more than the cutting length, the chip of the tool data, or 1.5 times its feed. With a long cutter (more than 4 times its diameter) or a thin one (less than 2 mm), the top of the slider is held, and the form says so.
+- **By material** : These ae and ap are the original values, the same for all materials. The Table… button of the form changes them, material by material, from your own tests. The material of the drawing is taken by default. A saved operation keeps its values until you take the table again.
+- **The feed** : A small engagement thins the chip. The feed of the tool data is therefore raised, up to 2 times; the form shows the calculation.
+- **Its limits** : Never more than the cutting length, the chip of the tool data, or 2 times its feed. With a long cutter (more than 4 times its diameter) or a thin one (less than 2 mm), the top of the slider is held, and the form says so.
 - **Changing ae or ap** : Type the value you want: it stays, the slider sets the others. The Auto button gives it back to the calculation.
 - **To check** : These are starting points, not a cutting data table. Follow the tool maker, try in the air, then in a scrap piece.
 

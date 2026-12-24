@@ -25,6 +25,9 @@ PATHS = 'fao_parcours'
 #: mouvements de parcours gardés pour cela, au plus, dans une pile ; les pas les plus anciens les lâchent d'abord
 PATHS_MOVES = 500_000
 
+#: dernier élément d'un pas : les parcours que la commande a retournés (`CamPanel.turn_back`), et rien d'autre
+TURNED = 'fao_sens'
+
 
 #: marque du pas posé, laissée dans la fonction qui l'a posé : elle disparaît avec elle, quand la commande est finie
 MARK = '__pas_de_defaire__'
@@ -74,6 +77,13 @@ class UndoMixin:
         if guard is not None:                            # les formes des parcours avant la modification
             guard.before_change()
 
+    def push_turned(self, label: str, pairs: list) -> None:
+        """Le pas de Défaire d'une inversion de sens (`CamPanel._turn_paths`)."""
+        n = getattr(self, '_undo_pushes', 0)
+        self.push_undo(label)
+        if self._undo and (getattr(self, '_undo_pushes', 0) > n or getattr(self, '_undo_held', False)):
+            self._undo[-1][7].setdefault(TURNED, []).extend(pairs)          # (`one_undo` : dans son pas)
+
     def _fold_steps(self, stack: list) -> None:
         """Les pas gardés ne tiennent pas chacun une copie des tracés simplement déplacés (`document.fold_steps`)."""
         from ...core.document import fold_steps
@@ -116,12 +126,15 @@ class UndoMixin:
         seen = {id(tp) for tp in getattr(getattr(self, 'cam_panel', None), 'toolpaths', None) or ()}
         for snap in reversed(stack):
             kept = snap[7].get(PATHS) if len(snap) > 7 else None
-            for tp in kept['parcours'] if kept else ():
+            turned = snap[7].get(TURNED) if len(snap) > 7 else None
+            for tp in [*(kept['parcours'] if kept else ()), *(t for p in turned or () for t in p[:2] if t is not None)]:
                 if id(tp) not in seen:
                     seen.add(id(tp))
                     left -= sum(len(m) for m in (tp.moves, tp.unfaced or (), tp.uncut[0] if tp.uncut else ()))
             if kept and left < 0:
                 snap[7][PATHS] = None
+            if turned and left < 0:
+                snap[7][TURNED] = [(None, None, *p[2:]) for p in turned]
 
     def _paths_kept(self) -> dict | None:
         fn = getattr(getattr(self, 'cam_panel', None), 'paths_kept', None)
@@ -321,7 +334,7 @@ class UndoMixin:
             was = {op.get('id'): op for op in self._raw_ops()}
             tools = list((d.extra.get('fao') or {}).get('tools') or ())
             for k, v in snap[7].items():
-                if k == PATHS:
+                if k in (PATHS, TURNED):
                     continue
                 if k == OPS_ITEMS:
                     for op in self._raw_ops():
@@ -339,6 +352,8 @@ class UndoMixin:
                     cam.paths_back(snap[7].get(PATHS), was, tools)       # les parcours de ces opérations, sans calcul
                 cam.follow_order(before)                 # parcours dans l'ordre des opérations remises
                 cam.stock_changed()                      # brut remis : les déplacements gris le suivent (2D, 3D)
+            if snap[7].get(TURNED):
+                self.cam_panel.turn_back(snap[7][TURNED])
         self.canvas.selection = []
         self.canvas.invalidate()
         self._on_selection()
@@ -353,6 +368,7 @@ class UndoMixin:
         if len(s) > 7:
             out += ({k: {op['id']: list(op.get('items') or []) for op in self._raw_ops() if op.get('id') in s[7][k]}
                      if k == OPS_ITEMS else self._paths_kept() if k == PATHS
+                     else [(now, back, o, r, not v) for back, now, o, r, v in reversed(s[7][k])] if k == TURNED
                      else copy_raw(self.canvas.doc.extra.get(k)) for k in s[7]},)
         return out
 

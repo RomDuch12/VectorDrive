@@ -410,6 +410,18 @@ pub(crate) fn segs_to_subpath(segs: &[Seg], closed: bool) -> Option<SubPath> {
     if segs.is_empty() {
         return None;
     }
+    // VectorDrive : une seule courbe qui se referme (une goutte, dont les morceaux viennent d'être réunis) est une
+    // forme comme une autre : coupée en deux, au lieu d'être jetée faute d'un second point. (Son aire vaut environ
+    // 0,15 × ce produit : une boucle plate, elle, reste jetée.)
+    if let [Seg { c, line: false }] = *segs
+        && closed
+        && (c.p1 - c.p0).cross(c.p2 - c.p0).abs() * 0.15 > 1e-9
+        && c.p0.distance(c.p3) < 1e-6
+    {
+        use kurbo::ParamCurve as _;
+        let (a, b) = c.subdivide();
+        return segs_to_subpath(&[Seg { c: a, line: false }, Seg { c: b, line: false }], true);
+    }
     let n = segs.len();
     let mut anchors = Vec::with_capacity(n + 1);
     for i in 0..n {

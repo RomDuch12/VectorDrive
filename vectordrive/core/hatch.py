@@ -209,6 +209,15 @@ def pattern_lines(spec: HatchSpec) -> list:
     return list(p.lines) if p is not None else []
 
 
+def skipped_lines(source: Path, spec: HatchSpec) -> int:
+    """Familles de traits d'un motif de DAO trop serrées pour être tracées dans `source` (`hatch_patterns.skipped`)."""
+    if not str(getattr(spec, 'pattern', '')).startswith('pat:'):
+        return 0
+    from . import hatch_patterns as HP
+    polys = [c.flatten(0.1) for c in source.contours if c.closed]
+    return HP.skipped(polys, pattern_lines(spec), spec.scale, spec.angle)
+
+
 def _cad_pattern_path(region: Path, spec: HatchSpec) -> Path:
     from . import hatch_patterns as HP
     from .geom import circle

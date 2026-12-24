@@ -805,6 +805,21 @@ def later_bigger(setup, op) -> str:
     return ''
 
 
+#: début et suite de l'avertissement de `say_later`
+_LATER = ('lier au parcours précédent : « ', '», avec un outil plus gros, est usiné après')
+
+
+def say_later(setup, op, tp) -> None:
+    """L'avertissement « usiné après » de `tp`, parcours lié de `op`, d'après les opérations actives d'aujourd'hui : un
+    parcours repris de la mémoire, ou déjà dans la liste, gardait celui d'une opération éteinte depuis (24/12)."""
+    later = later_bigger(setup, op)
+    said = [f'{_LATER[0]}{later} {_LATER[1]} — placer les gros outils avant (gamme du plus gros au plus fin)'] \
+        if later else []
+    old = [w for w in tp.warnings if isinstance(w, str) and w.startswith(_LATER[0]) and _LATER[1] in w]
+    if old != said:
+        tp.warnings = [w for w in tp.warnings if w not in old] + said
+
+
 def _same_place(a, b) -> bool:
     """Les deux opérations usinent-elles (peut-être) les mêmes objets ?"""
     if a.items and b.items:

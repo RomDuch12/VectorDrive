@@ -604,7 +604,8 @@ class Files(unittest.TestCase):
     def test_a_batch_says_the_image_is_written_as_it_is(self):
         self.assertEqual(self.lot(drawing(image(opacite=0.5))).notes, [])
         self.assertIn('telle quelle', str(self.lot(drawing(image(**AIDS))).notes))
-        self.assertEqual(self.lot(drawing(image(**AIDS)), 'svg').notes, [], 'aucune image dans un SVG')
+        self.assertNotIn('telle quelle', str(self.lot(drawing(image(**AIDS)), 'svg').notes),
+                         'aucune image dans un SVG')
         self.assertIn('telle quelle', str(self.lot(drawing(image(**AIDS)), 'svg', proof=True).notes), 'son BAT en a')
 
     def test_the_command_line_says_it_too(self):

@@ -68,7 +68,8 @@ TOOL_GROUPS = {'memory_read': 'memory', 'memory_write': 'memory', 'memory_topics
                'memory_topic_read': 'memory', 'list_scripts': 'scripts', 'read_script': 'scripts',
                'run_script': 'scripts', 'save_script': 'scripts', 'list_commands': 'commands',
                'run_command': 'commands',
-               **{k: 'cam' for k in ('cam_machines', 'cam_set_machine', 'cam_presets', 'cam_tools', 'cam_operations',
+               **{k: 'cam' for k in ('cam_machines', 'cam_set_machine', 'cam_presets', 'cam_tools', 'cam_library_search',
+                                     'cam_copy_library_tool', 'cam_create_tool', 'cam_operations',
                                      'cam_operation_settings', 'cam_add_operation', 'cam_edit_operation',
                                      'cam_remove_operation', 'cam_move_operation', 'cam_compute', 'cam_program',
                                      'cam_write_program')},
@@ -85,7 +86,8 @@ MAX_DOC = 12000
 CAM_FIXED = frozenset({'id', 'kind', 'items', 'sources', 'gravure_rule', 'finish_rule', 'gamme_rule', 'prism_rule',
                        'link_rule', 'sweep_rule', 'restart_from', 'restart_to', 'restart_sig', 'instruction',
                        'model_path', 'wrap_model', 'tool_id', 'ref_tool_id', 'name', 'enabled',
-                       'link_group', 'link_color'})      # (ensembles liés : le clic droit, 14/12)
+                       'link_group', 'link_color',       # (ensembles liés : le clic droit, 14/12)
+                       'troch_table', 'troch_rule'})     # (crans pris au tableau de la matière, plafond de l'avance)
 CAM_FREE_TEXT = frozenset({'pass_depths'})
 CAM_STEP_FIELDS = frozenset({'step_down', 'peck', 'troch_step', 'vcarve_step', 'stepover_mm', 'resolution', 'hatch_step',
                              'line_step', 'fill_dx', 'fill_dy', 'wobble_pitch', 'pitch', 'tex_len_min', 'tex_len_max',
@@ -895,6 +897,29 @@ class ToolSet:
           self.cam_presets)
         a('cam_tools', 'CAM: the tools of this drawing (id, number, name, kind, diameter, angle, tip).', _schema({}),
           self.cam_tools)
+        from . import cam_library as CL                  # la bibliothèque d'outils, lue seulement (24/12)
+        a('cam_library_search', 'CAM: search the tool libraries (the user\'s own tools and those of the plugins; read '
+          'only) for the tools that match every criterion given: "text" (words of the name, reference, vendor or '
+          'folder), "kind", "diameter_min" / "diameter_max" (mm), "angle" (degrees), "cut_length_min" (mm), "vendor". '
+          'Tools reserved for other machines are only counted, unless "all_machines". Returns each tool with its "key". '
+          'When no tool of the drawing (cam_tools) suits an operation, search here, then cam_copy_library_tool.',
+          _schema({'text': {'type': 'string'}, 'kind': {'type': 'string', 'enum': list(CL.model.TOOL_KINDS)},
+                   'diameter_min': NUM, 'diameter_max': NUM, 'angle': NUM, 'cut_length_min': NUM,
+                   'vendor': {'type': 'string'}, 'all_machines': {'type': 'boolean'},
+                   'limit': {'type': 'integer', 'minimum': 1, 'maximum': CL.MAX_FOUND}}),
+          lambda args: CL.search(self, args))
+        a('cam_copy_library_tool', 'CAM: copy the library tool "key" (cam_library_search) unchanged into the tools of '
+          'this drawing and get its "tool_id" for cam_add_operation or cam_edit_operation. The library is never '
+          'modified. Always tell the user which tool you chose. One undo step.',
+          _schema({'key': {'type': 'string'}}, ['key']), lambda args: CL.copy(self, args), True)
+        a('cam_create_tool', 'CAM: only when nothing in the library suits: create a tool in this drawing from its '
+          'dimensions (mm, degrees). "diameter": the large one for a conical tool, "tip" its flat; "corner_radius", '
+          '"pitch" (thread mill), "flutes" when they apply to the "kind". Its spindle speed and feeds stay EMPTY: you '
+          'cannot give them, the user fills them, and no program is written until then. Say so. One undo step.',
+          _schema({'name': {'type': 'string'}, 'kind': {'type': 'string', 'enum': list(CL.CREATED_KINDS)},
+                   'diameter': NUM, 'cut_length': NUM, 'angle': NUM, 'tip': NUM, 'flutes': {'type': 'integer'},
+                   'corner_radius': NUM, 'pitch': NUM}, ['name', 'kind', 'diameter', 'cut_length']),
+          lambda args: CL.create(self, args), True)
         a('cam_operations', 'CAM: the program, its operations in machining order: id, name, kind, tool, enabled, '
           'depth, and whether its toolpath is computed (moves, warnings).', _schema({}), self.cam_operations)
         a('cam_operation_settings', 'CAM: all the settings of one operation (names and values), to change them with '
@@ -1476,8 +1501,10 @@ class ToolSet:
         return {'presets': [{'key': k, 'title': tr(v[0]), 'kind': v[1]} for k, v in presets().items()]}
 
     def cam_tools(self, _args: dict) -> dict:
+        from ..cam.model import to_fill
         return {'tools': [{'id': t.id, 'number': t.number, 'name': t.name, 'kind': t.kind, 'diameter': t.diameter,
-                           'angle': t.angle, 'tip': t.tip} for t in self._cam().setup().tools][:MAX_LISTED]}
+                           'angle': t.angle, 'tip': t.tip, **({'to_fill_by_the_user': to_fill(t)} if to_fill(t) else {})}
+                          for t in self._cam().setup().tools][:MAX_LISTED]}
 
     def cam_operations(self, _args: dict) -> dict:
         cam = self._cam()
@@ -1529,6 +1556,8 @@ class ToolSet:
         name = args.get('name')
         if name is not None and (not isinstance(name, str) or not name.strip() or len(name) > 120):
             raise ToolError('"name": a text of 1 to 120 characters')
+        from . import cam_library as CL
+        CL.no_speeds(s, tool_id, settings)
         if key == 'gamme' and (settings or tool_id or name is not None):
             raise ToolError('this preset adds a roughing and a finishing operation: add it without "settings", '
                             '"tool_id" or "name", then change each one with cam_edit_operation')
@@ -1552,6 +1581,13 @@ class ToolSet:
         if changed and len(new) > 1:                     # un modèle à plusieurs opérations : chacune se retouche
             return {'added': [x.id for x in new], 'note': 'several operations were added: "settings", "tool_id" and '
                     '"name" were not applied; change each one with cam_edit_operation'}
+        left = []
+        if not tool_id:                                  # l'outil pris d'office attend ses vitesses : pas d'ici
+            try:
+                CL.no_speeds(s, o.tool_id, settings)
+            except ToolError as ex:
+                left = [str(ex)]
+                settings = {k: v for k, v in settings.items() if k not in CL.SPEEDS}
         for k, v in settings.items():
             setattr(o, k, v)
         if tool_id:
@@ -1563,7 +1599,7 @@ class ToolSet:
             cam.save(s)
             cam.compute_op(next(x for x in cam.setup().operations if x.id == o.id))
         return {'added': [x.id for x in new], 'operation': self._cam_summary(cam, next(
-            x for x in cam.setup().operations if x.id == o.id))}
+            x for x in cam.setup().operations if x.id == o.id)), **({'not_applied': left} if left else {})}
 
     def cam_edit_operation(self, args: dict) -> dict:
         cam = self._cam()
@@ -1579,6 +1615,8 @@ class ToolSet:
         ids = self._cam_items(args['ids']) if args.get('ids') is not None else None
         if not (settings or tool_id or name is not None or enabled is not None or ids is not None):
             raise ToolError('nothing to change: give "settings", "name", "enabled", "tool_id" or "ids"')
+        from .cam_library import no_speeds
+        no_speeds(s, tool_id or o.tool_id, settings)
         self._cam_step()
         s = cam.setup()                                  # (relu après le pas)
         o = next(x for x in s.operations if x.id == o.id)
@@ -1721,6 +1759,9 @@ class ToolSet:
         from ..cam import postcheck
         from ..ui.progress import Cancelled, run
         g = self._cam_ready(args)
+        if g['probe'] is None:                           # outil sans ses vitesses : pas de programme à relire
+            return {'machine': g['key'], 'would_be_written': False, 'blocking': g['blocking'][:20], 'checks': [],
+                    'warnings': [], 'note': 'check only: nothing was written'}
         warnings = list(g['notes'])
         if g['tps']:
             try:
@@ -1779,6 +1820,10 @@ class ToolSet:
         if not tps and not cam.machine_ops():
             raise ToolError('nothing to write: no toolpath goes to the program (cam_operations, cam_compute; '
                             'toolpaths switched off are not written)')
+        empty = PF.empty_speeds(s, tps)                  # outil créé par l'assistant, à remplir par l'utilisateur
+        if empty:
+            return {**dict.fromkeys(('title', 'box', 'origin', 'mine_doc', 'probe')), 'setup': s, 'key': key,
+                    'tps': tps, 'notes': [], 'checks': [], 'blocking': empty}
         src = self.win.path or self.doc.source_path
         title = pathlib.Path(src).stem if src else 'VectorDrive'
         box, origin = cam._stock_box(), cam.program_origin()

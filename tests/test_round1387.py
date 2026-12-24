@@ -671,7 +671,8 @@ class Form(Env):
         kept = {'wrap_guide': [[0.0, 0.0], [5.0, 1.0]], 'gravure_rule': 879, 'finish_rule': 0, 'gamme_rule': 884,
                 'prism_rule': 882, 'link_rule': 0, 'sweep_rule': 0, 'link_group': 'g1', 'link_color': '#2f9e44',
                 'restart_from': 1, 'restart_to': 2, 'restart_sig': 'abc'}
-        self.assertEqual(set(kept), set(INTERNAL_FIELDS))
+        troch = {'troch_table': {'mat': 'Laiton', 'pct': [4.0, 6.0, 9.0], 'down': [0.25, 0.5, 0.75]}, 'troch_rule': 1}
+        self.assertEqual({*kept, *troch}, set(INTERNAL_FIELDS))
         mill = model.CamTool(name='Fraise', diameter=2.0, number=1)
         self.setup.tools.append(mill)
         self.addCleanup(lambda: self.w.settings.remove(modes.KEY))
@@ -679,7 +680,7 @@ class Form(Env):
             self.w.settings.setValue(modes.KEY, mode)
             for kind in model.OP_KINDS if mode == 'expert' else ('laser_gravure', 'contour'):
                 tool = self.laser if kind.startswith('laser') else mill
-                o = model.Operation(name='X', kind=kind, tool_id=tool.id, **kept)
+                o = model.Operation(name='X', kind=kind, tool_id=tool.id, **kept, **troch)
                 dlg = self.form(o)
                 raw = [n for n in (*dlg.widgets, *dlg.rows) if n not in LABELS and n not in (
                     'laser_power', 'laser_pulse', 'laser_frequency', 'laser_couple', 'kind_label', 'family')]
@@ -689,6 +690,8 @@ class Form(Env):
                 got = o.to_dict()
                 want = dict(kept, prism_rule=max(882, model.Operation.prism_rule)) if kind == 'prismatique' else kept
                 self.assertEqual({k: got[k] for k in kept}, want, kind)
+                self.assertEqual({k: getattr(o, k) for k in troch}, troch, kind)
+                self.assertEqual({k: got[k] for k in troch if k in got}, troch if kind == 'trochoidal' else {}, kind)
                 dlg.deleteLater()
                 self.flush()
 

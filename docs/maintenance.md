@@ -180,6 +180,7 @@ la main.
 |---|---:|---|---|---:|
 | `agent/__init__.py` | 8 | Brancher un assistant (Claude, par le protocole MCP) sur le dessin ouvert. |  | 18 / 36 |
 | `agent/ai_buttons.py` | 138 | Les boutons IA personnalisés. |  | 3 / 8 |
+| `agent/cam_library.py` | 226 | L'assistant et la bibliothèque d'outils d'usinage : chercher un outil dans Mes outils et les bibliothèques des plugins, copier celui qu'il … | agent.protocol, agent.tools, cam.model, cam.toollib, i18n | 1 / 0 |
 | `agent/chat.py` | 1113 | L'assistant IA dans VectorDrive : une discussion avec un modèle qui agit sur le dessin ouvert avec les outils de `agent.tools` — les mêmes … | agent.framing, agent.local_models, agent.protocol | 4 / 12 |
 | `agent/credits.py` | 168 | Les crédits de l'assistant IA : ce que coûtent les demandes, en jetons et en argent. |  | 3 / 2 |
 | `agent/folder_tools.py` | 450 | Les dossiers de l'utilisateur pour l'assistant. | agent.protocol, core.fav_index, core.shape_index, ui.shape_search | 1 / 1 |
@@ -393,6 +394,7 @@ la main.
 | `core/remnant.py` | 206 | Restant de plaque : ce que les objets laissent libre, pour une autre imbrication ou un autre usinage. | core.geom, core.nesting_shape | 2 / 2 |
 | `core/rtl.py` | 177 | Texte de droite à gauche : l'ordre d'affichage et les formes liées de l'arabe. |  | 1 / 1 |
 | `core/safe_image.py` | 134 | Décoder une image venue d'un fichier ou d'un document : le seul endroit où Qt reçoit des octets inconnus. | core.document, i18n | 12 / 1 |
+| `core/reste_native.py` | 112 | Restes de calcul Python par le moteur natif (`vdpathops`, Rust, module `reste`) : chaînage de l'axe médian, relief d'un balayage entre deux chemins ; repli Python. | cam.advanced, core.sweep, core.workers, vdpathops | 2 / 1 |
 | `core/scene_native.py` | 75 | Parcours du dessin pour les gestes du plan de travail, par le moteur natif (`vdpathops`, Rust, module `scene`) : objets près d'un point, encombrement et longueurs d'une sélection, copie de structure des pas de Défaire … | core.document, core.geom, core.geom_native, vdpathops | 6 / 1 |
 | `core/screwfit.py` | 582 | Une vis pour un trou d'une pièce 3D (« Vis dans ce trou », onglet Design STEP). | core.brep, core.stepgen | 3 / 6 |
 | `core/scribble.py` | 94 | Gribouillis (comme l'effet Scribble des logiciels de dessin vectoriel) : les formes fermées remplies d'un zigzag continu — un seul trait … | core.geom, core.pathops | 1 / 1 |
@@ -725,6 +727,7 @@ la main.
 | `ui/workspace_dialog.py` | 459 | Fenêtre « Espace de travail » : la table de la machine et le matériel de serrage — étaux, mandrins, brides, cales, blocs, modèles STEP / … | cam.auto3d, core.workspace, i18n, ui.fit | 1 / 4 |
 | `ui/write_window.py` | 1157 | La fenêtre d'écriture des programmes machine : une seule, à la taille de la fenêtre principale. | cam.external, cam.post, cam.preflight, cam.timing, core.netguard, core.progress, i18n, ui.okcancel … (+4) | 4 / 1 |
 | `ui/trochoidal_form.py` | 660 | Le formulaire de l'usinage trochoïdal : l'essentiel, le reste replié, la boucle dessinée, engagement, débit, temps, curseur d'agressivité. | cam.trochoidal, i18n, ui.trochoidal_guide | 1 / 1 |
+| `ui/trochoidal_notches.py` | 236 | Le tableau des crans d'agressivité de l'usinage trochoïdal, par matière. | cam.trochoidal, i18n, ui.fit | 1 / 1 |
 | `ui/trochoidal_guide.py` | 490 | Le tutoriel de l'usinage trochoïdal (F1 et fenêtre), ses dessins, son exemple (`ressources/exemples/trochoidal.vdz`). | cam.strategies, i18n, io.native, ui.trochoidal_form | 3 / 1 |
 | `ui/zpass.py` | 250 | La passe en Z d'une gravure, mise en valeur à côté de sa profondeur (demande du 19/12 : « Passe en Z de la gravure mis en valeur plus haut … »). | cam.model, cam.strategies, core.document, core.geom, i18n, ui.theme, ui.themes | 1 / 1 |
 

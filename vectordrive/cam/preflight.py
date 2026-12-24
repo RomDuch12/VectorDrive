@@ -305,6 +305,12 @@ def half_notes(doc, setup, paths, linked=None) -> list:
     return [linked_sets.half_text(g) for g in linked_sets.half_active(setup, paths, doc=doc, **(linked or {}))]
 
 
+def empty_speeds(setup, toolpaths) -> list:
+    """Outils créés par l'assistant, vitesses encore vides (`model.unfilled`) : bloquant (24/12)."""
+    from .model import unfilled
+    return ['BLOQUANT : ' + t for t in unfilled(setup, toolpaths)]
+
+
 def unset_lasers(setup, toolpaths) -> list:
     """Lasers créés d'office et jamais réglés (`model.to_set`), employés par ces parcours : bloquant. Lu dans l'outil,
     pas dans le parcours : l'outil réglé, l'avertissement part sans recalcul (15/12)."""
@@ -504,6 +510,116 @@ def empty_ops(doc, setup, toolpaths, all_paths=None) -> list:
     return out
 
 
+def _first_drops(tp, reach: float) -> list:
+    """[(x, y, z)] : là où `tp` descend à la verticale sous Z 0 dans une matière qu'il n'a pas encore touchée à moins de
+    `reach` ; z : le plus bas où il redescend à cette place."""
+    drops, cuts, prev = [], [], None
+    for m in tp.moves:
+        if prev is not None and m.kind != 'rapid' and min(prev.z, m.z) < -1e-6:
+            if m.z < prev.z - 1e-9 and abs(m.x - prev.x) < 1e-9 and abs(m.y - prev.y) < 1e-9:
+                same = next((d for d in drops if abs(d[0] - m.x) < 1e-6 and abs(d[1] - m.y) < 1e-6), None)
+                if same is not None:
+                    same[2] = min(same[2], m.z)
+                elif not any(_seg_dist(m.x, m.y, c) <= reach for c in reversed(cuts)):
+                    drops.append([m.x, m.y, m.z])
+            cuts.append((prev.x, prev.y, m.x, m.y))
+        prev = m
+    return drops
+
+
+def _seg_dist(x, y, seg) -> float:
+    import math
+    ax, ay, bx, by = seg
+    dx, dy = bx - ax, by - ay
+    n = dx * dx + dy * dy
+    t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / n)) if n > 1e-18 else 0.0
+    return math.hypot(x - ax - t * dx, y - ay - t * dy)
+
+
+def _opened(tp, tool, x: float, y: float, reach: float) -> list:
+    """[(tracé de l'axe, rayon, z)] de ce que `tp` enlève à moins de `reach` de (x, y)."""
+    from .model import arc_points
+    R = (tool.tip if tool.kind == 'conique' else tool.diameter) / 2
+    got, prev = [], None
+    for m in tp.moves:
+        here = (m.x, m.y, m.z)
+        if prev is not None and m.kind != 'rapid' and min(prev[2], m.z) < 0:
+            if not m.is_arc:
+                pts = [prev, here]
+            elif _seg_dist(x, y, (m.cx, m.cy, m.cx, m.cy)) > reach + R + max(
+                    abs(m.x - m.cx) + abs(m.y - m.cy), abs(prev[0] - m.cx) + abs(prev[1] - m.cy)):
+                pts = []
+            else:
+                pts = [prev, *arc_points(prev, m)]
+            for a, b in zip(pts, pts[1:]):
+                if _seg_dist(x, y, (*a[:2], *b[:2])) <= reach + R:
+                    # une plongée ouvre jusqu'en bas ; un segment en pente, jusqu'à son bout le plus haut
+                    flat = abs(a[0] - b[0]) + abs(a[1] - b[1]) < 1e-9
+                    got.append((a[:2], b[:2], R, min(a[2], b[2]) if flat else max(a[2], b[2])))
+        prev = here
+    if not tp.moves:                                     # perçages écrits en cycles seulement
+        for c in tp.cycles:
+            if c.get('kind') in ('percage', 'percage_fraise') and _seg_dist(x, y, (c['x'], c['y']) * 2) <= reach:
+                got.append(((c['x'], c['y']),) * 2 + ((c.get('diameter') or 2 * R) / 2, -abs(c.get('depth') or 0.0)))
+    return got
+
+
+#: trou jugé assez profond, ou l'outil au large : à ces écarts près (mm ; part du rayon)
+HOLE_Z, HOLE_R = 0.05, 0.98
+
+
+def missing_holes(doc, setup, toolpaths) -> list:
+    """Un usinage trochoïdal dont l'entrée est « Trou déjà percé » descend droit, à pleine profondeur : dit pour chaque
+    descente que rien n'a ouverte avant dans le programme, ou pas assez (24/12). Le trou peut exister déjà dans le
+    brut : à regarder, pas bloquant."""
+    if not any(o.kind == 'trochoidal' and o.troch_entry == 'trou' for o in setup.operations):
+        return []
+    import shapely
+    from ..core import workspace
+    ops = {o.id: o for o in setup.operations}
+    out, before = [], []
+    e = float(getattr(getattr(doc, 'plate', None), 'thickness', 0.0) or 0.0)
+    for tp in toolpaths:
+        op, tool = ops.get(tp.op_id), setup.tool(tp.tool_id)
+        if op is not None and tool is not None and op.kind == 'trochoidal' and op.troch_entry == 'trou' and tp.moves:
+            R = tool.diameter / 2
+            here = workspace.op_setup(op, doc)
+            for x, y, z in _first_drops(tp, tool.diameter):
+                disc = shapely.Point(x, y).buffer(R * HOLE_R, quad_segs=16)
+                got = [b for o, p, t in before if o is None or workspace.op_setup(o, doc) == here
+                       for b in _opened(p, t, x, y, R)]
+
+                def free(deep: float) -> bool:
+                    bits = [shapely.LineString([a, b]).buffer(r, quad_segs=32) if a != b else
+                            shapely.Point(a).buffer(r, quad_segs=32) for a, b, r, low in got if low <= deep and r > 0]
+                    area = shapely.union_all(bits) if bits else None
+                    if area is None:
+                        return False
+                    if e > 0 and deep <= HOLE_Z - e:     # traversant : le milieu d'un trou détouré est tombé
+                        area = shapely.union_all([shapely.Polygon(g.exterior) for g in shapely.get_parts(area)
+                                                  if g.geom_type == 'Polygon'])
+                    return area.buffer(1e-6).contains(disc)
+                if free(z + HOLE_Z):
+                    continue
+                at = f'en X {_mm(x)} Y {_mm(y)} (axes du dessin)'
+                low = min((b[3] for b in got if b[2] >= 0.2 * R and
+                           _seg_dist(x, y, (*b[0], *b[1])) < 0.5 * R), default=None)
+                if low is not None and low <= z + HOLE_Z:
+                    why = f'le trou percé avant y est plus petit que l’outil (Ø {_mm(tool.diameter)} mm)'
+                elif low is not None:
+                    why = f'le trou percé avant n’y va qu’à {_mm(-low)} mm'
+                else:
+                    why = 'aucune opération d’avant n’y perce de trou'
+                name = tp.name or op.name or 'usinage trochoïdal'
+                out.append(f'« {name} » descend droit à {_mm(-z)} mm {at}, dans un '
+                           f'trou déjà percé (« Entrée dans la matière ») ; {why} : l’outil plongerait en pleine '
+                           'matière. Placer le perçage avant, choisir une autre entrée, ou vérifier que le trou est '
+                           'déjà dans le brut.')
+        if tool is not None and tool.kind != 'laser' and (op is None or op.kind != 'instruction'):
+            before.append((op, tp, tool))
+    return out
+
+
 def _mm(v) -> str:
     return f'{v:.3f}'.rstrip('0').rstrip('.').replace('.', ',')
 
@@ -525,6 +641,7 @@ def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=No
     out += [t for lv, t in stop_notes(doc, setup, toolpaths) if lv == BLOQUANT]
     out += [t for lv, t in surface_notes(doc, setup) if lv == BLOQUANT]
     out += [t for lv, t in empty_ops(doc, setup, toolpaths, all_paths) if lv == BLOQUANT]
+    out += empty_speeds(setup, toolpaths)
     out += unset_lasers(setup, toolpaths)
     out += laser_entries(setup, toolpaths)
     out += [f'{tp.name or "parcours"} : {w}' for tp in toolpaths if restart.ignored(tp)
@@ -622,6 +739,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
         add((ATTENTION, 'Espace de travail : ' + text))
     for lv, text in setup_changes(doc, setup, toolpaths):            # pièce à tourner sans arrêt
         add((lv, text))
+    for text in empty_speeds(setup, toolpaths):                    # créé par l'assistant, vitesses vides
+        add((BLOQUANT, text))
     for text in unset_lasers(setup, toolpaths):                    # laser créé d'office, jamais réglé
         add((BLOQUANT, text))
     for text in laser_entries(setup, toolpaths):                   # deux durées pour une entrée
@@ -629,6 +748,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
     for text in rough_faster(setup, toolpaths):                    # ébauche plus vive que la finition
         add((ATTENTION, text))
     for text in same_twice(setup, live):                           # créée deux fois
+        add((ATTENTION, text))
+    for text in missing_holes(doc, setup, live):                   # descente droite sans trou percé avant
         add((ATTENTION, text))
     for text in unread_steps(setup, toolpaths):                    # gravure : passe en Z réglée au mauvais endroit
         add((ATTENTION, text))

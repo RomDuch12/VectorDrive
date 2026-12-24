@@ -111,9 +111,14 @@ class Dim:
     # longueur d'arc [début, centre, fin, un point de l'arc] (rayon de l'arc de cote : offset)
     offset: float = 10.0            # position de la ligne de cote (rayon de l'arc ; débord de la radiale)
     style: DimStyle = field(default_factory=DimStyle)
+    #: cote en ordonnée : les axes de la pièce (a, b, c, d, comme `Affine`) quand elle a été tournée ou retournée avec
+    #: ses cotes ; None : ceux de la page
+    axes: tuple | None = None
 
     def value(self) -> float:
         """Mesure en mm (degrés pour l'angulaire)."""
+        if self.axes and self.kind == 'ordonnee':
+            return flat(self).value()
         p = [tuple(q) for q in self.points]
         if self.kind == 'angulaire':
             a1 = math.atan2(p[0][1] - p[1][1], p[0][0] - p[1][0])
@@ -154,7 +159,8 @@ def to_dict(d: Dim) -> dict:
     out = asdict(d)
     out['points'] = [list(map(float, p)) for p in d.points]
     out['style'] = {k: v for k, v in out['style'].items() if k not in NEW or v != NEW[k]}
-    return out
+    axes = out.pop('axes')                               # (rien d'écrit de plus pour une cote dans les axes de la page)
+    return dict(out, axes=list(axes)) if axes else out
 
 
 def from_dict(d: dict) -> Dim | None:
@@ -163,7 +169,9 @@ def from_dict(d: dict) -> Dim | None:
     names = {f.name for f in fields(DimStyle)}
     st = DimStyle(**{k: v for k, v in (d.get('style') or {}).items() if k in names})
     try:
-        return Dim(d['kind'], [tuple(p) for p in d.get('points') or []], float(d.get('offset', 10.0)), st)
+        axes = tuple(float(v) for v in d.get('axes') or ())
+        return Dim(d['kind'], [tuple(p) for p in d.get('points') or []], float(d.get('offset', 10.0)), st,
+                   axes if len(axes) == 4 and abs(axes[0] * axes[3] - axes[1] * axes[2]) > 0.5 else None)
     except (TypeError, ValueError):
         return None
 
@@ -174,6 +182,24 @@ def style_from_dict(d) -> DimStyle:
         return DimStyle(**{k: v for k, v in (d or {}).items() if k in names})
     except TypeError:
         return DimStyle()
+
+
+def flat(dim: Dim) -> Dim:
+    """La cote en ordonnée ramenée dans les axes de la pièce, son origine à sa place."""
+    if not dim.axes or not dim.points:
+        return dim
+    a, b, c, d = dim.axes                                # (orthonormés : l'inverse est la transposée)
+    x0, y0 = dim.points[0]
+    return Dim(dim.kind, [(x0 + a * (x - x0) + b * (y - y0), y0 + c * (x - x0) + d * (y - y0)) for x, y in dim.points],
+               dim.offset, dim.style)
+
+
+def _turned_axes(axes, m, s: float) -> tuple | None:
+    """Les axes de la pièce après la similitude `m`, d'échelle `s` ; None : ceux de la page."""
+    a, b, c, d = axes or (1.0, 0.0, 0.0, 1.0)
+    new = [(m.a * a + m.c * b) / s, (m.b * a + m.d * b) / s, (m.a * c + m.c * d) / s, (m.b * c + m.d * d) / s]
+    new = tuple(float(round(v)) if abs(v - round(v)) < 1e-9 else v for v in new)      # (quarts de tour : exacts)
+    return None if new == (1.0, 0.0, 0.0, 1.0) else new
 
 
 def transformed(d: dict, m) -> dict | None:
@@ -189,6 +215,8 @@ def transformed(d: dict, m) -> dict | None:
         (x1, y1), (x2, y2) = dim.points[0], dim.points[1]
         along = (x2 - x1) * axis[0] + (y2 - y1) * axis[1]            # la mesure, avec son sens
     dim.points = [m.apply(tuple(p)) for p in dim.points]
+    if dim.kind == 'ordonnee':
+        dim.axes = _turned_axes(dim.axes, m, s)
     if not axis:
         dim.offset *= -s if (mirror and dim.kind == 'libre') else s
         return to_dict(dim)
@@ -218,7 +246,7 @@ def ordinate_axis(dim: Dim) -> str:
     l'abscisse), 'y' s'il part à l'horizontale."""
     if len(dim.points) < 3:
         return 'x'
-    (px, py), (ex, ey) = dim.points[1], dim.points[2]
+    (px, py), (ex, ey) = flat(dim).points[1:3]
     return 'x' if abs(ey - py) >= abs(ex - px) else 'y'
 
 
@@ -391,6 +419,7 @@ def _ordinate(dim: Dim) -> list[Path]:
     st = dim.style
     if len(dim.points) < 3:
         return []
+    axes, dim = dim.axes, flat(dim)                      # tracée droite, puis tournée avec la pièce ; le texte se lit
     p, e = tuple(dim.points[1]), tuple(dim.points[2])
     vertical = ordinate_axis(dim) == 'x'
     L = (e[1] - p[1]) if vertical else (e[0] - p[0])
@@ -405,6 +434,14 @@ def _ordinate(dim: Dim) -> list[Path]:
         pts.insert(2, (e[0], jog[1] + u[1] * min(abs(L) / 3, 2.0) * 0.5))
     elif len(pts) == 3:
         pts.insert(2, (jog[0] + u[0] * min(abs(L) / 3, 2.0) * 0.5, e[1]))
+    if axes:
+        a, b, c, d = axes
+        x0, y0 = dim.points[0]
+
+        def page(q):
+            x, y = q[0] - x0, q[1] - y0
+            return x0 + a * x + c * y, y0 + b * x + d * y
+        pts, e, u = [page(q) for q in pts], page(e), (a * u[0] + c * u[1], b * u[0] + d * u[1])
     lines = [geom.polyline(pts)] if st.line != 'aucune' else []
     from . import text as T
     t = T.layout(dim.label(), st.font, st.text_height, align='left')

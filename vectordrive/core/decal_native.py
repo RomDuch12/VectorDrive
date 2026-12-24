@@ -15,7 +15,7 @@ from . import geom, geom_native
 from .geom_native import FORCE_PYTHON, _mod
 
 #: version attendue de ces fonctions du moteur natif
-API = 1
+API = 2
 #: le moteur natif, ou None : tout en Python (les essais le remplacent par None pour comparer)
 NATIVE = _mod if getattr(_mod, 'DECAL_API', 0) == API and not FORCE_PYTHON else None
 
@@ -63,13 +63,15 @@ def loops(contour, ds: list, tol: float) -> list | None:
     return _loops(contour, ds, tol) if _ready() else None
 
 
-def misses(res, path, tol: float, lim: float) -> bool | None:
-    """Un sommet de `res`, aplati à `tol`, est-il à moins de `lim` de `path` ? None : en Python."""
+def misses(res, path, tol: float, lim: float, sides: bool) -> bool | None:
+    """Un point de `res` (`sides` : côtés compris), aplati à `tol`, est-il à moins de `lim` de `path` ? None : en
+    Python."""
     if not _ready():
         return None
     try:
         return NATIVE.parallel_misses(geom_native.KIT, [(c.segments, bool(c.closed)) for c in res.contours],
-                                      [(c.segments, bool(c.closed)) for c in path.contours], float(tol), float(lim))
+                                      [(c.segments, bool(c.closed)) for c in path.contours], float(tol), float(lim),
+                                      sides)
     except (TypeError, ValueError):
         return None
 

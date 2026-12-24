@@ -832,29 +832,94 @@ def data_dir() -> pathlib.Path:
     return d
 
 
+#: dans les données : une mise à jour sur place qui n'est pas allée au bout (posé par son script, lu au démarrage)
+FAILED_UPDATE = 'maj_ratee.json'
+
+
+def failed_update(folder: pathlib.Path | None = None) -> str:
+    """À dire si la dernière mise à jour sur place a échoué (une fois : la marque est effacée) ; '' sinon."""
+    import json
+    from .i18n import tr
+    p = pathlib.Path(folder or data_dir()) / FAILED_UPDATE
+    try:
+        d = json.loads(p.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return ''
+    except (OSError, ValueError):
+        d = {}
+    try:
+        p.unlink(missing_ok=True)
+    except OSError:
+        pass
+    d = d if isinstance(d, dict) else {}
+    if d.get('etat') == 'intacte':
+        return tr('La mise à jour n’a pas été faite : la version en place n’a pas pu être copiée à l’abri avant '
+                  '(disque plein, fichier tenu…). Rien n’a été changé.')
+    if d.get('etat') == 'remise':
+        return tr('La mise à jour a échoué : des fichiers de l’application n’ont pas pu être remplacés (tenus par un '
+                  'autre programme ?). La version d’avant a été remise. Fermer les autres fenêtres de VectorDrive et '
+                  'recommencer.')
+    return tr('La dernière mise à jour n’est pas allée au bout : l’application est peut-être incomplète. La version '
+              'd’avant est gardée ici : {0}').format(d.get('avant') or '?')
+
+
 def launch_portable_update(archive, *, pid: int | None = None, target: pathlib.Path | None = None,
                            start: bool = True) -> pathlib.Path:
     """Décompresse l'archive portable et lance un script qui attend la fin de
     VectorDrive, recopie le nouveau contenu sur le dossier (sans toucher à
     `VectorDrive.ini` ni à `donnees`) puis relance l'exécutable. Renvoie le
-    chemin du script."""
+    chemin du script. La version en place est d'abord copiée à l'abri : si un fichier
+    ne peut pas être remplacé (robocopy : code 8 ou plus), elle est remise, et
+    l'application relancée le dit (`failed_update`, 24/12)."""
+    import json
     target = pathlib.Path(target or app_dir())
     work = pathlib.Path(tempfile.mkdtemp(prefix='vectordrive_portable_'))
     with zipfile.ZipFile(archive) as z:
-        z.extractall(work)
+        z.extractall(work / 'neuf')                      # à part : le script et la copie n'iraient pas avec elle
     # l'archive contient un dossier VectorDrive/ (ou directement les fichiers)
-    src = work / 'VectorDrive' if (work / 'VectorDrive' / 'VectorDrive.exe').exists() else work
+    src = work / 'neuf'
+    if (src / 'VectorDrive' / 'VectorDrive.exe').exists():
+        src = src / 'VectorDrive'
     pid = pid or os.getpid()
     script = work / 'appliquer_maj.cmd'
+    before = work / 'avant'
+    for state in ('intacte', 'remise', 'incomplete'):
+        (work / f'{state}.json').write_text(json.dumps({'etat': state, 'avant': str(before)}, ensure_ascii=False),
+                                            encoding='utf-8')
+    # ce que la nouvelle version ajoute : retiré si celle d'avant est remise
+    added = [str(f.relative_to(src)) for f in sorted(src.rglob('*'))
+             if f.is_file() and DATA not in f.relative_to(src).parts and f.name != INI
+             and not (target / f.relative_to(src)).exists()]
+    (work / 'ajoutes.txt').write_bytes(''.join(f + '\r\n' for f in added).encode('utf-8'))
 
     def q(p) -> str:                                     # entre guillemets, `%` seul reste lu par cmd
         return '"' + str(p).replace('%', '%%') + '"'
+    mark, quiet = target / DATA / FAILED_UPDATE, '/R:3 /W:1 /NFL /NDL /NJH /NJS >nul'
     script.write_bytes('\r\n'.join([                     # UTF-8, dit à cmd : un dossier peut avoir des accents
         '@echo off',
         'chcp 65001 >nul',
         ':attente',
         f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto attente)',
-        f'robocopy {q(src)} {q(target)} /E /XF {INI} /XD {DATA} /R:3 /W:1 /NFL /NDL /NJH /NJS >nul',
+        f'if not exist {q(target / DATA)} mkdir {q(target / DATA)}',
+        f'robocopy {q(target)} {q(before)} /E /XF {INI} /XD {DATA} {quiet}',
+        'if errorlevel 8 goto intacte',
+        f'copy /y {q(work / "incomplete.json")} {q(mark)} >nul',
+        f'robocopy {q(src)} {q(target)} /E /XF {INI} /XD {DATA} {quiet}',
+        'if errorlevel 8 goto remettre',
+        f'del /q {q(mark)}',
+        f'rd /s /q {q(before)}',
+        'goto lancer',
+        ':remettre',
+        f'robocopy {q(before)} {q(target)} /E {quiet}',
+        'if errorlevel 8 goto lancer',
+        f'for /f "usebackq delims=" %%f in ({q(work / "ajoutes.txt")}) do del /q {q(target)[:-1]}\\%%f"',
+        f'copy /y {q(work / "remise.json")} {q(mark)} >nul',
+        f'rd /s /q {q(before)}',
+        'goto lancer',
+        ':intacte',
+        f'copy /y {q(work / "intacte.json")} {q(mark)} >nul',
+        f'rd /s /q {q(before)}',
+        ':lancer',
         f'start "" {q(target / "VectorDrive.exe")}',
         '',
     ]).encode('utf-8'))

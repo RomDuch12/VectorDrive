@@ -83,6 +83,7 @@ class VariablesDialog(QDialog):
         from .fit import no_hscroll
         no_hscroll(self)                                 # pas de défilement horizontal à l'ouverture
         self.setWindowTitle(tr('Variables'))
+        self.renames: list = []                          # [(ancien nom, nouveau)] : les textes suivent, à OK
         self.setSizeGripEnabled(True)
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -171,6 +172,7 @@ class VariablesDialog(QDialog):
         except ValueError as e:
             QMessageBox.information(self, tr('Variables'), str(e))
             return False
+        self.renames.append((old, new.strip()))
         self.load(t)
         return True
 
@@ -195,15 +197,19 @@ class VariablesDialog(QDialog):
             self.load(t)
 
     def fill_column(self, name: str, values: list) -> None:
-        """Valeurs d'une colonne (créée si besoin), lignes ajoutées au besoin."""
+        """Valeurs d'une colonne (créée si besoin), lignes ajoutées au besoin. Moins de valeurs que de lignes : la suite
+        de la colonne est vidée (de vieux numéros seraient gravés après les nouveaux), et les lignes de la fin où il
+        ne reste rien partent."""
         t = self.table()
         if name not in t.names:
             t.add_variable(name)
         i = t.names.index(name)
         while len(t.rows) < len(values):
             t.rows.append([''] * len(t.names))
-        for r, v in enumerate(values):
-            t.rows[r][i] = v
+        for r, row in enumerate(t.rows):
+            row[i] = values[r] if r < len(values) else ''
+        while len(t.rows) > len(values) and not any(str(v).strip() for v in t.rows[-1]):
+            t.rows.pop()
         self.load(t)
 
     def add_series(self) -> bool:

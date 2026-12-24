@@ -180,9 +180,24 @@ def kind_of(head: bytes) -> str:
     return ''
 
 
-def _incomplete() -> UnfitFile:
+def incomplete() -> UnfitFile:
     return UnfitFile(tr('Ce fichier est incomplet : téléchargement ou copie pas encore terminés, ou interrompus.\n'
                         'Attendre la fin et recommencer, sinon le télécharger ou le copier à nouveau.'))
+
+
+def cut_note() -> str:
+    """La remarque d'un fichier dont il manque la fin, lu quand même."""
+    return tr('fichier sans doute coupé avant la fin (téléchargement ou copie interrompus) : dessin partiel, à '
+              'comparer avec l’original')
+
+
+def _cut(path, ext: str) -> bool:
+    """Il manque à ce DXF ou à ce STEP la ligne qui finit tout fichier entier."""
+    try:
+        tail = _tail(path, HEAD).rstrip(b'\0\x1a \t\r\n').upper()
+    except OSError:
+        return False
+    return not tail.endswith(b'EOF') if ext == '.dxf' else b'END-ISO-10303-21' not in tail
 
 
 def check(path, known: bool = True) -> str:
@@ -195,17 +210,17 @@ def check(path, known: bool = True) -> str:
     if not os.path.isfile(path):                         # absent : l'erreur du lecteur
         return ''
     if ext in DOWNLOADS:
-        raise _incomplete()
+        raise incomplete()
     head = _head(path)
     if not head:
         if any(os.path.exists(f'{path}{d}') for d in DOWNLOADS):       # Firefox : le nom final, vide, et « .part »
-            raise _incomplete()
+            raise incomplete()
         raise UnfitFile(tr('Ce fichier est vide (0 octet) : la copie ou le téléchargement n’a pas abouti.\n'
                            'Le copier ou le télécharger à nouveau, ou le redemander à l’expéditeur.'))
     if head[:4] == MAC:
         raise mac_error(path)
     if ext != '.stl' and len(head) >= 64 and not any(head) and not any(_tail(path, HEAD)):
-        raise _incomplete()                              # place réservée sur le disque, rien d'écrit dedans
+        raise incomplete()                              # place réservée sur le disque, rien d'écrit dedans
     if known and ext not in EXPECTED:
         return ''
     kind = kind_of(head)
@@ -233,6 +248,13 @@ def explain(path, ex: Exception) -> UnfitFile | None:
     if isinstance(ex, UnfitFile):
         return ex
     ext = pathlib.PurePath(str(path)).suffix.lower()
+    if type(ex).__name__ == 'ArchiveError':              # symbole TypeEdit : « fin de fichier à 44493 »
+        return incomplete() if str(ex).startswith('fin de fichier') else None
+    if ext == '.svg':
+        return incomplete() if type(ex).__name__ == 'SvgError' and str(ex).startswith('XML invalide') \
+            and b'svg>' not in _tail(path) else None
+    if ext == '.dxf':                                    # coupé dans son en-tête : l'erreur ne disait rien
+        return incomplete() if b'SECTION' in _head(path) and _cut(path, ext) else None
     if ext not in ('.pdf', '.ai', '.eps', '.ps'):
         return None
     try:
@@ -245,7 +267,7 @@ def explain(path, ex: Exception) -> UnfitFile | None:
             return UnfitFile(tr('Ce PDF est protégé : VectorDrive ne peut pas le lire.\nL’ouvrir dans un lecteur de '
                                 'PDF avec son mot de passe et l’imprimer dans un nouveau PDF, ou demander à '
                                 'l’expéditeur une copie sans protection.'))
-        return _incomplete() if b'%%EOF' not in tail else None
+        return incomplete() if b'%%EOF' not in tail else None
     if ext in ('.pdf', '.ai') and kind_of(head) == '' and b'%!PS' not in head:
         return UnfitFile(tr('Ce fichier porte l’extension {0} mais ne contient ni PDF ni dessin Illustrator.\nLe '
                             'redemander à l’expéditeur, en PDF, SVG ou EPS.').format(ext))
@@ -257,11 +279,18 @@ _NO_PDF = 'withoutpdfcontent'
 
 
 def review(doc, path) -> None:
-    """Après la lecture d'un PDF ou d'un Illustrator : `UnfitFile` si la page ne porte que l'avis d'Illustrator
+    """Après la lecture : un DXF ou un STEP coupé, un fichier sans dessin sont dits.
+    PDF et Illustrator : `UnfitFile` si la page ne porte que l'avis d'Illustrator
     (enregistré sans PDF compatible), ou si un fichier coupé n'a rien donné ; remarque en tête du compte rendu si le
     fichier ne contient qu'une image, ou rien."""
     from ..core.document import Image, Text
     ext = pathlib.PurePath(str(path)).suffix.lower()
+    if ext in ('.dxf', '.stp', '.step') and _cut(path, ext):
+        if not any(doc.iter_leaves()):
+            raise incomplete()
+        doc.report.insert(0, cut_note())
+    if ext in ('.dxf', '.svg', '.eps', '.ps') and not doc.report and not any(doc.iter_leaves()):
+        doc.report.append(tr('ce fichier ne contient ni tracé, ni texte, ni image'))
     if ext not in ('.pdf', '.ai'):
         return
     leaves = list(doc.iter_leaves())
@@ -276,7 +305,7 @@ def review(doc, path) -> None:
         except OSError:
             cut = False
         if cut:
-            raise _incomplete()
+            raise incomplete()
         doc.report.insert(0, tr('ce fichier ne contient ni tracé, ni texte, ni image'))
     elif all(isinstance(t, Image) for t in leaves):
         doc.report.insert(0, tr('ce fichier ne contient que des images, aucun tracé : choisir l’image puis Vectoriser '

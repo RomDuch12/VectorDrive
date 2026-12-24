@@ -420,8 +420,13 @@ class ContoursMixin:
             return None
         self.canvas.cross_marks = [(c.x, c.y, c.kind) for c in rep.crossings]
         self.canvas.update()
+        said = tr('Aucun point d\'intersection') if not rep.count() else ''
+        if rep.skipped:                                  # (avant : pris pour des contours sans boucle)
+            said += (' — ' if said else '') + tr('{0} contour(s) de plus de {1} segments : leurs boucles n’ont pas été '
+                                                 'cherchées').format(rep.skipped, I.MAX_SEGMENTS)
+        if said:
+            self.statusBar().showMessage(said, 15000 if rep.skipped else 5000)
         if not rep.count():
-            self.statusBar().showMessage(tr('Aucun point d\'intersection'), 5000)
             return None
         dlg = IntersectionsDialog(self, rep, self.canvas, self.settings)
         if method is not None:
@@ -1327,6 +1332,9 @@ class ContoursMixin:
                 return
         else:
             rep = split()[0]
+        if all(len(rep[id(s)]) == 1 and C.same_shape(s, rep[id(s)][0]) for s in shapes):      # déjà un trait chacun
+            self.statusBar().showMessage(tr('Rien à changer.'), 4000)
+            return
         self.push_undo()
         out = self._replace_in_layers(shapes, rep)
         self.canvas.keep_entries(ready)

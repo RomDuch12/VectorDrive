@@ -274,6 +274,7 @@ KNOWN = {
     ('cam/wire_edm.py', 'find_pieces'): (1, NEW),
     ('cam/wire_edm.py', 'find_pieces.recut'): (1, NEW),
     ('cam/wire_edm.py', '_by_part'): (1, NEW),
+    ('io/neostep/step3d.py', '_trianguler'): (1, NEW),
     ('core/eraser.py', 'Cutters.near'): (1, 'un coup de gomme, un seul fil'),
     ('core/galbe.py', '_inside'): (1, NEW),
     ('core/intersect.py', '_Flat.poly'): (1, 'une recherche, un seul fil'),

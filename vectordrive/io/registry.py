@@ -326,6 +326,40 @@ def write_whole_text(path, text: str, encoding: str = 'utf-8') -> None:
     write_whole(path, text.replace('\n', os.linesep).encode(encoding))
 
 
+#: {fichier : dossiers provisoires dont la copie a été reprise} : effacés une fois le fichier enregistré de nouveau
+_TAKEN: dict = {}
+
+
+def left_copies(path, newer: bool = False) -> list:
+    """Les copies de `path` laissées à côté (`.~vd…/`) par un enregistrement arrêté en route, la plus récente d'abord :
+    entières ou non (à relire). `newer` : seulement celles d'après le fichier."""
+    path = pathlib.Path(path)
+    out = []
+    try:
+        since = path.stat().st_mtime_ns if newer else -1
+        for d in path.parent.glob('.~vd*'):
+            f = d / path.name
+            if f.is_file() and f.stat().st_mtime_ns > since:
+                out.append((f.stat().st_mtime_ns, f))
+    except OSError:                                      # partage parti, dossier refusé : rien à proposer
+        return []
+    return [f for _t, f in sorted(out, reverse=True)]
+
+
+def copy_taken(path, copy) -> None:
+    """La copie `copy` de `path` est reprise dans un onglet : son dossier s'en va quand `path` est enregistré."""
+    import os
+    _TAKEN.setdefault(os.path.normcase(os.path.abspath(path)), []).append(pathlib.Path(copy).parent)
+
+
+def _drop_taken(path) -> None:
+    import os
+    import shutil
+    for d in _TAKEN.pop(os.path.normcase(os.path.abspath(path)), ()):
+        if d.name.startswith('.~vd'):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def _write_safely(f: Format, doc: Document, path) -> None:
     """L'écrivain écrit à côté — dans un dossier provisoire du même dossier, où le fichier porte déjà son vrai nom
     (titre d'un PDF, d'un EPS) — puis le fichier est mis à sa place d'un coup (`_put_in_place`). Un arrêt en pleine
@@ -360,12 +394,23 @@ def _write_safely(f: Format, doc: Document, path) -> None:
             except InterruptedSave:
                 keep = True
                 raise
+            _drop_taken(path)
         finally:
             if not keep:
                 shutil.rmtree(work, ignore_errors=True)
     except OSError as ex:
         _explain(ex, path, None if direct else tmp)
         raise
+
+
+#: formats de tracés écrits sans les images du dessin (le HPGL et l'IGES le disent eux-mêmes)
+NO_IMAGES = frozenset(('dxf', 'dwg', 'svg', 'eps', 'metafile'))
+
+
+def _images_shown(items) -> int:
+    from ..core.document import Group, Image
+    return sum(_images_shown(it.children) if isinstance(it, Group) else isinstance(it, Image)
+               for it in items if it.visible)
 
 
 def save_document(doc: Document, path) -> None:
@@ -378,6 +423,11 @@ def save_document(doc: Document, path) -> None:
         from ..cam.fixture import without_plates     # dans le VDZ seulement (réponse du 15/11 à la question 35) ;
         doc = without_plates(doc)                    # le compagnon la garde (`companion.reasons`)
     _write_safely(f, doc, path)
+    images = sum(_images_shown(L.items) for L in doc.layers if L.visible) if f.key in NO_IMAGES else 0
+    if images:                                           # jamais une image perdue sans un mot
+        from ..i18n import tr
+        doc.report.append(tr('{0} image(s) du dessin non écrite(s) : ce format ne garde ici que les tracés (le PDF et '
+                             'le VDZ gardent les images)').format(images))
 
 
 def save_formats() -> list:

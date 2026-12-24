@@ -447,6 +447,21 @@ def crossing_groups(paths: list[Path], owners: list | None = None) -> list[list[
     return sorted(out)
 
 
+def _thin(contours: list) -> list:
+    """Les contours fermés épais de 1 à 10 µm environ (un filet, un trait vectorisé) : `normalize` les prend pour un
+    aller-retour et les oublie."""
+    out = []
+    for c in contours:
+        pts = [s.p0 for s in c.segments]
+        ends = pts[1:] + pts[:1]
+        # polygone des bouts : jamais plus épais que le contour, ou presque (tri rapide)
+        if abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(pts, ends))) <= 0.03 * sum(map(dist, pts, ends)):
+            alone = Path([c])
+            if 2 * area(alone) > 0.001 * c.length() and not normalize(alone).contours:
+                out.append(c)
+    return out
+
+
 def offset(path: Path, delta: float, join: str = 'round', miter_limit: float = 4.0) -> Path:
     """Décalage : delta > 0 grossit les contours fermés, delta < 0 les
     amincit ; un contour ouvert devient le contour de son trait.
@@ -460,6 +475,10 @@ def offset(path: Path, delta: float, join: str = 'round', miter_limit: float = 4
         opened = [c for c in path.contours if not c.closed]
         if norm.contours:
             path = Path(norm.contours + opened)
+            thin = _thin(closed) if delta > 0 else []
+            if thin:                            # grossis comme s'ils étaient seuls, puis réunis au reste
+                return boolean(offset(path, delta, join, miter_limit),
+                               outline_stroke(Path(thin), 2 * delta, join, 'round'), 'union')
         elif delta > 0:
             # rien ne reste en pair-impair (contours tracés deux fois, pic d'aire nulle) : chaque contour compte comme un
             # trait, à bouts ronds comme dans le calcul exact (`parallel.offset_region`) ; tel quel, le moteur (règle

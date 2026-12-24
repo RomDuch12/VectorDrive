@@ -221,7 +221,8 @@ class Suivent(Base):
         for fn, *args in (('remove_intersections',), ('offset_selection', offset()),
                           ('offset_chain', {'steps': [(1, -1.0)], 'keep': False, 'join': 'round'}),
                           ('distort', 'zigzag', {'amplitude': 1.0, 'wavelength': 4.0, 'smooth': False}),
-                          ('distort', 'pucker', {'amount': 10.0}), ('_fit_selection', 'x', lambda p: p)):
+                          ('distort', 'pucker', {'amount': 10.0}),
+                          ('_fit_selection', 'x', lambda p: p.transformed(Affine.translation(1, 1)))):
             with self.subTest(fn, args=args):
                 self.follow(fn, *args)
 
