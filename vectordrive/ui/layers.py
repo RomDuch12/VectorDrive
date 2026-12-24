@@ -438,6 +438,9 @@ class LayersPanel(QWidget):
         if col == self.COL_VIS:
             L.visible = item.checkState(self.COL_VIS) == Qt.CheckState.Checked
             self._sync_header()
+            drop = getattr(self.win, 'drop_hidden_selection', None)
+            if callable(drop):
+                drop()
             self.win.canvas.update()
             p3 = getattr(self.win, 'panel3d', None)
             if p3 is not None:                               # liste Éléments de la vue 3D, relief tiré du dessin
@@ -628,8 +631,13 @@ class LayersPanel(QWidget):
 
     def select_layer(self) -> None:
         L = self.current_layer()
-        if L is not None:
-            self.win.canvas.select([it for it in L.items if it.visible])
+        if L is None:
+            return
+        if L.locked or not self.win.canvas.layer_shown(L):       # comme Tout sélectionner (24/12) : Suppr vidait un
+            self.win.statusBar().showMessage(tr(                 # calque verrouillé, ou qu'on ne voyait pas
+                'Calque « {0} » masqué ou verrouillé : ses objets ne se sélectionnent pas').format(L.name), 6000)
+            return
+        self.win.canvas.select([it for it in L.items if it.visible])
 
     def toggle_lock(self) -> None:
         L = self.current_layer()

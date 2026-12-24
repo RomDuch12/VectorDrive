@@ -28,9 +28,9 @@ class ClipboardMixin:
         if tool is not None and tool.copy_selection():   # la sélection du texte qui s'écrit, pas l'objet
             return
         from ...core.document import struct_copy
+        if not self.canvas.selection:                    # rien à copier : la copie d'avant reste à coller (24/12 : elle
+            return                                       # était jetée, Coller en rendait la version pour TypeEdit)
         self._clipboard = [struct_copy(s) for s in self.canvas.selection]
-        if not self._clipboard:
-            return
         self._clipboard_colors = self.canvas.doc.tool_colors(self._clipboard)   # collé ailleurs : mêmes couleurs
         # presse-papiers du système : SVG (Inkscape, Illustrator…), marqué comme venant d'ici
         from PySide6.QtCore import QMimeData
@@ -180,10 +180,13 @@ class ClipboardMixin:
             return True
         from .. import tools as T
 
+        copied = [it.id for it in self.canvas.selection]
+
         def got(p):
             self._paste_base = tuple(p)
-            if cut:
-                self.delete()
+            if cut:                                      # ce qui a été copié, même si la sélection a changé avant le
+                self._reselect(copied)                   # clic (Ctrl+A, liste des objets) : le reste s'effaçait sans
+                self.delete()                            # être dans la copie (24/12)
             self.statusBar().showMessage((tr('Coupé avec le point de base X {0}, Y {1}') if cut else
                                           tr('Copié avec le point de base X {0}, Y {1}')).format(
                 f'{p[0]:.3f}', f'{p[1]:.3f}'), 5000)

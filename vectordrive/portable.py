@@ -846,14 +846,18 @@ def launch_portable_update(archive, *, pid: int | None = None, target: pathlib.P
     src = work / 'VectorDrive' if (work / 'VectorDrive' / 'VectorDrive.exe').exists() else work
     pid = pid or os.getpid()
     script = work / 'appliquer_maj.cmd'
-    script.write_text('\r\n'.join([
+
+    def q(p) -> str:                                     # entre guillemets, `%` seul reste lu par cmd
+        return '"' + str(p).replace('%', '%%') + '"'
+    script.write_bytes('\r\n'.join([                     # UTF-8, dit à cmd : un dossier peut avoir des accents
         '@echo off',
+        'chcp 65001 >nul',
         ':attente',
         f'tasklist /FI "PID eq {pid}" 2>nul | find "{pid}" >nul && (timeout /t 1 /nobreak >nul & goto attente)',
-        f'robocopy "{src}" "{target}" /E /XF {INI} /XD {DATA} /R:3 /W:1 /NFL /NDL /NJH /NJS >nul',
-        f'start "" "{target / "VectorDrive.exe"}"',
+        f'robocopy {q(src)} {q(target)} /E /XF {INI} /XD {DATA} /R:3 /W:1 /NFL /NDL /NJH /NJS >nul',
+        f'start "" {q(target / "VectorDrive.exe")}',
         '',
-    ]), encoding='cp1252')
+    ]).encode('utf-8'))
     if start:
         subprocess.Popen(['cmd', '/c', str(script)], close_fds=True,
                          creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))

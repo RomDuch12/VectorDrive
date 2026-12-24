@@ -9428,3 +9428,118 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Enregistrer et ouvrir un VND : deux à dix fois plus rapide sur les gros dessins et les textes en courbes.
 - Enregistrer et ouvrir un .vdz : plus rapide ; la sauvegarde automatique d'un dessin plein de textes ne fige plus la fenêtre.
 - Les fichiers écrits et les dessins relus sont exactement les mêmes qu'avant.
+### v1.322.0 — Travail mieux protégé : rechargement, même fichier dans deux onglets, calques masqués
+
+- **Recharger depuis le disque** : si le fichier ne se lit plus (partage coupé, copie en cours), le dessin garde ses modifications **et son étoile**. Avant, il ne passait plus pour modifié, et le travail se perdait sans question à la fermeture de l’onglet.
+- **Le même fichier ouvert dans deux onglets** : enregistrer le second n’écrase plus en silence ce que le premier vient d’y écrire. VectorDrive le dit et propose Écraser, Enregistrer sous… ou Annuler.
+- **Calque masqué** (sa case, « Seul visible », « Tous ») : ses objets quittent la sélection. Avant, Suppr ou les flèches agissaient encore sur eux sans qu’on les voie. Le bouton ▣ « Sélectionner les objets du calque » ne prend plus ceux d’un calque masqué ou verrouillé.
+- **Couper avec point de base** : n’efface que ce qui a été copié, même si la sélection change avant le clic du point.
+- **Ctrl+C sans rien de sélectionné** ne jette plus la copie faite avant.
+- **Enregistrement annulé** qui se termine en arrière-plan : l’enregistrement suivant ne parle plus d’un « autre programme ».
+- **Décomposer** : chaque trait est un objet à part entière ; une opération FAO faite sur un seul trait n’usine que lui, plus toute la forme.
+### v1.323.0 — Parcours d'usinage calculés plus vite
+
+- Avec beaucoup d'opérations, changer un réglage ne recalcule plus que l'opération touchée : 0,1 seconde au lieu de 2 pour 300 opérations.
+- Grands dessins : les poches en balayage ou en spirale, la finition 2,5D, les contours à entrée tangente, la découpe laser, la découpe au couteau avec boucles et le perçage de milliers de trous se calculent de 3 à 40 fois plus vite. Les parcours sont les mêmes, point pour point.
+### v1.324.0 — Pièces 3D et images traitées plus vite
+
+- Vectoriser une image : le trait central d'une grande page passe d'environ une minute à une seconde, un logo en couleurs de 13 secondes à 2 ou 3. Les tracés sont les mêmes.
+- Ouvrir un STEP : un quart à moitié moins de temps, trois fois plus rapide quand la pièce a des surfaces libres. Un STL dans la vue 3D : environ un tiers de moins.
+- Volumes : la comparaison de deux volumes, la carte de hauteurs, le relief et les analyses de surface sont nettement plus rapides. Les résultats ne changent pas.
+### v1.325.0 — Simplifier, imbriquer et hachurer bien plus vite, mémoire rendue
+
+- Simplifier : jusqu'à huit fois plus rapide sur un gros dessin ; « Points minimaux » : jusqu'à trois fois sur des textes.
+- Imbrication selon la forme : jusqu'à quinze fois plus rapide, avec exactement le même rangement.
+- Hachures fines sur beaucoup de lettres : plus de deux fois plus rapides.
+- Fermer l'onglet d'un gros dessin rend toute sa mémoire à l'ordinateur.
+- Les tracés obtenus sont exactement les mêmes qu'avant.
+### v1.326.0 — Fichiers DXF, SVG et PDF : des formes perdues ou déplacées sans avertissement
+
+- DXF enregistré : un contour fermé dont le dernier trait était sous-entendu sortait ouvert, ce trait en moins. Il sort fermé.
+- DXF ouvert : un bloc posé en tableau (rangées et colonnes) donnait une seule copie. Toutes les copies sont lues, et les textes d'attributs des blocs aussi.
+- SVG ouvert : objets réutilisés (`use`, `symbol`), dessins posés dans le dessin, pourcentages, unités et tailles de texte héritées sont à leur place et à leur taille. Les objets masqués par le fichier ne sont plus dessinés, et les couleurs données par une feuille de style (Illustrator) donnent les outils.
+- PDF ouvert : une page tournée s'ouvre dans le sens où la montre un lecteur de PDF, et les très grands formats à leur vraie taille.
+- Courber et l'enveloppe par courbes : des cotes non définies ne provoquent plus d'erreur interne du moteur.
+### v1.327.0 — Devis, BAT et assistant : bon client, bon nom de fichier, rien de perdu
+
+- **Devis** : quand le client n’est pas celui du devis calculé, l’adresse et le logo de l’autre client ne sont plus écrits sous son nom.
+- **BAT fait d’après un mail** : le client ou la référence corrigés dans le cartouche le sont aussi sur la page du devis. La page du devis rouverte depuis la fenêtre du BAT suit le cartouche.
+- **Fermer VectorDrive pendant une écriture ou un calcul** : le fichier est d’abord fini, puis la fenêtre se ferme. Avant, il n’était pas écrit, sans un mot.
+- **Référence ou numéro avec « / »** (« 26/123 ») : le BAT et le devis s’appellent « BAT 26-123… », dans le bon dossier. Avant, l’écriture échouait.
+- **Options à cocher du devis** : deux options de même nom se cochent chacune à part dans le PDF.
+- **Variables importées** : deux colonnes de même titre sont toutes deux gardées (« Nom », « Nom 2 »).
+- **Assistant** : une demande arrêtée n’est plus refaite avec la suivante, et une réponse vide du modèle ne bloque plus la discussion.
+- **Prix avec des espaces insécables** (« 1 234,50 ») : lus, au lieu de compter zéro.
+### v1.328.0 — Devis au centime juste
+
+- **Arrondis** : lignes, remise, TVA et total sont arrondis comme en comptabilité, la moitié vers le haut (498,705 € donne 498,71 €). Avant, un devis pouvait être faux d’un centime. « -0,00 € » ne s’écrit plus.
+- **Nombres écrits avec leur unité** : « 25,00 € », « 1.234,50 », « 2 pcs » et « 10 % » sont lus.
+- **Nombre illisible** (« sur devis », « 25 € TTC ») : la fenêtre du devis et le BAT le disent, avec le numéro de la ligne. Avant, il comptait zéro sans un mot.
+### v1.329.0 — Parcours plus sûrs : sens inversé, cycles machine, ligne commune, opérations liées
+
+- **Après la mise à jour** : relancer « Calculer » sur les opérations d’un dessin déjà enregistré, pour que ces corrections s’y appliquent.
+- **Inverser le sens du parcours** : l’outil ne descend plus en rapide au fond, dans la matière ; il plonge à l’avance de plongée. Des trous sont percés dans l’autre ordre, chacun comme avant. Un cycle machine, qui ignorait l’inversion, laisse la place aux mouvements. Un avertissement dit quand la première passe prend toute la profondeur. Une opération recalculée garde son sens inversé.
+- **Cycles machine** (rectangle, cercle) : écrits seulement s’ils usinent ce que montre le parcours. Deux pièces plus proches que le diamètre de l’outil, une forme plus petite que lui, des pontets posés à la main : le programme donne les mouvements.
+- **Découpe sur ligne commune** : l’outil n’entame plus une pièce voisine plus proche que son diamètre ; chaque pièce a ses pontets ; une surépaisseur qui reste, ou une ligne commune sans effet, est dite.
+- **Lier au parcours précédent**, brut plus haut que la plaque : gravure 2,5D, taraudage, chanfrein et lettres prismatiques gardent leurs déplacements rapides au-dessus du brut.
+- **Gravure 2,5D en ligne médiane, passes en Z** : l’outil descend d’une passe à la suivante à l’avance de plongée, plus à l’avance de coupe.
+- **Usinage trochoïdal, passes de finition** : dans une forme à passage trop étroit, la finition ne traverse plus la matière que les boucles ont laissée, et chaque partie dégagée a la sienne ; entre des pontets, elle n’est plus coupée en petits morceaux.
+- **Inverser le sens du parcours** : le programme va dans le sens montré, aussi quand le parcours a des liaisons basses sur une zone déjà usinée ou une reprise d’usinage. La reprise d’un parcours inversé est à choisir de nouveau : sans cela il est usiné en entier, et c’est dit.
+- **Reprise d’usinage et session** : à la réouverture, le parcours entier revient. Avant, « Tout le parcours » n’écrivait que le morceau repris. Un tel morceau gardé par une version d’avant est à recalculer, et signalé. Les liaisons basses sont refaites d’après les opérations du moment.
+- **Lier au parcours précédent** : quand l’opération d’avant est éteinte, l’opération liée est recalculée. Avant, elle gardait son parcours réduit, et le reste n’était plus usiné.
+- **Brut plus haut que la plaque** : éteindre ou retirer le surfaçage fait recalculer les opérations d’après, dont les déplacements rapides passaient dans le brut.
+- **Découpe sur ligne commune** : deux pièces à quelques centièmes du diamètre de l’outil (0,05 mm au plus) sont séparées comme avant. Pointillés, ponts à nettoyer et micro-attaches du laser sont faits.
+- **Usinage trochoïdal, détourage** : la finition n’entre plus à pleine profondeur dans un bras trop étroit pour les boucles ; cet endroit est signalé.
+- **Taraudage à la fraise** : un avertissement quand la fraise est plus grosse que l’avant-trou.
+- **Session d’avant** : les cycles machine de pièces trop proches, ou plus petites que l’outil, laissent la place aux mouvements.
+### v1.330.0 — Programmes machine écrits plus vite
+
+- Gros programmes : l'écriture est de 4 à 9 fois plus rapide (300 000 mouvements : moins d'une seconde), et la fenêtre Programme se met à jour en 1 à 2 secondes au lieu de 5 à 10. Les programmes sont les mêmes, caractère pour caractère.
+- Le temps d'usinage estimé, le contrôle avant écriture, les parcours de relief 3D et le fer à dorer se calculent aussi plus vite.
+### v1.331.0 — Décaler, croisements, hachures et balayages bien plus vite
+
+- Décaler un gros dessin : près de trois fois plus rapide sur des textes, deux fois sur des formes simples.
+- « Points minimaux » après un décalage : plus de deux fois plus rapide.
+- Recherche des croisements : cinq fois plus rapide.
+- Hachures en nid d'abeille : une fois et demie à deux fois plus rapides ; motifs de DAO : jusqu'à cinq fois.
+- Balayages en tube : huit fois plus rapides ; balayage simple : trois à quatre fois.
+- Les tracés et les reliefs obtenus sont exactement les mêmes qu'avant.
+### v1.332.0 — Dessins, outils et plugins mieux protégés après une coupure
+
+- **Parcours FAO après une coupure** : si l’arrêt tombe pendant la sauvegarde de la session, des parcours calculés pour l’ancien dessin ne passent plus pour à jour. VectorDrive demande « Calculer » avant d’écrire le programme.
+- **Session abîmée par une coupure de courant** : les onglets reviennent, d’après une seconde copie ou d’après les dessins présents. Avant, la sauvegarde suivante effaçait tous ceux qui n’étaient pas enregistrés.
+- **Dessin illisible à la reprise** : repris au lancement suivant s’il était seulement tenu par un autre programme, gardé à part s’il est abîmé. Avant, il était effacé.
+- **Onglet rouvert, dessin récupéré, onglets repris après une mise à jour** : l’ancienne copie n’est effacée qu’une fois le dessin gardé par la session.
+- **Onglets fermés** : une liste abîmée est refaite d’après les dessins gardés.
+- **Version portable sur un partage** : la session remarche après l’arrêt brutal d’un autre poste.
+- **Fichier .vdz d’une version plus récente** : il s’ouvre, VectorDrive dit ce qu’il n’a pas lu, et refuse de l’écraser.
+- **« Mes outils » ouvert dans deux fenêtres ou sur deux postes** : les changements de l’un ne sont plus effacés par l’autre.
+- **Ajouter un plugin** qui demande un VectorDrive plus récent est refusé avec la raison, et le plugin en place reste.
+### v1.333.0 — Outils de dessin : le résultat est celui demandé
+
+- **Segmentation** (courbes en droites) : chaque courbe garde son point de départ. Avant, un petit morceau manquait et le contour coupait les coins.
+- **Approximation et Simplifier** : les longs côtés droits restent droits. Avant, un polygone aux angles peu marqués se bombait, parfois de plusieurs millimètres, malgré l’écart maximal noté.
+- **Cotes horizontales et verticales** : après une rotation ou un miroir, la valeur reste juste et la ligne de cote reste du bon côté.
+- **Congés et chanfreins** : deux coins trop proches pour la taille demandée sont laissés tels quels. Avant, le contour se croisait.
+- **Cercle tangent** : c’est bien le côté cliqué qui est pris.
+- **Ajuster** : le côté qui referme un contour est coupé comme les autres.
+- **Cadran et règle graduée** : déplacés, tournés ou agrandis, ils restent en place quand on les modifie. Avant, ils revenaient à leur position de départ.
+- **Texte sur courbe et textes sur arcs** : déplacés ou agrandis, ils gardent leur place et leur hauteur quand on change le texte.
+- **DataMatrix** : « € », « œ » et « ’ » sont bien codés, au lieu de « ? ». **QR Code** : la seconde copie du format est complète, le code résiste mieux à une rayure.
+- **Imbrication selon la forme** : la marge et le bord de la plaque sont respectés aussi par les formes courbes.
+### v1.334.0 — Arrêt brutal : plus de dessin en double, mises à jour plus sûres
+
+- **Dessin en double après un arrêt brutal** : un onglet rouvert, un dessin récupéré ou des onglets repris après une mise à jour ne reviennent plus deux fois. Au moindre doute, le double reste : rien n’est perdu.
+- **Parcours FAO** : un arrêt pendant la première sauvegarde après une mise à jour, ou pendant qu’un onglet fermé est gardé de nouveau, ne fait plus passer des parcours d’avant pour à jour.
+- **Première sauvegarde de la session interrompue** : les dessins déjà écrits reviennent.
+- **« Mes outils » vide ou abîmé** : le gestionnaire s’ouvre, dit le problème et garde le fichier à part.
+- **Mises à jour** : un manifeste mal formé est signalé sans arrêter la recherche ; une version portable ne propose plus un installateur ; le script de mise à jour portable accepte les dossiers à accents.
+### v1.335.0 — Annuler un calcul FAO puis le relancer ne ferme plus l'application
+
+- Annuler le calcul des parcours et le relancer aussitôt pouvait fermer l'application sans message, quand des gravures passent bas au-dessus d'une poche ou d'un surfaçage. Corrigé.
+- Annuler une simulation puis en demander une autre : même protection.
+- Les parcours et les temps de calcul sont les mêmes qu'avant.
+### v1.336.0 — Retoucher une opération ne remet plus toute la liste à calculer
+
+- **Lier au parcours précédent** : retoucher une opération refait celles qui lui sont liées, et elles seules. Les autres parcours restent, et Refaire rend les parcours d'alors sans calcul.
+- Une autre opération changée, éteinte ou déplacée entre-temps est toujours recalculée avant l'écriture du programme.

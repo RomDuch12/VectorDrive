@@ -13,6 +13,7 @@ import re
 from ..core.document import Document, Group, Shape, Text
 from ..core.geom import Path
 from .model import CamSetup, CamTool, Move, Operation, Toolpath
+from .post_native import feed_along, ring_from
 from ..core import progress
 from ..core import memory as _memory
 from ..core import surface2d as _S2
@@ -41,6 +42,8 @@ import contextvars as _cv
 _ONLY = _cv.ContextVar('vectordrive_cam_only', default=None)
 #: calques déjà lus par le calcul de toutes les opérations (`_Leaves`, le dessin n'y change pas) ; None : lus à chaque fois
 _LEAVES = _cv.ContextVar('vectordrive_cam_leaves', default=None)
+#: régions déjà rentrées et élargies pour les entrées tangentes de l'opération en cours (`_lead_sides`)
+_SIDES = _cv.ContextVar('vectordrive_cam_lead_sides', default=None)
 #: tri des contours manuel (TypeEdit) : les chaînes gardent l'ordre du dessin
 _DRAWING_ORDER = _cv.ContextVar('vectordrive_cam_drawing_order', default=False)
 _RAMP_LIMIT = _cv.ContextVar('vectordrive_cam_ramp_limit', default=0.0)    # distance maxi de la rampe (TE, page 653)
@@ -1467,6 +1470,11 @@ class Emitter:
         self.moves.append(Move('plunge', x, y, z))
         self.pos = (x, y, z)
 
+    def line_down(self, x: float, y: float, z: float) -> None:
+        """Descente au point voisin (x, y), à l'avance de plongée."""
+        self.moves.append(Move('plunge', x, y, z))
+        self.pos = (x, y, z)
+
     def feed(self, x: float, y: float, z: float) -> None:
         if self.pos is not None and math.dist(self.pos, (x, y, z)) < 1e-9:
             return
@@ -1583,8 +1591,9 @@ def _zones_under(got: list, moves, op, r: float) -> list:
     lo, hi = ends.min(axis=(0, 1)) - pad, ends.max(axis=(0, 1)) + pad
     on = np.zeros(len(pts), dtype=bool)
     for z in zones[touched(*lo, *hi)]:
-        shapely.prepare(z)
-        on |= shapely.dwithin(z, pts, pad)
+        with _ZONE_LOCK:                                 # zone gardée d'un calcul à l'autre : un seul fil à la fois
+            shapely.prepare(z)
+            on |= shapely.dwithin(z, pts, pad)
         if on.all():
             break
     kept = ends[on.reshape(-1, 2).all(axis=1)]
@@ -1620,7 +1629,13 @@ def apply_faced(tp, op, setup, zone, floor: float) -> int:
     inner = _faced_inner(zone, tool.diameter)
     if inner.is_empty:
         return 0
-    test = prep(inner)
+    with _ZONE_LOCK:                                     # zone gardée d'un calcul à l'autre : un seul fil à la fois
+        test = prep(inner)
+
+    def covered(a, b) -> bool:
+        line = LineString([(a.x, a.y), (b.x, b.y)])
+        with _ZONE_LOCK:
+            return test.covers(line)
     out, n, i, count = [], 0, 0, len(moves)
     while i < count:
         if moves[i].kind != 'rapid' or i == 0:
@@ -1633,8 +1648,7 @@ def apply_faced(tp, op, setup, zone, floor: float) -> int:
         run = moves[i:j]
         start, end = moves[i - 1], run[-1]
         moved = abs(end.x - start.x) > 1e-9 or abs(end.y - start.y) > 1e-9
-        if j < count and moved and max(m.z for m in run) >= safe - 1e-9 and \
-                test.covers(LineString([(start.x, start.y), (end.x, end.y)])):
+        if j < count and moved and max(m.z for m in run) >= safe - 1e-9 and covered(start, end):
             if start.z < low - 1e-9:
                 out.append(Move('rapid', start.x, start.y, low))
             out.append(Move('rapid', end.x, end.y, low))
@@ -1677,6 +1691,33 @@ def low_zone_of(tp, setup, moves=None):
     return memo[2]
 
 
+def _useful_zones(setup, toolpaths) -> set:
+    """Rangs des parcours dont la zone vidée peut abaisser une liaison : un parcours d'après, de la même prise et avant
+    toute instruction machine, dont les liaisons s'abaissent (`apply_faced`). La zone des autres (une poche seule, la
+    dernière du programme) n'est pas calculée : c'était la moitié du temps d'une poche."""
+    ops = {o.id: o for o in setup.operations}
+    waiting, out = set(), set()                          # prises où un parcours d'après attend une zone
+    for k in range(len(toolpaths) - 1, -1, -1):
+        tp = toolpaths[k]
+        op = ops.get(tp.op_id)
+        if op is None or not op.enabled or not getattr(tp, 'on', True):
+            continue
+        if op.kind == 'instruction':
+            waiting.clear()
+            continue
+        moves, cycles = _restored_moves(tp)
+        if not moves:
+            continue
+        hold = (getattr(op, 'setup_face', '') or '', getattr(op, 'body3d', -1))
+        if hold in waiting:
+            out.add(k)
+        tool = setup.tool(tp.tool_id)
+        if tool is not None and tool.kind != 'laser' and getattr(op, 'safe_z_faced', 0.0) and not cycles \
+                and (getattr(op, 'wrap', 'none') or 'none') == 'none' and tp.source == 'vectordrive':
+            waiting.add(hold)
+    return out
+
+
 def apply_faced_all(setup, toolpaths) -> None:
     """Liaisons basses de chaque parcours sur ce que les surfaçages et les poches d'avant ont vidé ; puis les
     reprises d'usinage, qui coupent le parcours complet.
@@ -1695,7 +1736,8 @@ def apply_faced_all(setup, toolpaths) -> None:
             tp.moves, tp.unfaced = tp.unfaced, None
         tp.warnings[:] = [w for w in tp.warnings if not w.startswith(LOW_NOTES)]
     zones: dict = {}                                     # prise → [(zone, cote du fond, d'une poche ?)]
-    for tp in toolpaths:
+    useful = _useful_zones(setup, toolpaths)
+    for rank, tp in enumerate(toolpaths):
         op = ops.get(tp.op_id)
         if op is None or not op.enabled or not getattr(tp, 'on', True):     # à l'arrêt : pas au programme
             continue
@@ -1705,8 +1747,8 @@ def apply_faced_all(setup, toolpaths) -> None:
         if not tp.moves:
             continue
         hold =(getattr(op, 'setup_face', '') or '', getattr(op, 'body3d', -1))
-        mine = low_zone_of(tp, setup) if op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)) \
-            else None                                    # (d'après ses mouvements d'origine : avant de les abaisser)
+        low = rank in useful and op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id))
+        mine = low_zone_of(tp, setup) if low else None   # (ses mouvements d'origine : avant de les abaisser)
         got = zones.get(hold)
         if got:
             floor = max(f for _z, f, _p in got)          # (la cote : celle de toutes les zones)
@@ -1894,6 +1936,9 @@ def _closest_on_ring(pts: list, m) -> tuple:
 
 def begin_at(pts: list, m) -> list:
     """Le même anneau fermé, qui part du point le plus près de `m` (ajouté s'il tombe au milieu d'un côté)."""
+    got = ring_from(pts, m)
+    if got is not None:                                  # moteur natif : le même anneau
+        return got
     _d, i, q = _closest_on_ring(pts, m)
     ring = [tuple(p[:2]) for p in pts[:-1]]
     seq = [q] + ring[i + 1:] + ring[:i + 1]
@@ -2180,8 +2225,7 @@ def cut_chain(em: Emitter, pts: list, closed: bool, zs: list[float], *, ramp: bo
                 continue
             em.travel(*pts[0][:2])
             em.plunge(z)
-            for p in pts[1:]:
-                em.feed(p[0], p[1], z)
+            feed_along(em, pts, z)
         if trace == 'dernier' and zs:
             if tabs:
                 whole = _cum(pts)[-1]
@@ -2225,6 +2269,7 @@ def cut_chain(em: Emitter, pts: list, closed: bool, zs: list[float], *, ramp: bo
 
             def zf(s, z=z):
                 return z
+            zf.flat = True
         if ramp and not closed and z < z_prev and not tabs:
             _ramp_open(em, spts, sabs, z_prev, z, ramp_angle)
         elif ramp and closed and z < z_prev:
@@ -2262,6 +2307,9 @@ def _walk(em: 'Emitter', spts: list, sabs: list, zf, z: float, edges: list | Non
     """L'outil suit la polyligne à la hauteur `zf`. Pontets droits (`edges`) : il coupe à la cote `z` jusqu'au bord du pontet,
     y monte sur place, et redescend sur place à l'autre bord. Sinon il monterait en pente depuis le sommet d'avant : sur un long
     côté, toute la longueur resterait à moitié coupée."""
+    if edges is None and getattr(zf, 'flat', False):     # sans pontet : tout à la même cote
+        feed_along(em, spts, zf(0.0))
+        return
     for p, s in zip(spts[1:], sabs[1:]):
         h = zf(s)
         if edges and any(abs(s - a) <= 1e-9 for a, _b in edges):
@@ -2551,15 +2599,16 @@ def _vinyl(doc, setup, op, tool, tp, em, here) -> None:
     amax = float(getattr(op, 'knife_angle_max', 165.0) or 180.0)
     accept = None
     if mode == 'boucles' and getattr(op, 'loop_check', True):
+        import shapely
         from shapely.geometry import LineString
         reg = region(geoms, setup.tolerance)
-        lines = [LineString(p) for p, _c in chains if len(p) > 1]
+        lines = shapely.STRtree([LineString(p) for p, _c in chains if len(p) > 1])
+        matter = reg.buffer(-1e-6)
+        shapely.prepare(matter)
 
         def accept(loop):                                   # ni dans la matière, ni sur le dessin
             body = LineString(loop[1:-1])
-            if not reg.is_empty and body.intersects(reg.buffer(-1e-6)):
-                return False
-            return not any(body.intersects(L) for L in lines)
+            return not matter.intersects(body) and not len(lines.query(body, predicate='intersects'))
     nloops = 0
     for pts, closed in chains:
         if mode == 'boucles':
@@ -2756,6 +2805,11 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
                 'angle_out': getattr(op, 'lead_out_angle', 45.0), 'pierce': pierce,
                 'transition': max(0.0, float(getattr(op, 'lead_transition', 0.0) or 0.0))}
     uncut = max(0.0, float(getattr(op, 'leave_uncut', 0.0) or 0.0))
+    if getattr(op, 'common_line', False) and (not ext or uncut > 0 or any(a > 0 or b > 0 for a, b in leads_of)):
+        check_contours(op, reg, path_geom, tp)           # ligne commune pas suivie : contours manquants dits
+        if ext:
+            tp.warnings.append('découpe sur ligne commune : sans effet avec une entrée ou une sortie tangente, ou de '
+                               'la matière restante')
     if uncut > 0:
         if any(a > 0 or b > 0 for a, b in leads_of):
             tp.warnings.append('matière restante : sortie tangente ignorée')
@@ -2844,14 +2898,24 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
         em.fin = False
         return
     if cycle_faithful(op, tool, 'contour'):
-        tp.cycles = shape_cycles(doc, op, 'contour', abs(op.depth), op.step_down or tool.step_down, 0)
+        tp.cycles = shape_cycles(doc, op, 'contour', abs(op.depth), op.step_down or tool.step_down, 0,
+                                 tool.diameter)
     if getattr(op, 'common_line', False) and op.side == 'exterieur':
-        chains, shared = common_line_chains(reg, d, region_right, tol, here)
+        lost: list = []
+        chains, shared = common_line_chains(reg, d, region_right, tol, here, cut_radius(op, tool), lost)
         if shared > 0:
             tp.warnings.append(f'découpe sur ligne commune : {shared:.1f} mm de bords partagés coupés une fois')
+        if lost:
+            tp.warnings.append(f'découpe sur ligne commune : pièces plus proches que le diamètre de l\'outil — '
+                               f'{sum(lost):.1f} mm de bords non coupés entre elles')
+        if op.finish and op.stock > 0 and op.kind == 'contour':
+            tp.warnings.append(f'découpe sur ligne commune : pas de passe de finition — la surépaisseur de '
+                               f'{op.stock:g} mm reste sur les pièces')
         for pts, closed in chains:
-            tabs = (tab_intervals(pts, tab_count(op, pts, op.tab_width + tool.diameter), op.tab_width + tool.diameter)
-                    if tab_z is not None and closed else None)
+            tabs = ring_tabs(pts)                        # un morceau ouvert aussi : la pièce y tient encore
+            if gaps:                                     # micro-attaches du laser, pointillés, ponts à nettoyer
+                cut_gaps(pts, closed, zs, tabs, ramp=op.ramp, ramp_angle=ramp_angle_of(op))
+                continue
             cut_chain(em, pts, closed, zs, ramp=op.ramp, tabs=tabs, tab_z=tab_z, ramp_angle=ramp_angle_of(op),
                       tab_shape=getattr(op, 'tab_shape', 'droit'))
         return
@@ -2952,6 +3016,18 @@ def _trochoidal_contour(op, tool, tp, em, reg, r, region_right, here, zs, tol, t
         cut_chain(em, trochoid(pts, rl, step, ccw=op.climb, tol=tol) if rl > 0 else pts, True, zs)
 
 
+def _marks_around(ring, marks: list, near: float) -> list:
+    """Les repères qui peuvent être à moins de `near` de la ligne `ring`, d'après son encombrement, dans l'ordre."""
+    if len(marks) < 16:
+        return marks
+    import numpy as np
+    xy = np.array([m[:2] for m in marks], dtype=float)
+    x0, y0, x1, y1 = ring.bounds
+    pad = near + 1e-6
+    far = (xy[:, 0] < x0 - pad) | (xy[:, 0] > x1 + pad) | (xy[:, 1] < y0 - pad) | (xy[:, 1] > y1 + pad)
+    return [marks[k] for k in np.flatnonzero(~far).tolist()]
+
+
 def manual_tab_intervals(pts: list, marks: list, width: float, near: float) -> list | None:
     """Pontets posés à la main : pour chaque repère (x, y) à moins de `near`
     du contour fermé `pts`, l'intervalle d'abscisse de largeur `width`
@@ -2960,7 +3036,7 @@ def manual_tab_intervals(pts: list, marks: list, width: float, near: float) -> l
     ring = LineString([p[:2] for p in pts])
     L = ring.length
     out = []
-    for m in marks:
+    for m in _marks_around(ring, marks, near):
         P = Point(m)
         if ring.distance(P) > near:
             continue
@@ -2982,7 +3058,7 @@ def seam_off_tabs(pts: list, marks: list, width: float, near: float) -> list:
         return pts
     ring = LineString([p[:2] for p in pts])
     L = ring.length
-    at = sorted(ring.project(Point(m)) for m in marks if ring.distance(Point(m)) <= near)
+    at = sorted(ring.project(Point(m)) for m in _marks_around(ring, marks, near) if ring.distance(Point(m)) <= near)
     if not at or (at[0] >= width / 2 and at[-1] <= L - width / 2):
         return pts
     _gap, s = max((b - a, (a + b) / 2) for a, b in zip(at, at[1:] + [at[0] + L]))
@@ -3083,12 +3159,14 @@ def _with_corner_loops(op, order, reg, r: float, ext: bool, region_right: bool, 
     sur l'arête suivante — l'angle reste vif et la vitesse tenue. Avec
     « Gérer les collisions », chaque boucle qui toucherait une pièce est
     réduite, ou omise."""
+    import shapely
     from shapely.geometry import LineString
     keep = buffer_checked(reg, r - 1e-3) if ext else buffer_checked(reg, -(r - 1e-3))
+    shapely.prepare(keep)
 
     def accept(loop):
         body = LineString(loop[1:-1])
-        return not body.intersects(keep) if ext else keep.contains(body)
+        return not keep.intersects(body) if ext else keep.contains(body)
     out, n = [], 0
     for pts, closed in order:
         path, k = corner_loops(pts, closed, float(op.loop_angle_min), float(op.loop_angle_max or 180.0),
@@ -3264,12 +3342,18 @@ def _shp_point(p):
     return Point(p[0], p[1])
 
 
-def common_line_chains(reg, d: float, region_right: bool, tol: float, here=(0.0, 0.0)):
+#: découpe sur ligne commune : ce que l'outil peut prendre à la pièce voisine sans que la coupe soit abandonnée (mm)
+COMMON_SLACK = 0.05
+
+
+def common_line_chains(reg, d: float, region_right: bool, tol: float, here=(0.0, 0.0), radius: float = 0.0,
+                       lost: list | None = None):
     """Découpe sur ligne commune : chaque pièce de la région décalée de `d`
     à part (deux pièces écartées d'un diamètre d'outil gardent leur bord
     commun), pièces prises au plus proche ; un tronçon déjà coupé par une
     pièce voisine n'est pas recoupé — la pièce suivante n'en garde que le
-    reste, en morceaux ouverts. Rend ([(points, fermé)], longueur partagée)."""
+    reste, en morceaux ouverts. `radius` (rayon de l'outil) : ce qui entamerait une pièce voisine, plus proche que
+    son diamètre, n'est pas coupé (longueurs mises dans `lost`). Rend ([(points, fermé)], longueur partagée)."""
     from shapely.geometry import LineString
     parts = [p for p in getattr(reg, 'geoms', [reg]) if p.geom_type == 'Polygon' and not p.is_empty]
     rings = []
@@ -3279,25 +3363,45 @@ def common_line_chains(reg, d: float, region_right: bool, tol: float, here=(0.0,
     eps = max(2 * tol, 0.01)
     done = None
     out, shared = [], 0.0
+    hold = min(radius, d) - eps                          # où le centre de l'outil entame une pièce
+    parts_in = None
+    if len(parts) > 1 and hold > 0:
+        import shapely
+        # pièces à quelques centièmes de l'écart voulu (posées à la souris, cotes arrondies) : séparées comme avant —
+        # ne rien couper entre elles serait pire
+        slack = max(eps, min(COMMON_SLACK, radius / 2))
+        near = shapely.STRtree(parts).query_nearest(parts, exclusive=True, return_distance=True, all_matches=False)
+        gap = dict(zip(near[0][0].tolist(), near[1].tolist()))
+        close = [min(radius, d) + d - gap.get(k, math.inf) for k in range(len(parts))]
+        parts_in = union_buffer(parts, [hold if c <= eps / 2 or c > slack else hold + eps - slack for c in close])
     for pts, _closed in order_chains(rings, here):
         ring = list(pts) + ([pts[0]] if pts[0] != pts[-1] else [])
         line = LineString(ring)
-        rest = line if done is None else line.difference(done)
+        free = line if parts_in is None else line.difference(parts_in)
+        if lost is not None and free.length < line.length - eps:
+            lost.append(line.length - free.length)
+        rest = free if done is None else free.difference(done)
         if rest.is_empty:
-            shared += line.length
-        elif done is None or rest.length >= line.length - eps:
+            shared += free.length
+        elif rest.length >= line.length - eps:
             out.append((pts, True))
         else:
-            shared += line.length - rest.length
+            shared += free.length - rest.length
             pieces = [list(g.coords) for g in getattr(rest, 'geoms', [rest]) if g.length > eps]
             # un morceau coupé au départ de l'anneau : recollé à celui de la fin
             if len(pieces) > 1 and math.dist(pieces[0][0], ring[0]) < 1e-9 and math.dist(pieces[-1][-1], ring[-1]) < 1e-9:
                 pieces[0] = pieces[-1] + pieces[0][1:]
                 pieces.pop()
             out += [(pc, False) for pc in pieces]
-        bl = line.buffer(eps)
+        bl = free.buffer(eps)
         done = bl if done is None else done.union(bl)
     return out, shared
+
+
+def union_buffer(parts, d):
+    """Les pièces grossies de `d` (le même, ou un par pièce), réunies."""
+    import shapely
+    return shapely.union_all(shapely.buffer(parts, d, quad_segs=32))
 
 
 def helix_entry(em: Emitter, p0, z_from: float, z: float, radius: float, angle: float, inside,
@@ -3431,7 +3535,8 @@ def spiral_path(rings: list, maxlen: float) -> list:
     proche), sans plongée entre deux tours ; le premier et le dernier anneaux
     faits en entier (parti aussitôt vers le suivant, le premier tour laissait
     de la matière : au centre, ou le long du bord en partant du bord)."""
-    from shapely.geometry import LineString, Point
+    import shapely
+    from shapely.geometry import LineString
     out = []
     for i, ring in enumerate(rings):
         ring = _start_nearest(list(ring), True, out[-1] if out else None)
@@ -3450,11 +3555,40 @@ def spiral_path(rings: list, maxlen: float) -> list:
             L.append(L[-1] + math.dist(a, b))
         total = L[-1] or 1.0
         nxt = LineString(rings[i + 1])
-        for p, s in zip(dense[:-1], L[:-1]):
+        near = shapely.line_interpolate_point(nxt, shapely.line_locate_point(nxt, shapely.points(dense[:-1])))
+        for p, s, (qx, qy) in zip(dense[:-1], L[:-1], shapely.get_coordinates(near).tolist()):
             f = s / total
-            q = nxt.interpolate(nxt.project(Point(p)))
-            out.append((p[0] * (1 - f) + q.x * f, p[1] * (1 - f) + q.y * f))
+            out.append((p[0] * (1 - f) + qx * f, p[1] * (1 - f) + qy * f))
     return out
+
+
+def _shell_cuts(shells: list):
+    """La fonction (rang, forme) → `shells[rang].intersection(forme)`, sans relire tout le dessin à chaque forme et à
+    chaque passe : seulement les morceaux dont l'encombrement touche celui de la forme. Une collection (polygones et
+    restes de lignes) est coupée comme GEOS le fait — réunion de ses polygones, intersection, réunion — pour que chaque
+    anneau parte du même point ; ses lignes, dont `spiral_groups` ne se sert pas, ne sont pas rendues."""
+    import numpy as np
+    import shapely
+    kept: dict = {}
+
+    def cut(k: int, part):
+        s = shells[k]
+        mixed = s.geom_type == 'GeometryCollection'
+        if not mixed and s.geom_type != 'MultiPolygon':
+            return s.intersection(part)
+        if k not in kept:
+            pieces = shapely.get_parts(s)
+            if mixed:
+                if any(g.geom_type == 'GeometryCollection' for g in pieces):
+                    return s.intersection(part)
+                pieces = shapely.get_parts(shapely.union_all([g for g in pieces if g.geom_type.endswith('Polygon')]))
+            kept[k] = pieces, shapely.STRtree(pieces)
+        pieces, tree = kept[k]
+        some = shapely.multipolygons(pieces[np.sort(tree.query(part))])
+        if not mixed:
+            return some.intersection(part)
+        return shapely.union_all([some.intersection(shapely.union_all([part]))])
+    return cut
 
 
 def spiral_groups(reg, shells: list, region_right: bool, outside_in: bool, step: float, inside) -> list[list]:
@@ -3464,10 +3598,11 @@ def spiral_groups(reg, shells: list, region_right: bool, outside_in: bool, step:
     from shapely.geometry import LineString
     parts = [p for p in getattr(reg, 'geoms', [reg]) if p.geom_type == 'Polygon' and not p.is_empty]
     out = []
+    cut = _shell_cuts(shells)
     for part in parts:
         seq = []
-        for s in shells:
-            g = s.intersection(part)
+        for k in range(len(shells)):
+            g = cut(k, part)
             polys = [p for p in getattr(g, 'geoms', [g]) if p.geom_type == 'Polygon' and not p.is_empty]
             if polys:
                 seq.append(polys)
@@ -4309,8 +4444,7 @@ class NearestPicker:
 def cut_chain_here(em: Emitter, pts: list, z: float) -> None:
     """Contour fermé depuis la position courante (déjà à son départ)."""
     em.plunge(z)
-    for p in pts[1:]:
-        em.feed(p[0], p[1], z)
+    feed_along(em, pts, z)
 
 
 def pierce_check(chains: list, reg, lead: tuple, pierce: float, tp) -> None:
@@ -4329,6 +4463,21 @@ def pierce_check(chains: list, reg, lead: tuple, pierce: float, tp) -> None:
         tp.warnings.append(f"contrôle de perçage : {n} point(s) à moins de {pierce:g} mm d'un contour")
 
 
+def _lead_sides(region) -> tuple:
+    """(région, la même rentrée de 1 µm, élargie de 1 µm), préparées : une fois par opération, pas une fois par contour
+    (300 lettres à entrée tangente : plus de dix minutes)."""
+    import shapely
+    memo = _SIDES.get()
+    got = memo.get(id(region)) if memo is not None else None
+    if got is None:
+        got = region, region.buffer(-1e-3), region.buffer(1e-3)
+        for g in got:
+            shapely.prepare(g)
+        if memo is not None:
+            memo[id(region)] = got                       # (la région gardée avec : son id n'est pas repris)
+    return got
+
+
 def with_leads(ring: list, region, scrap_outside: bool, lead_in: float, lead_out: float, steps: int = 12, *,
                keep_start: bool = False, mode: str = 'arc', angle_in: float = 45.0, angle_out: float = 45.0,
                pierce: float = 0.0, transition: float = 0.0) -> list:
@@ -4342,9 +4491,11 @@ def with_leads(ring: list, region, scrap_outside: bool, lead_in: float, lead_out
     diamètre si elle est plus petite que le diamètre de perçage, ou si `pierce` est nul).
     `transition` (mode 'percage', relevé dans TE13 : son rayon de transition R) : la goutte est tangente à un cercle de ce rayon ;
     une distance de moins de 2 x R donne un arc de ce cercle, de cette corde (une demi-volte), sans droite."""
+    import shapely
     from shapely.geometry import Point
     if len(ring) < 3:
         return list(ring)
+    shapely.prepare(region)
     # départ au milieu du plus long côté : l'arc tient dans la chute (pas d'un coin)
     pts = [tuple(p[:2]) for p in ring]
     closed_ring = math.dist(pts[0], pts[-1]) < 1e-9
@@ -4412,16 +4563,14 @@ def with_leads(ring: list, region, scrap_outside: bool, lead_in: float, lead_out
         return arc + ([hole] if hole is not None and math.dist(hole, arc[-1]) > 1e-9 else [])
     shape = {'ligne': straight, 'percage': drop}.get(mode, quarter)
     from shapely.geometry import LineString
-    inner = region.buffer(-1e-3)
-    outer = region.buffer(1e-3)
-
     def fitting(r: float, entering: bool) -> list:
         """L'arc le plus grand (jusqu'à `r`) qui reste dans la chute : un
         jour étroit (entre deux lettres) ne doit pas faire mordre la pièce."""
+        _region, inner, outer = _lead_sides(region)
         while r >= 0.05:
             arc = shape(r, entering)
             ls = LineString(arc)
-            if (not ls.intersects(inner)) if scrap_outside else outer.contains(ls):
+            if (not inner.intersects(ls)) if scrap_outside else outer.contains(ls):
                 return arc
             r *= 0.5
         return []
@@ -5221,7 +5370,8 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
                 mill_rings(em, order, zs, allowed, ramp_angle_of(op) if op.ramp else None, inside=inside,
                            helix=float(getattr(op, 'ramp_helix', 0.0) or 0.0), only=zi, link_angle=link)
     tp.cycles = [] if limited or not cycle_faithful(op, tool, 'poche') else shape_cycles(
-        doc, op, 'poche', abs(op.depth), op.step_down or tool.step_down, int(round((tool.stepover or 0.4) * 100)))
+        doc, op, 'poche', abs(op.depth), op.step_down or tool.step_down, int(round((tool.stepover or 0.4) * 100)),
+        tool.diameter)
     if op.finish and op.stock > 0:
         finish_pass(em, op, tool, tp, reg, region_right, zs, qs, ramp=True)
 
@@ -5467,6 +5617,7 @@ def _along(p, angle: float) -> float:
 
 def _sweep_te(doc, setup, op, tool, tp, em, here, reg, first, step, tol, qs) -> None:
     """Balayage relevé dans TE13 : forme par forme (passe par passe sur tout le dessin en ordre global, sinon chaque forme jusqu'au fond)."""
+    import shapely
     from shapely.geometry import LineString
     zones = _nearest_first(_solid_parts(first), em.pos[:2] if em.pos is not None else here)
     zs = op_levels(op, tool)
@@ -5480,12 +5631,14 @@ def _sweep_te(doc, setup, op, tool, tp, em, here, reg, first, step, tol, qs) -> 
     starts = start_marks(doc, op, tol)
     near = 3.0 * (cut_radius(op, tool) + op.stock) + 10 * tol
     plan = {}
+    edges = rings_of(ring, region_right)                 # une fois, pas une fois par zone
+    tree = shapely.STRtree([LineString([p[:2] for p in pts]) for pts in edges])
     mode = getattr(op, 'sweep_angle_mode', 'fixe')
     start = float(getattr(op, 'sweep_angle', 0.0) or 0.0)
     incr = float(getattr(op, 'sweep_angle_incr', 90.0) or 0.0)
     for zi, zone in enumerate(zones):
         near_zone = zone.buffer(abs(op.stock - max(cs, 0.0)) + op.stock + 1e-3)
-        rings = [pts for pts in rings_of(ring, region_right) if near_zone.intersects(LineString([p[:2] for p in pts]))]
+        rings = [edges[k] for k in sorted(tree.query(near_zone, predicate='intersects').tolist())]
         if len(rings) > 1:                                # relevé dans TE13 : les trous d'abord, le bord extérieur ensuite
             rings.sort(key=lambda pts: abs(_ring_area(pts)))
         chains = apply_starts([(p, True) for p in rings], starts, near, cut_radius(op, tool) + op.stock)[0] if starts else [(p, True) for p in rings]
@@ -5702,12 +5855,8 @@ def _drill(doc, setup, op, tool, tp, em, here) -> None:
     if big:
         tp.warnings.append(f'perçage : {len(big)} cercle(s) plus grand(s) que le foret '
                            '(percés au centre ; utiliser une poche pour les agrandir)')
-    rest = list(holes)
-    pos = here
     depth = abs(op.depth)
-    while rest:
-        h = min(rest, key=lambda c: math.dist(c[:2], pos[:2]))
-        rest.remove(h)
+    for h in _near_order(holes, here):
         em.travel(h[0], h[1])
         if op.peck > 0 and op.peck < depth and mode != 'simple':
             z = 0.0
@@ -5724,7 +5873,6 @@ def _drill(doc, setup, op, tool, tp, em, here) -> None:
         else:
             em.plunge(-depth)
         up(h[0], h[1], op.clear_z)
-        pos = h
 
 
 # --- trous : taraudage, perçage à la fraise, ébavurage (opérations de NeoDrive) ---------------
@@ -5771,6 +5919,21 @@ def _circle_at(em: Emitter, cx: float, cy: float, r: float, z: float, ccw: bool,
 
 
 def _near_order(holes, here):
+    """Les trous du plus proche au plus proche (à égalité, le premier). Beaucoup de trous : numpy écarte d'abord ceux
+    qui ne peuvent pas être le plus proche, `math.dist` départage les autres — le même ordre."""
+    if len(holes) > 64:
+        import numpy as np
+        xy = np.array([h[:2] for h in holes], dtype=float)
+        if np.isfinite(xy).all() and np.abs(xy).max() < 1e9:
+            pos = here
+            for _ in range(len(holes)):
+                d = (xy[:, 0] - pos[0]) ** 2 + (xy[:, 1] - pos[1]) ** 2
+                close = np.flatnonzero(d <= d.min() * (1 + 1e-9) + 1e-18).tolist()
+                k = min(close, key=lambda i: math.dist(holes[i][:2], pos[:2]))
+                xy[k] = np.inf                           # fait
+                yield holes[k]
+                pos = holes[k]
+            return
     rest, pos = list(holes), here
     while rest:
         h = min(rest, key=lambda c: math.dist(c[:2], pos[:2]))
@@ -5807,6 +5970,11 @@ def _thread(doc, setup, op, tool, tp, em, here) -> None:
     for cx, cy, rc in _near_order(holes, here):
         if not ext and abs(2 * rc - pre) > 0.3 and abs(2 * rc - nominal) > 0.3:
             tp.warnings.append(f'taraudage {name} : cercle de Ø {2 * rc:.2f} mm (avant-trou attendu Ø {pre:g})')
+        bore = pre if abs(2 * rc - nominal) <= 0.3 else 2 * rc        # (cercle au Ø nominal : l'avant-trou attendu)
+        note = f'taraudage {name} : fraise de Ø {tool.diameter:g} mm plus grosse que l\'avant-trou (Ø {bore:.3g}) — ' \
+               'elle descendrait dans la matière'
+        if not ext and tool.diameter > bore + 1e-6 and note not in tp.warnings:
+            tp.warnings.append(note)
         z_from, z_to = (-depth, 0.0) if up else (0.0, -depth)
         u = (math.cos(a0), math.sin(a0))
         S = (cx + r * u[0], cy + r * u[1])
@@ -5950,16 +6118,20 @@ def cycle_faithful(op, tool, kind: str) -> bool:
         return False
     if op.stock and not op.finish:
         return False
-    return kind == 'poche' or not (op.ramp or op.offset_add or op.corner_round or op.corner_loops or op.trochoidal)
+    return kind == 'poche' or not (op.ramp or op.offset_add or op.corner_round or op.corner_loops or op.trochoidal
+                                   or op.common_line and op.side == 'exterieur')
 
 
-def shape_cycles(doc, op, kind: str, depth: float, infeed: float, stepover: float) -> list:
+def shape_cycles(doc, op, kind: str, depth: float, infeed: float, stepover: float, diameter: float = 0.0) -> list:
     """Cycles équivalents d'une poche (`kind` 'poche') ou d'un détourage
     ('contour') si chaque forme est un cercle ou un rectangle droit, toutes
-    disjointes ; sinon [] (la machine reçoit les mouvements)."""
+    disjointes ; sinon [] (la machine reçoit les mouvements). [] aussi quand une forme est plus petite que l'outil
+    (`diameter`), que deux formes détourées dehors sont plus proches que lui, ou qu'un pontet est posé à la main : le
+    cycle, qui ne connaît qu'une forme, entamerait la pièce."""
     from ..core.holes import circle_of, rect_of
     items = [it for it in source_items(doc, op) if item_geometry(it)]
-    if not items or (kind == 'contour' and has_tabs(op)):
+    if not items or (kind == 'contour' and (has_tabs(op) or any(
+            (getattr(it, 'extra', None) or {}).get('tabs_xy') for it in items))):
         return []
     out = []
     side = {'interieur': 'Inside', 'exterieur': 'Outside', 'sur': 'Over'}.get(op.side, 'Outside')
@@ -5984,9 +6156,15 @@ def shape_cycles(doc, op, kind: str, depth: float, infeed: float, stepover: floa
             out.append({'kind': 'decoupe_rectangle', **base, 'side': side})
     # formes disjointes seulement (une lettre dans un cadre n'est pas une poche simple)
     boxes = [it.bbox() for it in items]
+    inside = kind == 'poche' or op.side == 'interieur'
+    if inside and any(min(b[2] - b[0], b[3] - b[1]) <= diameter + 1e-6 for b in boxes):
+        return []
+    apart = diameter - 1e-6 if kind == 'contour' and op.side == 'exterieur' else 0.0
     for i, a in enumerate(boxes):
         for b in boxes[i + 1:]:
             if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                return []
+            if math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]), max(0.0, a[1] - b[3], b[1] - a[3])) < apart:
                 return []
     return out
 
@@ -6294,12 +6472,14 @@ def _compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> 
     em = Emitter(op, tool)
     token = _DRAWING_ORDER.set(getattr(op, 'order_mode', 'auto') == 'dessin')
     ramp_token = _RAMP_LIMIT.set(max(0.0, float(getattr(op, 'ramp_max', 0.0) or 0.0)))
+    sides_token = _SIDES.set({})
     doubles_token = _DOUBLES.set([0])                    # contours en double écartés de sa région (`drop_doubles`)
     try:
         fn(doc, setup, op, tool, tp, em, here)
     finally:
         n_doubles = _DOUBLES.get()[0]
         _DOUBLES.reset(doubles_token)
+        _SIDES.reset(sides_token)
         _RAMP_LIMIT.reset(ramp_token)
         _DRAWING_ORDER.reset(token)
     if n_doubles:                                        # l'écran rempli les montre encore annulés : dit
@@ -6408,6 +6588,11 @@ def _multicopy(doc, op, tp, safe: float, counts=None) -> None:
         first = base[0]
         out.append(Move('rapid', first.x + ox, first.y + oy, safe))
         for m in base:
+            if type(m) is Move and len(vars(m)) == 7:    # rien d'ajouté (`copy.copy` : sept fois plus long)
+                arc = m.is_arc
+                out.append(Move(m.kind, m.x + ox, m.y + oy, m.z, m.cx + ox if arc else m.cx,
+                                m.cy + oy if arc else m.cy, m.fin))
+                continue
             c = _copy.copy(m)
             c.x += ox
             c.y += oy
@@ -6541,6 +6726,11 @@ def compute_linked(doc: Document, setup: CamSetup, op: Operation, previous, here
             lifted.z_start = rise
             tp = linkprev.remaining_only(tp, list(previous), setup, lifted)
         else:
+            top = stock_top(doc, setup, op)              # profondeur lue depuis Z 0 : dégagements au-dessus du brut,
+            if top > 0:                                  # comme au calcul (`_compute`)
+                import copy
+                op = copy.copy(op)
+                op.safe_z, op.clear_z = op.safe_z + top, op.clear_z + top
             tp = linkprev.remaining_only(tp, list(previous), setup, op)
         tp.cycles = without_shape_cycles(tp.cycles)
         later = linkprev.later_bigger(setup, op)
@@ -6580,6 +6770,27 @@ def _kept_cycle(c, op, tool) -> bool:
         return not op.thread_external and name in THREADS and \
             abs(float(c.get('pitch') or 0.0) - THREADS[name][1]) < 1e-9
     return True
+
+
+def _cycles_fit(cycles, moves, op, tool) -> bool:
+    """Les cycles gardés d'une session tiennent-ils entre eux, sans le dessin (voir `shape_cycles`) ? Deux formes
+    détourées dehors plus proches que l'outil, une forme plus petite que lui, un pontet que les
+    mouvements montent : non."""
+    boxes = []
+    for c in cycles or []:
+        what = SHAPE_CYCLES.get(c.get('kind')) if isinstance(c, dict) else None
+        if what not in ('poche', 'contour'):
+            continue
+        w, h = (c['diameter'],) * 2 if 'diameter' in c else (c.get('width', 0.0), c.get('height', 0.0))
+        if (what == 'poche' or c.get('side') == 'Inside') and min(w, h) <= tool.diameter + 1e-6:
+            return False
+        if c.get('side') == 'Outside':
+            boxes.append((c['x'] - w / 2, c['y'] - h / 2, c['x'] + w / 2, c['y'] + h / 2))
+    if any(c.get('kind', '').startswith('decoupe_') for c in cycles or [] if isinstance(c, dict)) and any(
+            b.kind not in ('rapid', 'plunge') and a.z < b.z - 1e-6 and b.z < 0 for a, b in zip(moves, moves[1:])):
+        return False
+    return not any(math.hypot(max(0.0, a[0] - b[2], b[0] - a[2]), max(0.0, a[1] - b[3], b[1] - a[3])) <
+                   tool.diameter - 1e-6 for i, a in enumerate(boxes) for b in boxes[i + 1:])
 
 
 def _old_moves(op, tool, moves) -> bool:
@@ -6645,7 +6856,12 @@ def old_paths(setup, toolpaths) -> set:
     from . import restart
     from .wire_edm import refused_passes                 # fil : refus d'avant le 23/12, un arrêt aujourd'hui
     known = {o.id for o in setup.operations}
-    return {tp.op_id for tp in toolpaths if tp.op_id in known and refused_passes(tp)} | \
+    cut = {o.id for o in setup.operations if getattr(o, 'restart_sig', '')}      # morceau d'une reprise, gardé sans le
+    from .edit import rapid_into_cut                     # inversé avant le 24/12 : descente rapide dans la matière
+    return {tp.op_id for tp in toolpaths if tp.op_id in known and (
+        refused_passes(tp) or getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or
+        tp.uncut is None and (OLD_PATH in tp.warnings or tp.op_id in cut and any(
+            w.startswith(restart.NOTE + ' :') for w in tp.warnings)))} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp))} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths, wrapped=True)
          if tool.kind != 'laser' and tp.moves and _old_wrapped(op, tool, restart.full_moves(tp))}
@@ -6655,11 +6871,13 @@ def mend_kept(setup, toolpaths) -> bool:
     """Parcours repris d'une session : les cycles machine qu'on n'écrirait plus aujourd'hui (`cycle_faithful`) retirés —
     leurs mouvements, eux, sont justes : rien à recalculer — et ceux qui sont à recalculer (`old_paths`) signalés.
     Rend vrai si un parcours a changé."""
+    from . import restart
     changed, old = False, old_paths(setup, toolpaths)
     for tp, op, tool in _kept_paths(setup, toolpaths):
         uncut = tp.uncut
         cycles = tp.cycles if uncut is None else uncut[1]
-        kept = cycles if all(_kept_cycle(c, op, tool) for c in cycles or []) else []
+        kept = cycles if all(_kept_cycle(c, op, tool) for c in cycles or []) and \
+            _cycles_fit(cycles, restart.full_moves(tp), op, tool) else []
         said = [n for n, on in ((OLD_CYCLE, kept is not cycles and op.id not in old), (OLD_PATH, op.id in old))
                 if on and n not in tp.warnings]
         if kept is not cycles:
@@ -6717,9 +6935,8 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
             if key is not None and loop_ctl:
                 others = _loop_deps(doc, setup, op)      # boucles intérieures : les autres opérations comptent
                 key = key + (('boucles', others),) if others is not None else None
-            hit = _TP_CACHE.get(key) if key else None
+            hit = _tp_kept(key) if key else None
             if hit is not None:                          # rien n'a changé pour elle : le parcours d'avant
-                _TP_CACHE.move_to_end(key)
                 tp = _copy_tp(hit)
                 if tp.skipped_pockets:                   # poches sautées : dites si rien d'après ne les reprend (19/12)
                     from . import finish
@@ -6740,16 +6957,18 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
                             _PREVIOUS.reset(token_prev)
                 LAST_RUN['computed'] += 1
                 if key and len(tp.moves) <= TP_CACHE_MOVES:
-                    _TP_CACHE[key] = _copy_tp(tp)
-                    while len(_TP_CACHE) > TP_CACHE_MAX or \
-                            sum(len(t.moves) for t in _TP_CACHE.values()) > TP_CACHE_MOVES:
-                        _TP_CACHE.popitem(last=False)
+                    # (au moins toutes celles du dessin : sinon, au-delà de TP_CACHE_MAX, aucune n'est jamais reprise)
+                    _keep_tp(key, _copy_tp(tp), max(TP_CACHE_MAX, len(ops) + TP_CACHE_MAX // 4))
             out.append(tp)
             prev_keys.append(key if key is not None or tp.moves else 'vide')
             keys_of[op.id] = prev_keys[-1]
             if tp.moves:
                 here = (tp.moves[-1].x, tp.moves[-1].y)
         apply_faced_all(setup, out)
+        for tp in out:                                   # les zones vidées, gardées avec les parcours repris ensuite
+            zone, kept = getattr(tp, '_low_zone', None), _TP_CACHE.get(keys_of.get(tp.op_id))
+            if zone is not None and kept is not None and zone[0] is kept.moves:
+                kept._low_zone = zone
         return out
     finally:
         _LEAVES.reset(token_leaves)
@@ -6768,6 +6987,24 @@ TP_CACHE_MOVES = 4_000_000
 LAST_RUN = {'reused': 0, 'computed': 0}
 
 
+def _tp_kept(key):
+    """Le parcours gardé sous `key` (il redevient le plus récent), sinon None. Un calcul annulé finit en arrière-plan
+    pendant que le suivant se sert de la même mémoire (24/12) : lue et rangée par un seul fil à la fois."""
+    with _TP_LOCK:
+        hit = _TP_CACHE.get(key)
+        if hit is not None:
+            _TP_CACHE.move_to_end(key)
+        return hit
+
+
+def _keep_tp(key, tp, most: int) -> None:
+    """`tp` gardé sous `key` ; les plus anciens partent au-delà de `most` parcours ou de `TP_CACHE_MOVES` mouvements."""
+    with _TP_LOCK:
+        _TP_CACHE[key] = tp
+        while len(_TP_CACHE) > most or sum(len(t.moves) for t in _TP_CACHE.values()) > TP_CACHE_MOVES:
+            _TP_CACHE.popitem(last=False)
+
+
 # --- liaisons basses : unions et zones rentrées gardées (15/12) -------------------------------------------------------
 # 50 opérations dont 10 poches de 100 formes : l'union des zones vidées d'une prise et la zone rentrée du rayon de
 # l'outil étaient refaites pour chaque parcours qui suit, à chaque `apply_faced_all` — 6 s dans le fil de l'interface
@@ -6778,6 +7015,11 @@ import threading as _threading  # noqa: E402
 
 _FACED: _OrderedDict = _OrderedDict()                    # clé → (zones gardées, géométrie, coordonnées)
 _FACED_LOCK = _threading.Lock()
+_TP_LOCK = _threading.Lock()                             # la mémoire des parcours (`_TP_CACHE`)
+#: les zones vidées et rentrées sont gardées : un calcul annulé, qui finit en arrière-plan, et le suivant ont les
+#: mêmes. Préparée (`shapely.prepare`), une géométrie ne supporte pas deux fils à la fois, même pour la lire :
+#: violation d'accès, l'application se ferme (reproduit le 24/12). Tenu le temps d'une question, jamais d'un parcours.
+_ZONE_LOCK = _threading.Lock()
 #: borne du cache : coordonnées de toutes les géométries gardées (les plus anciennes partent d'abord)
 FACED_COORDS = 2_000_000
 #: essais : unions et zones rentrées faites (et non retrouvées)
@@ -6877,7 +7119,8 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
     ops = {o.id: o for o in setup.operations}
     zones: dict = {}
     n = 0
-    for tp in toolpaths:
+    useful = _useful_zones(setup, toolpaths)
+    for rank, tp in enumerate(toolpaths):
         if not dry:
             progress.check()
         op = ops.get(tp.op_id)
@@ -6903,7 +7146,7 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
                     if union is None or _faced_inner(union, tool.diameter, make=not dry) is None:
                         return 1                         # (à sec : il en manque une)
                     n += 1
-        if op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)):
+        if rank in useful and op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)):
             mine = _low_zone_kept(tp, moves) if dry else low_zone_of(tp, setup, moves)
             if mine is False:
                 return 1
@@ -7003,7 +7246,8 @@ def _copy_tp(tp: Toolpath) -> Toolpath:
 
 
 def clear_toolpath_cache() -> None:
-    _TP_CACHE.clear()
+    with _TP_LOCK:
+        _TP_CACHE.clear()
     from . import gamme
     gamme.clear_levels()                                 # et les empreintes par cote des gammes (relief9)
 

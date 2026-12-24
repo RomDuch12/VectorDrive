@@ -76,6 +76,28 @@ def profile_table(points, step: float):
     return xs - x0, h
 
 
+def _by_blocks(fn, *arrays):
+    """`fn(*arrays)`, calcul de shapely point par point, partagé entre les fils par tranches."""
+    import numpy as np
+    from . import workers
+    n = len(arrays[0])
+    m = max(1, min(4 * workers.count(), n // 20000))
+    at = [n * i // m for i in range(m + 1)]
+    return np.concatenate(workers.pmap(lambda i: fn(*(x[at[i]:at[i + 1]] for x in arrays)), range(m)))
+
+
+def _inside(g, xs, ys):
+    """`shapely.contains_xy(g, xs, ys)`, partagé entre les fils."""
+    import shapely
+    raw = shapely.to_wkb(g)
+
+    def part(x, y):
+        own = shapely.from_wkb(raw)                      # sa copie : l'index des arêtes, bâti au premier point, ne se
+        shapely.prepare(own)                             # partage pas entre deux fils
+        return shapely.contains_xy(own, x, y)
+    return _by_blocks(part, xs, ys)
+
+
 def _join(corners: str) -> str:
     return {'aigu': 'mitre', 'chanfrein': 'bevel'}.get(corners, 'round')
 
@@ -85,25 +107,25 @@ def _levels(base, xs, ys, idx, width: float, step: float, join: str, outward: bo
     de décalage (onglet, biseau) qui les atteint, au milieu de la tranche ;
     nan au-delà de `width`."""
     import numpy as np
-    import shapely
     n = max(2, min(200, int(math.ceil(width / max(step, 1e-6)))))
     dl = width / n
     todo = np.arange(idx.size)
+    gx, gy = xs[idx], ys[idx]
     out = np.full(idx.size, np.nan)
     for i in range(1, n + 1):
         if not todo.size:
             break
         lv = i * dl
         off = base.buffer(lv if outward else -lv, join_style=join, mitre_limit=50.0)
-        gx, gy = xs[idx[todo]], ys[idx[todo]]
         if off.is_empty:
             hit = np.ones(todo.size, bool)
         elif outward:
-            hit = shapely.contains_xy(off, gx, gy)
+            hit = _inside(off, gx, gy)
         else:
-            hit = ~shapely.contains_xy(off, gx, gy)
+            hit = ~_inside(off, gx, gy)
         out[todo[hit]] = lv - dl / 2
-        todo = todo[~hit]
+        rest = ~hit
+        todo, gx, gy = todo[rest], gx[rest], gy[rest]
     return out, dl
 
 
@@ -119,11 +141,12 @@ def simple_distance(path_poly, X, Y, side: str, corners: str, width: float, step
     import numpy as np
     import shapely
     xs, ys = X.ravel(), Y.ravel()
-    inside = shapely.contains_xy(path_poly, xs, ys)
+    inside = _inside(path_poly, xs, ys)
     want_inside = side == 'interieur'
     idx = np.flatnonzero(inside if want_inside else ~inside)
     d = np.full(xs.size, np.nan)
-    exact = shapely.distance(shapely.points(xs[idx], ys[idx]), path_poly.exterior)
+    ring = path_poly.exterior
+    exact = _by_blocks(lambda x, y: shapely.distance(shapely.points(x, y), ring), xs[idx], ys[idx])
     near = exact <= width * (1.0 if corners == 'arrondi' and not want_inside else 50.0)
     idx, exact = idx[near], exact[near]
     if not want_inside:
@@ -141,9 +164,9 @@ def simple_distance(path_poly, X, Y, side: str, corners: str, width: float, step
         if core.is_empty:
             d[idx] = exact
         else:
-            in_core = shapely.contains_xy(core, xs[idx], ys[idx])
+            in_core = _inside(core, xs[idx], ys[idx])
             if corners == 'arrondi':
-                to_core = shapely.distance(shapely.points(xs[idx], ys[idx]), core)
+                to_core = _by_blocks(lambda x, y: shapely.distance(shapely.points(x, y), core), xs[idx], ys[idx])
             else:
                 to_core, _dl = _levels(core, xs, ys, idx, width, step, 'bevel', True)
             dd = width - to_core
@@ -152,20 +175,26 @@ def simple_distance(path_poly, X, Y, side: str, corners: str, width: float, step
     return d.reshape(X.shape)
 
 
-def tube_distance(line, X, Y):
-    """(distance au chemin, côté : +1 à gauche du sens de parcours, −1 à droite)."""
+def tube_distance(line, X, Y, reach: float = math.inf):
+    """(distance au chemin, côté : +1 à gauche du sens de parcours, −1 à droite, 0 au-delà de `reach`)."""
     import numpy as np
     import shapely
-    pts = shapely.points(X.ravel(), Y.ravel())
-    d = shapely.distance(pts, line)
-    t = shapely.line_locate_point(line, pts)
+    xs, ys = X.ravel(), Y.ravel()
+    d = _by_blocks(lambda x, y: shapely.distance(shapely.points(x, y), line), xs, ys)
+    near = np.flatnonzero(~(d > reach))                  # le côté coûte bien plus que la distance
     L = line.length
-    a = shapely.line_interpolate_point(line, np.clip(t - 1e-3, 0, L))
-    b = shapely.line_interpolate_point(line, np.clip(t + 1e-3, 0, L))
-    ax, ay = shapely.get_x(a), shapely.get_y(a)
-    bx, by = shapely.get_x(b), shapely.get_y(b)
-    cross = (bx - ax) * (Y.ravel() - ay) - (by - ay) * (X.ravel() - ax)
-    return d.reshape(X.shape), np.where(cross >= 0, 1.0, -1.0).reshape(X.shape)
+
+    def side(x, y):
+        t = shapely.line_locate_point(line, shapely.points(x, y))
+        a = shapely.line_interpolate_point(line, np.clip(t - 1e-3, 0, L))
+        b = shapely.line_interpolate_point(line, np.clip(t + 1e-3, 0, L))
+        ax, ay = shapely.get_x(a), shapely.get_y(a)
+        bx, by = shapely.get_x(b), shapely.get_y(b)
+        cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax)
+        return np.where(cross >= 0, 1.0, -1.0)
+    s = np.zeros(len(d))
+    s[near] = _by_blocks(side, xs[near], ys[near])
+    return d.reshape(X.shape), s.reshape(X.shape)
 
 
 def _stations(pts, closed: bool, n: int):
@@ -318,8 +347,8 @@ def sweep(path_pts, closed: bool, profile_pts, spec: SweepSpec, tool: int = 0, o
     b = line.bounds
 
     def field(X, Y):
-        d, s = tube_distance(line, X, Y)
+        d, s = tube_distance(line, X, Y, mid * 1.001)
         x = mid - s * d                                   # à gauche du chemin : moitié gauche du profil
-        ok = (x >= 0) & (x <= W)
+        ok = (x >= 0) & (x <= W) & (s != 0)
         return np.where(ok, np.interp(np.clip(x, 0, W), px, ph), 0.0), ok
     return _apply((b[0] - mid, b[1] - mid, b[2] + mid, b[3] + mid), spec, field, tool, onto, 'Tube')

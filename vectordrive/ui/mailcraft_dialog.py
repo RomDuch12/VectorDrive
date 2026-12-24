@@ -513,8 +513,9 @@ def make_bat(win) -> str:
 
 def bat_file(win, info) -> str:
     """Le PDF du BAT validé `info`, dans le dossier des BAT, sous un nom libre ; son chemin ('' : pas écrit)."""
-    from ..io import proof
-    default = f'BAT {info.reference or pathlib.Path(win.path or "dessin").stem} n{info.bat_number}.pdf'
+    from ..io import proof, quote_page
+    ref = quote_page.file_word(info.reference) or pathlib.Path(win.path or "dessin").stem
+    default = f'BAT {ref} n{quote_page.file_word(info.bat_number)}.pdf'
     return win.write_proof(str(proof.free_name(pathlib.Path(win._last_dir('bat')) / default)), info,
                            show=False) or ''     # joint au mail : la fenêtre du mail reste devant
 

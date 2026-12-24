@@ -111,20 +111,15 @@ def sharp_edges(tris: np.ndarray, angle_deg: float = 30.0) -> np.ndarray:
     if not n:
         return np.zeros((0, 2, 3), np.float32)
     v = np.round(tris.reshape(-1, 3) * 1000).astype(np.int64)
-    from ..core.faces3d import unique_rows       # même résultat que np.unique(axis=0), sans geler l'interface (15/12)
+    from ..core.faces3d import edge_order, unique_rows   # comme np.unique(axis=0), sans geler l'interface (15/12)
     uniq, idx = unique_rows(v)
     idx = idx.reshape(n, 3)
     nrm = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
     ln = np.linalg.norm(nrm, axis=1)
     nrm = nrm / np.where(ln > 0, ln, 1)[:, None]
-    e = np.concatenate([idx[:, [0, 1]], idx[:, [1, 2]], idx[:, [2, 0]]])
-    tri_of = np.tile(np.arange(n), 3)
-    key = np.sort(e, axis=1)
-    order = np.lexsort((key[:, 1], key[:, 0]))
-    key, tri_of, e = key[order], tri_of[order], e[order]
-    # groupes d'arêtes identiques (vectorisé : des millions d'arêtes)
-    starts = np.flatnonzero(np.r_[True, np.any(key[1:] != key[:-1], axis=1)])
-    sizes = np.diff(np.r_[starts, len(key)])
+    order, starts = edge_order(idx)                          # groupes d'arêtes identiques (des millions d'arêtes)
+    tri_of = order % n
+    sizes = np.diff(np.r_[starts, 3 * n])
     border = starts[sizes == 1]
     pairs = starts[sizes == 2]
     cos_lim = np.cos(np.radians(angle_deg))
@@ -132,7 +127,9 @@ def sharp_edges(tris: np.ndarray, angle_deg: float = 30.0) -> np.ndarray:
     keep = np.concatenate([border, pairs[dots < cos_lim]])
     if not len(keep):
         return np.zeros((0, 2, 3), np.float32)
-    return (uniq[e[keep]] / 1000.0).astype(np.float32)
+    side = order[keep] // n
+    e = np.stack([idx[tri_of[keep], side], idx[tri_of[keep], (side + 1) % 3]], axis=1)
+    return (uniq[e] / 1000.0).astype(np.float32)
 
 
 def from_step(path) -> Model3D:

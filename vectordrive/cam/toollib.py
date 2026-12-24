@@ -102,10 +102,47 @@ def save(tools: list[CamTool], path, folders=None) -> pathlib.Path:
     if folders is None:
         folders = load_folders(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + '.tmp')
-    tmp.write_text(to_json(tools, folders), encoding='utf-8')
-    tmp.replace(p)
+    from ..io.registry import write_whole_text
+    write_whole_text(p, to_json(tools, folders))         # d'un coup, jusqu'au disque
     return p
+
+
+def seen(path, tools, folders=()) -> dict:
+    """L'état de la bibliothèque telle qu'une fenêtre l'a lue ou écrite, pour `take_others`."""
+    try:
+        raw = pathlib.Path(path).read_bytes()
+    except OSError:
+        raw = None
+    return {'raw': raw, 'tools': {t.id: _state(t) for t in tools}, 'folders': set(folders)}
+
+
+def _state(t) -> str:
+    return json.dumps(t.to_dict(), sort_keys=True, default=str)
+
+
+def take_others(path, tools: list, folders: list, was: dict) -> bool:
+    """Avant d'enregistrer `tools` et `folders` (changés sur place) : ce qu'une autre fenêtre, ou un autre poste, a
+    écrit dans la bibliothèque depuis `was` (`seen`) y est repris — ses outils ajoutés, retouchés, supprimés ; un outil
+    retouché ici aussi garde ce qui est fait ici. Vrai si le fichier avait changé."""
+    try:
+        raw = pathlib.Path(path).read_bytes()
+        if raw == was['raw']:
+            return False
+        disk = from_json(raw.decode('utf-8'))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):    # absent ou abîmé : le nôtre le remplace
+        return False
+    base, theirs, out = was['tools'], {t.id: t for t in disk}, []
+    here = {t.id for t in tools}
+    for t in tools:
+        if t.id in base and _state(t) == base[t.id]:     # pas touché ici
+            other = theirs.get(t.id)
+            if other is None:
+                continue                                 # supprimé là-bas
+            t.__dict__.update(other.__dict__)
+        out.append(t)
+    tools[:] = out + [t for t in disk if t.id not in base and t.id not in here]
+    folders += [f for f in load_folders(path) if f not in was['folders'] and f not in folders]
+    return True
 
 
 def from_json(text: str) -> list[CamTool]:
@@ -128,6 +165,22 @@ def load(path) -> list[CamTool]:
     if not p.exists():
         return []
     return from_json(p.read_text(encoding='utf-8'))
+
+
+def load_or_aside(path) -> tuple[list[CamTool], str]:
+    """« Mes outils » pour le gestionnaire : (outils, ''). Fichier vide ou abîmé (coupure de courant) : mis de côté tel
+    quel, (rien, son nouveau chemin). Seulement tenu (OSError) : l'erreur, jamais une bibliothèque vide qui
+    s'enregistrerait à sa place."""
+    p = pathlib.Path(path)
+    try:
+        return load(p), ''
+    except (ValueError, TypeError, KeyError, AttributeError):
+        aside, n = p.with_name(p.name + '.illisible'), 1
+        while aside.exists():
+            n += 1
+            aside = p.with_name(f'{p.name}.illisible{n}')
+        p.replace(aside)
+        return [], str(aside)
 
 
 # --- NeoDrive ---------------------------------------------------------------------------------

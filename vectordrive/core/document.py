@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import copyreg
+import math
 import os
 import time
 from dataclasses import dataclass, field
@@ -231,6 +232,13 @@ class Item:
                 c.extra.pop('corners', None)
             else:
                 c.extra['corners'] = nd
+        for key in ('dial', 'graduation'):                    # cadran, règle : leur centre, leur premier trait suivent
+            gd = self.extra.get(key) if isinstance(self.extra, dict) else None
+            if isinstance(gd, dict) and not m.is_identity:
+                from . import dial, graduation
+                if c.extra is self.extra:
+                    c.extra = dict(self.extra)
+                c.extra[key] = (dial if key == 'dial' else graduation).transformed(gd, m)
         fd = self.extra.get('forme') if isinstance(self.extra, dict) else None
         if isinstance(fd, dict) and not m.is_identity and getattr(c, 'path', None) is not None:
             from .forms import transformed
@@ -289,6 +297,8 @@ class Text(Item):
         if self.extra.get('on_path') is not None:
             c.extra = dict(self.extra)
             c.extra['on_path'] = self.extra['on_path'].transformed(m)
+        if self.extra.get('on_path') is not None or self.extra.get('arc_warp'):
+            self._curved(c, m)
         if 'box' in self.extra:
             # texte dans un rectangle : le cadre suit une translation ou une
             # échelle d'axes ; une rotation le supprime (texte figé)
@@ -312,6 +322,28 @@ class Text(Item):
                 c.extra.pop('arc')
         self._after_transform(c, m)
         return c
+
+
+    def _curved(self, c: 'Text', m: Affine) -> None:
+        """Texte sur courbe ou sur arc : sa hauteur ne vient pas de sa matrice ; elle, l'interlettrage, le décalage et
+        l'arc suivent (sinon le texte reprend son ancienne taille ou son ancienne place dès qu'on le modifie)."""
+        from .forms import _similarity
+        c.extra = dict(c.extra)
+        sim = _similarity(m)
+        s = sim[0] if sim else 1.0
+        if abs(s - 1.0) > 1e-9:
+            c.size, c.spacing = self.size * s, self.spacing * s
+            c.matrix = c.matrix @ Affine.scaling(1.0 / s, 1.0 / s)
+            if self.extra.get('path_offset'):
+                c.extra['path_offset'] = float(self.extra['path_offset']) * s
+        warp = self.extra.get('arc_warp')
+        if warp:
+            a = math.radians(float(warp.get('angle', 90.0)))
+            x, y = math.cos(a), math.sin(a)
+            c.extra['arc_warp'] = dict(warp, center=list(m.apply(tuple(warp['center']))), radius=warp['radius'] * s)
+            if sim and (abs(m.b) > 1e-12 or m.a < 0 or sim[2]):
+                c.extra['arc_warp']['angle'] = round(
+                    math.degrees(math.atan2(m.b * x + m.d * y, m.a * x + m.c * y)) % 360.0, 9)
 
 
 @dataclass

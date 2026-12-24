@@ -122,6 +122,44 @@ def _rot(x, y, a):
     return x * c - y * s, x * s + y * c
 
 
+#: coupures calculées d'un coup au plus (au-delà : trait par trait, la mémoire reste petite)
+BULK_CUTS = 4_000_000
+
+
+def _cuts(E, k0: int, k1: int, spacing: float):
+    """(k, y, abscisses triées des coupures) de chaque trait k0 … k1 qui coupe des arêtes. Toutes d'un coup :
+    une arête ne regarde que les traits de sa hauteur (avant, chaque trait relisait toutes les arêtes)."""
+    y0, y1 = E[:, 1], E[:, 3]
+    # un trait de marge de part et d'autre (l'arrondi), puis le test exact
+    ka = np.clip(np.floor(np.minimum(y0, y1) / spacing) - 1, k0, k1 + 1).astype(np.int64)
+    kb = np.clip(np.ceil(np.maximum(y0, y1) / spacing) + 1, k0 - 1, k1).astype(np.int64)
+    cnt = np.maximum(kb - ka + 1, 0)
+    total = int(cnt.sum())
+    if total > BULK_CUTS:
+        for k in range(k0, k1 + 1):
+            y = k * spacing
+            m = (y0 > y) != (y1 > y)
+            if m.any():
+                e = E[m]
+                yield k, y, np.sort(e[:, 0] + (e[:, 2] - e[:, 0]) * (y - e[:, 1]) / (e[:, 3] - e[:, 1]))
+        return
+    ei = np.repeat(np.arange(len(E)), cnt)
+    ks = np.repeat(ka, cnt) + (np.arange(total) - np.repeat(np.cumsum(cnt) - cnt, cnt))
+    ys = ks * spacing                                    # le même flottant que `k * spacing`
+    m = (y0[ei] > ys) != (y1[ei] > ys)
+    ei, ks, ys = ei[m], ks[m], ys[m]
+    if not len(ks):
+        return
+    e = E[ei]
+    xs = e[:, 0] + (e[:, 2] - e[:, 0]) * (ys - e[:, 1]) / (e[:, 3] - e[:, 1])
+    order = np.lexsort((xs, ks))
+    xs, ks = xs[order], ks[order]
+    at = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1], True]).tolist()
+    for a, b in zip(at, at[1:]):
+        k = int(ks[a])
+        yield k, k * spacing, xs[a:b]
+
+
 def segments(polys, lines, scale: float = 1.0, angle: float = 0.0, origin=(0.0, 0.0)):
     """(traits [(a, b)], points [p]) des familles `lines` dans les contours
     fermés `polys` (tableaux numpy de points, règle pair-impair) ; `scale`,
@@ -132,6 +170,10 @@ def segments(polys, lines, scale: float = 1.0, angle: float = 0.0, origin=(0.0, 
     if not polys:
         return segs, dots
     rot = math.radians(angle)
+    pts = np.concatenate(polys)                          # tous les contours d'un coup
+    ends = np.cumsum([len(P) for P in polys])
+    after = np.arange(1, len(pts) + 1)                   # le suivant du dernier point est le premier du contour
+    after[ends - 1] = np.r_[0, ends[:-1]]
     for fam in lines:
         if fam.dashes and not any(d >= 0 for d in fam.dashes):
             continue                                   # que des espaces : rien à tracer
@@ -145,13 +187,9 @@ def segments(polys, lines, scale: float = 1.0, angle: float = 0.0, origin=(0.0, 
         dashes = [d * scale for d in fam.dashes]
         pat_len = sum(abs(d) for d in dashes)
         ca, sa = math.cos(ang), math.sin(ang)
-        edges = []
-        for P in polys:
-            x = (P[:, 0] - ox) * ca + (P[:, 1] - oy) * sa
-            y = -(P[:, 0] - ox) * sa + (P[:, 1] - oy) * ca
-            q = np.stack([x, y], 1)
-            edges.append(np.concatenate([q, np.roll(q, -1, axis=0)], 1))
-        E = np.concatenate(edges)
+        X, Y = pts[:, 0] - ox, pts[:, 1] - oy
+        q = np.stack([X * ca + Y * sa, -X * sa + Y * ca], 1)
+        E = np.concatenate([q, q[after]], 1)
         y0, y1 = E[:, 1], E[:, 3]
         k0 = math.floor(float(min(y0.min(), y1.min())) / spacing)
         k1 = math.ceil(float(max(y0.max(), y1.max())) / spacing)
@@ -161,15 +199,9 @@ def segments(polys, lines, scale: float = 1.0, angle: float = 0.0, origin=(0.0, 
         def world(x, y):
             return (ox + x * ca - y * sa, oy + x * sa + y * ca)
         flip = False
-        for k in range(k0, k1 + 1):
+        for k, y, xs in _cuts(E, k0, k1, spacing):
             if len(segs) + len(dots) >= MAX_RUNS:
                 return segs, dots
-            y = k * spacing
-            m = (y0 > y) != (y1 > y)
-            if not m.any():
-                continue
-            e = E[m]
-            xs = np.sort(e[:, 0] + (e[:, 2] - e[:, 0]) * (y - e[:, 1]) / (e[:, 3] - e[:, 1]))
             spans = [(float(xs[i]), float(xs[i + 1])) for i in range(0, len(xs) - 1, 2) if xs[i + 1] - xs[i] > 1e-9]
             if not dashes or pat_len < 1e-12:
                 line = [(world(a, y), world(b, y)) for a, b in spans]

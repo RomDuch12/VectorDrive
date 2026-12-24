@@ -262,6 +262,8 @@ la main.
 | `cam/trochoidal.py` | 1650 | Usinage trochoïdal : rainure, détourage, poche en boucles ; l'engagement tenu sous l'angle demandé, angles et entrée compris. | cam.model, cam.strategies, cam.troch_native, core.holes, core.stock2d | 3 / 1 |
 | `cam/ttpl.py` | 161 | Modèles de parcours TypeEdit (`.ttpl`, dossier PRESET de TypeEdit) : XML `gangdrill.BdOTool` — l'outil (type, diamètre, troncature, rayon, … | cam.model, cam.tooldb | 2 / 2 |
 | `cam/typeedit.py` | 219 | Parcours d'outil de TypeEdit : fichiers `.000`, `.001`… écrits à côté du VND (un par outil ou par passe), format « VNV ». | cam.model, cam.tooldb, io.mfc | 2 / 4 |
+| `cam/usin_native.py` | 117 | Calcul des parcours hors trochoïdal par le moteur natif (`vdpathops`, Rust, module `usin`) : distance aux parois, points d'une grille dans une région, compensation d'un outil sur une carte ; repli Python. | cam.advanced, core.progress, vdpathops | 1 / 1 |
+| `cam/post_native.py` | 179 | Ce qui suit le calcul d'un parcours par le moteur natif (`vdpathops`, Rust, module `post`) : arcs, temps, encombrement, simulation, lignes des programmes ; repli Python. | cam.arcfit, cam.arcfit_native, cam.model, cam.strategies, core.progress, vdpathops | 1 / 1 |
 | `cam/waveforms.py` | 160 | Formes d'onde de la source laser (JPT M7, MOPA à fibre) : les couples F-T. | i18n | 1 / 1 |
 | `cam/wire_edm.py` | 1379 | Électroérosion à fil. | cam.model, cam.strategies, core.stock2d | 9 / 3 |
 | `cam/wobble.py` | 151 | Oscillation du faisceau laser (wobble), reprise de TauDrive (même auteur). | cam.model | 3 / 1 |
@@ -305,6 +307,7 @@ la main.
 | `core/curvefit.py` | 720 | Points minimaux : un tracé rendu avec le moins de nœuds possible sur la courbe, à un écart toléré près — comme le dessinerait TypeEdit : … | core.fitcurve, core.geom, core.smoothcurve, core.workers | 6 / 5 |
 | `core/cutpatterns.py` | 127 | Stratégies de découpe (TypeEdit : FAO ▸ Découpe) : géométries de découpe d'une plaque en pièces — cercles en quinconce, octogones, parts … | core.geom | 1 / 2 |
 | `core/dial.py` | 114 | Cadrans : graduations et chiffres autour d'un centre. | core.document, core.geom, core.text | 1 / 1 |
+| `core/decal_native.py` | 126 | Courbes parallèles exactes par le moteur natif (`vdpathops`, Rust, module `decal`) : Décaler, trait double, contour du trait. | core.geom, core.geom_native, core.parallel, vdpathops | 1 / 1 |
 | `core/dims.py` | 801 | Cotes paramétrées : linéaires (alignée, horizontale, verticale), angulaire, radiale et de longueur d'arc, avec les options de cotation … | core.document, core.forms, core.geom, core.text | 6 / 15 |
 | `core/distort.py` | 266 | Déformations de contours (comme les effets « Distorsion » des logiciels de dessin vectoriel) : * **zigzag** : le tracé ondule de part et … | core.geom, core.nodes | 1 / 2 |
 | `core/document.py` | 580 | Modèle de document VectorDrive, calqué sur celui de TypeEdit. | core.corners, core.dims, core.forms, core.gdt, core.geom, core.solids, io.vnd | 127 / 832 |
@@ -433,12 +436,14 @@ la main.
 | `core/texture.py` | 109 | Texture (TypeEdit : Effets spéciaux ▸ Texture) : une courbe qui remplit l'espace — Peano, Hilbert, Lebesgue, Sierpinski, Moore — tracée … | core.geom, core.pathops | 2 / 1 |
 | `core/texture3d.py` | 143 | Textures de relief (TypeEdit ▸ TypeArt) : * **relief d'une image** (PhotoArt) : chaque gris devient une hauteur, du noir (Z du noir) au … |  | 1 / 2 |
 | `core/trace.py` | 676 | Vectorisation d'une image en noir et blanc (logo, tampon, signature) : contours fermés autour des zones d'encre. | core.fitcurve, core.geom, core.progress | 3 / 4 |
+| `core/texte_native.py` | 116 | Textes et contours par le moteur natif (`vdpathops`, Rust, module `texte`) : ajustement par des Bézier, longueurs de courbes, première place libre d’une imbrication. | core.fitcurve, core.geom, core.geom_native, vdpathops | 4 / 1 |
 | `core/trim.py` | 653 | Tronquer et prolonger (outils de DAO de TypeEdit). | core.geom | 12 / 8 |
 | `core/type1.py` | 388 | Polices PostScript Type 1 (.pfb binaire, .pfa ASCII), lues par le cœur comme Windows et TypeEdit les lisent. | core.fonts, core.geom | 2 / 5 |
 | `core/typeart.py` | 249 | Outils TypeArt de création de reliefs (TypeEdit ▸ TypeArt ▸ Outils), sur la carte de hauteurs du galbe (`core.galbe`) : * **dôme** sur des … | core.galbe | 5 / 4 |
 | `core/underlay.py` | 150 | Images posées sous les contours : réglages d'affichage, ordre, calage par deux points. | core.document, core.geom | 3 / 1 |
 | `core/variables.py` | 418 | Textes variables (comme TypeEdit : Variables, Insérer un texte variable, Séries, Date et Heure). | core.document, core.duplicate, core.geom, core.text | 8 / 5 |
 | `core/varstroke.py` | 201 | Trait à largeur variable (comme le profil de largeur des logiciels de dessin vectoriel) : un trait devient le contour fermé d'une bande … | core.geom, core.pathops | 2 / 3 |
+| `core/vol_native.py` | 190 | La 3D et les images par le moteur natif (`vdpathops`, Rust, module `vol`) : sommets confondus, arêtes partagées et morceaux d'un maillage, cartes de hauteurs, distance à une surface, STEP, vectorisation d'une image ; repli Python. | cam.advanced, vdpathops | 9 / 1 |
 | `core/watertight.py` | 323 | Maillage fermé (étanche) d'un corps triangulé face par face (STEP), pour en faire un volume du dessin qu'on modifie (booléens, … | core.faces3d, core.solids | 2 / 5 |
 | `core/winfnt.py` | 217 | Polices à traits de Windows (.fon vectoriels : Modern, Roman, Script), lues comme polices monotrait : traits ouverts, gravés en un … | core.geom | 1 / 1 |
 | `core/workers.py` | 300 | Fils de calcul partagés : les opérations de géométrie de shapely (GEOS) libèrent le verrou de Python, plusieurs retraits d'une même région … | core.progress, plugins, winpaths | 15 / 9 |

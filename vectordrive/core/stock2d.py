@@ -61,8 +61,11 @@ class StockArea(StockBox):
         last = getattr(self, '_mask', None)
         if k is not None and last is not None and last[0] == k:
             return last[1]
-        shapely.prepare(self.poly)
-        mask = shapely.intersects_xy(self.poly, xs, ys)  # dedans ou sur le bord
+        # une copie à soi : le brut sert à plusieurs simulations, dont une annulée qui finit en arrière-plan, et une
+        # géométrie préparée ne supporte pas deux fils à la fois (24/12)
+        own = shapely.from_wkb(shapely.to_wkb(self.poly))
+        shapely.prepare(own)
+        mask = shapely.intersects_xy(own, xs, ys)        # dedans ou sur le bord
         self._mask = (k, mask)
         return mask
 

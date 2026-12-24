@@ -353,6 +353,8 @@ def _write_safely(f: Format, doc: Document, path) -> None:
             return
         try:
             f.writer(doc, str(tmp))
+            from .native import to_disk
+            to_disk(tmp)
             try:
                 _put_in_place(tmp, path)
             except InterruptedSave:

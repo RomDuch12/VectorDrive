@@ -236,8 +236,8 @@ def pick(path, p, tol: float = 0.01):
     cercle), ou None si ce segment n'est ni droit ni circulaire."""
     best = None
     for c in path.contours:
-        for s in c.segments:
-            pts = s.flatten(tol)
+        for s in (c.close() if c.closed else c).segments:
+            pts = [s.start] + s.flatten(tol)             # `flatten` ne rend pas le départ
             d = min((_seg_dist(p, a, b) for a, b in zip(pts, pts[1:])), default=math.inf)
             if best is None or d < best[0]:
                 best = (d, s)

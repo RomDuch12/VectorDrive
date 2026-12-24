@@ -184,10 +184,30 @@ def transformed(d: dict, m) -> dict | None:
     if sim is None or dim is None:
         return None
     s, _rot, mirror = sim
+    axis = _direction(dim) if dim.kind in ('horizontale', 'verticale') else None
+    if axis:
+        (x1, y1), (x2, y2) = dim.points[0], dim.points[1]
+        along = (x2 - x1) * axis[0] + (y2 - y1) * axis[1]            # la mesure, avec son sens
     dim.points = [m.apply(tuple(p)) for p in dim.points]
-    dim.offset *= -s if (mirror and dim.kind in ('libre', 'horizontale', 'verticale')) else s
-    if dim.kind in ('horizontale', 'verticale') and abs(_rot % 90.0) > 1e-9:
+    if not axis:
+        dim.offset *= -s if (mirror and dim.kind == 'libre') else s
+        return to_dict(dim)
+
+    def turned(v):
+        return m.a * v[0] + m.c * v[1], m.b * v[0] + m.d * v[1]
+    side = turned((-axis[1] * dim.offset, axis[0] * dim.offset))      # de l'objet à la ligne de cote
+    u = turned(axis)
+    if abs(u[1]) <= 1e-9 * s:
+        dim.kind = 'horizontale'
+    elif abs(u[0]) <= 1e-9 * s:
+        dim.kind = 'verticale'
+    else:                                                # penchée : alignée sur l'axe d'avant, la mesure gardée
         dim.kind = 'libre'
+        if abs(along) > 1e-9:
+            (x1, y1) = dim.points[0]
+            dim.points[1] = (x1 + u[0] * along, y1 + u[1] * along)
+    nu = _direction(dim)
+    dim.offset = math.copysign(math.hypot(*side), side[1] * nu[0] - side[0] * nu[1]) if dim.offset else 0.0
     return to_dict(dim)
 
 

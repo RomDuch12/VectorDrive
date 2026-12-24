@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,6 +30,15 @@ _CACHE: dict = {}
 _CACHE_MAX = 3
 _RAW: dict = {}                     # pièces telles que lues : à part (les poses ne les chassent pas)
 _RAW_MAX = 2
+_KEEP_LOCK = threading.Lock()       # un calcul annulé finit en arrière-plan : un seul fil à la fois (24/12)
+
+
+def _keep(memo: dict, key, model, most: int) -> None:
+    """`model` gardé dans `memo` ; les plus anciens partent au-delà de `most`."""
+    with _KEEP_LOCK:
+        memo[key] = model
+        while len(memo) > most:
+            memo.pop(next(iter(memo)))
 
 
 def model_path(doc, op) -> str:
@@ -57,9 +67,7 @@ def raw_model(path: str):
     m = _RAW.get(key)
     if m is None:
         m = model3d.load(path, None)
-        _RAW[key] = m
-        while len(_RAW) > _RAW_MAX:
-            _RAW.pop(next(iter(_RAW)))
+        _keep(_RAW, key, m, _RAW_MAX)
     return m
 
 
@@ -141,9 +149,7 @@ def load_model(doc, path: str, face: str = '', body: int = -1):
     if m is None:
         base = submodel(raw, body) if body >= 0 else raw
         m = model3d.placed(base, pl) if pl is not None else base
-        _CACHE[key] = m
-        while len(_CACHE) > _CACHE_MAX:
-            _CACHE.pop(next(iter(_CACHE)))
+        _keep(_CACHE, key, m, _CACHE_MAX)
     return m
 
 
@@ -627,7 +633,7 @@ def spiral(em, setup, op, tool, T, g: Grid, levels, mask=None, box=None, skip_do
         for a, b in _runs(run):
             if b - a < 2:
                 continue
-            pts = _simplify([(float(x), float(y), float(h)) for (x, y), h in zip(path[a:b], z[a:b])], setup.tolerance)
+            pts = _simplify([(x, y, h) for (x, y), h in zip(path[a:b].tolist(), z[a:b].tolist())], setup.tolerance)
             if last is not None and math.dist(last[:2], pts[0][:2]) <= 2 * g.res:
                 em.feed(*pts[0])
             else:

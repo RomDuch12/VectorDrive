@@ -42,6 +42,10 @@ class Report:
 
 
 def _extent(tp):
+    from . import post_native
+    b = post_native.box(tp.moves, True, cuts=True)
+    if b:
+        return b[0], b[1], b[3], b[4]
     xs = [m.x for m in tp.moves if m.kind != 'rapid']
     ys = [m.y for m in tp.moves if m.kind != 'rapid']
     from .model import arc_bulge

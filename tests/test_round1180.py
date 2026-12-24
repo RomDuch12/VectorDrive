@@ -280,6 +280,8 @@ class Session(Base):
         self.assertTrue(same_file(w.docs[w.doc_index].path, str(info['saved'])))     # l'onglet actif
         w.switch_tab(w.docs.index(tab))
         self.assertEqual([len(tp.moves) for tp in w.cam_panel.toolpaths], [3])         # le parcours calculé
+        self.assertEqual(AU.pending_handovers(AU.handover_root(self.new)), passed)   # gardé jusque-là (dmaj)
+        w.save_session()
         self.assertEqual(AU.pending_handovers(AU.handover_root(self.new)), [])       # rouvert une fois
 
     def test_unreadable_index_or_session_off_passes_nothing(self):

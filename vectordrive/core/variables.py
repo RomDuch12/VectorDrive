@@ -230,6 +230,17 @@ def _sep_cells(line: str, sep: str) -> list[str]:
     return line.split(sep)
 
 
+def _own_names(names: list) -> list:
+    """Des noms tous différents : « Nom ; Nom » donne « Nom ; Nom 2 » (sinon une des colonnes ne servirait jamais)."""
+    out: list = []
+    for name in names:
+        new, n = name, 2
+        while new in out or (new != name and new in names):
+            new, n = f'{name} {n}', n + 1
+        out.append(new)
+    return out
+
+
 def parse_data(text: str, *, sep: str | None = None, header: bool = True, start: int = 0, line_sep: str | None = None,
                widths: list | None = None, group: bool = False) -> VarTable:
     """Données importées (texte brut : une ligne par état, valeurs séparées
@@ -249,7 +260,7 @@ def parse_data(text: str, *, sep: str | None = None, header: bool = True, start:
     width = max(len(r) for r in cells)
     if header:
         names = cells[0] + [f'VAR{i + 1}' for i in range(len(cells[0]), width)]
-        names = [n or f'VAR{i + 1}' for i, n in enumerate(names)]
+        names = _own_names([n or f'VAR{i + 1}' for i, n in enumerate(names)])
         cells = cells[1:]
     else:
         names = [f'VAR{i + 1}' for i in range(width)]

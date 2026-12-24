@@ -122,6 +122,16 @@ def lire_entites(texte: str, progress=None) -> Dict[int, tuple]:
     complexe (plusieurs types réunis, comme les unités)."""
     donnees = _section_donnees(texte)
     total = max(1, len(donnees))
+    if progress is None:
+        suite = None
+    else:
+        def suite(position):
+            if progress(0.7 * min(position, total) / total, "lecture du STEP…") is False:
+                raise Cancelled("lecture du STEP")
+    from ...core import vol_native
+    lues = vol_native.step_entities(donnees, Ref, Enum, suite)
+    if lues is not None:
+        return lues
     entites: Dict[int, tuple] = {}
     instruction: List[tuple] = []
     profondeur = 0

@@ -24,6 +24,8 @@ from collections import OrderedDict
 from ..core.document import Image
 from .model import Move
 from . import simplify_native as _SIMP
+from . import usin_native
+from .post_native import feed_along
 from . import strategies as S
 from ..core import progress
 
@@ -890,6 +892,9 @@ def compensate(H, res: float, tool, pad: float = 0.0):
     P[k:k + ny, k:k + nx] = H
     if tool.kind not in ('boule', 'conique', 'profil'):  # bout plat : profil nul dans le disque
         return _flat_compensate(P, k, ny, nx, res, r)
+    T = usin_native.compensate(P, k, res, lambda d: tool_profile(tool, d))
+    if T is not None:
+        return T
     T = np.full(H.shape, -np.inf)
     for dy in range(-k, k + 1):
         progress.step(dy + k, 2 * k + 1, "Compensation de l'outil : ligne {0} sur {1}")
@@ -999,8 +1004,12 @@ def heightmap_from_triangles(tris, x0: float, y0: float, nx: int, ny: int, res: 
     Les petits triangles (la plupart dans un maillage fin) sont traités en
     bloc par numpy ; les autres un à un."""
     import numpy as np
-    H = np.full((ny, nx), -np.inf)
+    from . import post_native
     tris = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
+    H = post_native.heightmap(tris, x0, y0, nx, ny, res)
+    if H is not None:                                      # moteur natif : la même carte, au bit près
+        return H
+    H = np.full((ny, nx), -np.inf)
     if len(tris):
         span_i = np.ceil((tris[:, :, 0].max(axis=1) - x0) / res) - np.floor((tris[:, :, 0].min(axis=1) - x0) / res)
         span_j = np.ceil((tris[:, :, 1].max(axis=1) - y0) / res) - np.floor((tris[:, :, 1].min(axis=1) - y0) / res)
@@ -1726,15 +1735,23 @@ def engraving_surface(reg, cone, depth: float, x0: float, y0: float, nx: int, ny
     ys = y0 + np.arange(ny) * res
     X, Y = np.meshgrid(xs, ys)
     H = np.zeros((ny, nx))
-    inside = shapely.contains_xy(reg, X, Y)
+    inside = usin_native.inside(reg, xs, ys)
+    if inside is None:
+        inside = shapely.contains_xy(reg, X, Y)
     if not inside.any():
         return H
     band = rt + depth * tan_h                              # au-delà du bord de cette distance : le fond
     core = reg.buffer(-band)
-    deep = shapely.contains_xy(core, X, Y) if not core.is_empty else np.zeros_like(inside)
+    deep = usin_native.inside(core, xs, ys) if not core.is_empty else np.zeros_like(inside)
+    if deep is None:
+        deep = shapely.contains_xy(core, X, Y)
     H[inside] = -depth
     todo = inside & ~deep
     if todo.any():
+        dist = usin_native.distances(np.column_stack((X[todo], Y[todo])), reg)
+        if dist is not None:
+            H[todo] = -np.minimum(depth, np.maximum(0.0, dist - rt) / tan_h)
+            return H
         segs = []
         rings = [r for part in shapely.get_parts(reg) for r in shapely.get_rings(part)]
         for ring in rings:                               # bords (extérieurs et trous) de chaque morceau
@@ -2222,9 +2239,12 @@ def _vcarve_axis(doc, setup, op, tool, tp, em, here, reg, tan_h, rt, depth_max, 
     bound = reg.boundary
     trip = getattr(op, 'vcarve_mode', '') == 'axe_ar' and not depth_of
     out = []
-    for c in chains:
-        dense = list(shapely.segmentize(shapely.LineString(c), step).coords)
-        d = shapely.distance(shapely.points(dense), bound)
+    fine = [list(shapely.segmentize(shapely.LineString(c), step).coords) for c in chains]
+    every = usin_native.distances([p for dense in fine for p in dense], reg)     # d'un coup
+    at = 0
+    for dense in fine:
+        d = shapely.distance(shapely.points(dense), bound) if every is None else every[at:at + len(dense)]
+        at += len(dense)
         pts = [(x, y, -depth_of(float(di)) if depth_of else -min(depth_max, max(0.0, (float(di) - rt) / tan_h)))
                for (x, y), di in zip(dense, d)]
         if any(p[2] < 0 for p in pts):
@@ -2236,7 +2256,8 @@ def _vcarve_axis(doc, setup, op, tool, tp, em, here, reg, tan_h, rt, depth_max, 
         for level in axis_layers(pts, S.levels(deep, vstep) if vstep > 0 else [-deep]):
             for run, _c in S.order_chains([(r, False) for r in level], em.pos[:2] if em.pos is not None else here):
                 if te_rule and em.pos is not None and em.pos[2] < 0 and math.dist(em.pos[:2], run[0][:2]) < 1e-3:
-                    em.feed(run[0][0], run[0][1], run[0][2])  # la suite part d'où l'on est : on reste au fond, comme TE13
+                    # la suite part d'où l'on est : on reste au fond, comme TE13 — plus bas, on y plonge
+                    (em.feed if run[0][2] > em.pos[2] - 1e-9 else em.line_down)(run[0][0], run[0][1], run[0][2])
                 else:
                     em.travel(run[0][0], run[0][1])
                     em.plunge(run[0][2])
@@ -2303,8 +2324,7 @@ def _emboss_cut(em, ring: list, z: float, op_levels: list, can_link) -> None:
             em.plunge(lz)
         elif lz > here_z:
             em.feed(x, y, lz)
-        for p in pts[1:]:
-            em.feed(p[0], p[1], lz)
+        feed_along(em, pts, lz)
 
 
 def _emboss_inside(reg, op, tool, em, here, edge, r, step, qs, region_right, op_levels) -> int:

@@ -9,6 +9,7 @@ remplissage). Le groupe garde ses réglages : double-clic pour le modifier.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 
 from . import geom
@@ -42,6 +43,33 @@ class GraduationSpec:
     @classmethod
     def from_dict(cls, d: dict) -> 'GraduationSpec':
         return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+def transformed(d: dict, m) -> dict:
+    """Les réglages gardés avec la règle, après la transformation `m` : son premier trait suit toujours ; une
+    similitude change aussi ses tailles et son `angle`. Retournée, elle part de son autre bout (nombres à l'endroit)."""
+    from .forms import _similarity
+    spec = GraduationSpec.from_dict(d)
+    origin = tuple(d.get('origin') or (0.0, 0.0))
+    turn = Affine.rotation(float(d.get('angle', 0.0) or 0.0), origin)
+    sim = _similarity(m)
+    if sim is not None and sim[2]:
+        origin = turn.apply((origin[0] + spec.divisions * spec.step, origin[1]))
+    out = dict(d, origin=list(m.apply(origin)))
+    if sim is None:
+        return out
+    s = sim[0]
+    if abs(s - 1.0) > 1e-9:
+        for k in ('step', 'major_len', 'medium_len', 'minor_len', 'tick_width', 'text_height', 'text_gap',
+                  'vernier_gap'):
+            out[k] = getattr(spec, k) * s
+    up = (turn.c, turn.d)                                # le côté des traits
+    a = math.degrees(math.atan2(m.b * up[0] + m.d * up[1], m.a * up[0] + m.c * up[1])) - 90.0
+    a = round((a + 180.0) % 360.0 - 180.0, 9)
+    out.pop('angle', None)
+    if a:
+        out['angle'] = a
+    return out
 
 
 def _kind(k: int, major: int, medium: int) -> str:

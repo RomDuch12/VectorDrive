@@ -753,7 +753,25 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         if ev.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
             QTimer.singleShot(0, self.fonts_rescan)         # retour dans VectorDrive : une police installée entre-temps
 
+    def _close_later(self) -> None:
+        """La fermeture demandée pendant un calcul ou une écriture, reprise quand il est fini."""
+        from PySide6.QtWidgets import QApplication
+        from . import progress
+        if progress.busy() or QApplication.activeModalWidget() is not None:
+            QTimer.singleShot(200, self, self._close_later)
+            return
+        self._close_waits = False
+        self.close()
+
     def closeEvent(self, ev) -> None:
+        from . import progress
+        if progress.busy() and getattr(self, '_reopening', None) is None:    # l'écriture en cours s'arrêtait là
+            ev.ignore()
+            if not getattr(self, '_close_waits', False):
+                self._close_waits = True
+                self.statusBar().showMessage(tr('Fermeture dès que le calcul en cours est fini…'))
+                QTimer.singleShot(200, self, self._close_later)
+            return
         # les BAT commencés d'abord (19/12), une seule question ; fermeture refusée plus loin : ils sont toujours là
         if getattr(self, '_reopening', None) is None and not self._bat_leave(self.docs):
             ev.ignore()

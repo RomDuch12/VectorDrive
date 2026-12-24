@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QMessageBox
 
 from ...core import geom
 from ...core.document import Group, Shape, Text, new_id
+from ...core.geom import Affine
 from ..canvas import _leaves
 from ...i18n import tr
 
@@ -231,10 +232,13 @@ class CleanupMixin:
         from ...core import graduation as GR
         d = dict(g.extra['graduation'])
         origin = tuple(d.pop('origin', (0.0, 0.0)))
+        angle = float(d.pop('angle', 0.0) or 0.0)
         spec = self._graduation_dialog(GR.GraduationSpec.from_dict(d))
         if spec is None:
             return
         new = GR.build(spec, origin, g.tool)
+        if angle:                                        # la règle avait été tournée
+            new = new.transformed(Affine.rotation(angle, origin))
         self.push_undo()
         out = self._replace_in_layers([g], {id(g): [new]})
         self.canvas.invalidate()

@@ -151,7 +151,7 @@ class TabsMixin:
                 cam = None if paths else cam
         stamp = None
         if tab.path:                                     # son fichier tel qu'il avait été lu
-            stamp = getattr(self, '_file_stamps', {}).get(os.path.normcase(os.path.abspath(tab.path)))
+            stamp = self._tab_stamp(tab)
         import threading
         import types
         from ...io import native
@@ -260,6 +260,8 @@ class TabsMixin:
         when = getattr(self, '_closed_when', {})
         uids = {t.uid for t in self.docs}
         try:                                             # gardés sur le disque (même d'une séance d'avant)
+            uids |= {m[6:] for _n, _f, m in getattr(self, '_safe_drops', ())     # rouverts à l'instant
+                     if m.startswith('ferme:')}
             kept = [k for k in closed_store.entries() if k.uid not in uids     # pas deux onglets d'un même fichier
                     and not (k.path and any(same_file(t.path, k.path) for t in self.docs))]
         except OSError:
@@ -271,6 +273,14 @@ class TabsMixin:
             return getattr(e, 'when', 0) or when.get(e.uid, 0)
         items = sorted(list(getattr(self, '_closed_unsaved', [])) + kept + files, key=lambda e: -stamp(e))
         return items[:self.CLOSED_MAX]
+
+    def _give_back(self, doc) -> None:
+        """La mémoire du dessin d'un onglet qui se ferme, rendue une fois la fenêtre passée à un autre."""
+        from PySide6.QtCore import QTimer
+
+        from ...core import memory
+        if memory.is_large(doc):
+            QTimer.singleShot(0, self, memory.give_back)
 
     def _remember_closed(self, tab, kept=None) -> None:
         """Onglet qui se ferme : à rouvrir plus tard. Un onglet vide et intact n'est pas gardé. `kept` : son dessin
@@ -348,15 +358,15 @@ class TabsMixin:
             self._open_in_tab(doc, path, modified=True, at=at, uid=entry.uid if keep else None)
             self._paint_ready(shown)
             self._dress_tab(entry.custom, entry.pinned)  # son nom donné, son épingle
-            if not keep:
-                closed_store.drop(entry)                 # ouvert : plus à rendre
+            if not keep:                                 # ouvert : plus à rendre, une fois gardé par la session
+                self._once_safe(lambda: closed_store.drop(entry), 'ferme:' + entry.uid)
             if path:                                     # le fichier tel qu'il était lu avant : un autre enregistrement
-                key = os.path.normcase(os.path.abspath(path))    # depuis sera signalé à « Enregistrer »
-                stamps = self.__dict__.setdefault('_file_stamps', {})
-                if entry.stamp:
-                    stamps[key] = tuple(entry.stamp)
+                if entry.stamp:                          # depuis sera signalé à « Enregistrer »
+                    self._stamp_file(path, tuple(entry.stamp))
                 else:
-                    stamps.pop(key, None)
+                    key = os.path.normcase(os.path.abspath(path))
+                    self.__dict__.setdefault('_file_stamps', {}).pop(key, None)
+                    self.docs[self.doc_index].seen.pop(key, None)
             if tps:                                      # ses parcours, comme la session les rend
                 try:
                     self.cam_panel.display(tps)
@@ -442,9 +452,16 @@ class TabsMixin:
                 self, tr('Recharger'), tr('Abandonner les modifications et relire {0} ?').format(
                     pathlib.Path(path).name)) != QMessageBox.StandardButton.Yes:
             return False
-        self.modified = False
-        self.docs[self.doc_index].modified = False
-        return self.open_path(path)
+        tab, was = self.docs[self.doc_index], self.modified
+        self.modified = tab.modified = False             # relu dans cet onglet (`open_path`)
+        try:
+            return self.open_path(path)
+        finally:                                         # illisible, annulé, ouvert à côté : l'onglet est resté, avec
+            if was and any(t is tab for t in self.docs):     # ses modifications ; sans son étoile, elles se perdaient
+                tab.modified = True                      # sans rien dire à sa fermeture (24/12)
+                if self.docs[self.doc_index] is tab:
+                    self.modified = True
+                self._title()
 
     def new_document(self) -> None:
         """Nouveau dessin, dans un nouvel onglet (ou dans l'onglet affiché
@@ -782,6 +799,7 @@ class TabsMixin:
         was_current = i == self.doc_index
         self._bat_drop(self.docs[i])
         self._remember_closed(self.docs[i], kept)
+        self._give_back(self.docs[i].doc)
         del self.docs[i]
         if not self.docs:
             self.doc_index = -1

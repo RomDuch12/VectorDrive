@@ -244,6 +244,10 @@ class Window(Files):
         self.w = MainWindow()
         self.addCleanup(self.close)
         self.asked = []
+        from vectordrive.io import received
+        kept = mock.patch.object(received, 'keep_root', lambda: self.dir / 'recues')
+        kept.start()
+        self.addCleanup(kept.stop)
 
     def close(self):
         self.w.settings.remove('import/traits')

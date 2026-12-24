@@ -71,6 +71,9 @@ class Closing(unittest.TestCase):
         self.assertTrue(w.modified)                                         # toujours non enregistré
         self.assertIsNone(w.path)
         self.assertEqual(sum(len(L.items) for L in w.canvas.doc.layers), 1)
+        self.assertEqual(w.closed_tabs(), [])
+        self.assertEqual(list(self.store.glob('*.vdz')), files)             # tant que la session ne l'a pas
+        w.save_session()                                                    # (dmaj : arrêt brutal)
         self.assertEqual(list(self.store.glob('*.vdz')), [])                # repris : retiré du dossier
         self.assertEqual(w.closed_tabs(), [])
 
@@ -265,9 +268,9 @@ class Store(unittest.TestCase):
         self.assertEqual(len(CS.entries(d)), 3)
         CS.drop(got[0])
         self.assertEqual(len(CS.entries(d)), 2)
-        (d / CS.INDEX).write_text('{abîmé', encoding='utf-8')               # index illisible : rien d'effacé
-        with self.assertRaises(OSError):
-            CS.keep(tabs[0], 'z', where=d)
+        (d / CS.INDEX).write_text('{abîmé', encoding='utf-8')               # index abîmé : refait, rien d'effacé (dmaj)
+        CS.keep(tabs[0], 'z', where=d)
+        self.assertEqual({k.uid for k in CS.entries(d)}, {t.uid for t in (tabs[0], tabs[2], tabs[3])})
         self.assertEqual(len(list(d.glob('*.vdz'))), 3)
 
     def test_lock_held_elsewhere(self):

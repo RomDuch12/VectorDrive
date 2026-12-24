@@ -25,7 +25,7 @@ pub const GEOM_API: i32 = 1;
 /// Déformation : à partir de ce nombre de segments, le verrou de Python est rendu pendant le calcul.
 const GIL_MIN: usize = 1024;
 
-type P = (f64, f64);
+pub(crate) type P = (f64, f64);
 
 extern "C" {
     fn pow(x: f64, y: f64) -> f64;
@@ -33,7 +33,7 @@ extern "C" {
 
 /// `x ** 2` de Python (`pow` de la bibliothèque C, jamais remplacé par x·x).
 #[inline]
-fn sq(x: f64) -> f64 {
+pub(crate) fn sq(x: f64) -> f64 {
     unsafe { pow(x, black_box(2.0)) }
 }
 
@@ -44,7 +44,7 @@ fn two_sum(a: f64, b: f64) -> P {
 }
 
 /// `math.hypot(x, y)` de Python 3.12 et 3.13 (`vector_norm`, produits et sommes sans perte).
-fn hypot(x: f64, y: f64) -> f64 {
+pub(crate) fn hypot(x: f64, y: f64) -> f64 {
     let (x, y) = (x.abs(), y.abs());
     let max = if y > x { y } else { x };
     if x.is_infinite() || y.is_infinite() {
@@ -85,7 +85,7 @@ fn hypot(x: f64, y: f64) -> f64 {
 
 /// `dist(p, q) <= tol` : tranché par les carrés quand c'est net.
 #[inline]
-fn within(dx: f64, dy: f64, tol: f64) -> bool {
+pub(crate) fn within(dx: f64, dy: f64, tol: f64) -> bool {
     let (d2, t2) = (dx * dx + dy * dy, tol * tol);
     if t2 > 1e-280 && t2 < 1e280 && tol > 0.0 {
         if d2 < t2 * (1.0 - 1e-12) {
@@ -99,7 +99,7 @@ fn within(dx: f64, dy: f64, tol: f64) -> bool {
 }
 
 #[inline]
-fn lerp(p: P, q: P, t: f64) -> P {
+pub(crate) fn lerp(p: P, q: P, t: f64) -> P {
     (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t)
 }
 
@@ -107,7 +107,7 @@ const EPS: f64 = 1e-9;
 
 /// `_seg_dist(p, a, b) <= tol`
 #[inline]
-fn near_seg(p: P, a: P, b: P, tol: f64) -> bool {
+pub(crate) fn near_seg(p: P, a: P, b: P, tol: f64) -> bool {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let l2 = dx * dx + dy * dy;
     if l2 < EPS * EPS {
@@ -121,19 +121,19 @@ fn near_seg(p: P, a: P, b: P, tol: f64) -> bool {
 }
 
 #[derive(Clone, Copy)]
-enum Seg {
+pub(crate) enum Seg {
     L(P, P),
     C([P; 4]),
     Q([P; 3], f64),
 }
 
-fn cubic_point(c: &[P; 4], t: f64) -> P {
+pub(crate) fn cubic_point(c: &[P; 4], t: f64) -> P {
     let u = 1.0 - t;
     let (a, b, d, e) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
     (a * c[0].0 + b * c[1].0 + d * c[2].0 + e * c[3].0, a * c[0].1 + b * c[1].1 + d * c[2].1 + e * c[3].1)
 }
 
-fn cubic_split(c: &[P; 4]) -> ([P; 4], [P; 4]) {
+pub(crate) fn cubic_split(c: &[P; 4]) -> ([P; 4], [P; 4]) {
     let t = 0.5;
     let (p01, p12, p23) = (lerp(c[0], c[1], t), lerp(c[1], c[2], t), lerp(c[2], c[3], t));
     let (p012, p123) = (lerp(p01, p12, t), lerp(p12, p23, t));
@@ -141,7 +141,7 @@ fn cubic_split(c: &[P; 4]) -> ([P; 4], [P; 4]) {
     ([c[0], p01, p012, m], [m, p123, p23, c[3]])
 }
 
-fn conic_point(c: &[P; 3], w: f64, t: f64) -> Option<P> {
+pub(crate) fn conic_point(c: &[P; 3], w: f64, t: f64) -> Option<P> {
     let u = 1.0 - t;
     let (b0, b1, b2) = (u * u, 2.0 * u * t * w, t * t);
     let s = b0 + b1 + b2;
@@ -153,7 +153,7 @@ fn conic_point(c: &[P; 3], w: f64, t: f64) -> Option<P> {
 
 type Q = ([P; 3], f64);
 
-fn conic_split(c: &[P; 3], w: f64) -> Option<(Q, Q)> {
+pub(crate) fn conic_split(c: &[P; 3], w: f64) -> Option<(Q, Q)> {
     let ((x0, y0), (x1, y1), (x2, y2)) = (c[0], c[1], c[2]);
     if 1.0 + w == 0.0 || 2.0 + 2.0 * w == 0.0 || (1.0 + w) / 2.0 < 0.0 {
         return None;
@@ -166,7 +166,7 @@ fn conic_split(c: &[P; 3], w: f64) -> Option<(Q, Q)> {
 }
 
 /// `Conic.to_cubics(tol)`
-fn conic_cubics(c: &[P; 3], w: f64, tol: f64, out: &mut Vec<[P; 4]>) -> Option<()> {
+pub(crate) fn conic_cubics(c: &[P; 3], w: f64, tol: f64, out: &mut Vec<[P; 4]>) -> Option<()> {
     if (w - 1.0).abs() < 1e-12 {
         out.push([c[0], lerp(c[0], c[1], 2.0 / 3.0), lerp(c[2], c[1], 2.0 / 3.0), c[2]]);
         return Some(());
@@ -316,6 +316,9 @@ impl Side {
         if t > s[n - 1] {
             return f[n - 1];
         }
+        if t.is_nan() {
+            return t; // (comme `np.interp`)
+        }
         let j = s.partition_point(|v| *v <= t) - 1;
         if j == n - 1 || s[j] == t {
             return f[j];
@@ -392,6 +395,8 @@ impl Guide {
             t[0]
         } else if s >= sa[n - 1] {
             t[n - 1]
+        } else if s.is_nan() {
+            s // (`Map::all` rend alors la main à Python)
         } else {
             let j = sa.partition_point(|v| *v <= s) - 1;
             t[j] + (t[j + 1] - t[j]) * (s - sa[j]) / (sa[j + 1] - sa[j])
@@ -583,6 +588,14 @@ impl Map {
                 }
             }
         }
+        let good = |p: &P| p.0.is_finite() && p.1.is_finite();
+        if !out.iter().all(|s| match s {
+            Seg::L(a, b) => good(a) && good(b),
+            Seg::C(c) => c.iter().all(good),
+            Seg::Q(c, _) => c.iter().all(good),
+        }) {
+            return None; // coordonnées démesurées : au code Python, avec son résultat ou son erreur
+        }
         Some(out)
     }
 }
@@ -746,7 +759,7 @@ unsafe fn tuple(py: Python<'_>, v: &[f64]) -> PyResult<Own> {
 
 /// Les trois classes de segments de `core/geom.py`.
 #[pyclass(frozen, module = "vdpathops")]
-struct SegKit {
+pub(crate) struct SegKit {
     line: Class,
     cubic: Class,
     conic: Class,
@@ -813,7 +826,7 @@ impl SegKit {
     }
 
     /// Tous les segments de `segs[lo:hi]`, de coordonnées ordinaires ; None : à faire en Python.
-    fn load(&self, segs: &Bound<'_, PyList>, lo: usize, hi: usize) -> PyResult<Option<Vec<Seg>>> {
+    pub(crate) fn load(&self, segs: &Bound<'_, PyList>, lo: usize, hi: usize) -> PyResult<Option<Vec<Seg>>> {
         let hi = hi.min(segs.len());
         let mut out = Vec::with_capacity(hi.saturating_sub(lo));
         for i in lo..hi {
@@ -827,8 +840,21 @@ impl SegKit {
     }
 }
 
+impl SegKit {
+    /// La liste Python de ces segments.
+    pub(crate) fn list<'py>(&self, py: Python<'py>, segs: &[Seg]) -> PyResult<Bound<'py, PyList>> {
+        unsafe {
+            let out = Own::new(py, ffi::PyList_New(segs.len() as ffi::Py_ssize_t))?;
+            for (i, s) in segs.iter().enumerate() {
+                ffi::PyList_SetItem(out.0, i as ffi::Py_ssize_t, self.make(py, s)?.give());
+            }
+            Ok(Bound::from_owned_ptr(py, out.give()).downcast_into_unchecked())
+        }
+    }
+}
+
 /// Toutes les coordonnées (et le poids) sous `max` en valeur absolue : ni NaN, ni infini, ni dépassement en route.
-fn below(s: &Seg, max: f64) -> bool {
+pub(crate) fn below(s: &Seg, max: f64) -> bool {
     let ok = |p: &P| p.0.abs() < max && p.1.abs() < max;
     match s {
         Seg::L(a, b) => ok(a) && ok(b),
@@ -1047,13 +1073,7 @@ impl SegKit {
         }
         let Some(list) = self.load(segs, lo, hi)? else { return Ok(None) };
         let Some(got) = gil::run(py, list.len() >= GIL_MIN, || warp.map.all(&list, tol, step)) else { return Ok(None) };
-        unsafe {
-            let out = Own::new(py, ffi::PyList_New(got.len() as ffi::Py_ssize_t))?;
-            for (i, s) in got.iter().enumerate() {
-                ffi::PyList_SetItem(out.0, i as ffi::Py_ssize_t, self.make(py, s)?.give());
-            }
-            Ok(Some(Bound::from_owned_ptr(py, out.give()).downcast_into_unchecked()))
-        }
+        self.list(py, &got).map(Some)
     }
 }
 
@@ -1247,7 +1267,7 @@ impl Flow {
 /// Une ligne brisée, pour y mesurer la distance de points (`core/parallel._Track`) : le même calcul que GEOS
 /// (`Distance::pointToSegment`, le plus petit des segments), les segments trop loin écartés par paquets.
 #[pyclass(frozen, module = "vdpathops")]
-struct Track {
+pub(crate) struct Track {
     pts: Vec<P>,
     boxes: Vec<(f64, f64, f64, f64)>,
 }
@@ -1259,7 +1279,7 @@ fn plain(p: P, q: P) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn to_segment(p: P, a: P, b: P) -> f64 {
+pub(crate) fn to_segment(p: P, a: P, b: P) -> f64 {
     if a == b {
         return plain(p, a);
     }
@@ -1276,7 +1296,20 @@ fn to_segment(p: P, a: P, b: P) -> f64 {
 }
 
 impl Track {
-    fn one(&self, p: P) -> f64 {
+    /// La ligne de ces sommets (deux au moins, finis) ; None sinon.
+    pub(crate) fn from_points(pts: Vec<P>) -> Option<Track> {
+        if pts.len() < 2 || !pts.iter().all(|p| p.0.abs() < 1e100 && p.1.abs() < 1e100) {
+            return None;
+        }
+        let boxes = (0..(pts.len() - 1).div_ceil(PACK)).map(|i| {
+            let part = &pts[i * PACK..((i + 1) * PACK + 1).min(pts.len())];
+            part.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+                             |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)))
+        }).collect();
+        Some(Track { pts, boxes })
+    }
+
+    pub(crate) fn one(&self, p: P) -> f64 {
         let low = |b: &(f64, f64, f64, f64)| {
             let dx = (b.0 - p.0).max(p.0 - b.2).max(0.0);
             let dy = (b.1 - p.1).max(p.1 - b.3).max(0.0);
@@ -1313,16 +1346,10 @@ impl Track {
     /// x, y des sommets (deux au moins, finis) ; None sinon.
     #[staticmethod]
     fn of(x: Vec<f64>, y: Vec<f64>) -> Option<Track> {
-        if x.len() < 2 || x.len() != y.len() || !x.iter().chain(&y).all(|v| v.abs() < 1e100) {
+        if x.len() != y.len() {
             return None;
         }
-        let pts: Vec<P> = x.into_iter().zip(y).collect();
-        let boxes = (0..(pts.len() - 1).div_ceil(PACK)).map(|i| {
-            let part = &pts[i * PACK..((i + 1) * PACK + 1).min(pts.len())];
-            part.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
-                             |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)))
-        }).collect();
-        Some(Track { pts, boxes })
+        Track::from_points(x.into_iter().zip(y).collect())
     }
 
     /// Distance de chaque point ; None si l'un n'est pas fini.

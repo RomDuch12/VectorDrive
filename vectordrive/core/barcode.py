@@ -285,8 +285,10 @@ def datamatrix(text: str, shape: str = 'square',
     `shape` vaut `square`, `rect` ou `auto`. `min_side` impose un nombre
     minimal de modules sur le petit côté.
     """
-    data = text.encode('latin-1', errors='replace')
-    words = _dm_encode_ascii(data)
+    try:
+        words = _dm_encode_ascii(text.encode('latin-1'))
+    except UnicodeEncodeError:                           # €, œ, ’ : en UTF-8, annoncé au lecteur (ECI 26)
+        words = [241, 27] + _dm_encode_ascii(text.encode('utf-8'))
     candidates = _dm_candidates(shape)
     size = next((s for s in candidates
                  if s[6] >= len(words) and min(s[0], s[1]) >= min_side), None)
@@ -560,13 +562,15 @@ def _qr_write_format(grid: Matrix, level: str, mask: int,
     bits = _qr_format_bits(level, mask)
     for i in range(6):
         grid[8][i] = bool(bits[i])
+    for i in range(7):                                   # la seconde copie : 7 modules sous le repère de gauche…
         grid[size - 1 - i][8] = bool(bits[i])
+    for i in range(7, 15):                               # … et 8 à côté du repère de droite
+        grid[8][size - 15 + i] = bool(bits[i])
     grid[8][7] = bool(bits[6])
     grid[8][8] = bool(bits[7])
     grid[7][8] = bool(bits[8])
     for i in range(9, 15):
         grid[14 - i][8] = bool(bits[i])
-        grid[8][size - 15 + i] = bool(bits[i])
     grid[size - 8][8] = True
 
     if version >= 7:

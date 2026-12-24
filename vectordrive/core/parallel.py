@@ -24,7 +24,7 @@ import math
 
 import numpy as np
 
-from . import geom_native, progress
+from . import decal_native, geom_native, progress
 from .geom import Conic, Contour, Cubic, Line, Path, arc_conics, dist
 from .trim import piece, segment_crossings, self_crossings, split_at
 
@@ -604,6 +604,10 @@ def parallel(contour: Contour, d: float, tol: float = TOL, line=None, join: str 
     """Courbe(s) parallèle(s) propres à distance d (à gauche si d > 0) ;
     `line` : polyligne shapely du contour, si déjà calculée ; `join` : angles extérieurs arrondis (d'office), vifs
     (`miter`) ou chanfreinés (`bevel`)."""
+    if join == 'round' and line is None:
+        got = decal_native.loops(contour, [d], tol)
+        if got is not None:
+            return got[0]
     raw = parallel_raw(contour, d, tol, join)
     if not raw.segments:
         return []
@@ -659,6 +663,9 @@ def band(c: Contour, r: float, tol: float = TOL) -> Path:
     trait et d'un disque) : parallèles à ±r d'un contour fermé (région
     pair-impair), trait double à bouts ronds d'un contour ouvert."""
     if c.closed:
+        got = decal_native.loops(c, [r, -r], tol)
+        if got is not None:
+            return Path(got[0] + got[1])
         line = _line_of(c.close())
         return Path(parallel(c, r, tol, line) + parallel(c, -r, tol, line))
     return double_line(Path([c]), 2 * r, 'round', tol)
@@ -695,9 +702,13 @@ def misses(res: Path, path: Path, r: float) -> bool:
     une bande n'a pas couvert tout son contour et le résultat garde un morceau collé au tracé. Relevé sur de vrais dessins : la parallèle
     d'une Bézier qui se recoupe laisse un trou dans sa bande (règle pair-impair) ; un retrait de 1 mm gardait jusqu'à 1,9 mm² de
     matière sur le tracé, sous l'écart permis des aires. Tout sommet d'un résultat juste est à r au moins du tracé."""
-    import shapely
     if r < 1e-9 or not res.contours:
         return False
+    lim = r - (0.01 * r + 0.005)
+    got = decal_native.misses(res, path, CHECK_FLAT, lim)
+    if got is not None:
+        return got
+    import shapely
     src = [np.asarray(p, dtype=float)[:, :2] for p in path.flatten(CHECK_FLAT) if len(p) >= 2]
     pts = [np.asarray(p, dtype=float)[:, :2] for p in res.flatten(CHECK_FLAT) if len(p)]
     if not src or not pts:
@@ -705,7 +716,7 @@ def misses(res: Path, path: Path, r: float) -> bool:
     segs = np.concatenate([np.stack([p[:-1], p[1:]], axis=1) for p in src])
     tree = shapely.STRtree(shapely.linestrings(segs))
     _i, near = tree.query_nearest(shapely.points(np.concatenate(pts)), return_distance=True, all_matches=False)
-    return bool((near < r - (0.01 * r + 0.005)).any())
+    return bool((near < lim).any())
 
 
 def offset_checked(path: Path, d: float, tol: float = TOL) -> tuple[Path, bool]:

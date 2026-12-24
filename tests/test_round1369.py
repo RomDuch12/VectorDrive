@@ -79,7 +79,15 @@ class TestProbe(ProbeCase):
         self.assertTrue(got[0]['fini'])
         self.assertLessEqual(len(got[0]['piles']), FP.JOURNAL_PILES)          # taille bornée au journal
         self.assertEqual(got[0]['nb_piles'], len(rec['piles']))
-        self.assertEqual(got[0]['profil'][0][0], 1.0)                         # présent dans toutes les piles
+        # présent dans toutes les piles prises pendant le gel : la part dite est exactement la leur. Sur un poste
+        # chargé, une pile peut encore être prise après le retour de la fonction, avant le battement qui clôt le gel :
+        # à la fin seulement, jamais au milieu
+        inside = [any(f[2] == '_slow_function' for f in s['pile']) for s in rec['piles']]
+        n_in = sum(inside)
+        self.assertGreater(n_in, 3)
+        self.assertEqual(inside, [True] * n_in + [False] * (len(inside) - n_in))
+        share = {f[2]: k for k, f in got[0]['profil']}
+        self.assertEqual(share['_slow_function'], n_in / len(inside))
         text = FP.describe(got[0])
         self.assertIn('Essai lent', text)
         self.assertIn('_slow_function', text)

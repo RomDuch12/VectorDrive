@@ -300,7 +300,8 @@ class Recovery(Base):
     def run_recovery(self, answer, opens):
         from vectordrive.ui.main_window import MainWindow
         fake = types.SimpleNamespace(_recovery_dir=lambda: __import__('pathlib').Path(self.dir), _pid=1,
-                                     open_path=lambda p: opens, path='x', modified=False, _title=lambda: None)
+                                     open_path=lambda p: opens, path='x', modified=False, _title=lambda: None,
+                                     _once_safe=lambda drop, mark='': drop())       # (abri effacé tout de suite)
         with mock.patch.object(QMessageBox, 'question', return_value=answer):
             MainWindow.check_recovery(fake)
 

@@ -263,7 +263,6 @@ class TextFormat:
                                 self.fit_mode.currentData() or 'spacing')
         if field == 'fit_mode':
             return self.set_fit(None, (self.fit_mode.currentData() or 'spacing') if value is None else value)
-        from ..core import text as TX
         from ..core.document import drop_source_object
         texts = selected_texts(self.win)
         if value is None:
@@ -286,12 +285,21 @@ class TextFormat:
                 t.extra.pop('fit', None)             # une largeur imposée reprendrait la main
             if field == 'line_spacing':
                 t.extra.pop('line_mode', None)       # la valeur donnée remplace le mode d'interligne
-            t.outline = TX.outline_for(t)
             drop_source_object(t)
+        self._lay_out(todo)
         self.win.canvas.invalidate()
         self.win._on_selection()
         self.win._on_doc_changed()
         return len(todo)
+
+    @staticmethod
+    def _lay_out(texts: list) -> None:
+        """Les contours de tous les textes changés, d'un trait : le ramasse-miettes attend la fin (`memory.bulk`)."""
+        from ..core import memory
+        from ..core import text as TX
+        with memory.bulk():
+            for t in texts:
+                t.outline = TX.outline_for(t)
 
     def _set_default(self, field: str, value) -> int:
         """Sans texte sélectionné, la valeur va aux nouveaux textes (comme les champs Rapido de TypeEdit, réglés
@@ -326,8 +334,8 @@ class TextFormat:
                 t.extra[field] = value
             else:
                 t.extra.pop(field, None)
-            t.outline = TX.outline_for(t)
             drop_source_object(t)
+        self._lay_out(todo)
         self.win.canvas.invalidate()
         self.win._on_selection()
         self.win._on_doc_changed()
@@ -412,8 +420,8 @@ class TextFormat:
                 t.extra.pop('max_length', None)
             else:
                 t.extra['max_length'] = new
-            t.outline = TX.outline_for(t)
             drop_source_object(t)
+        self._lay_out([t for t, _new in todo])
         self.win.canvas.invalidate()
         self.win._on_selection()
         self.win._on_doc_changed()

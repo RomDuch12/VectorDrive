@@ -196,8 +196,10 @@ def worst(samples: list):
 def profile(samples: list, top: int = 10) -> list:
     """Les appels de VectorDrive les plus présents dans les piles d'un gel (temps inclusif) : [(part 0..1, [fichier,
     ligne, fonction])], du plus présent au moins présent ; les piles des fils de calcul comptent quand l'interface
-    les attendait."""
+    les attendait. Une fonction compte une fois par pile, quelle que soit la ligne où elle en était (la plus fréquente
+    est dite) : comptée ligne par ligne, une boucle présente tout le temps était dite à 60 % et à 40 % (24/12)."""
     count = collections.Counter()
+    lines = collections.defaultdict(collections.Counter)
     n = 0
     for s in samples:
         st = list(s.get('pile') or [])
@@ -208,8 +210,12 @@ def profile(samples: list, top: int = 10) -> list:
         if not st:
             continue
         n += 1
-        count.update({tuple(f) for f in st if _ours(f)} or {tuple(culprit(st))})   # sinon : le plus profond
-    return [(k / n, list(f)) for f, k in count.most_common(top)] if n else []
+        here = {tuple(f) for f in st if _ours(f)} or {tuple(culprit(st))}          # sinon : le plus profond
+        count.update({(f[0], f[2]) for f in here})
+        for f in sorted(here, key=str):                  # à égalité, toujours la même ligne
+            lines[(f[0], f[2])][f[1]] += 1
+    return [(k / n, [f, lines[(f, fn)].most_common(1)[0][0], fn]) for (f, fn), k in count.most_common(top)] \
+        if n else []
 
 
 def bottleneck(samples: list, share: float = 0.8):

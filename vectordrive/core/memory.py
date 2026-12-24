@@ -34,6 +34,24 @@ def settle(segments: int) -> bool:
     return large
 
 
+def is_large(doc) -> bool:
+    """Le dessin `doc` compte-t-il au moins `LARGE` segments ?"""
+    n = 0
+    for it in doc.iter_leaves():
+        path = getattr(it, 'path', None) or getattr(it, 'outline', None)
+        n += sum(len(c.segments) for c in path.contours) if path else 0
+        if n >= LARGE:
+            return True
+    return False
+
+
+def give_back() -> None:
+    """Un gros dessin vient de se fermer : Python garde pour ses nombres et ses points la place qu'ils tenaient jusqu'à
+    la prochaine collecte complète, qui ne vient pas au repos (110 Mo pour 1 500 textes). Une collecte tout de suite ;
+    les dessins encore ouverts, gelés, n'y sont pas parcourus."""
+    gc.collect()
+
+
 #: créations en masse en cours (`bulk`, imbriquées ou dans plusieurs fils) ; ramasse-miettes actif avant la première
 _BULK = [0, False]
 _BULK_LOCK = threading.Lock()

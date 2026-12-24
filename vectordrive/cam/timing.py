@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+from . import post_native as _PN
 from .model import Move, arc_length, arc_points, cut_op, fin_key, move_feed
 
 
@@ -59,6 +60,9 @@ def path_seconds(tp, setup, spec: TimingSpec | None = None) -> float:
     accel, rapid = spec.accel, spec.rapid / 60.0
     feeds = getattr(tp, 'feeds', None)                 # programme lu : avances programmées (F)
     feeds = feeds if feeds and len(feeds) == len(tp.moves) else None
+    got = _PN.seconds(tp.moves, _asker(tp.moves, op, tool, spec), feeds, accel, rapid, cos_lim)
+    if got is not None:                                  # moteur natif : le même temps, au bit près
+        return got
     speeds: dict = {}                                    # (finition, plongée) → mm/s : `_speeds`, lue une fois
     sqrt, hypot = math.sqrt, math.hypot
     px = py = pz = 0.0
@@ -104,6 +108,11 @@ def path_seconds(tp, setup, spec: TimingSpec | None = None) -> float:
 _ARCS = ('arc_cw', 'arc_ccw')                            # `Move.is_arc`
 
 
+def _asker(moves, op, tool, spec: TimingSpec):
+    """La vitesse (mm/min) du mouvement de rang k, pour le moteur natif : demandée une fois par sorte de coupe."""
+    return lambda k: float(_speeds(moves[k], (moves[k - 1].x, moves[k - 1].y, moves[k - 1].z), op, tool, spec))
+
+
 def cumulative(toolpaths, setup, spec: TimingSpec | None = None) -> list[float]:
     """Temps écoulé (s) à la fin de chaque mouvement, parcours à la suite
     (longueur ÷ vitesse, sans les accélérations : pour la lecture pas à pas)."""
@@ -114,6 +123,11 @@ def cumulative(toolpaths, setup, spec: TimingSpec | None = None) -> list[float]:
         tool = setup.tool(tp.tool_id)
         feeds = getattr(tp, 'feeds', None)
         feeds = feeds if feeds and len(feeds) == len(tp.moves) else None
+        got = _PN.cumulative(tp.moves, _asker(tp.moves, op, tool, spec), feeds, spec.rapid, t)
+        if got is not None:                              # moteur natif : les mêmes temps, au bit près
+            out += got
+            t = got[-1] if got else t
+            continue
         prev = None
         for k, m in enumerate(tp.moves):
             here = (m.x, m.y, m.z)

@@ -415,6 +415,11 @@ class Unreadable(Base):
         f = self.app / 'donnees' / 'session' / 'session.json'
         raw = f.read_bytes()[:400]
         f.write_bytes(raw)
+        w = self.open()                                  # seconde copie de l'index (dmaj) : rien de perdu
+        self.assertEqual((self.aside(), tell(w)), ([], wanted()))
+        self.close(w)
+        f.write_bytes(raw)
+        f.with_name('session.json.bak').write_bytes(b'')
         w = self.open()
         self.assertEqual([p.read_bytes() for p in self.aside()], [raw])
         self.assertEqual(tell(w), wanted(), 'la copie faite avant cette version sert')

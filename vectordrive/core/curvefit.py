@@ -34,7 +34,7 @@ import math
 
 import numpy as np
 
-from . import fitcurve
+from . import decal_native, fitcurve, texte_native
 from .geom import Conic, Contour, Cubic, Line, Path, dist
 
 #: écart toléré d'office (mm)
@@ -97,7 +97,7 @@ def _samples(seg, tol: float) -> np.ndarray:
     if isinstance(seg, Line):
         (x0, y0), (x1, y1) = seg.p0, seg.p1
         return np.array([(x0, y0), ((x0 + x1) / 2, (y0 + y1) / 2), (x1, y1)], float)
-    pts = [seg.start] + list(seg.flatten(tol / 16))
+    pts = [seg.start] + texte_native.flat(seg, tol / 16)
     if len(pts) < 5:
         pts = [seg.point(t) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
     return np.asarray(pts, float)
@@ -230,7 +230,7 @@ def _bezier(P: np.ndarray, t0, t1, tol: float) -> list:
         t1 = _unit(tuple(P[-1] - P[-2]))
     a = np.asarray(t0, float)
     b = -np.asarray(t1, float)                           # fitcurve : tangente de fin orientée vers l'intérieur
-    return [fitcurve._to_segment(c, tol) for c in fitcurve.fit_points(P, a, b, tol)]
+    return fitcurve.fit_segments(P, a, b, tol)
 
 
 def _chained(segs: list) -> list:
@@ -259,7 +259,16 @@ def _deviation(a: np.ndarray, b: np.ndarray) -> float:
                      shapely.distance(la, shapely.points(b[:, 0], b[:, 1])).max()))
 
 
+def _within(a: np.ndarray, b: np.ndarray, lim: float) -> bool:
+    """L'écart entre les deux lignes est-il de `lim` au plus ? (sans le mesurer tout entier)"""
+    got = decal_native.lines_within(a, b, lim)
+    return _deviation(a, b) <= lim if got is None else got
+
+
 def _polyline(segs: list, tol: float) -> np.ndarray:
+    got = decal_native.run_points(segs, tol)
+    if got is not None:
+        return got[0]
     parts = [_samples(s, tol) for s in segs]
     return np.concatenate([parts[0]] + [p[1:] for p in parts[1:]]) if parts else np.zeros((0, 2))
 
@@ -273,13 +282,18 @@ class _Run:
         self.segs = segs
         self.tol = tol
         self.ftol = tol * FIT_SHARE
-        pts = [_samples(s, tol) for s in segs]
+        got = decal_native.run_points(segs, tol)
         # tous les points d'un tenant (le départ d'un segment est l'arrivée du précédent) ; segment k : de off[k] à
         # off[k + 1] compris — les points de plusieurs segments se prennent d'une tranche, sans recopie
-        self.off = np.r_[0, np.cumsum([len(p) - 1 for p in pts])]
-        self.flat = np.concatenate([pts[0]] + [p[1:] for p in pts[1:]])
+        if got is not None:
+            self.flat, self.off = got
+        else:
+            pts = [_samples(s, tol) for s in segs]
+            self.off = np.r_[0, np.cumsum([len(p) - 1 for p in pts])]
+            self.flat = np.concatenate([pts[0]] + [p[1:] for p in pts[1:]])
         self.nodes = np.asarray([segs[0].start] + [s.end for s in segs], float)
         self.units = self._units()
+        self._arcs = None                                # la recherche d'arcs du moteur natif, à la première demande
 
     def points(self, i0: int, i1: int) -> np.ndarray:
         return self.flat[self.off[i0]:self.off[i1] + 1]
@@ -333,6 +347,16 @@ class _Run:
 
         def fit(v):
             return _fit_circle(self.points(u[u0][0], u[v - 1][1]), self.ftol)
+        if self._arcs is None:
+            self._arcs = decal_native.arc_search(self.flat, [int(self.off[k]) for k in
+                                                            [x[0] for x in u] + [u[-1][1]]])
+        v = None if self._arcs is None else self._arcs.longest(u0, stop, u[u0][2] == 'L', self.ftol)
+        if v == 0:
+            return None
+        if v is not None:                                # la fin est connue : un seul cercle à calculer
+            c = fit(v)
+            if c is not None:
+                return v, c
         lo = u0 + 1
         c = fit(lo)
         if c is None and u[u0][2] == 'L' and lo < stop:   # une droite seule ne fait pas un cercle : deux au moins
@@ -451,7 +475,7 @@ class _Run:
             made = self.build(p, ring)
             n = sum(1 if piece[0] == 'A' else len(m) for piece, m in zip(p, made))
             out = _chained([s for m in made for s in m])
-            if n < cost and _deviation(_polyline(out, self.tol), self.flat) <= self.tol * CHECK_SHARE:
+            if n < cost and _within(_polyline(out, self.tol), self.flat, self.tol * CHECK_SHARE):
                 best, cost = out, n
         self.cost = cost
         return best

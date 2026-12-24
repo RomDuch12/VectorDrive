@@ -18,6 +18,7 @@ cubiques à 0,1 µm près.
 """
 from __future__ import annotations
 
+import math
 import pathlib
 
 from ..core import memory
@@ -67,8 +68,7 @@ def read(path) -> Document:
         if not import_choice.wanted(n):                  # pages choisies à l'import (19/12)
             continue
         layer = Layer(name=f'Page {n}')
-        box = page.mediabox
-        base = Affine.scaling(PT_MM) @ Affine.translation(-float(box.left), -float(box.bottom))
+        base = _page_base(page)
         contents = page.get_contents()
         if contents is None:
             doc.layers.append(layer)
@@ -99,6 +99,42 @@ def read(path) -> Document:
     from .colors import black_first
     black_first(doc, colors)
     return doc
+
+
+def _page_base(page) -> Affine:
+    """Points de la page → mm, coin en bas à gauche à l'origine, tournée comme la montre un lecteur de PDF (`/Rotate`)
+    et à sa vraie taille (`/UserUnit`, des grands formats)."""
+    box = page.mediabox
+    x0, y0, x1, y1 = (float(v) for v in (box.left, box.bottom, box.right, box.top))
+    unit = _page_number(page, '/UserUnit') or 1.0
+    base = Affine.scaling(PT_MM * unit if unit > 0 else PT_MM)
+    turn = _page_number(page, '/Rotate', inherited=True)
+    turn = int(turn) % 360 if turn % 90 == 0 else 0      # (sens des aiguilles d'une montre)
+    if turn == 90:
+        return base @ Affine(0, -1, 1, 0, -y0, x1)
+    if turn == 180:
+        return base @ Affine(-1, 0, 0, -1, x1, y1)
+    if turn == 270:
+        return base @ Affine(0, 1, -1, 0, y1, -x0)
+    return base @ Affine.translation(-x0, -y0)
+
+
+def _page_number(page, key: str, inherited: bool = False) -> float:
+    """Un nombre de la page, ou des nœuds qui la contiennent (`inherited`) ; 0 : absent ou illisible."""
+    node = page
+    for _ in range(64):
+        try:
+            v = node.get(key)
+            if v is not None:
+                v = float(v.get_object() if hasattr(v, 'get_object') else v)
+                return v if math.isfinite(v) else 0.0
+            node = node.get('/Parent') if inherited else None
+            if node is None:
+                break
+            node = node.get_object()
+        except (AttributeError, TypeError, ValueError, OverflowError):   # valeur abîmée : comme absente
+            break
+    return 0.0
 
 
 # --- textes ------------------------------------------------------------------

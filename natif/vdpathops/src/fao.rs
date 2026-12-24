@@ -38,19 +38,25 @@ fn dl_fast_sum(a: f64, b: f64) -> (f64, f64) {
 }
 
 /// `math.hypot(x, y)` de CPython ; None : valeur trop petite ou trop grande pour cette version (au code Python).
-fn py_hypot(x: f64, y: f64) -> Option<f64> {
-    let (x, y) = (x.abs(), y.abs());
-    let max = if y > x { y } else { x };
-    if x == 0.0 && y == 0.0 {
+#[inline]
+pub(crate) fn py_hypot(x: f64, y: f64) -> Option<f64> {
+    py_norm([x, y])
+}
+
+/// La norme de CPython (`math.hypot`, et `math.dist` sur les écarts) ; None comme `py_hypot`.
+pub(crate) fn py_norm<const N: usize>(v: [f64; N]) -> Option<f64> {
+    let v = v.map(f64::abs);
+    let max = v.iter().fold(0.0_f64, |a, b| if *b > a { *b } else { a });
+    if v.iter().all(|x| *x == 0.0) {
         return Some(0.0);
     }
-    if !(x.is_finite() && y.is_finite() && (1e-300..1e300).contains(&max)) {
+    if !(v.iter().all(|x| x.is_finite()) && (1e-300..1e300).contains(&max)) {
         return None;
     }
     let e = ((max.to_bits() >> 52) & 0x7ff) as i64 - 1022; // frexp : max = m × 2^e, 0,5 ≤ m < 1
     let scale = f64::from_bits(((1023 - e) as u64) << 52);
     let (mut csum, mut frac1, mut frac2) = (1.0_f64, 0.0_f64, 0.0_f64);
-    for v in [x, y] {
+    for v in v {
         let v = v * scale;
         let (hi, lo) = dl_mul(v, v);
         let (shi, slo) = dl_fast_sum(csum, hi);
@@ -70,7 +76,7 @@ fn py_hypot(x: f64, y: f64) -> Option<f64> {
 }
 
 /// `math.atan2(y, x)` de CPython, x et y finis.
-fn py_atan2(y: f64, x: f64) -> f64 {
+pub(crate) fn py_atan2(y: f64, x: f64) -> f64 {
     if y == 0.0 {
         return if 1.0_f64.copysign(x) == 1.0 { 0.0_f64.copysign(y) } else { std::f64::consts::PI.copysign(y) };
     }
@@ -302,7 +308,8 @@ fn fao_iso(
 // --- segments de coupe --------------------------------------------------------------------------------------------
 
 /// `model.arc_points(p, arc, tol)` à la suite de `p`, les segments ajoutés à `a` et `b`. None : au code Python.
-fn arc(p: [f64; 3], q: [f64; 3], c: [f64; 2], ccw: bool, tol: f64, a: &mut Vec<f64>, b: &mut Vec<f64>) -> Option<()> {
+pub(crate) fn arc(p: [f64; 3], q: [f64; 3], c: [f64; 2], ccw: bool, tol: f64, a: &mut Vec<f64>, b: &mut Vec<f64>)
+    -> Option<()> {
     use std::f64::consts::PI;
     let r = py_hypot(p[0] - c[0], p[1] - c[1])?;
     let a0 = py_atan2(p[1] - c[1], p[0] - c[0]);

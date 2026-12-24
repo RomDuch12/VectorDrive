@@ -8,9 +8,11 @@ dans son emprise."""
 from __future__ import annotations
 
 import math
+import threading
 from bisect import bisect_left
 from dataclasses import dataclass, field
 
+from . import post_native as _PN
 from . import stamp_native as NS
 from .advanced import tool_profile
 from .model import CamTool, arc_points, split_moves
@@ -240,6 +242,24 @@ def _holder_cells(H, a, b, so: float, radius: float, cut: float, x0: float, y0: 
             t = float(t[pen >= pen[k] - 1e-12].min())    # le premier point aussi profond
             worst, where = float(pen[k]), (a[0] + ux * t, a[1] + uy * t, a[2] + vz * t / L)
     return worst, where
+
+
+def _in_rows(moves, reach) -> bool:
+    """Les coupes de ces mouvements peuvent-elles être imprimées par paquets (`_cut_run`) ?"""
+    return NS.NATIVE is not None and hasattr(reach, 'many') and _PN.ready() and type(moves) is list \
+        and all(getattr(m, 'cut', None) is None for m in moves)
+
+
+def _cut_run(H, moves, i: int, prev, tool: CamTool, reach, x0: float, y0: float, res: float, top: float) -> int:
+    """Imprime les coupes qui se suivent dès `moves[i]`, parties de `prev`, comme une à une (le minimum ne dépend pas de
+    l'ordre) ; rend le rang d'après, ou `i` : à faire une à une (suite courte, ou que le moteur ne prend pas)."""
+    if i + 8 >= len(moves) or moves[i].kind == 'rapid' or moves[i + 8].kind == 'rapid':
+        return i
+    got = _PN.cut_rows(moves, i, prev, top, res / 2)
+    if got is None:
+        return i
+    _stamp_rows(H, got[1], tool, reach, x0, y0, res, top)
+    return got[0]
 
 
 class _Holder:
@@ -523,6 +543,25 @@ def _flush(H, batches: dict, tool: CamTool, r: float, x0: float, y0: float, res:
 #: simulations gardées pour la séance, en octets de cartes au plus (les plus anciennes partent d'abord)
 SIM_CACHE_BYTES = 512 * 1024 * 1024
 _SIM_CACHE: dict = {}
+_SIM_LOCK = threading.Lock()        # une simulation annulée finit en arrière-plan : même mémoire que la suivante
+
+
+def trim_cache() -> None:
+    """Les plus anciennes simulations gardées partent, jusqu'à `SIM_CACHE_BYTES`."""
+    with _SIM_LOCK:
+        while _SIM_CACHE and sum(x.H.nbytes for x in _SIM_CACHE.values()) > SIM_CACHE_BYTES:
+            _SIM_CACHE.pop(next(iter(_SIM_CACHE)))
+
+
+def clear_cache() -> None:
+    with _SIM_LOCK:
+        _SIM_CACHE.clear()
+
+
+def cache_used() -> int:
+    """Octets des cartes gardées."""
+    with _SIM_LOCK:
+        return sum(x.H.nbytes for x in _SIM_CACHE.values())
 
 
 def _sim_key(toolpaths, setup, res, margin, max_cells, stock=None):
@@ -564,15 +603,18 @@ def simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0,
     simulation demandée à nouveau (vue 3D rouverte, source rechoisie) est
     reprise de la mémoire."""
     key = _sim_key(toolpaths, setup, res, margin, max_cells, stock)
-    if key is not None and key in _SIM_CACHE:
-        hit = _SIM_CACHE.pop(key)
-        _SIM_CACHE[key] = hit                             # le plus récent en dernier
+    with _SIM_LOCK:
+        hit = _SIM_CACHE.pop(key, None) if key is not None else None
+        if hit is not None:
+            _SIM_CACHE[key] = hit                         # le plus récent en dernier
+    if hit is not None:
         return _sim_copy(hit)
     sim = _simulate(toolpaths, setup, res=res, margin=margin, max_cells=max_cells, stock=stock)
     if key is not None and sim.H.nbytes <= SIM_CACHE_BYTES:
-        _SIM_CACHE[key] = _sim_copy(sim)
-        while sum(x.H.nbytes for x in _SIM_CACHE.values()) > SIM_CACHE_BYTES:
-            _SIM_CACHE.pop(next(iter(_SIM_CACHE)))
+        kept = _sim_copy(sim)
+        with _SIM_LOCK:
+            _SIM_CACHE[key] = kept
+        trim_cache()
     return sim
 
 
@@ -636,7 +678,18 @@ def _simulate(toolpaths, setup, *, res: float | None = None, margin: float = 2.0
                     _stamp_batch(H, batch, tool, r, x0, y0, res)
                     batch.clear()
         holder = _Holder(H, so, rh, r, x0, y0, res, top, flush) if check else None
-        for m in split_moves(tp.moves, steep=not check):     # (porte-outil : un avis par morceau, comme avant)
+        rows, ahead = not check and _in_rows(tp.moves, reach), 0
+        for i, m in enumerate(tp.moves if rows else split_moves(tp.moves, steep=not check)):
+            if i < ahead:                               # (porte-outil : un avis par morceau, comme avant)
+                continue
+            if rows and prev is not None:
+                ahead = _cut_run(H, tp.moves, i, prev, tool, reach, x0, y0, res, top)
+                if ahead > i:
+                    late, done = done // 200, done + ahead - i
+                    if done // 200 > late:
+                        progress.step(min(done, total - 1), total, 'Simulation : mouvement {0} sur {1}')
+                    prev = (tp.moves[ahead - 1].x, tp.moves[ahead - 1].y, tp.moves[ahead - 1].z)
+                    continue
             done += 1
             if done % 200 == 0:
                 progress.step(min(done, total - 1), total, 'Simulation : mouvement {0} sur {1}')
@@ -733,7 +786,17 @@ def simulate_range(toolpaths, setup, sim: SimResult, start: int, end: int) -> Si
             prev = (m0.x, m0.y, m0.z)
         reach = cut_radius_of(tool, r, res)             # fenêtres au rayon de coupe (même résultat)
         batches: dict = {w: [] for w in WINDOWS}
-        for i, m in enumerate(split_moves(tp.moves[max(0, start - k):min(n, end - k)], steep=True, prev=prev)):
+        part = tp.moves[max(0, start - k):min(n, end - k)]
+        rows, ahead = _in_rows(part, reach), 0
+        for i, m in enumerate(part if rows else split_moves(part, steep=True, prev=prev)):
+            if i < ahead:
+                continue
+            if rows and prev is not None:
+                ahead = _cut_run(H, part, i, prev, tool, reach, x0, y0, res, top)
+                if ahead > i:
+                    progress.check()
+                    prev = (part[ahead - 1].x, part[ahead - 1].y, part[ahead - 1].z)
+                    continue
             if not i % 256:
                 progress.check()                        # Annuler (dans un calcul suivi) : sans attendre la fin du bloc
             here = (m.x, m.y, m.z)

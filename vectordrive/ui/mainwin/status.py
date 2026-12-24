@@ -5,6 +5,7 @@ Méthodes de `MainWindow` rangées ici par sujet (outil `split_mw.py`, texte inc
 from __future__ import annotations
 
 import pathlib
+import weakref
 
 from PySide6.QtWidgets import QMessageBox
 
@@ -598,8 +599,8 @@ class StatusMixin:
 
     def _links_state(self) -> dict:
         """L'état connu des originaux, propre au dessin affiché."""
-        if self.canvas.doc is not self._links_doc:
-            self._links_doc = self.canvas.doc
+        if self._links_doc is None or self.canvas.doc is not self._links_doc():
+            self._links_doc = weakref.ref(self.canvas.doc)       # sans le retenir : son onglet fermé, il s'en va
             self._links_cache = {}
         return self._links_cache
 

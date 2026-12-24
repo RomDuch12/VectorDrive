@@ -43,11 +43,11 @@ const GIL_MIN: usize = 16_384;
 /// De même pour un seul essai d'arc (`arcfit_arc` : ≈ 2 ns par point).
 const GIL_MIN_ARC: usize = 1_000_000;
 
-type Fit = (f64, f64, bool);
+pub(crate) type Fit = (f64, f64, bool);
 
-struct Params {
+pub(crate) struct Params {
     tol: f64,
-    min_segments: usize,
+    pub(crate) min_segments: usize,
     max_radius: f64,
     max_sweep: f64,
 }
@@ -184,7 +184,7 @@ fn arc_of(p: &[f64], q: &Params, s: &mut Scratch) -> Option<Fit> {
 }
 
 /// Découpe de la polyligne (`arcfit.fit_points`) : (j, None) droite jusqu'au point j, (j, arc) arc jusqu'à j.
-fn fit_points(p: &[f64], q: &Params) -> Vec<(usize, Option<Fit>)> {
+pub(crate) fn fit_points(p: &[f64], q: &Params) -> Vec<(usize, Option<Fit>)> {
     let n = p.len() / 2;
     let ms = q.min_segments;
     let mut s = Scratch::default();
@@ -254,7 +254,7 @@ fn points(obj: &Bound<'_, PyAny>) -> PyResult<Option<Vec<f64>>> {
     }
 }
 
-fn params(tol: f64, min_segments: usize, max_radius: f64, max_sweep: f64) -> Option<Params> {
+pub(crate) fn params(tol: f64, min_segments: usize, max_radius: f64, max_sweep: f64) -> Option<Params> {
     // un arc suit au moins un segment (sinon la recherche n'avancerait pas) ; le code Python prend les autres cas
     if min_segments < 1 {
         return None;

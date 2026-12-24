@@ -38,6 +38,33 @@ def _kern(font_file, left: str, right: str) -> float:
     return fonts.kerning(*font_file)(a, b)
 
 
+def _kerner(font_file):
+    """`_kern` de cette police pour une mise en page : (gauche, droite) → crénage. La police et sa table de caractères
+    cherchées une fois, chaque paire une fois. Rien n'est gardé d'une mise en page à l'autre : une police changée
+    entre-temps est lue telle qu'elle est."""
+    from . import fontformats
+    path = font_file[0]
+    known: dict = {}
+    if fonts.builtin(path) is not None or fontformats.of(path) is not None or fonts._is_svg(path):
+        def fresh(left: str, right: str) -> float:
+            return _kern(font_file, left, right)
+    else:
+        table: list = []                                 # (à la première paire : une seule lettre ne l'ouvre pas)
+
+        def fresh(left: str, right: str) -> float:
+            if not table:
+                table.append(fonts.load(*font_file).getBestCmap() or {})
+            a, b = table[0].get(ord(left)), table[0].get(ord(right))
+            return 0.0 if a is None or b is None else fonts.kerning(*font_file)(a, b)
+
+    def kern(left: str, right: str) -> float:
+        v = known.get((left, right))
+        if v is None:
+            v = known[left, right] = fresh(left, right)
+        return v
+    return kern
+
+
 #: petites majuscules : hauteur des capitales réduites (part de la hauteur du texte)
 SMALL_CAPS = 0.75
 
@@ -203,6 +230,7 @@ def _rows(text: str, font: str, height: float, spacing: float, width_ratio: floa
 
     def shape(ch):
         return _shape(ch, small_caps)
+    kern = _kerner(ff) if kerning else None
     # chasse fixe : chaque caractère au milieu d'une case de la largeur du plus large du texte
     cell = max((fonts.glyph(ff[0], ff[1], shape(ch)[0])[1] * shape(ch)[1] for ch in set(text) if ch != '\n'),
                default=0.0) * s * width_ratio if fixed else 0.0
@@ -224,7 +252,7 @@ def _rows(text: str, font: str, height: float, spacing: float, width_ratio: floa
                 pen += cl + spacing
                 continue
             if prev is not None and kerning:
-                pen += _kern(ff, prev, gc) * s * wr * k
+                pen += kern(prev, gc) * s * wr * k
             box = g.bbox() if tight else None
             if box:
                 placed.append((g, pen - box[0] * s * wr * k, k))
@@ -492,12 +520,13 @@ def line_widths(text: str, font: str, height: float, *, spacing: float = 0.0,
         return [0.0 for _ in text.split('\n')]
     s = em_for_height(ff, height) / fonts.metrics(*ff)['upem']
     out = []
+    kern = _kerner(ff) if kerning else None
     for line in text.split('\n'):
         pen, prev = 0.0, None
         for ch in line:
             _g, adv = fonts.glyph(ff[0], ff[1], ch)
             if prev is not None and kerning:
-                pen += _kern(ff, prev, ch) * s * width_ratio
+                pen += kern(prev, ch) * s * width_ratio
             pen += adv * s * width_ratio + spacing
             prev = ch
         out.append(pen - spacing if line else 0.0)
@@ -901,9 +930,14 @@ def ensure_outlines(doc) -> int:
     sans lui, les écrivains DXF, SVG, PDF, EPS et VND sautaient le texte.
     Rend le nombre de contours calculés ; un texte dont la police manque
     reste sans contour (il est signalé ailleurs)."""
+    from .memory import bulk
+    todo = [it for it in doc.iter_leaves()
+            if getattr(it, 'outline', None) is None and hasattr(it, 'font') and hasattr(it, 'text')]
+    if not todo:
+        return 0
     n = 0
-    for it in doc.iter_leaves():
-        if getattr(it, 'outline', None) is None and hasattr(it, 'font') and hasattr(it, 'text'):
+    with bulk():                                         # des centaines de milliers de segments neufs
+        for it in todo:
             try:
                 it.outline = outline_for(it)
                 n += 1

@@ -16,11 +16,13 @@ bas, 1 = un pixel, (0, 0) = coin haut gauche). Numpy seulement.
 """
 from __future__ import annotations
 
+import heapq
 import math
 from dataclasses import dataclass
 
 import numpy as np
 
+from . import vol_native
 from .geom import Contour, Cubic, Line
 
 
@@ -138,6 +140,9 @@ def _area(p: np.ndarray) -> float:
 
 def _rdp(p: np.ndarray, tol: float) -> list[int]:
     """Indices gardés par Douglas-Peucker sur une polyligne ouverte."""
+    got = vol_native.rdp(p, tol)
+    if got is not None:
+        return got
     keep = [0, len(p) - 1]
     stack = [(0, len(p) - 1)]
     while stack:
@@ -308,10 +313,11 @@ def trace(gray: np.ndarray, spec: TraceSpec) -> list[Contour]:
 def _trace_ink(ink: np.ndarray, spec: TraceSpec) -> list[Contour]:
     """Contours fermés autour des pixels d'encre."""
     out = []
-    for loop in trace_loops(ink):
-        if abs(_area(loop)) < spec.speckle:
-            continue
-        p = simplify_loop(loop, spec.tolerance)
+    pairs = vol_native.outline(ink, MAX_EDGES, spec.speckle, spec.tolerance)
+    if pairs is None:
+        pairs = ((loop, simplify_loop(loop, spec.tolerance)) for loop in trace_loops(ink)
+                 if not abs(_area(loop)) < spec.speckle)
+    for loop, p in pairs:
         if (spec.segment > 0 or spec.curvature) and len(p) >= 3:
             p = _fair(loop, p, spec)
         if len(p) < 3:                                  # tache plus petite que l'écart : milieux des pas
@@ -404,16 +410,36 @@ def _is_halo(mask: np.ndarray, center: np.ndarray, others: np.ndarray) -> bool:
     return False
 
 
+def _palette(rgb: np.ndarray):
+    """(couleurs distinctes (k, 3), numéro de celle de chaque pixel) d'une image codée sur 8 bits, None sinon : les
+    calculs se font alors une fois par couleur, plus une fois par pixel."""
+    code = np.rint(rgb * 255.0)
+    if rgb.shape[-1] != 3 or not np.array_equal(code / 255.0, rgb) \
+            or code.min(initial=0) < 0 or code.max(initial=0) > 255:
+        return None
+    c = code.astype(np.int32)
+    flat = (c[..., 0] << 16) | (c[..., 1] << 8) | c[..., 2]
+    rank = np.zeros(1 << 24, np.int32)
+    rank[flat] = 1
+    used = np.flatnonzero(rank)
+    rank[used] = np.arange(len(used))
+    return np.stack((used >> 16, (used >> 8) & 255, used & 255), axis=-1) / 255.0, rank[flat]
+
+
 def find_colors(rgb: np.ndarray, n: int, mask: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(centres Lab, numéro de couleur de chaque pixel ; -1 hors `mask`). Les couleurs presque égales sont réunies ; les
     couleurs de quelques pixels et les liserés adoucis entre deux couleurs sont rendus à leurs voisines."""
-    lab = to_lab(np.asarray(rgb, float))
-    H, W = lab.shape[:2]
-    valid = lab.reshape(-1, 3) if mask is None else lab[mask]
+    rgb = np.asarray(rgb, float)
+    few = _palette(rgb)
+    lab = to_lab(rgb if few is None else few[0])
+    if few is None:
+        valid = lab.reshape(-1, 3) if mask is None else lab[mask]
+    else:
+        valid = few[1].reshape(-1) if mask is None else few[1][mask]
     if len(valid) == 0:
         raise ValueError('image entièrement transparente')
-    step = max(1, len(valid) // MAX_SAMPLES)
-    centers = _kmeans(valid[::step].astype(float), max(1, min(int(n), MAX_COLORS)))
+    valid = valid[::max(1, len(valid) // MAX_SAMPLES)]
+    centers = _kmeans(valid.astype(float) if few is None else lab[valid], max(1, min(int(n), MAX_COLORS)))
     # couleurs presque égales : une seule
     keep: list[np.ndarray] = []
     for c in centers:
@@ -426,6 +452,8 @@ def find_colors(rgb: np.ndarray, n: int, mask: np.ndarray | None = None) -> tupl
     centers = np.array(keep)
     while True:
         labels = _nearest(lab, centers)
+        if few is not None:
+            labels = labels[few[1]]
         if mask is not None:
             labels = np.where(mask, labels, -1)
         total = (labels >= 0).sum()
@@ -479,6 +507,9 @@ def trace_colors(rgb: np.ndarray, spec: TraceSpec, mask: np.ndarray | None = Non
 
 def thin(ink: np.ndarray) -> np.ndarray:
     """Squelette d'un dessin au trait (amincissement de Zhang et Suen)."""
+    got = vol_native.thin(ink)
+    if got is not None:
+        return got
     img = np.zeros((ink.shape[0] + 2, ink.shape[1] + 2), np.uint8)
     img[1:-1, 1:-1] = ink
     while True:
@@ -527,6 +558,9 @@ def skeleton_paths(sk: np.ndarray, min_length: float = 3.0) -> list[tuple[np.nda
     """Polylignes (centres de pixels) du squelette, coupées aux extrémités
     et aux embranchements : [(points, fermée)]. Les branches libres plus
     courtes que `min_length` pixels (barbules) sont retirées."""
+    got = vol_native.skeleton(sk, min_length)
+    if got is not None:
+        return got
     ys, xs = np.nonzero(sk)
     nb = {(x, y): _neighbours(sk, x, y) for x, y in zip(xs.tolist(), ys.tolist())}
     nodes = {p for p, n in nb.items() if len(n) != 2}
@@ -570,8 +604,10 @@ def skeleton_paths(sk: np.ndarray, min_length: float = 3.0) -> list[tuple[np.nda
 def join_straight(paths: list[tuple[np.ndarray, bool]], max_turn: float = 45.0) -> list[tuple[np.ndarray, bool]]:
     """Raccorde, à chaque embranchement, les branches qui se prolongent
     (virage de moins de `max_turn` degrés) : un trait qui traverse un
-    croisement reste d'un seul tenant, moins de levées d'outil."""
-    paths = [(np.asarray(p), c) for p, c in paths]
+    croisement reste d'un seul tenant, moins de levées d'outil. La paire la
+    plus droite d'abord ; seuls les embranchements d'une branche raccordée sont
+    revus (24/12 : tous l'étaient à chaque raccord, 1 min sur une page)."""
+    live = {i: (np.asarray(p), c) for i, (p, c) in enumerate(paths)}
     lim = -math.cos(math.radians(max_turn))
 
     def outward(p: np.ndarray, at_end: bool):
@@ -581,35 +617,61 @@ def join_straight(paths: list[tuple[np.ndarray, bool]], max_turn: float = 45.0) 
         n = math.hypot(*d)
         return d / n if n > 0 else None
 
-    while True:
-        ends: dict[tuple, list] = {}
-        for i, (p, closed) in enumerate(paths):
-            if not closed and len(p) >= 2:
-                ends.setdefault(tuple(p[0]), []).append((i, False))
-                ends.setdefault(tuple(p[-1]), []).append((i, True))
+    ends: dict[tuple, list] = {}                               # nœud → bouts (branche, est-ce sa fin), dans l'ordre
+    turn: dict[tuple, int] = {}                                # revues du nœud : une paire d'avant est périmée
+    heap: list = []                                            # (cos, premier bout du nœud, nœud, revue, paire)
+
+    def attach(i: int) -> list:
+        p, closed = live[i]
+        if closed or len(p) < 2:
+            return []
+        at = [tuple(p[0].tolist()), tuple(p[-1].tolist())]
+        for node, end in zip(at, (False, True)):
+            ends.setdefault(node, []).append((i, end))
+        return at
+
+    def review(node) -> None:
+        lst = ends.get(node, ())
+        turn[node] = turn.get(node, 0) + 1
+        dirs = [outward(live[i][0], e) for i, e in lst] if len(lst) > 1 else []
         best = None
-        for lst in ends.values():
-            for x in range(len(lst)):
-                for y in range(x + 1, len(lst)):
-                    (i, ei), (j, ej) = lst[x], lst[y]
-                    if i == j:
-                        continue
-                    da, db = outward(paths[i][0], ei), outward(paths[j][0], ej)
-                    if da is None or db is None:
-                        continue
-                    cos = float(np.dot(da, db))
-                    if cos < lim and (best is None or cos < best[0]):
-                        best = (cos, i, ei, j, ej)
-        if best is None:
-            return paths
-        _cos, i, ei, j, ej = best
-        pi = paths[i][0] if ei else paths[i][0][::-1]          # finit au nœud
-        pj = paths[j][0][::-1] if ej else paths[j][0]          # part du nœud
+        for x in range(len(dirs)):
+            for y in range(x + 1, len(dirs)):
+                if lst[x][0] == lst[y][0] or dirs[x] is None or dirs[y] is None:
+                    continue
+                cos = float(np.dot(dirs[x], dirs[y]))
+                if cos < lim and (best is None or cos < best[0]):
+                    best = (cos, lst[x] + lst[y])
+        if best is not None:                                   # à égalité : le nœud rencontré le premier
+            heapq.heappush(heap, (best[0], lst[0], node, turn[node], best[1]))
+
+    for i in live:
+        attach(i)
+    for node in ends:
+        review(node)
+    last = len(live)
+    while True:
+        while heap and heap[0][3] != turn[heap[0][2]]:
+            heapq.heappop(heap)
+        if not heap:
+            return list(live.values())
+        i, ei, j, ej = heapq.heappop(heap)[4]
+        pi = live[i][0] if ei else live[i][0][::-1]            # finit au nœud
+        pj = live[j][0][::-1] if ej else live[j][0]            # part du nœud
         merged = np.vstack([pi, pj[1:]])
         closed = bool(np.allclose(merged[0], merged[-1])) and len(merged) > 3
         if closed:
             merged = merged[:-1]
-        paths = [x for k, x in enumerate(paths) if k not in (i, j)] + [(merged, closed)]
+        seen = []
+        for k in (i, j):
+            p, _c = live.pop(k)
+            for node in (tuple(p[0].tolist()), tuple(p[-1].tolist())):
+                ends[node] = [e for e in ends[node] if e[0] != k]
+                seen.append(node)
+        live[last] = (merged, closed)
+        for node in dict.fromkeys(seen + attach(last)):
+            review(node)
+        last += 1
 
 
 def to_open_contour(p: np.ndarray, spec: 'TraceSpec') -> Contour:

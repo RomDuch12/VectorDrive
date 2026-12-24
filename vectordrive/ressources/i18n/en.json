@@ -11325,5 +11325,21 @@
  "Poussé": "Pushed",
  "Usinage trochoïdal (rainure, détourage, poche)": "Trochoidal milling (slot, profiling, pocket)",
  "Trochoïdal": "Trochoidal",
- "Trochoïdal : tous les réglages": "Trochoidal: all settings"
+ "Trochoïdal : tous les réglages": "Trochoidal: all settings",
+ "Fichier enregistré depuis un autre onglet": "File saved from another tab",
+ "Le fichier {0} a été enregistré depuis un autre onglet après avoir été lu ou enregistré dans celui-ci. L’écraser ferait perdre ce que l’autre onglet y a mis.": "The file {0} was saved from another tab after it was read or saved in this one. Overwriting it would lose what the other tab put in it.",
+ "Calque « {0} » masqué ou verrouillé : ses objets ne se sélectionnent pas": "Layer “{0}” is hidden or locked: its objects cannot be selected",
+ "Fermeture dès que le calcul en cours est fini…": "Closing as soon as the current calculation is finished…",
+ "Page du devis : {0}, {1} « {2} » illisible, non compté": "Quote page: {0}, {1} “{2}” is unreadable, not counted",
+ "option": "option",
+ "majoration": "surcharge",
+ "Page du devis : {0} « {1} » illisible, non compté": "Quote page: {0} “{1}” is unreadable, not counted",
+ "Page du devis : {0} autre(s) nombre(s) illisible(s)": "Quote page: {0} more unreadable number(s)",
+ "Ce dessin vient d’une version plus récente de VectorDrive : l’écrire à sa place effacerait ce que cette version-ci ne connaît pas. Choisissez un autre nom.": "This drawing comes from a newer version of VectorDrive: writing over it would erase what this version does not know. Choose another name.",
+ "fichier d’une version plus récente de VectorDrive : {0} objet(s) inconnu(s) ici, non lu(s) ; à enregistrer sous un autre nom": "file from a newer version of VectorDrive: {0} object(s) unknown here, not read; save it under another name",
+ "Dessin retrouvé": "Recovered drawing",
+ "il ne va pas avec cette version de VectorDrive": "it does not work with this version of VectorDrive",
+ "abîmé(s), gardé(s) à part : {0}": "damaged, kept aside: {0}",
+ "{0} illisible(s) pour l’instant, repris au prochain lancement": "{0} cannot be read for now, will be reopened at the next start",
+ "fichier illisible, gardé à part : {0}": "unreadable file, kept aside: {0}"
 }

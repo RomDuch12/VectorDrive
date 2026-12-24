@@ -673,6 +673,7 @@ class View3D(QOpenGLWidget):
         self.edge_color = None              # couleur choisie des arêtes ; None : selon le fond (edge_for)
         self._dark_bg = None                # fond sombre au dernier chargement (thème changé : rechargé)
         self.setup = None                   # réglage FAO (avances) pour les temps de la légende
+        self._deep: tuple = ([], [], 0.0)   # mouvements lus, leur nombre, leur point le plus bas
         self._stats: dict = {}              # parcours → (durée s, longueur en avance mm)
         self._pick_pts = None               # sommets des trajectoires montrées (pour le clic)
         self._press = None
@@ -860,6 +861,7 @@ class View3D(QOpenGLWidget):
         self._draws = []
         self._tags = []                                  # l'élément de chaque tracé (visible_draws)
         self._path_arr, self._path_meta, self._paths_dirty = None, [], False
+        self._deep = ([], [], 0.0)
         self._visible_cache = None
         if self.model is not None:
             shown, keep = self.shown_model()
@@ -1198,7 +1200,7 @@ class View3D(QOpenGLWidget):
                             PATH_COLORS[i % len(PATH_COLORS)]))
         tps = [tp for i, tp in enumerate(tps) if i not in self.hidden_paths]   # masqués : pas comptés
         if tps and self.path_colors == 'profondeur':          # échelle des couleurs de profondeur
-            deep = min((m.z for tp in tps for m in tp.moves if m.kind != 'rapid'), default=0.0)
+            deep = self._deepest(tps)
             out.append((tr('Surface : 0 mm'), DEPTH_TOP))
             out.append((tr('Fond : {0} mm').format(f(deep)), DEPTH_BOTTOM))
         if tps:
@@ -1216,6 +1218,17 @@ class View3D(QOpenGLWidget):
                 out.append((tr('Durée prévue par la machine : {0}').format(format_duration(mach)), None))
         out += [(t, None) for t in self.pick_lines()]        # points mesurés, en dernier
         return out
+
+    def _deepest(self, tps) -> float:
+        """Le point le plus bas des parcours `tps`, hors rapides : relu quand leurs mouvements changent, pas à chaque
+        image (la légende est refaite pendant qu'on tourne la pièce)."""
+        moves = [tp.moves for tp in tps]
+        counts = [len(m) for m in moves]
+        known, was, deep = self._deep
+        if counts != was or any(a is not b for a, b in zip(known, moves)):
+            deep = min((m.z for tp in tps for m in tp.moves if m.kind != 'rapid'), default=0.0)
+            self._deep = (moves, counts, deep)
+        return deep
 
     def _stat(self, tp) -> tuple:
         """(durée estimée s, longueur en avance mm) d'un parcours, en cache."""

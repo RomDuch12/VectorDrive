@@ -225,12 +225,15 @@ class ToolLibraryDialog(QDialog):
         self.resize(min(1180, avail.width() - 40) if avail else 1080, min(760, avail.height() - 60) if avail else 700)
         self.panel = panel
         self.path = pathlib.Path(path) if path else toollib.default_path()
-        self.mine = toollib.load(self.path) if self.path.exists() else []
+        self.mine, aside = toollib.load_or_aside(self.path)
         #: dossiers créés à la main, même vides (gardés dans tools.json)
         self.empty_folders = toollib.load_folders(self.path)
+        self._lib_seen = toollib.seen(self.path, self.mine, self.empty_folders)      # (deux fenêtres)
         self.tools: list = []
         self._libs: dict = {}                              # outils des bibliothèques des plugins, lus une fois
         self._lib_errors: dict = {}
+        if aside:
+            self._lib_errors[tr('Mes outils')] = tr('fichier illisible, gardé à part : {0}').format(aside)
         self._opening = False                            # (dépliage par la fenêtre : pas retenu)
         self._doc_setup = None                           # réglage FAO du document lu pour l'arbre (`_tools_of`)
         self._keep_form = False                          # arbre refait sans recharger la fiche (`_refill_keeping_form`)
@@ -674,12 +677,18 @@ class ToolLibraryDialog(QDialog):
         self.filters.set_tools([t for k in self._sources() for t in self._tools_of(k)])
         self.fill()
 
+    def _save_mine(self) -> None:
+        """Mes outils enregistrés, avec ce qu'une autre fenêtre ou un autre poste y a changé entre-temps."""
+        toollib.take_others(self.path, self.mine, self.empty_folders, self._lib_seen)
+        have = set(toollib.folders(self.mine))
+        self.empty_folders = [f for f in dict.fromkeys(self.empty_folders) if f not in have]
+        toollib.save(self.mine, self.path, self.empty_folders)
+        self._lib_seen = toollib.seen(self.path, self.mine, self.empty_folders)
+
     def persist(self) -> None:
         key = self.source_key()
         if key == MINE:
-            have = set(toollib.folders(self.mine))
-            self.empty_folders = [f for f in dict.fromkeys(self.empty_folders) if f not in have]
-            toollib.save(self.mine, self.path, self.empty_folders)
+            self._save_mine()
         elif key == DOC:
             # le réglage lu pour l'arbre, dont les outils viennent d'être modifiés (avant : un réglage relu, sans eux)
             self.panel.save(self._doc_setup if self._doc_setup is not None else self.panel.setup())
@@ -2227,7 +2236,7 @@ class ToolLibraryDialog(QDialog):
         c.id = model.new_id()
         toollib.set_folder([c], self.source.currentText())       # dossier : la bibliothèque d'origine
         self.mine.append(c)
-        toollib.save(self.mine, self.path)
+        self._save_mine()
         self.fill()                                      # la copie paraît tout de suite sous « Mes outils »
         self.select(t)
         self.info.setText(tr('« {0} » copié dans mes outils').format(c.name))

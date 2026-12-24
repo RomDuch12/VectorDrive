@@ -999,7 +999,8 @@ def load_module(name: str, root=None) -> PluginInfo:
 class ArchiveError(ValueError):
     """Archive de plugin refusée ; `kind` : 'illisible' (archive abîmée, chiffrée…), 'vide' (aucun plugin), 'reserve'
     (nom du cœur), 'chemin' (un chemin sortirait du dossier), 'paquet' (un paquet de la racine qui n'est pas un plugin :
-    sa place est dans `_lib`) ; `detail` : le fichier ou le nom en cause."""
+    sa place est dans `_lib`), 'version' (il demande un autre VectorDrive) ; `detail` : le fichier, le nom ou le
+    refus en cause."""
 
     def __init__(self, kind: str, detail: str = ''):
         super().__init__(f'{kind} : {detail}' if detail else kind)
@@ -1042,6 +1043,23 @@ def _root_packages(z) -> dict:
         if len(parts) == 2 and parts[1] == '__init__.py' and parts[0] not in ('', LIB):
             out[parts[0]] = re.search(r'\bregister\b', z.read(info).decode('utf-8', 'replace')) is not None
     return out
+
+
+def _refusal_in(source: str) -> str:
+    """Le refus que ce VectorDrive opposerait au plugin (`api`, `requiert`) d'après le texte de son `__init__.py`,
+    jamais exécuté ; '' : aucun, ou un `PLUGIN` qui n'est pas écrit en clair (dit au chargement, comme avant)."""
+    import ast
+    try:
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'PLUGIN' for t in node.targets):
+                meta = ast.literal_eval(node.value)
+                need = int(meta.get('api', API_VERSION))
+                if need != API_VERSION:
+                    return f'API {need} demandée, VectorDrive fournit l\'API {API_VERSION}'
+                return _core_refusal(meta)
+    except (SyntaxError, ValueError, TypeError, AttributeError, RecursionError, MemoryError):
+        pass
+    return ''
 
 
 def archive_plugins(archive) -> list[str]:
@@ -1153,6 +1171,11 @@ def install(archive, dest=None) -> list[str]:
             others = sorted(n for n, plugin in roots.items() if not plugin)
             if others:
                 raise ArchiveError('paquet', ', '.join(others))
+            for info, name in _entries(z):               # avant de remplacer un plugin qui marche
+                if name.count('/') == 1 and name.endswith('/__init__.py') and name.split('/')[0] in pkgs:
+                    why = _refusal_in(z.read(info).decode('utf-8-sig', 'replace'))
+                    if why:
+                        raise ArchiveError('version', why)
             keep = set(pkgs) | {LIB}
             members = []
             for info, name in _entries(z):

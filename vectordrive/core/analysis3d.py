@@ -89,7 +89,7 @@ def access_classes(tris, direction='z+', res: float | None = None, max_cells: in
     l'opposé, ou sous une autre partie). Vue depuis `direction` en carte de
     hauteurs ; chaque face jugée en son centre (recouper les grands
     triangles pour juger plus finement)."""
-    from ..cam.advanced import heightmap_from_triangles
+    from .vol_native import heightmap
     t = np.asarray(tris, dtype=float).reshape(-1, 3, 3)
     if not len(t):
         return np.zeros(0, dtype=np.int8)
@@ -99,7 +99,7 @@ def access_classes(tris, direction='z+', res: float | None = None, max_cells: in
     res = max(res or max(w, h) / 400, math.sqrt(w * h / max_cells))
     x0, y0 = lo[0] - 2 * res, lo[1] - 2 * res
     nx, ny = int(math.ceil(w / res)) + 5, int(math.ceil(h / res)) + 5
-    H = heightmap_from_triangles(q, x0, y0, nx, ny, res)
+    H = heightmap(q, x0, y0, nx, ny, res)
     n, _a = normals(q)
     c = q.mean(axis=1) + n * (1.5 * res)                 # un peu hors de la face : elle ne se cache pas elle-même
     i = np.clip(np.round((c[:, 0] - x0) / res).astype(int), 0, nx - 1)

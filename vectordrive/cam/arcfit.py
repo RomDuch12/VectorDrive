@@ -20,6 +20,7 @@ import math
 import numpy as np
 
 from . import arcfit_native as _AN
+from . import post_native as _PN
 from .model import Move, fin_key
 
 #: un arc remplace au moins ce nombre de segments
@@ -134,6 +135,9 @@ def _flush(out: list, run: list, start, tol: float) -> None:
 def fit_moves(moves: list, tol: float) -> list:
     """Mouvements d'un parcours, les suites d'avances à Z constant ajustées en
     arcs (voir `fit_points`) ; le reste inchangé."""
+    got = _PN.fit_moves(moves, tol)                      # moteur natif : les mêmes mouvements, au bit près
+    if got is not None:
+        return got
     out: list = []
     run: list = []
     start = pos = None

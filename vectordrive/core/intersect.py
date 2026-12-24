@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import decal_native
 from .geom import Contour, Path
 
 KINDS = {'self': 'Boucle (contour qui se recoupe)', 'contours': 'Entre contours d\'un objet',
@@ -104,16 +105,19 @@ class _Flat:
     segment dans le tracé, polygone préparé (contour fermé)."""
 
     def __init__(self, c: Contour):
-        pts = [c.segments[0].p0]
-        starts = []
-        for seg in c.segments:
-            starts.append(len(pts) - 1)
-            pts.extend(seg.flatten(PAIR_FLAT))
+        got = decal_native.flat_points(c.segments, PAIR_FLAT)
+        if got is None:
+            pts = [c.segments[0].p0]
+            starts = []
+            for seg in c.segments:
+                starts.append(len(pts) - 1)
+                pts.extend(seg.flatten(PAIR_FLAT))
+            got = np.asarray(pts, float), starts + [len(pts) - 1]
         self.c = c
-        self.P = np.asarray(pts, float)
+        self.P = got[0]
         d = np.hypot(*np.diff(self.P, axis=0).T) if len(self.P) > 1 else np.zeros(0)
         self.S = np.concatenate([[0.0], np.cumsum(d)])
-        self.starts = np.asarray(starts + [len(pts) - 1])
+        self.starts = np.asarray(got[1])
         self.total = float(self.S[-1])
         self._poly = False
 

@@ -16,6 +16,8 @@ import math
 
 import numpy as np
 
+from . import vol_native
+from . import texte_native
 from .geom import Contour, Cubic, Line, Path
 
 
@@ -91,6 +93,10 @@ def fit_points(P: np.ndarray, t0, t1, tol: float, depth: int = 0) -> list[np.nda
     """Bézier passant à `tol` des points P ; t0 tangente sortante au début,
     t1 tangente entrante (orientée vers l'intérieur) à la fin."""
     n = len(P)
+    if not depth and n > 1:
+        got = vol_native.fit(P, t0, t1, tol)
+        if got is not None:
+            return got
     if n == 2:
         d = float(np.hypot(*(P[1] - P[0]))) / 3
         return [np.array([P[0], P[0] + t0 * d, P[1] + t1 * d, P[1]])]
@@ -112,6 +118,12 @@ def fit_points(P: np.ndarray, t0, t1, tol: float, depth: int = 0) -> list[np.nda
     if not tc.any():
         tc = _unit(P[k - 1] - P[k])
     return fit_points(P[:k + 1], t0, tc, tol, depth + 1) + fit_points(P[k:], -tc, t1, tol, depth + 1)
+
+
+def fit_segments(P: np.ndarray, t0, t1, tol: float) -> list:
+    """`fit_points`, chaque Bézier en segment (`_to_segment`) : par le moteur natif, sinon ici."""
+    got = texte_native.fit_segments(P, t0, t1, tol)
+    return [_to_segment(c, tol) for c in fit_points(P, t0, t1, tol)] if got is None else got
 
 
 def _to_segment(ctrl, tol: float):
@@ -152,7 +164,58 @@ def _fit_run(pts, tol, t0=None, t1=None) -> list:
         return []
     t0 = _unit(P[1] - P[0]) if t0 is None else t0
     t1 = _unit(P[-2] - P[-1]) if t1 is None else t1
-    return [_to_segment(c, tol) for c in fit_points(P, t0, t1, tol)]
+    return _held(P, fit_segments(P, t0, t1, tol), tol)
+
+
+#: au-delà (mm, ou deux fois l'écart demandé), une courbe qui passe par les points s'éloigne trop des côtés entre eux
+BULGE = 0.05
+
+
+def _bulging(ctrl, P, limit: float):
+    """Les côtés de la ligne P dont la Bézier s'éloigne, entre les points, de plus de `limit`."""
+    Q = _bez(ctrl, np.linspace(0.0, 1.0, 26)[1:-1])
+    a, d = P[:-1], np.diff(P, axis=0)
+    w = Q[:, None, :] - a[None, :, :]
+    t = np.clip((w * d).sum(2) / np.maximum((d * d).sum(1), 1e-30), 0.0, 1.0)
+    e = w - t[..., None] * d[None, :, :]
+    e = np.sqrt((e * e).sum(2))
+    return np.unique(e.argmin(1)[e.min(1) > limit])
+
+
+def _held(P, segs: list, tol: float) -> list:
+    """L'ajustement ne mesure l'écart qu'aux points : un long côté droit pouvait se bomber de plusieurs millimètres.
+    Ces côtés-là restent droits, ce qui les sépare est ajusté de nouveau."""
+    limit = max(2.0 * tol, BULGE)
+    out, a = [], 0
+    for s in segs:
+        near = np.nonzero(np.hypot(*(P[a + 1:] - s.end).T) < 1e-9)[0]
+        if not len(near):                                # pas un morceau de la ligne : rendu tel quel
+            return segs
+        b = a + 1 + int(near[0])
+        run, a = P[a:b + 1], b
+        if not isinstance(s, Cubic) or np.hypot(*np.diff(run, axis=0).T).max() <= limit:
+            out.append(s)
+            continue
+        ctrl = np.array([s.p0, s.p1, s.p2, s.p3], float)
+        straight = _bulging(ctrl, run, limit).tolist()
+        if not straight:
+            out.append(s)
+            continue
+        at, last = 0, len(run) - 1
+        for k in straight + [last]:
+            if k > at:                                   # des points entre deux côtés droits
+                t0 = _unit(ctrl[1] - ctrl[0]) if not at else _tangent(run[at - 1], run[at], run[at + 1])
+                t1 = _unit(ctrl[2] - ctrl[3]) if k == last else _tangent(run[k + 1], run[k], run[k - 1])
+                out += _fit_run(run[at:k + 1], tol, t0, t1)
+            if k < last:
+                out.append(Line(tuple(map(float, run[k])), tuple(map(float, run[k + 1]))))
+            at = k + 1
+    return out
+
+
+def _tangent(before, p, after):
+    """Au départ de p : la direction du côté droit d'avant si elle est presque suivie, sinon celle du côté d'après."""
+    return _unit(p - before) if _turn(before, p, after) < 12.0 else _unit(after - p)
 
 
 def approximate_contour(c: Contour, tol: float, corner: float = 35.0, curves: bool = True) -> Contour:
@@ -164,7 +227,7 @@ def approximate_contour(c: Contour, tol: float, corner: float = 35.0, curves: bo
         return _approximate_lines_only(c, tol, corner)
     pts = [c.segments[0].start]
     for s in c.segments:
-        pts.extend(s.flatten(tol / 8))                   # sans le départ : c'est l'arrivée du précédent
+        pts.extend(texte_native.flat(s, tol / 8))        # sans le départ : c'est l'arrivée du précédent
     if c.closed and math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1]) > 1e-9:
         pts.append(pts[0])
     pts = _clean(pts)
@@ -237,7 +300,7 @@ def segment(path: Path, tol: float = 0.01, max_len: float = 0.0, lines_too: bool
                 pts = [s.start, s.end]
                 cut = lines_too
             else:
-                pts = s.flatten(tol)
+                pts = [s.start] + s.flatten(tol)         # `flatten` ne rend pas le départ
                 cut = True
             for a, b in zip(pts, pts[1:]):
                 L = math.hypot(b[0] - a[0], b[1] - a[1])

@@ -1296,6 +1296,7 @@ class ContoursMixin:
             QMessageBox.information(self, tr('Décomposer'), tr('Sélectionnez au moins un objet.'))
             return
         from ...core import memory, progress
+        from ...core.document import new_id
 
         def split(entry=None) -> tuple:
             """Les traits de chaque forme et, avec `entry`, leurs chemins d'affichage (et leurs cadres) d'avance."""
@@ -1306,6 +1307,8 @@ class ContoursMixin:
                     parts = []
                     for p in C.explode(s.path):
                         c = copy.copy(s)
+                        c.id = new_id()                  # un trait, un objet (l'opération FAO de la forme les suit)
+                        c.extra = dict(s.extra)
                         c.path = p
                         c.filled = False
                         parts.append(c)

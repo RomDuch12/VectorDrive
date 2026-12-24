@@ -1194,7 +1194,8 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
         def count(g):
             ps = _polys(g)
             return len(ps), sum(len(p.interiors) for p in ps)
-        if count(path) != count(wall):
+        split = count(path) != count(wall)
+        if split:
             tp.warnings.append('usinage trochoïdal : passage trop étroit entre deux formes (ou forme trop petite) : la '
                                f'rainure de {s.width:g} mm n’y passe pas, cet endroit n’est pas usiné')
         right = climb if out else not climb
@@ -1204,7 +1205,7 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
         near = MultiLineString([LineString(r) for r in S.rings_of(wall, right)])
         rings, _fixed = S.apply_starts(rings, marks, 3 * axis_at + 10 * tol, axis_at)
         for pts, _c in rings:
-            jobs.append((pts, True, near, ('mur', reg, sign, right)))
+            jobs.append((pts, True, near, ('mur', reg, sign, right, split)))
     else:
         for pts, closed in S.order_chains(lines, here):
             pts = [tuple(p[:2]) for p in pts]
@@ -1223,7 +1224,7 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
                     if not found:
                         tp.warnings.append('usinage trochoïdal : pas la place d’une boucle dans un des tracés — il est '
                                            'laissé')
-                    jobs += [(r, True, near, ('mur', poly, sign, right)) for r in found]
+                    jobs += [(r, True, near, ('mur', poly, sign, right, False)) for r in found]
                     continue
                 axis = _offset_open(pts, axis_at, left)
                 near = _offset_open(pts, edge, left)
@@ -1288,7 +1289,10 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
                 w.leave(cl, op.troch_exit)
             runs = [cl for cl in runs if cl is not None]
             if s.passes and runs:
-                _finish(w, s, fin, runs, z, keep, climb, qs, S, pts)
+                if _finish(w, s, fin, runs, z, keep, climb, qs, S, pts):
+                    note = (f'usinage trochoïdal : passage trop étroit au bout d’une forme : la rainure de '
+                            f'{s.width:g} mm n’y passe pas, cet endroit n’est pas usiné')
+                    tp.warnings += [note] if note not in tp.warnings else []
     _say(tp, s, em)
 
 
@@ -1506,33 +1510,63 @@ def _finish(w, s, fin, runs, z, keep, climb, qs, S, pts) -> None:
         return bool((np.min([cl.gap(P) for cl in runs], axis=0) <= 1e-3).all())
     axis = LineString([p[:2] for p in pts])
     kind = fin[0]
+    blind = False                                        # un cul-de-sac laissé
     for more in s.passes_left:
         if kind == 'rainure':
             area = axis.buffer(s.loop + s.left - more, quad_segs=qs)
             rings = [(r, True) for r in S.rings_of(area, not climb)]
         elif kind == 'mur':
-            _k, reg, sign, right = fin
+            _k, reg, sign, right, split = fin
             area = reg.buffer(sign * (s.R + s.stock + more), quad_segs=qs)
             rings = [(r, True) for r in S.rings_of(area, right)
-                     if LineString(r).hausdorff_distance(axis) < 6 * (s.loop + s.left + s.R) + s.width
+                     if (split or LineString(r).hausdorff_distance(axis) < 6 * (s.loop + s.left + s.R) + s.width)
                      and LineString(r).distance(axis) < s.loop + s.left + 1e-3]
-            rings = _own_rings(rings, axis, s)
+            rings = rings if split else _own_rings(rings, axis, s)
         else:
             _k, line, left, same = fin
             g = _offset_open(line, s.R + s.stock + more, left)
             rings = [] if g is None else [(list(g.coords) if same else list(g.coords)[::-1], False)]
         for r, closed in rings:
-            pieces = [(r, closed)]
+            pieces, cut = [(r, closed)], keep is not None
+            # passage trop étroit pour les boucles : ce qu'elles dégagent
+            if not cut and kind == 'mur' and (split or _blind(r, runs, s)):
+                got = _cleared(r, runs, s.left - more + 0.004 * s.D, s)
+                blind = blind or not split
+                if len(got) != 1 or LineString(got[0][0]).length < LineString(r).length - 0.05 * s.D:
+                    pieces, cut = _joined(got), True
             if keep is not None:
                 left_over = LineString(r).difference(keep.buffer(s.R + 1e-3, quad_segs=16))
                 pieces = [(list(g.coords), False) for g in getattr(left_over, 'geoms', [left_over])
                       if g.length > 0.05 * s.D]
                 pieces = [q for p, _c in _joined(pieces) for q in _cleared(p, runs, s.left - more + 0.004 * s.D, s)]
             for p, c in S.order_chains(pieces, w.em.pos):
-                if not c and keep is not None and p[0] != pieces[0][0][0]:
+                if not c and cut and p[0] != pieces[0][0][0]:
                     want = next((q for q, _c in pieces if q[0] == p[-1] and q[-1] == p[0]), None)
                     p = want or p                        # jamais à contresens
                 finish_ring(w, p, c, z, climb, min(0.8 * s.loop, s.R), free, r)
+    return blind
+
+
+def _blind(r, runs, s) -> bool:
+    """L'anneau de finition entre-t-il dans un endroit que les boucles n'ont pas ouvert (le bras étroit d'un L : le
+    même nombre de contours, rien ne le disait) ? Au moins un diamètre de long à plus d'un demi-diamètre de ce qu'elles
+    ont dégagé : ni un angle, ni la crête entre deux boucles."""
+    import shapely
+    from shapely.geometry import LineString
+    P = np.asarray(shapely.segmentize(LineString(r), 0.25 * s.D).coords)[:, :2]
+    far = np.min([cl.gap(P) for cl in runs], axis=0) > 0.5 * s.D
+    if not far.any():
+        return False
+    if far.all():
+        return True
+    k = int(np.argmin(far))                              # l'anneau lu depuis un point dégagé
+    P, far = (np.concatenate([a[k:-1], a[:k + 1]]) for a in (P, far))
+    run = 0.0
+    for a, b, bad in zip(P, P[1:], far[1:]):
+        run = run + math.dist(a, b) if bad else 0.0
+        if run >= s.D:
+            return True
+    return False
 
 
 def _own_rings(rings, axis, s) -> list:
@@ -1550,11 +1584,21 @@ def _own_rings(rings, axis, s) -> list:
 
 def _cleared(p, runs, most: float, s) -> list:
     """Les morceaux de la ligne `p` à `most` au plus de ce que les boucles ont dégagé : au bout d'un tronçon, contre un
-    pontet, la finition ne prend pas ce que les boucles ont laissé."""
+    pontet, la finition ne prend pas ce que les boucles ont laissé — sauf la crête entre deux boucles."""
     import shapely
     from shapely.geometry import LineString
     P = np.asarray(shapely.segmentize(LineString(p), 0.02 * s.D).coords)[:, :2]
-    ok = np.min([cl.gap(P) for cl in runs], axis=0) <= most
+    gap = np.min([cl.gap(P) for cl in runs], axis=0)
+    ok = gap <= most
+    if len(P) > 3 and math.dist(P[0], P[-1]) < 1e-9 and ok.any() and not ok[0]:      # anneau : départ sur du dégagé
+        k = int(np.argmax(ok))
+        P, gap = (np.concatenate([a[k:-1], a[:k + 1]]) for a in (P, gap))
+        ok = gap <= most
+    at = np.nonzero(ok)[0]
+    for a, b in zip(at, at[1:]):                         # crête : peu de matière, la ligne ne revient pas sur elle
+        if b - a > 1 and gap[a:b + 1].max() <= most + 0.05 * s.D and \
+                float(np.dot(P[a + 1] - P[a], P[b] - P[b - 1])) > 0:
+            ok[a:b + 1] = True
     out, run = [], []
     for q, good in zip(P, ok):
         if good:

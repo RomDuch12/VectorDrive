@@ -363,7 +363,7 @@ class JamaisPlus(Base):
             self.assertEqual(n, 5, name)
 
     def test_meme_identifiant(self):
-        """Décomposer laisse le même identifiant aux quatre traits : deux combinés, les deux autres restent usinés."""
+        """Décomposer fait quatre traits, tous visés : deux combinés, les deux autres restent usinés."""
         a = box()
         self.new([a])
         self.operation(a)
@@ -372,7 +372,7 @@ class JamaisPlus(Base):
         t = self.top()
         self.run_on('combine_items', t[0], t[2])
         self.assertEqual((len(before), self.cuts()), (4, before))
-        self.assertIn(a.id, self.items())
+        self.assertEqual(set(self.items()), {x.id for x in self.top()})
 
     def test_raccordements(self):
         a, b = line((0, 0), (10, 0)), line((15, 5), (15, 20))

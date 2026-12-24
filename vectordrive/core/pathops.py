@@ -158,12 +158,40 @@ def from_ops(ops) -> Path:
 
 # --- repli shapely ---------------------------------------------------------------
 
+#: contours à partir desquels `_to_shapely` se partage entre des fils (shapely rend le verrou)
+THREADED = 400
+
+
+def _xor_threads(lines: list):
+    """L'arbre d'exclusions de `_to_shapely`, chaque étage partagé entre des fils : les mêmes opérations sur
+    les mêmes couples, donc le même polygone, au bit près."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    import numpy as np
+    import shapely
+    k = min(8, os.cpu_count() or 1)
+    n = [len(p) for p in lines]
+    rings = shapely.linearrings(np.concatenate([np.asarray(p, float) for p in lines]),
+                                indices=np.repeat(np.arange(len(n)), n))
+    with ThreadPoolExecutor(k) as pool:
+        def share(fn, *arrays):
+            size = len(arrays[0])
+            m = min(size, 4 * k)
+            at = [size * i // m for i in range(m + 1)]
+            return np.concatenate(list(pool.map(lambda i: fn(*(x[at[i]:at[i + 1]] for x in arrays)), range(m))))
+        polys = share(lambda r: shapely.buffer(shapely.polygons(r), 0, quad_segs=16), rings)
+        while len(polys) > 1:
+            m = len(polys) // 2 * 2
+            polys = np.concatenate([share(shapely.symmetric_difference, polys[0:m:2], polys[1:m:2]), polys[m:]])
+    return polys[0]
+
+
 def _to_shapely(path: Path):
     from shapely.geometry import Polygon
-    polys = []
-    for pts in path.flatten(FLATTEN):
-        if len(pts) >= 4:
-            polys.append(Polygon(pts).buffer(0))
+    lines = [pts for pts in path.flatten(FLATTEN) if len(pts) >= 4]
+    if len(lines) >= THREADED:
+        return _xor_threads(lines)
+    polys = [Polygon(pts).buffer(0) for pts in lines]
     if not polys:
         return Polygon()
     # pair-impair : xor deux à deux en arbre (n log n au lieu de n² : les

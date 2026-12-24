@@ -488,6 +488,7 @@ class Book(Base):
             d.save_client()
             slow.set()
             self.wait(lambda: not d.client_note.isVisible())
+            self.wait(lambda: d.client_book.row_of('Client Neuf') > 0)      # écrit à la suite de l'étoile
         got = {c['nom']: c for c in CL.load(self.book)}
         self.assertEqual(set(got), {f'Client {i}' for i in range(5)} | {'Client Neuf'})      # avant : Neuf effacé
         self.assertTrue(got['Client 1']['favori'])

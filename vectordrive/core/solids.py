@@ -531,7 +531,8 @@ def from_triangles(T, name: str = 'Volume', tol: float = 1e-6) -> Solid:
         raise SolidError('aucun triangle')
     P = T.reshape(-1, 3)
     key = np.round(P / tol).astype(np.int64)
-    uniq, inv = np.unique(key, axis=0, return_inverse=True)
+    from .faces3d import unique_rows
+    uniq, inv = unique_rows(key)
     verts = np.zeros((len(uniq), 3))
     np.add.at(verts, inv.ravel(), P)
     verts /= np.bincount(inv.ravel(), minlength=len(uniq))[:, None]
@@ -569,9 +570,15 @@ def heights(solids: list, res: float = 0.1, margin: float = 1.0, max_cells: int 
     x0, y0, x1, y1 = lo[0] - margin, lo[1] - margin, hi[0] + margin, hi[1] + margin
     res = max(res, math.sqrt((x1 - x0) * (y1 - y0) / max_cells))
     nx, ny = max(1, int(math.ceil((x1 - x0) / res))), max(1, int(math.ceil((y1 - y0) / res)))
-    H = np.full((ny, nx), -np.inf)
     N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
-    for t in T[N[:, 2] > 1e-12]:                         # faces tournées vers le haut : le dessus
+    T = T[N[:, 2] > 1e-12]                               # faces tournées vers le haut : le dessus
+    from . import vol_native
+    H = vol_native.heights(T, x0, y1, res, nx, ny)
+    if H is None:
+        H, todo = np.full((ny, nx), -np.inf), T
+    else:
+        todo = T[:0]
+    for t in todo:
         (ax, ay, az), (bx, by, bz), (cx, cy, cz) = t
         j0 = max(0, int((min(ax, bx, cx) - x0) / res - 0.5))
         j1 = min(nx - 1, int((max(ax, bx, cx) - x0) / res - 0.5) + 1)
@@ -905,6 +912,10 @@ def surface_distance(points, T, chunk: int = 32, budget: int = 400_000) -> tuple
     tmin, tmax = T.min(axis=1), T.max(axis=1)
     r0 = max(float(np.median(np.linalg.norm(tmax - tmin, axis=1))), 1e-6)
     order = np.argsort(_morton(P), kind='stable')
+    from . import vol_native
+    got = vol_native.surface(P, T, order, r0, chunk)
+    if got is not None:
+        return got
     for k in range(0, n, chunk):
         idx = order[k:k + chunk]
         pc = P[idx]

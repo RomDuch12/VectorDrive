@@ -35,16 +35,24 @@ class ExportMixin:
         if not self.path:
             self.save_as()
             return
+        self._late_stamps()
         from ..progress import Cancelled
         try:
             changed = self.changed_on_disk(self.path)    # un partage : attendu, avec Annuler (15/12)
         except Cancelled:
             return
-        if changed is not False:
+        by_tab = changed is False and self._saved_by_other_tab(self.path)
+        if changed is not False or by_tab:
             box = QMessageBox(QMessageBox.Icon.Warning, tr('Fichier modifié par un autre programme'), tr(
                 'Le fichier {0} a été modifié sur le disque depuis votre dernière lecture ou sauvegarde '
                 '(par un autre poste ou un autre logiciel). L\'écraser ferait perdre ces modifications.')
                 .format(pathlib.Path(self.path).name), parent=self)
+            if by_tab:
+                box.setWindowTitle(tr('Fichier enregistré depuis un autre onglet'))
+                box.setText(tr('Le fichier {0} a été enregistré depuis un autre onglet après avoir été lu ou '
+                               'enregistré dans celui-ci. L’écraser ferait perdre ce que '
+                               'l’autre onglet y a mis.').format(
+                                   pathlib.Path(self.path).name))
             if changed is None:                          # pas de réponse : « je ne sais pas », jamais « non »
                 box.setWindowTitle(tr('Fichier impossible à vérifier'))
                 box.setText(tr('Impossible de savoir si le fichier {0} a été modifié sur le disque depuis votre '
@@ -147,6 +155,16 @@ class ExportMixin:
             key = netguard.path_key(path) if netguard.is_remote(path) else str(pathlib.Path(path).resolve()).lower()
             bak = key not in backed and value(self.settings, 'vnd/copie_bak')   # faite dans le fil de calcul (15/12)
             backed.add(key)
+        from ...io import native
+        newer = doc.extra.get(native.NEWER) if isinstance(doc.extra, dict) else None
+        if newer:                                        # lu en partie : jamais réécrit à sa place
+            from ..doctabs import same_file
+            if any(p and same_file(p, path) for p in (doc.source_path, self.path)):
+                QMessageBox.critical(self, tr('Enregistrement impossible'), tr(
+                    'Ce dessin vient d’une version plus récente de VectorDrive : l’écrire à sa place effacerait ce que '
+                    'cette version-ci ne connaît pas. Choisissez un autre nom.'))
+                return False
+            del doc.extra[native.NEWER]                  # le fichier neuf, lui, est de cette version
         n_report = len(doc.report)
         self._vnd_options(doc)
         from ..options import value
@@ -176,6 +194,8 @@ class ExportMixin:
         try:
             comp, why = run(self, tr('Enregistrement de {0}').format(pathlib.Path(path).name), write)
         except Cancelled:                                # l'écriture se termine quand même, en arrière-plan
+            tab = self.docs[self.doc_index] if 0 <= self.doc_index < len(self.docs) else None
+            self.__dict__.setdefault('_late_writes', []).append((path, stamps, tab))
             self.statusBar().showMessage(tr('Enregistrement poursuivi en arrière-plan : le dessin reste marqué '
                                             'modifié'), 8000)
             return False
@@ -191,6 +211,8 @@ class ExportMixin:
             return False
         finally:
             self._writing_doc = False
+            if newer and path not in stamps:              # pas écrit : toujours celui de l'autre version
+                doc.extra[native.NEWER] = newer
         self.modified = False
         self._title()
         msg = tr('Enregistré : {0}').format(path)
@@ -246,12 +268,58 @@ class ExportMixin:
         return box.clickedButton() is over
 
     # --- fichier modifié par un tiers ----------------------------------------------------------
-    def _stamp_file(self, path: str | None, stamp: tuple | None = None) -> None:
+    def _stamp_file(self, path: str | None, stamp: tuple | None = None, tab=None) -> None:
+        """Retient l'empreinte du fichier (`_note_stamp`), pour la fenêtre et pour l'onglet qui vient de le lire ou de
+        l'écrire (`tab`, d'office l'onglet affiché)."""
+        if not path:
+            return
+        self._note_stamp(path, stamp)
+        docs = getattr(self, 'docs', None) or []
+        if tab is None and 0 <= getattr(self, 'doc_index', -1) < len(docs):
+            tab = docs[self.doc_index]
+        if tab is not None:
+            key = os.path.normcase(os.path.abspath(path))
+            got = self._file_stamps.get(key)
+            if got is None:
+                tab.seen.pop(key, None)
+            else:
+                tab.seen[key] = tuple(got)
+
+    def _late_stamps(self) -> None:
+        """Les enregistrements annulés qui se sont finis en arrière-plan : leur fichier est le nôtre (24/12). Le Ctrl+S
+        d'après disait « modifié par un autre programme » ; un autre poste passé depuis est toujours vu (son empreinte
+        diffère de celle-ci)."""
+        late = self.__dict__.get('_late_writes') or []
+        for job in list(late):
+            path, stamps, tab = job
+            if path not in stamps:                       # pas fini : le fichier d'avant est encore là
+                continue
+            late.remove(job)
+            now = getattr(self, '_file_stamps', {}).get(os.path.normcase(os.path.abspath(path)))
+            if now is None or stamps[path][0] >= now[0]:
+                self._stamp_file(path, stamps[path], tab)
+
+    def _tab_stamp(self, tab):
+        """L'empreinte du fichier de l'onglet `tab` tel que lui l'a lu ou écrit ; à défaut, celle de la fenêtre."""
+        self._late_stamps()
+        key = os.path.normcase(os.path.abspath(tab.path))
+        return tab.seen.get(key) or getattr(self, '_file_stamps', {}).get(key)
+
+    def _saved_by_other_tab(self, path: str) -> bool:
+        """Le fichier de l'onglet affiché a-t-il été écrit depuis par un autre onglet (24/12) ? Un même dessin ouvert
+        deux fois (« copie relue du disque dans un nouvel onglet »), ou « Enregistrer sous » par-dessus un fichier
+        ouvert à côté : la date retenue pour la fenêtre était celle du dernier écrit, et l'autre l'écrasait sans rien
+        dire."""
+        if not 0 <= self.doc_index < len(self.docs):
+            return False
+        key = os.path.normcase(os.path.abspath(path))
+        mine, last = self.docs[self.doc_index].seen.get(key), getattr(self, '_file_stamps', {}).get(key)
+        return mine is not None and last is not None and tuple(mine) != tuple(last)
+
+    def _note_stamp(self, path: str, stamp: tuple | None = None) -> None:
         """Retient la date et la taille du fichier tel qu'on l'a lu ou écrit (`stamp` : déjà lues). Un fichier d'un
         partage (15/12) : jamais lues ici — `stamp` vient du fil de lecture (`open_path`) ou d'écriture (`_write`) ;
         sans elle, l'ancienne est oubliée : Ctrl+S dira « impossible à vérifier » plutôt qu'écrire sans vérifier."""
-        if not path:
-            return
         stamps = self.__dict__.setdefault('_file_stamps', {})
         key = os.path.normcase(os.path.abspath(path))
         if stamp is not None:
@@ -412,11 +480,12 @@ class ExportMixin:
 
     def _proof_ready(self, info) -> None:
         """Le BAT validé, dans son onglet : imprimé, ou écrit en PDF."""
-        from ...io import proof
+        from ...io import proof, quote_page
         if getattr(self, '_bat_print', False):           # « Imprimer… » dans la fenêtre du BAT
             self._bat_printed(info)
             return
-        default = f'BAT {info.reference or pathlib.Path(self.path or "dessin").stem} n{info.bat_number}.pdf'
+        ref = quote_page.file_word(info.reference) or pathlib.Path(self.path or "dessin").stem
+        default = f'BAT {ref} n{quote_page.file_word(info.bat_number)}.pdf'
         # nom libre proposé d'office : écraser un BAT déjà envoyé reste un choix
         start = proof.free_name(pathlib.Path(self._last_dir('bat')) / default)
         path, _ = QFileDialog.getSaveFileName(self, tr('BAT PDF'), str(start), tr('PDF (*.pdf)'))
@@ -896,7 +965,7 @@ class ExportMixin:
     def _bat_taken(self, dlg):
         """La fenêtre `dlg` validée : réglages retenus, champs du BAT dans le dessin ; rend le `ProofInfo`."""
         import dataclasses
-        from ...io import proof
+        from ...io import proof, quote_page
         self._bat_print = bool(getattr(dlg, 'print_requested', False))
         info = dlg.result_info()
         errors = dlg.remember_logos()                    # … et copiés dans « Logos BAT » de la bibliothèque interne
@@ -910,8 +979,9 @@ class ExportMixin:
         for f in dataclasses.fields(info):
             if f.name not in ('date', 'notes', 'back', 'iso', 'open_folder') + proof.DOC_FIELDS:
                 self.settings.setValue(f'bat/{f.name}', getattr(info, f.name))
-        if proof.keep_doc_fields(self.canvas.doc, info):     # client, référence… : dans le dessin (enregistrés avec
-            self.modified = True                         # lui, le compagnon d'un VND compris)
+        followed = quote_page.follow_bat(self.canvas.doc, info)      # avant : il compare au cartouche d'avant
+        if proof.keep_doc_fields(self.canvas.doc, info) or followed:     # client, référence… : dans le dessin
+            self.modified = True                         # (enregistrés avec lui, le compagnon d'un VND compris)
             self._title()
         return info
 

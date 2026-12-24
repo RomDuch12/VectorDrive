@@ -609,6 +609,9 @@ class UpdateMixin:
                                             'leurs dessins restent dans {0}.').format(folder), 15000)
 
         for folder in AU.pending_handovers(root):
+            if 'maj:' + folder.name in getattr(self, '_shelters_done', ()):
+                AU.retire_handover(folder)           # déjà dans la session rouverte
+                continue
             index = AU.read_handover(folder, session.VERSION)
             if index is None:                            # illisible, verrouillé, d'une version à venir : jamais
                 stuck_at(folder)                         # réécrit ni effacé (2e relecture du 26/11)
@@ -648,11 +651,16 @@ class UpdateMixin:
                 self.statusBar().showMessage(tr('Session illisible : {0}').format(ex), 10000)
             total += n
             if done:
-                if not AU.retire_handover(folder):       # ni témoin ni renommage : au moins plus jamais rouvert
-                    try:
-                        AU.note_try(folder, AU.MAX_TRIES)
-                    except OSError:
-                        pass
+                def retire(folder=folder):
+                    if not AU.retire_handover(folder):   # ni témoin ni renommage : au moins plus jamais rouvert
+                        try:
+                            AU.note_try(folder, AU.MAX_TRIES)
+                        except OSError:
+                            pass
+                if n:                                    # gardés d'abord par la session d'ici (arrêt brutal)
+                    self._once_safe(retire, 'maj:' + folder.name)
+                else:
+                    retire()
                 continue
             try:
                 AU.note_try(folder, AU.MAX_TRIES)        # gardé, sans revenir de lui-même

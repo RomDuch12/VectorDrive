@@ -376,6 +376,9 @@ def _cubic_length(s: 'Cubic') -> float:
 
 
 _GL_NODES: list = []                                     # points et poids de `batch_lengths`, faits une fois
+#: courbes calculées ensemble par `batch_lengths` : chacune a sa ligne de nombres, le paquet ne change aucun résultat ;
+#: d'un bloc, 100 000 courbes occupaient plusieurs centaines de Mo et le calcul attendait la mémoire
+_LENGTHS_BY = 128
 
 
 def batch_lengths(segs) -> list[float]:
@@ -408,15 +411,22 @@ def batch_lengths(segs) -> list[float]:
                           np.array([w / pieces for _k in range(pieces) for w in _GL_W])))
     T, W = _GL_NODES[0]
     U = 1 - T
-    if cub:
-        C = np.array(cub)
+    from . import texte_native
+    for rows, ranks in ((cub, cub_i), (con, con_i)):
+        fast = texte_native.curve_lengths(rows, T, W) if rows else None
+        if fast is not None:
+            for i, v in zip(ranks, fast):
+                out[i] = v
+            rows.clear()
+    for k0 in range(0, len(cub), _LENGTHS_BY):
+        C = np.array(cub[k0:k0 + _LENGTHS_BY])
         x0, y0, x1, y1, x2, y2, x3, y3 = (C[:, k:k + 1] for k in range(8))
         dx = 3 * (U * U * (x1 - x0) + 2 * U * T * (x2 - x1) + T * T * (x3 - x2))
         dy = 3 * (U * U * (y1 - y0) + 2 * U * T * (y2 - y1) + T * T * (y3 - y2))
-        for i, v in zip(cub_i, (np.hypot(dx, dy) * W).sum(1)):
-            out[i] = float(v)
-    if con:
-        C = np.array(con)
+        for i, v in zip(cub_i[k0:], (np.hypot(dx, dy) * W).sum(1).tolist()):
+            out[i] = v
+    for k0 in range(0, len(con), _LENGTHS_BY):
+        C = np.array(con[k0:k0 + _LENGTHS_BY])
         x0, y0, x1, y1, x2, y2, w = (C[:, k:k + 1] for k in range(7))
         b0, b1, b2 = U * U, 2 * U * T * w, T * T
         db0, db1, db2 = -2 * U, 2 * w * (1 - 2 * T), 2 * T
@@ -425,8 +435,8 @@ def batch_lengths(segs) -> list[float]:
         Nx, Ny = b0 * x0 + b1 * x1 + b2 * x2, b0 * y0 + b1 * y1 + b2 * y2
         dNx, dNy = db0 * x0 + db1 * x1 + db2 * x2, db0 * y0 + db1 * y1 + db2 * y2
         sp = np.hypot(dNx * D - Nx * dD, dNy * D - Ny * dD) / (D * D)
-        for i, v in zip(con_i, (sp * W).sum(1)):
-            out[i] = float(v)
+        for i, v in zip(con_i[k0:], (sp * W).sum(1).tolist()):
+            out[i] = v
     return out
 
 
@@ -1442,11 +1452,12 @@ def corner_contour(c: Contour, size: float, kind: str = 'fillet',
 
     `only` : indices des nœuds à traiter (nœud i = fin du segment i) ;
     None = tous. Les coins trop petits pour le rayon sont laissés tels
-    quels. Le congé est un arc exact (conique au contrôle sur le coin).
+    quels, comme deux coins voisins dont les reculs se recouvrent.
+    Le congé est un arc exact (conique au contrôle sur le coin).
     Congé de rayon négatif (TypeEdit : angle arrondi vers l'intérieur) :
     l'arc est centré sur le coin, de rayon |size| — le coin est creusé.
     """
-    segs = list(c.segments)
+    segs = list((c.close() if c.closed else c).segments)             # fermeture implicite : un côté comme les autres
     n = len(segs)
     notch = kind == 'fillet' and size < 0
     size = abs(size) if notch else size
@@ -1482,8 +1493,14 @@ def corner_contour(c: Contour, size: float, kind: str = 'fillet',
             cut[i] = (p0, ctrl, p1, ca)
             continue
         cut[i] = (p0, v, p1, math.sin(alpha / 2))
+    both = [(i, (i + 1) % n) for i in cut if (i + 1) % n in cut and (i + 1) % n != i]
+    for i, j in [(i, j) for i, j in both                 # le côté entre deux coins est trop court pour les deux
+                 if dist(cut[i][2], segs[j].start) + dist(cut[j][0], segs[j].end)
+                 > dist(segs[j].start, segs[j].end) + 1e-9]:
+        cut.pop(i, None)
+        cut.pop(j, None)
     if not cut:
-        return Contour(segs, c.closed)
+        return Contour(list(c.segments), c.closed)
     out: list[Segment] = []
     for i, s in enumerate(segs):
         a = s.start

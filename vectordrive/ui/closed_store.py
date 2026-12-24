@@ -52,6 +52,7 @@ class Kept:
         self.when = float(d.get('when') or 0.0)
         st = d.get('stamp')
         self.stamp = tuple(st) if isinstance(st, (list, tuple)) and len(st) == 2 else None
+        self.sums = d.get('sums')                        # du dessin et des parcours (`session.sums_of`)
         self.where = where
 
     def name(self) -> str:
@@ -63,7 +64,8 @@ class Kept:
     def as_dict(self) -> dict:
         return {'uid': self.uid, 'file': self.file, 'paths': self.paths, 'cam': self.cam, 'path': self.path,
                 'source': self.source, 'title': self.title, 'when': self.when,
-                'stamp': list(self.stamp) if self.stamp else None, 'custom': self.custom, 'pinned': self.pinned}
+                'stamp': list(self.stamp) if self.stamp else None, 'custom': self.custom, 'pinned': self.pinned,
+                'sums': self.sums}
 
     def __repr__(self) -> str:                           # noqa: D105
         return f'Kept({self.name()!r})'
@@ -90,23 +92,42 @@ class _Locked:
 
 
 def _read(d: pathlib.Path, strict: bool = False) -> list[dict]:
-    """L'index ; `strict` : un index présent mais illisible (tenu par un antivirus, abîmé) lève OSError — pour
-    l'écrire, on ne repart jamais d'un index vide qui ferait oublier les autres onglets gardés."""
+    """L'index ; abîmé (vidé par une coupure de courant) : refait d'après les dessins du dossier (`_rebuilt`).
+    `strict` : un index présent mais tenu (antivirus) lève OSError — pour l'écrire, on ne repart jamais d'un index
+    vide qui ferait oublier les autres onglets gardés."""
     try:
         data = json.loads((d / INDEX).read_text(encoding='utf-8'))
     except FileNotFoundError:
         return []
-    except (OSError, ValueError) as ex:
+    except ValueError:
+        return _rebuilt(d)
+    except OSError as ex:
         if strict:
             raise OSError(f'onglets gardés : index illisible ({ex})') from ex
         return []
     return [e for e in data if isinstance(e, dict) and e.get('uid') and e.get('file')] if isinstance(data, list) \
-        else []
+        else _rebuilt(d)
+
+
+def _rebuilt(d: pathlib.Path) -> list[dict]:
+    """L'index refait d'après les dessins du dossier : leur nom et leur fichier d'origine sont perdus, pas eux."""
+    from ..i18n import tr
+    out = []
+    for f in d.glob('*.vdz'):
+        try:
+            when = f.stat().st_mtime
+        except OSError:
+            continue
+        paths = f.with_suffix('.vdp')
+        out.append({'uid': f.stem, 'file': f.name, 'paths': paths.name if paths.exists() else None,
+                    'title': tr('Dessin retrouvé'), 'when': when})
+    return sorted(out, key=lambda e: -e['when'])
 
 
 def _write(d: pathlib.Path, entries: list[dict]) -> None:
     tmp = d / f'{INDEX}.{os.getpid()}.tmp'
-    tmp.write_text(json.dumps(entries, ensure_ascii=False, indent=1), encoding='utf-8')
+    from ..io import native
+    native.write_through(tmp, json.dumps(entries, ensure_ascii=False, indent=1).encode('utf-8'))
     tmp.replace(d / INDEX)
 
 
@@ -128,6 +149,7 @@ def keep(tab, title: str = '', where: pathlib.Path | None = None, paths: bytes |
     « changé sur le disque » à l'enregistrement) ; rend son entrée. Le même onglet gardé une seconde fois remplace le
     premier. OSError : rien n'a pu être écrit (disque plein, droits, verrou, index illisible…)."""
     from ..io import native
+    from . import session
     d = pathlib.Path(where) if where is not None else folder()
     snap = native.snapshot(tab.doc)
     with _Locked(d):
@@ -137,7 +159,7 @@ def keep(tab, title: str = '', where: pathlib.Path | None = None, paths: bytes |
         if paths:
             pname = f'{tab.uid}.vdp'
             tmp = d / (pname + '.tmp')
-            tmp.write_bytes(paths)
+            native.write_through(tmp, paths)
             tmp.replace(d / pname)
         else:
             (d / f'{tab.uid}.vdp').unlink(missing_ok=True)
@@ -146,7 +168,8 @@ def keep(tab, title: str = '', where: pathlib.Path | None = None, paths: bytes |
         k = Kept({'uid': tab.uid, 'file': name, 'paths': pname, 'cam': cam, 'path': tab.path,
                   'source': getattr(tab.doc, 'source_path', None) or None, 'title': title, 'when': when,
                   'stamp': list(stamp) if stamp else None, 'custom': getattr(tab, 'title', ''),
-                  'pinned': bool(getattr(tab, 'pinned', False))}, d)
+                  'pinned': bool(getattr(tab, 'pinned', False)),
+                  'sums': session.sums_of(d, name, pname) if pname else None}, d)
         lst = [k.as_dict()] + old
         _write(d, lst[:MAX])
         used = {n for e in lst[:MAX] for n in _files_of(e)}
@@ -215,6 +238,8 @@ def load(k: Kept):
         from . import session
         try:
             tps = session.paths_from_bytes((k.where / pathlib.Path(k.paths).name).read_bytes())
+            if session.mixed(k.where, k.as_dict(), int(k.when * 1e9)):
+                k.cam = None                             # arrêt pendant qu'il était gardé de nouveau : à recalculer
         except Exception:                                # noqa: BLE001 — parcours abîmés : à recalculer, le dessin revient
             tps = None
     return doc, tps

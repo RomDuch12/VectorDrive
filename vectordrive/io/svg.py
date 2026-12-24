@@ -45,14 +45,102 @@ def _length_mm(text: str | None, default: float | None = None) -> float | None:
     return float(m.group(1)) * UNIT_MM.get(unit, 25.4 / 96)
 
 
+def _user(text: str | None, whole: float | None = None) -> float | None:
+    """Une longueur en unités utilisateur : « 10 », « 10px », « 5mm » (l'unité utilisateur est le pixel CSS, comptée
+    ainsi même sous un `viewBox`), « 20% » de `whole` ; None : absente ou illisible."""
+    if not text:
+        return None
+    try:
+        return float(text) if text[-1:].isdigit() else _measure(text, whole)     # (le cas courant)
+    except ValueError:
+        return _measure(text, whole)
+
+
+def _measure(text: str, whole: float | None) -> float | None:
+    m = _NUM.search(text)
+    if m is None:
+        return None
+    unit = re.match(r'\s*([a-zA-Z]+|%)?', text[m.end():]).group(1) or ''
+    if unit == '%' and whole is not None:
+        return float(m.group()) * whole / 100.0
+    k = UNIT_MM.get(unit.lower())
+    return float(m.group()) if not unit or k is None else float(m.group()) * (k / UNIT_MM['px'])
+
+
+def _fit_box(vb: list, w: float, h: float, keep: str | None) -> Affine:
+    """Le `viewBox` `vb` posé dans un cadre w × h : même échelle dans les deux sens, centré, sauf autre
+    `preserveAspectRatio` (`keep`)."""
+    sx, sy = w / vb[2], h / vb[3]
+    keep = (keep or '').replace('defer', ' ').split() or ['xMidYMid']
+    dx = dy = 0.0
+    if keep[0] != 'none' and abs(sx - sy) > 1e-4 * max(sx, sy):   # (cadre arrondi : telles quelles)
+        s = max(sx, sy) if 'slice' in keep else min(sx, sy)
+        at = {'Min': 0.0, 'Max': 1.0}
+        dx = (w - vb[2] * s) * at.get(keep[0][1:4], 0.5)
+        dy = (h - vb[3] * s) * at.get(keep[0][5:8], 0.5)
+        sx = sy = s
+    t = Affine.scaling(sx, sy) @ Affine.translation(-vb[0], -vb[1])
+    return Affine.translation(dx, dy) @ t if dx or dy else t
+
+
+def _view_box(el) -> list | None:
+    vb = [float(x) for x in _NUM.findall(el.get('viewBox') or '')]
+    return vb if len(vb) == 4 and vb[2] > 0 and vb[3] > 0 else None
+
+
+_CSS_ONE = re.compile(r'(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)')
+
+
+def _apply_css(root) -> None:
+    """Les règles des feuilles `<style>` (Illustrator : `.cls-1{fill:#f00}`, un calque masqué par `display:none`)
+    portées dans l'attribut `style` des éléments qu'elles visent, avant ce qu'il dit déjà. Sélecteurs simples :
+    balise, classes, identifiant ; les autres (descendants, états) sont laissés."""
+    rules = []
+    for sheet in root.iter(SVG_NS + 'style'):
+        text = re.sub(r'/\*.*?\*/|<!--|-->', ' ', ''.join(sheet.itertext()), flags=re.S)
+        for names, body in re.findall(r'([^{}@;]+)\{([^{}]*)\}', re.sub(r'@[^{};]+;', ' ', text)):
+            for one in names.split(','):
+                m = _CSS_ONE.fullmatch(one.strip())
+                if m is None or not one.strip():
+                    continue
+                parts = re.findall(r'[.#][\w-]+', m.group(2))
+                cls, own = {p[1:] for p in parts if p[0] == '.'}, [p[1:] for p in parts if p[0] == '#']
+                tag = m.group(1) if m.group(1) != '*' else None
+                rules.append(((len(own), len(cls), bool(tag)), tag, cls, own, body.replace('!important', '')))
+    if not rules:
+        return
+    rules.sort(key=lambda r: r[0])                       # la plus précise l'emporte ; à égalité, la dernière
+    by: dict = {}                                        # rangées par ce qui les désigne : des centaines de classes
+    for k, (_w, t, cls, own, _b) in enumerate(rules):
+        by.setdefault('#' + own[0] if own else '.' + min(cls) if cls else t or '*', []).append(k)
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        tag, cls = el.tag.replace(SVG_NS, ''), set((el.get('class') or '').split())
+        keys = {'*', tag, '#' + (el.get('id') or ''), *('.' + c for c in cls)}
+        got = []
+        for k in sorted(k for key in keys if key in by for k in by[key]):
+            _w, t, c, own, body = rules[k]
+            if (t is None or t == tag) and c <= cls and all(i == el.get('id') for i in own):
+                got.append(body)
+        if got:
+            el.set('style', ';'.join(got + [el.get('style') or '']))
+
+
 def parse_transform(text: str | None) -> Affine:
     m = Affine()
     if not text:
         return m
     for name, args in re.findall(r'(\w+)\s*\(([^)]*)\)', text):
         v = [float(x) for x in _NUM.findall(args)]
+        if not v:
+            continue
         if name == 'matrix' and len(v) == 6:
             t = Affine(*v)
+        elif name in ('translateX', 'translateY'):       # (style CSS)
+            t = Affine.translation(*((v[0], 0.0) if name[-1] == 'X' else (0.0, v[0])))
+        elif name in ('scaleX', 'scaleY'):
+            t = Affine.scaling(*((v[0], 1.0) if name[-1] == 'X' else (1.0, v[0])))
         elif name == 'translate':
             t = Affine.translation(v[0], v[1] if len(v) > 1 else 0.0)
         elif name == 'scale':
@@ -263,8 +351,20 @@ def _style(el) -> dict:
     return st
 
 
-def _shape_path(tag: str, el, m: Affine) -> Path | None:
-    f = lambda k, d=0.0: float(_NUM.findall(el.get(k) or '')[0]) if _NUM.findall(el.get(k) or '') else d
+def _whole(port, k: str) -> float | None:
+    """Ce dont un pourcentage de l'attribut `k` est la part, dans le cadre `port` (largeur, hauteur) ou None."""
+    if port is None:
+        return None
+    if k == 'r':
+        return math.hypot(*port) / math.sqrt(2.0)
+    return port[0] if k in ('x', 'cx', 'rx', 'x1', 'x2', 'width') else port[1]
+
+
+def _shape_path(tag: str, el, m: Affine, port=None) -> Path | None:
+    def f(k, d=0.0):
+        text = el.get(k)
+        v = _user(text, _whole(port, k) if text and '%' in text else None)
+        return d if v is None else v
     if tag == 'path':
         d = el.get('d')
         return parse_path(d, m) if d else None
@@ -289,7 +389,8 @@ def _shape_path(tag: str, el, m: Affine) -> Path | None:
         if tag == 'circle':
             rx = ry = f('r')
         else:
-            rx, ry = f('rx'), f('ry')
+            rx, ry = f('rx', None), f('ry', None)
+            rx, ry = (ry if rx is None else rx) or 0.0, (rx if ry is None else ry) or 0.0        # (l'un seul : cercle)
         if rx <= 0 or ry <= 0:
             return None
         segs = [s.transformed(m) for s in arc_conics((cx, cy), rx, ry, 0, 360)]
@@ -388,24 +489,28 @@ def read_data(raw: bytes, source: str = '') -> Document:
     # échelle du document : unités utilisateur → mm
     w_mm = _length_mm(root.get('width'))
     h_mm = _length_mm(root.get('height'))
-    vb = [float(x) for x in _NUM.findall(root.get('viewBox') or '')]
-    if len(vb) == 4 and vb[2] > 0 and vb[3] > 0:
+    vb = _view_box(root)
+    if vb is not None:
         sx = (w_mm / vb[2]) if w_mm else 25.4 / 96
         sy = (h_mm / vb[3]) if h_mm else sx
         if not w_mm and h_mm:
             sx = sy
-        base = Affine.scaling(sx, sy) @ Affine.translation(-vb[0], -vb[1])
         height = vb[3] * sy
+        base = _fit_box(vb, vb[2] * sx, height, root.get('preserveAspectRatio')) if w_mm and h_mm else \
+            Affine.scaling(sx, sy) @ Affine.translation(-vb[0], -vb[1])
+        port = (vb[2], vb[3])
     else:
         base = Affine.scaling(25.4 / 96)
         height = h_mm or 0.0
+        port = (w_mm / UNIT_MM['px'], h_mm / UNIT_MM['px']) if w_mm and h_mm else None
     flip = Affine(1, 0, 0, -1, 0, height)          # Y vers le haut
     top = flip @ base
     from . import plate_note
-    origin = plate_note.svg_page(root.get(plate_note.SVG_ORIGIN), vb)    # écrit par VectorDrive, page inchangée :
+    origin = plate_note.svg_page(root.get(plate_note.SVG_ORIGIN), vb or [])    # écrit par VectorDrive, page inchangée :
     if origin is not None:                                               # sa plaque, et le dessin à sa place
         doc.plate = plate_note.from_text(root.get(plate_note.SVG_PLATE))
         top = Affine.translation(origin[0], origin[1]) @ top
+    _apply_css(root)
     ids = {el.get('id'): el for el in root.iter() if el.get('id')}
     layers: dict[str, Layer] = {}
     from .colors import ToolColors, parse_css
@@ -417,23 +522,40 @@ def read_data(raw: bytes, source: str = '') -> Document:
             doc.layers.append(layers[name])
         return layers[name]
 
-    def walk(el, m: Affine, layer_name: str, out: list, depth=0, paint=(None, 'black')):
+    def spot(el, port) -> tuple:
+        return tuple((_user(el.get(k), _whole(port, k)) or 0.0) if el.get(k) else 0.0 for k in ('x', 'y'))
+
+    def framed(el, mm: Affine, port, size=(None, None)) -> tuple:
+        """(placement, cadre) du contenu d'un `<symbol>` ou d'un `<svg>` posé dans `mm`, à la taille `size` du `<use>`
+        qui le cite, sinon à la sienne, sinon au cadre entier."""
+        w, h = (_user(one or el.get(k), port and port[i]) if one or el.get(k) else port and port[i]
+                for i, (k, one) in enumerate(zip(('width', 'height'), size)))
+        vb = _view_box(el)
+        if vb is None:
+            return mm, (w, h) if w and h else port
+        if not (w and h and w > 0 and h > 0):
+            return mm @ Affine.translation(-vb[0], -vb[1]), (vb[2], vb[3])
+        return mm @ _fit_box(vb, w, h, el.get('preserveAspectRatio')), (vb[2], vb[3])
+
+    def walk(el, m: Affine, layer_name: str, out: list, depth=0, paint=FIRST, port=port):
         tag = el.tag.replace(SVG_NS, '') if isinstance(el.tag, str) else ''
         st = _style(el)
-        paint = (st.get('stroke', paint[0]), st.get('fill', paint[1]))   # trait et fond hérités
-        color = parse_css(paint[0]) or parse_css(paint[1])
+        paint = _inherit(el, st, paint)                  # trait et fond, visibilité, police : hérités
+        color = parse_css(paint['stroke']) or parse_css(paint['fill'])
         if st.get('display') == 'none' or tag in ('defs', 'symbol', 'clipPath', 'mask',
                                                    'pattern', 'marker', 'metadata', 'title', 'desc',
                                                    'linearGradient', 'radialGradient', 'style'):
             return
-        mm = m @ parse_transform(el.get('transform'))
+        mm = m @ parse_transform(st.get('transform') or el.get('transform'))
+        if tag == 'svg' and depth:                       # un dessin posé dans le dessin : à sa place, à son échelle
+            mm, port = framed(el, mm @ Affine.translation(*spot(el, port)), port)
         if tag in ('svg', 'g', 'a', 'switch') or depth == 0:
             label = el.get('{http://www.inkscape.org/namespaces/inkscape}label')
             is_layer = el.get('{http://www.inkscape.org/namespaces/inkscape}groupmode') == 'layer'
             name = (label or el.get('id') or layer_name) if is_layer else layer_name
             items: list = []
             for ch in el:
-                walk(ch, mm, name, items, depth + 1, paint)
+                walk(ch, mm, name, items, depth + 1, paint, port)
             if is_layer or depth == 0:
                 layer_for(name).items.extend(items)
             elif items:
@@ -446,18 +568,30 @@ def read_data(raw: bytes, source: str = '') -> Document:
             elif ref is not None:
                 uses[0] += bool(using)                   # (une copie à plat dans le dessin ne compte pas)
                 using.add(id(ref))
-                t = Affine.translation(float(el.get('x') or 0), float(el.get('y') or 0))
+                at = mm @ Affine.translation(*spot(el, port))
                 inner: list = []
+                kind, rst = ref.tag.replace(SVG_NS, ''), _style(ref)
                 try:
-                    for ch in (ref if ref.tag.endswith(('symbol', 'g')) else [ref]):
-                        walk(ch, mm @ t, layer_name, inner, depth + 1, paint)
+                    if kind not in ('symbol', 'svg', 'g'):
+                        walk(ref, at, layer_name, inner, depth + 1, paint, port)
+                    elif rst.get('display') != 'none':   # son contenu, sous sa transformation, son trait et son fond
+                        at = at @ parse_transform(rst.get('transform') or ref.get('transform'))
+                        if kind == 'svg':
+                            at = at @ Affine.translation(*spot(ref, port))
+                        if kind != 'g':
+                            at, port = framed(ref, at, port, (el.get('width'), el.get('height')))
+                        paint = _inherit(ref, rst, paint)
+                        for ch in ref:
+                            walk(ch, at, layer_name, inner, depth + 1, paint, port)
                 finally:
                     using.discard(id(ref))
                 out.extend(inner)
             return
+        if paint['visibility'] in ('hidden', 'collapse'):
+            return
         if tag == 'text':
             try:
-                t = _svg_text(el, mm, font_notes)
+                t = _svg_text(el, mm, font_notes, paint, port)
             except Exception as ex:                      # texte abîmé : signalé, le reste continue
                 doc.report.append(f'texte SVG non repris : {ex}')
                 return
@@ -466,7 +600,7 @@ def read_data(raw: bytes, source: str = '') -> Document:
                 out.append(t)
                 texts[0] += 1
             return
-        p = _shape_path(tag, el, mm)
+        p = _shape_path(tag, el, mm, port)
         if p:
             out.append(Shape(path=p, name=el.get('id') or '', tool=colors.tool(color)))
 
@@ -491,15 +625,27 @@ def read_data(raw: bytes, source: str = '') -> Document:
 _ANCHOR = {'start': 'left', 'middle': 'center', 'end': 'right'}
 
 
-def _prop(el, name: str, st: dict | None = None):
-    st = _style(el) if st is None else st
-    v = st.get(name)
-    return v if v is not None else el.get(name)
+#: ce qu'un élément tient de ceux qui le contiennent, et sa valeur de départ (corps : 16 px, défaut CSS)
+FIRST = {'stroke': None, 'fill': 'black', 'visibility': None, 'font-family': None, 'font-style': None,
+         'text-anchor': None, 'font-size': 16.0}
 
 
-def _first_num(text: str | None) -> float | None:
-    found = _NUM.findall(text or '')
-    return float(found[0]) if found else None
+def _inherit(el, st: dict, had: dict) -> dict:
+    """`had` mis à jour par ce que dit l'élément (style `st`, puis attributs) ; le même objet s'il ne dit rien."""
+    own = {k: v for d in (el.attrib, st) for k, v in d.items() if k in had and v != 'inherit'}      # (le style prime)
+    if not own:
+        return had
+    if 'font-size' in own:
+        own['font-size'] = _font_px(own['font-size'], had['font-size'])
+    return {**had, **own}
+
+
+def _font_px(text: str, had: float) -> float:
+    """Un corps CSS en pixels : absolu, ou rapporté à celui d'avant (em, %)."""
+    m = re.fullmatch(r'\s*([-+]?(?:\d+\.?\d*|\.\d+))\s*(em|rem|%)\s*', text)
+    if m:
+        return float(m.group(1)) * {'em': had, 'rem': 16.0, '%': had / 100.0}[m.group(2)]
+    return (_length_mm(text, None) or 0.0) / (25.4 / 96)
 
 
 def _svg_font(families: str | None, notes: set) -> tuple[str, float]:
@@ -528,18 +674,18 @@ def _svg_font(families: str | None, notes: set) -> tuple[str, float]:
     return 'Arial', ratio
 
 
-def _svg_text(el, mm: Affine, notes: set):
+def _svg_text(el, mm: Affine, notes: set, given: dict, port=None):
     """<text> (et ses <tspan>) → texte vivant : ligne de base à (x, y),
     corps `font-size` (unités utilisateur ou absolues) ramené en hauteur de
     capitales, ancrage start/middle/end, un retour à la ligne par <tspan>
-    posé sur un autre y (ou avec dy)."""
-    st = _style(el)
+    posé sur un autre y (ou avec dy). `given` : police, corps, ancrage, hérités (`_inherit`) ou à lui."""
     lines, cur = [], [(el.text or '')]
-    first_y = _first_num(el.get('y'))
+    high = port and port[1]
+    first_y = _user(el.get('y'), high)
     for ch in el:
         tag = ch.tag.replace(SVG_NS, '') if isinstance(ch.tag, str) else ''
         if tag == 'tspan':
-            y = _first_num(ch.get('y'))
+            y = _user(ch.get('y'), high)
             new_line = ch.get('dy') is not None or (y is not None and first_y is not None and abs(y - first_y) > 1e-9
                                                    and ''.join(cur).strip())
             if new_line:
@@ -554,20 +700,19 @@ def _svg_text(el, mm: Affine, notes: set):
     text = '\n'.join(lines).strip('\n')
     if not text.strip():
         return None
-    size = _prop(el, 'font-size', st)
-    em_user = (_length_mm(size, None) or 0.0) / (25.4 / 96) if size else 16.0 * 1.0   # 16 px : défaut CSS
-    x, y = _first_num(el.get('x')) or 0.0, _first_num(el.get('y')) or 0.0
+    em_user = given['font-size']
+    x, y = _user(el.get('x'), port and port[0]) or 0.0, _user(el.get('y'), high) or 0.0
     p0 = mm.apply((x, y))
     p1 = mm.apply((x + 1.0, y))
     s = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
     rot = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))
-    fam, ratio = _svg_font(_prop(el, 'font-family', st), notes)
+    fam, ratio = _svg_font(given['font-family'], notes)
     size_mm = em_user * s * ratio
     if size_mm <= 0:
         return None
-    t = Text(text=text, font=fam, size=size_mm, align=_ANCHOR.get(str(_prop(el, 'text-anchor', st) or 'start'), 'left'),
+    t = Text(text=text, font=fam, size=size_mm, align=_ANCHOR.get(str(given['text-anchor'] or 'start'), 'left'),
              name=el.get('id') or '')
-    if str(_prop(el, 'font-style', st) or '') in ('italic', 'oblique'):
+    if str(given['font-style'] or '') in ('italic', 'oblique'):
         t.extra['italic'] = 12.0
     t.matrix = Affine.translation(p0[0], p0[1]) @ Affine.rotation(rot)
     return t

@@ -14,7 +14,7 @@ import math
 
 import numpy as np
 
-from . import progress
+from . import progress, texte_native
 from .nesting import MIN_PRECISION
 from .document import Group, Item, Plate, Shape, Text
 from .geom import Affine
@@ -37,6 +37,10 @@ def _next_size(n: int) -> int:
         if m == 1:
             return n
         n += 1
+
+
+#: écart (mm) des courbes à leurs points : l'objet est posé d'après eux, et la marge s'en trouve entamée d'autant
+FLAT = 0.01
 
 
 def _leaf_contours(it: Item, tol: float) -> list[list[tuple[np.ndarray, bool]]]:
@@ -141,6 +145,7 @@ class _Pose:
         self.key = (mask.shape, mask.tobytes())
         self._halo = None
         self._spectrum = None
+        self._native: dict = {}                          # sens de la plaque → la grille prête pour le moteur natif
 
     @property
     def halo(self) -> np.ndarray:
@@ -160,6 +165,12 @@ class _Pose:
             self._spectrum = (s, np.conj(np.fft.rfft2(self.mask.astype(float), s)))
         return self._spectrum[1]
 
+    def native(self, vertical: bool):
+        """La grille pour `texte_native.nest_board` (retournée pour ranger en colonnes), ou None."""
+        if vertical not in self._native:
+            self._native[vertical] = texte_native.nest_mask(self.mask.T if vertical else self.mask)
+        return self._native[vertical]
+
     def forget(self) -> None:
         self._spectrum = None
 
@@ -174,6 +185,7 @@ class _Sheet:
         self.size = (_next_size(ny), _next_size(nx))
         self.used = 0
         self._spectrum = None
+        self._board = None                               # les cases occupées pour le moteur natif
 
     def find(self, pose: _Pose):
         """La première place libre (ligne, colonne), du haut vers le bas puis de la gauche vers la droite
@@ -183,6 +195,12 @@ class _Sheet:
             return None
         if not self.used:
             return 0, 0
+        if self._board is None:
+            self._board = texte_native.nest_board(self.occupied.T if self.vertical else self.occupied)
+        shape = pose.native(self.vertical) if self._board is not None else None
+        if shape is not None:                            # la même place, sans transformée de Fourier : on s'arrête à la
+            got = self._board.find(shape)                # première libre
+            return got[::-1] if got is not None and self.vertical else got
         if self._spectrum is None:
             self._spectrum = np.fft.rfft2(self.occupied.astype(float), self.size)
         hits = np.fft.irfft2(self._spectrum * pose.spectrum(self.size), self.size)[:self.ny - mh + 1, :self.nx - mw + 1]
@@ -206,7 +224,7 @@ class _Sheet:
         y1, x1 = min(r - k + h.shape[0], self.ny), min(c - k + h.shape[1], self.nx)
         self.occupied[y0:y1, x0:x1] |= h[y0 - (r - k):y1 - (r - k), x0 - (c - k):x1 - (c - k)]
         self.used = int(self.occupied.sum())
-        self._spectrum = None
+        self._spectrum = self._board = None
 
 
 def _poses(it: Item, spec, cell: float, radius: float) -> list[_Pose]:
@@ -214,7 +232,7 @@ def _poses(it: Item, spec, cell: float, radius: float) -> list[_Pose]:
     bb = it.bbox()
     if not bb:
         return []
-    leaves = _leaf_contours(it, cell / 4.0)
+    leaves = _leaf_contours(it, min(cell / 4.0, FLAT))
     if not leaves:
         return []
     center = ((bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2)

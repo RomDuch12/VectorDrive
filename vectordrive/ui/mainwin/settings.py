@@ -371,8 +371,7 @@ class SettingsMixin:
         _PREVIEWS.set_budget(option(st, 'perf/cache_vignettes'))     # mémoire des vignettes (Mo)
         from ...cam import simulate as _sim
         _sim.SIM_CACHE_BYTES = int(option(st, 'perf/cache_simulations')) * 1024 * 1024
-        while _sim._SIM_CACHE and sum(x.H.nbytes for x in _sim._SIM_CACHE.values()) > _sim.SIM_CACHE_BYTES:
-            _sim._SIM_CACHE.pop(next(iter(_sim._SIM_CACHE)))
+        _sim.trim_cache()
         cp = getattr(self, 'cam_panel', None)
         if cp is not None:                               # post-processeur choisi dans les Options
             cp._fill_posts()

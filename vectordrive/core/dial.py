@@ -49,6 +49,27 @@ def _dir(angle_deg: float):
     return math.cos(a), math.sin(a)
 
 
+def transformed(d: dict, m) -> dict:
+    """Les réglages gardés avec le cadran, après la transformation `m` : son centre suit toujours ; une similitude
+    change aussi ses tailles et son angle de départ."""
+    from .forms import _similarity
+    out = dict(d, center=list(m.apply(tuple(d.get('center') or (0.0, 0.0)))))
+    sim = _similarity(m)
+    if sim is None:
+        return out
+    s, _rot, mirror = sim
+    spec = DialSpec.from_dict(d)
+    if abs(s - 1.0) > 1e-9:
+        for k in ('radius', 'major_len', 'medium_len', 'minor_len', 'tick_width', 'text_height', 'text_gap'):
+            out[k] = getattr(spec, k) * s
+    if abs(m.b) > 1e-12 or m.a < 0 or mirror:
+        x, y = _dir(spec.start)
+        a = 90.0 - math.degrees(math.atan2(m.b * x + m.d * y, m.a * x + m.c * y))
+        out['start'] = round((a + 180.0) % 360.0 - 180.0, 9)
+        out['sweep'] = -spec.sweep if mirror else spec.sweep
+    return out
+
+
 def tick_angles(spec: DialSpec) -> list[tuple[float, str]]:
     """(angle, 'major' | 'medium' | 'minor') de chaque graduation."""
     full = abs(abs(spec.sweep) - 360.0) < 1e-9

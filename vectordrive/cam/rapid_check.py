@@ -57,6 +57,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import fao_native as _FN
+from . import post_native as _PN
 from .model import CamTool, Move, arc_points
 
 BLOQUANT, ATTENTION = 'bloquant', 'attention'
@@ -327,6 +328,11 @@ def _engine_tool(tool: CamTool | None, res: float) -> CamTool:
 def _extent(runs):
     xs, ys = [], []
     for run in runs:
+        b = _PN.steps_box(run.steps)                     # sans cycle : par le moteur natif
+        if b is not None:
+            xs += [b[0], b[2]]
+            ys += [b[1], b[3]]
+            continue
         for s in run.steps:
             if s[0] == 'area':
                 b = s[1].bounds

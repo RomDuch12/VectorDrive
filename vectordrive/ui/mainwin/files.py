@@ -979,6 +979,7 @@ class FilesMixin:
             return
         snap = session.snapshot(self)
         folder = self.session_dir
+        count = self._session_count = getattr(self, '_session_count', 0) + 1
 
         from ..progress import responsive
 
@@ -986,6 +987,7 @@ class FilesMixin:
             try:
                 with responsive():                       # le fil de l'interface reprend vite le GIL (15/12)
                     session.write(snap, folder)
+                self._session_done = count
             except Exception as ex:                      # signalé au tour suivant
                 self._autosave_error = str(ex)
         self._session_sig = sig
@@ -993,6 +995,47 @@ class FilesMixin:
         self._autosave_thread.start()
         if wait:
             self._autosave_thread.join()
+
+    def _once_safe(self, drop, mark: str = '') -> None:
+        """Un dessin vient d'être rendu à la fenêtre (onglet rouvert, récupération, mise à jour) : son abri n'est
+        effacé (`drop`) qu'une fois la session écrite avec lui — un arrêt brutal entre les deux le perdait. Sans
+        session : tout de suite. `mark` : l'abri, écrit dans la session tant qu'il n'est pas effacé — arrêt juste
+        avant l'effacement : il n'est plus proposé (`session.Reopen._shelters`) ; « ferme: » et l'identifiant de
+        l'onglet gardé, « recup: », « maj: »."""
+        if self.session_dir is None:
+            drop()
+            return
+        self.__dict__.setdefault('_safe_drops', []).append((getattr(self, '_session_count', 0) + 1, drop, mark))
+        if getattr(self, '_safe_timer', None) is None:
+            self._safe_timer = QTimer(self)
+            self._safe_timer.timeout.connect(lambda: self._safe_tick())
+        self._safe_timer.start(100)
+
+    def _safe_tick(self) -> None:
+        th = getattr(self, '_autosave_thread', None)
+        if th is not None and th.is_alive() or getattr(self, '_reopening', None) is not None:
+            return
+        self._drop_safe(getattr(self, '_session_done', 0))
+        if self._safe_drops and self.session_dir is not None:
+            if getattr(self, '_autosave_error', None):   # disque plein… : dit, retenté sans presser
+                self._safe_timer.setInterval(30000)
+            self._session_sig = None                     # écrite même si rien d'autre n'a changé
+            self._autosave_session()
+
+    def _drop_safe(self, done: float) -> None:
+        """Les abris des dessins que la sauvegarde `done` (son rang) a gardés, effacés."""
+        left = []
+        for n, drop, mark in getattr(self, '_safe_drops', ()):
+            if n > done:
+                left.append((n, drop, mark))
+                continue
+            try:
+                drop()
+            except OSError:                              # tenu : proposé une fois de trop, jamais perdu
+                pass
+        self._safe_drops = left
+        if not left and getattr(self, '_safe_timer', None) is not None:
+            self._safe_timer.stop()
 
     def _clear_autosave(self) -> None:
         if not hasattr(self, '_pid'):
@@ -1017,6 +1060,15 @@ class FilesMixin:
             if not lock.tryLock(0):
                 continue                                   # session encore ouverte
             try:
+                mark = f'recup:{f.name}:{f.stat().st_mtime_ns}'
+            except OSError:                              # parti entre-temps
+                mark = ''
+            if mark and mark in getattr(self, '_shelters_done', ()):       # déjà dans la session rouverte
+                for p in (f, f.with_suffix('.json')):
+                    p.unlink(missing_ok=True)
+                lock.unlock()
+                continue
+            try:
                 meta = json.loads((d / f'{f.stem}.json').read_text(encoding='utf-8'))
             except (OSError, ValueError):
                 meta = {}
@@ -1030,7 +1082,14 @@ class FilesMixin:
                     self.path = None
                     self.modified = True
                     self._title()
-                    f.unlink(missing_ok=True)
+
+                    def done(f=f):
+                        for p in (f, f.with_suffix('.json')):
+                            p.unlink(missing_ok=True)
+                    self._once_safe(done, mark)
+                    lock.unlock()
+                    (d / f'{f.stem}.lock').unlink(missing_ok=True)
+                    continue
                 else:                                      # illisible ici : gardé aussi (il était supprimé)
                     f.replace(f.with_name(f.name + '.ignore'))
             else:                                          # (`replace` : un .ignore du même numéro, laissé par une
@@ -1485,8 +1544,11 @@ class FilesMixin:
         d.mkdir(parents=True, exist_ok=True)
         lock = QLockFile(str(d / 'session.lock'))
         lock.setStaleLockTime(0)                         # tenue tant que la fenêtre vit (verrou mort : repris)
-        if not lock.tryLock(0):
-            return False
+        if not lock.tryLock(0):                          # d'un autre poste (partage, clé) arrêté net : Qt ne le reprend
+            import sys                                   # jamais ; Windows refuse d'effacer celui d'une fenêtre vivante
+            from ...portable import _free_stale
+            if sys.platform != 'win32' or not _free_stale(lock) or not lock.tryLock(0):
+                return False
         old = getattr(self, '_session_lock', None)
         if old is not None:
             old.unlock()
@@ -1580,4 +1642,6 @@ class FilesMixin:
         th = getattr(self, '_autosave_thread', None)
         if th is not None:
             th.join(10)                                  # pas deux écritures à la fois
-        return session.save(self, self.session_dir)
+        out = session.save(self, self.session_dir)
+        self._drop_safe(float('inf'))                    # tout ce qui est ouvert vient d'être gardé
+        return out

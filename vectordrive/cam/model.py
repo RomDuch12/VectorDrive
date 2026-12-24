@@ -832,6 +832,10 @@ class Toolpath:
 
     def lengths(self) -> tuple[float, float]:
         """(longueur en avance, longueur en rapide), mm."""
+        from . import post_native
+        got = post_native.lengths(self.moves)
+        if got is not None:                              # moteur natif : les mêmes longueurs, au bit près
+            return got
         feed = rapid = 0.0
         prev = None
         for m in self.moves:
@@ -905,6 +909,10 @@ class Toolpath:
         """(x0, y0, z0, x1, y1, z1) des bouts des mouvements ; `arcs` : avec le ventre des arcs."""
         if not self.moves:
             return None
+        from . import post_native
+        got = post_native.box(self.moves, arcs)
+        if got is not None:
+            return got
         xs = [m.x for m in self.moves]
         ys = [m.y for m in self.moves]
         zs = [m.z for m in self.moves]

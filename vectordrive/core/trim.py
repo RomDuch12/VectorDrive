@@ -281,6 +281,9 @@ def self_crossings(contour: Contour) -> list[tuple[float, float]]:
     n = len(segs)
     if n < 3:
         return []
+    from . import decal_native
+    if decal_native.never_crosses(contour):              # presque tous les contours
+        return []
     A0, A1, K, T0, T1 = _edges(segs)
     ia, ib, u, v = _edge_hits((A0, A1), (A0, A1), True)
     m = K[ib] >= K[ia] + 2
@@ -425,11 +428,11 @@ def trim(path: Path, others: list, p) -> Path | None:
     entier. None si rien n'a été coupé."""
     if not path.contours:
         return None
+    if any(c.closed for c in path.contours):             # fermeture implicite → droite explicite
+        path = Path([c.close() if c.closed else c for c in path.contours])
     near = [nearest_param(c, p) if c.segments else (0.0, math.inf) for c in path.contours]
     ci = min(range(len(near)), key=lambda i: near[i][1])
     target = path.contours[ci]
-    if target.closed:
-        target = target.close()                     # fermeture implicite → droite explicite
     cutters = list(others)
     for j, c in enumerate(path.contours):
         if j != ci:

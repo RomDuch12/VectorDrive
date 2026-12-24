@@ -187,15 +187,15 @@ fn dxf_poly(segs: &Bound<'_, PyList>, closed: bool, bulges: Option<Vec<f64>>) ->
             }
         }
     }
-    let loops = match nearer(pts[0].0, last, 1e-6) {
-        Some(v) => closed && v,
+    let back = match nearer(pts[0].0, last, 1e-6) {
+        Some(v) => v,
         None => return Ok(None),
     };
-    if !loops {
-        pts.push((last, 0.0));
+    if !(closed && back) {
+        pts.push((last, 0.0)); // fermé sans revenir au départ : le dernier trait est celui de la fermeture
     }
     let (mut out, mut tmp) = (String::with_capacity(64 + pts.len() * 60), String::new());
-    let _ = write!(out, "100\nAcDbPolyline\n 90\n{}\n 70\n{}\n", pts.len(), loops as u8);
+    let _ = write!(out, "100\nAcDbPolyline\n 90\n{}\n 70\n{}\n", pts.len(), closed as u8);
     for ((x, y), b) in pts {
         out.push_str(" 10\n");
         put(&mut out, x, &mut tmp);

@@ -29,7 +29,7 @@ class QuotePageDialog(QDialog):
     dessin, qui garde numéro, date, référence et client du devis (`quote_page.doc_fields`) : la page 2 du BAT les
     relit ; `doc_changed` est vrai quand la fenêtre les y a changés."""
 
-    def __init__(self, parent=None, data=None, settings=None, doc=None):
+    def __init__(self, parent=None, data=None, settings=None, doc=None, info=None):
         super().__init__(parent)
         import datetime as dt
         self.setWindowTitle(tr('Page PDF du devis'))
@@ -44,8 +44,11 @@ class QuotePageDialog(QDialog):
             for k in ('numero', 'client'):
                 self.hints[k], self.base[k] = self.base[k], ''
         self.doc, self.doc_changed = doc, False
-        self._doc_saved = QP.doc_fields(doc) if doc is not None else {k: '' for k in QP.DOC_FIELDS}
+        self._doc_saved = QP.kept_fields(doc, info) if doc is not None else {k: '' for k in QP.DOC_FIELDS}
+        got = self.base['client']
         self.base.update({k: v for k, v in self._doc_saved.items() if v.strip()})   # ce que le dessin garde prime
+        if got.strip() and not QP.same_client(got, self.base['client']):
+            self.base['client_info'] = self.base['client_logo'] = ''     # l'adresse et le logo de l'autre client
         if not self.base['date'].strip():
             self.base['date'] = dt.date.today().strftime('%d/%m/%Y')
         self._doc_first = {k: self.base[k] for k in QP.DOC_FIELDS}   # les valeurs d'ouverture
@@ -709,10 +712,19 @@ class QuotePageDialog(QDialog):
         if c is not None:
             self.client_info.setPlainText(str(c.get('adresse') or ''))
             self._addr_from_book = True
-        elif self._addr_from_book:
+        elif self._addr_from_book or self._addr_received():
             self.client_info.setPlainText('')
             self._addr_from_book = False
+        elif not self.client_info.toPlainText().strip() and \
+                QP.same_client(self.client.currentText(), self.base['client']):
+            self.client_info.setPlainText(self.base['client_info'])      # son nom de nouveau : son adresse aussi
         self._field_changed()
+
+    def _addr_received(self) -> bool:
+        """L'adresse montrée est celle reçue avec le devis, pas tapée ici, et le client nommé n'est plus le sien."""
+        got = self.base['client_info'].strip()
+        return bool(got) and bool(self.base['client'].strip()) and self.client_info.toPlainText().strip() == got \
+            and not QP.same_client(self.client.currentText(), self.base['client'])
 
     def keep_client(self) -> str:
         """Le client et ses coordonnées gardés dans le carnet (son logo et son dos de gravure restent). Rend son
@@ -832,7 +844,7 @@ class QuotePageDialog(QDialog):
             self.note.setVisible(True)
             return ''
         if not path:
-            number = self.number.text().strip()
+            number = QP.file_word(self.number.text())
             start = tr('Devis {0}.pdf').format(number) if number else tr('Devis.pdf')
             path, _ = QFileDialog.getSaveFileName(self, tr('Page PDF du devis'), start, tr('PDF (*.pdf)'))
             if not path:
@@ -855,11 +867,11 @@ class QuotePageDialog(QDialog):
 
 
 def open_quote_page(parent=None, data=None, settings=None, exec_dialog: bool = True, params: dict | None = None,
-                    doc=None):
+                    doc=None, info=None):
     """La fenêtre de la page du devis pour `data` (sans devis : un exemple) ; `doc` : le dessin qui garde numéro,
     date, référence et client du devis. `params` : des réglages de mise en page posés d'office (essais) ;
-    `exec_dialog=False` : la fenêtre rendue sans être montrée (essais)."""
-    dlg = QuotePageDialog(parent, data, settings, doc)
+    `exec_dialog=False` : la fenêtre rendue sans être montrée (essais). `info` : le cartouche du BAT en cours."""
+    dlg = QuotePageDialog(parent, data, settings, doc, info)
     if params:
         cur = dlg.layout_values().to_dict()
         cur.update(params)

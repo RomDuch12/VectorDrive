@@ -41,6 +41,9 @@ class DocTab:
     title: str = ''
     #: épinglé (📌 devant le nom) : rangé à gauche des autres, pas fermé par mégarde
     pinned: bool = False
+    #: {fichier : (date, taille)} tel que CET onglet l'a lu ou écrit (`ExportMixin._stamp_file`) : un autre onglet du
+    #: même fichier a pu l'enregistrer depuis
+    seen: dict = field(default_factory=dict, compare=False, repr=False)
 
     def file_name(self) -> str:
         """Le nom d'origine : celui du fichier (ou du fichier importé), sinon « Sans titre »."""

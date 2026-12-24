@@ -19,7 +19,7 @@ SIDES = ('+Z', '-Z', '+X', '-X', '+Y', '-Y')
 
 def reached(model, face: str, res: float = 0.5, tol: float | None = None) -> np.ndarray:
     """Triangles atteints quand `face` est tournée vers l'outil (booléens)."""
-    from ..cam.advanced import heightmap_from_triangles
+    from .vol_native import heightmap
     from ..io import model3d
     from . import placement3d as P3
     m = model3d.placed(model, P3.Placement(face)) if face != '+Z' else model
@@ -31,7 +31,7 @@ def reached(model, face: str, res: float = 0.5, tol: float | None = None) -> np.
     x0, y0 = lo[0] - 2 * res, lo[1] - 2 * res
     nx = int(np.ceil((hi[0] - lo[0]) / res)) + 5
     ny = int(np.ceil((hi[1] - lo[1]) / res)) + 5
-    H = heightmap_from_triangles(t, x0, y0, nx, ny, res)
+    H = heightmap(t, x0, y0, nx, ny, res)
 
     def height_at(x, y):
         i = np.clip(np.round((x - x0) / res).astype(int), 0, nx - 1)

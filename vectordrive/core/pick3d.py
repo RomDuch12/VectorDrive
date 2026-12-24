@@ -71,7 +71,7 @@ def dump(filters) -> str:
 
 
 def _round_key(p, step: float = 1e-6) -> tuple:
-    return tuple(int(v) for v in np.round(np.asarray(p, dtype=np.float64).reshape(-1)[:3] / step))
+    return tuple([round(v / step) for v in np.asarray(p, dtype=np.float64).reshape(-1)[:3].tolist()])
 
 
 def loop_key(pts) -> tuple:

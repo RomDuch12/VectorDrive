@@ -17,6 +17,8 @@ import math
 
 import numpy as np
 
+from . import vol_native
+
 #: pli (°) au-delà duquel deux triangles voisins sont sur deux faces (celui des arêtes vives affichées)
 SHARP = 30.0
 #: sommets confondus à ce pas près (mm) : les maillages STL répètent leurs sommets
@@ -28,16 +30,19 @@ def unique_rows(key, first: bool = False) -> tuple:
     premières) — sur des lignes d'entiers (n, 3), même résultat (mêmes lignes dans le même ordre, mêmes indices) en
     5 à 10 fois moins de temps : chaque ligne devient un seul entier (x, puis y, puis z : l'ordre des lignes est gardé)
     trié d'un coup, au lieu du tri de lignes de numpy, qui garde aussi le GIL (15/12 : 0,7 à 0,9 s sur 300 000
-    triangles, l'interface gelée même quand un fil de travail le fait). Étendue trop grande pour 62 bits, autre
-    forme : le calcul de numpy, tel quel."""
+    triangles, l'interface gelée même quand un fil de travail le fait). Étendue trop grande pour 62 bits (deux
+    axes), autre forme : le calcul de numpy, tel quel."""
     key = np.asarray(key)
     if key.ndim == 2 and key.shape[1] == 3 and len(key) and np.issubdtype(key.dtype, np.integer):
         lo = key.min(axis=0)
         span = key.max(axis=0).astype(np.float64) - lo.astype(np.float64) + 1.0
-        if float(span[0]) * float(span[1]) * float(span[2]) < 2.0 ** 62:
+        if max(float(span[0]) * float(span[1]), len(key) * float(span[2])) < 2.0 ** 62:
             k = key.astype(np.int64) - lo.astype(np.int64)
-            flat = (k[:, 0] * int(span[1]) + k[:, 1]) * int(span[2]) + k[:, 2]
-            _u, idx, inv = np.unique(flat, return_index=True, return_inverse=True)
+            flat = k[:, 0] * int(span[1]) + k[:, 1]
+            if float(span[0]) * float(span[1]) * float(span[2]) >= 2.0 ** 62:  # le rang de (x, y) d'abord
+                flat = (vol_native.unique(flat) or np.unique(flat, return_index=True, return_inverse=True)[1:])[1]
+            flat = flat * int(span[2]) + k[:, 2]
+            idx, inv = vol_native.unique(flat) or np.unique(flat, return_index=True, return_inverse=True)[1:]
             return (key[idx], inv.reshape(-1), idx) if first else (key[idx], inv.reshape(-1))
     if first:
         uniq, idx, inv = np.unique(key, axis=0, return_index=True, return_inverse=True)
@@ -54,18 +59,27 @@ def merged_vertices(tris: np.ndarray, step: float = MERGE) -> tuple[np.ndarray, 
     return uniq * step, inv.reshape(-1, 3)
 
 
+def edge_order(idx: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Les 3n arêtes des triangles (indices de sommets (n, 3)) — les 0-1, puis les 1-2, puis les 2-0 — triées par
+    leurs deux sommets (le plus petit d'abord ; à égalité, dans cet ordre) : (leurs rangs, début de chaque groupe
+    d'arêtes identiques). L'arête de rang k est du triangle k % n."""
+    got = vol_native.edges(idx)
+    if got is not None:
+        return got
+    e = np.sort(np.concatenate([idx[:, [0, 1]], idx[:, [1, 2]], idx[:, [2, 0]]]), axis=1)
+    order = np.lexsort((e[:, 1], e[:, 0]))
+    e = e[order]
+    return order, np.flatnonzero(np.r_[True, np.any(e[1:] != e[:-1], axis=1)]) if len(e) else np.zeros(0, int)
+
+
 def _edge_pairs(idx: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Arêtes des triangles (indices de sommets) : (clés triées (e, 2),
     triangle de chaque arête (e,), début de chaque groupe d'arêtes
     identiques) — l'ordre est celui des clés."""
-    n = len(idx)
-    e = np.concatenate([idx[:, [0, 1]], idx[:, [1, 2]], idx[:, [2, 0]]])
-    tri_of = np.tile(np.arange(n), 3)
-    key = np.sort(e, axis=1)
-    order = np.lexsort((key[:, 1], key[:, 0]))
-    key, tri_of = key[order], tri_of[order]
-    starts = np.flatnonzero(np.r_[True, np.any(key[1:] != key[:-1], axis=1)]) if len(key) else np.zeros(0, int)
-    return key, tri_of, starts
+    order, starts = edge_order(idx)
+    side, tri_of = np.divmod(order, max(1, len(idx)))
+    p, q = idx[tri_of, side], idx[tri_of, (side + 1) % 3]
+    return np.stack([np.minimum(p, q), np.maximum(p, q)], axis=1), tri_of, starts
 
 
 def normals(tris: np.ndarray) -> np.ndarray:
@@ -83,6 +97,9 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     lab = np.arange(n)
     if not len(a):
         return lab
+    got = vol_native.components(n, a, b)
+    if got is not None:
+        return got
     while True:
         la, lb = lab[a], lab[b]
         diff = la != lb
@@ -96,6 +113,11 @@ def _components(n: int, a: np.ndarray, b: np.ndarray) -> np.ndarray:
                 break
             lab = nxt
     return lab
+
+
+def _numbered(lab: np.ndarray) -> np.ndarray:
+    """Étiquettes (le plus petit rang de chaque morceau) → 0, 1, 2… dans l'ordre des premiers."""
+    return (np.cumsum(lab == np.arange(len(lab))) - 1)[lab]
 
 
 def _slivers(t: np.ndarray, idx: np.ndarray, a: np.ndarray, b: np.ndarray, keep: np.ndarray):
@@ -145,11 +167,7 @@ def segment(tris: np.ndarray, angle_deg: float = SHARP, groups=None) -> np.ndarr
     nrm = normals(t)
     keep = np.einsum('ij,ij->i', nrm[a], nrm[b]) >= math.cos(math.radians(angle_deg))
     a, b, keep = _slivers(t, idx, a, b, keep)
-    lab = _components(n, a[keep], b[keep])
-    _u, first, inv = np.unique(lab, return_index=True, return_inverse=True)
-    rank = np.empty(len(first), dtype=np.int64)
-    rank[np.argsort(first)] = np.arange(len(first))       # numérotées dans l'ordre des triangles
-    return rank[inv]
+    return _numbered(_components(n, a[keep], b[keep]))     # numérotées dans l'ordre des triangles
 
 
 def bodies(tris: np.ndarray) -> np.ndarray:
@@ -160,18 +178,14 @@ def bodies(tris: np.ndarray) -> np.ndarray:
     n = len(t)
     if not n:
         return np.zeros(0, dtype=np.int64)
-    _v, idx = merged_vertices(t)
-    # triangle ↔ sommet : deux triangles qui partagent un sommet sont du même corps
+    v, idx = merged_vertices(t)
+    # triangle ↔ sommet : chaque triangle est relié à celui que chacun de ses sommets a gardé — deux triangles qui
+    # partagent un sommet sont du même corps
     tri = np.repeat(np.arange(n), 3)
     vert = idx.ravel()
-    order = np.argsort(vert, kind='stable')
-    vs, ts = vert[order], tri[order]
-    same = vs[1:] == vs[:-1]
-    lab = _components(n, ts[:-1][same], ts[1:][same])
-    _u, first, inv = np.unique(lab, return_index=True, return_inverse=True)
-    rank = np.empty(len(first), dtype=np.int64)
-    rank[np.argsort(first)] = np.arange(len(first))
-    return rank[inv]
+    kept = np.empty(len(v), dtype=np.int64)
+    kept[vert] = tri
+    return _numbered(_components(n, tri, kept[vert]))
 
 
 def segment_owner(tris: np.ndarray, owner: np.ndarray, segments: np.ndarray) -> np.ndarray:

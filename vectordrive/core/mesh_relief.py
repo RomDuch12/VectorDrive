@@ -42,7 +42,7 @@ def mesh_relief(tris, spec: MeshReliefSpec, tool: int = 0, onto=None, at=(0.0, 0
     """Image du relief de la pièce ; `at` : coin bas-gauche (mm)."""
     import numpy as np
     from .typeart import _apply
-    from ..cam.advanced import heightmap_from_triangles
+    from .vol_native import heightmap
     T = oriented(tris, spec.view)
     if not len(T):
         return None
@@ -59,7 +59,7 @@ def mesh_relief(tris, spec: MeshReliefSpec, tool: int = 0, onto=None, at=(0.0, 0
     def field(X, Y):
         xs, ys = X[0], Y[:, 0]
         res = float(xs[1] - xs[0]) if len(xs) > 1 else spec.resolution
-        H = heightmap_from_triangles(T, float(xs[0]), float(ys[-1]), len(xs), len(ys), res)[::-1]
+        H = heightmap(T, float(xs[0]), float(ys[-1]), len(xs), len(ys), res)[::-1]
         ok = np.isfinite(H)
         return np.where(ok, H, 0.0), ok
     return _apply((float(lo[0]), float(lo[1]), float(hi[0]), float(hi[1])), spec, field, tool, onto,

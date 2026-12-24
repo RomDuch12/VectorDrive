@@ -496,6 +496,30 @@ def _color_of(tc: int | None, aci: int, d, layer: str, block_color: str | None) 
 INSERT_MAX = 500_000
 
 
+def _repeats(e, inserts: list):
+    """Le bloc posé `e`, ou chaque case de son tableau (MINSERT : rangées et colonnes) — comptées dans `inserts`, comme
+    les blocs imbriqués (`INSERT_MAX`)."""
+    if e.mcount <= 1:
+        yield e
+        return
+    for k, one in enumerate(e.multi_insert()):
+        if k and inserts[0] >= INSERT_MAX:
+            inserts[1] += 1
+            return
+        inserts[0] += k > 0
+        move = one.dxf.insert - e.dxf.insert
+        for a in one.attribs:                            # (ezdxf ne déplace que leur point de départ)
+            if a.dxf.hasattr('align_point'):
+                a.dxf.align_point += move
+        yield one
+
+
+def _attribs(e):
+    """Les attributs remplis d'un bloc posé (ATTRIB : repère, référence…), hors de ce qu'il contient."""
+    for a in e.attribs:
+        yield a.virtual_mtext_entity() if a.has_embedded_mtext_entity and not a.is_invisible else a
+
+
 #: écart au-delà duquel le contour d'un remplissage n'est pas le même tracé que le contour dessiné (mm)
 FILL_TOL = 0.01
 
@@ -655,7 +679,9 @@ def _read(path, fast=None) -> Document:
                     continue
                 inserts[0] += depth > 0                  # (un bloc posé à plat dans le dessin ne compte pas)
                 try:
-                    walk(e.virtual_entities(), lay, depth + 1, color)
+                    for one in _repeats(e, inserts):
+                        walk(one.virtual_entities(), lay, depth + 1, color)
+                        walk(_attribs(one), lay, depth + 1, color)
                 except Exception as ex:
                     doc.report.append(f'bloc {e.dxf.name} non éclaté : {ex}')
                 continue
@@ -922,10 +948,9 @@ def _write_contour(msp, c: Contour, attribs) -> None:
             break
     if ok:
         pts = [(s.start[0], s.start[1], b) for s, b in zip(c.segments, bulges)]
-        closed = c.closed and dist(c.end, c.start) < 1e-6
-        if not closed:
-            pts.append((c.end[0], c.end[1], 0.0))
-        msp.add_lwpolyline(pts, format='xyb', close=closed, dxfattribs=attribs)
+        if not (c.closed and dist(c.end, c.start) < 1e-6):
+            pts.append((c.end[0], c.end[1], 0.0))        # fermé sans revenir au départ : le dernier trait est celui
+        msp.add_lwpolyline(pts, format='xyb', close=c.closed, dxfattribs=attribs)    # de la fermeture (24/12)
         return
     # contour courbe : une seule SPLINE cubique (les droites deviennent des
     # Bézier dégénérées), pour qu'un contour reste une entité

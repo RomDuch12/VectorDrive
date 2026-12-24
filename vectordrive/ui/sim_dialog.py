@@ -195,6 +195,7 @@ class SimDialog(QDialog):
                 r, self.cut, self.gone = run(self, tr('Simulation de l\'usinage'), self._op_states, self._states, full, k)
             except Cancelled:
                 cancelled = True
+                self._states = dict(self._states)        # le calcul annulé finit en arrière-plan avec les siennes
                 self.after.blockSignals(True)
                 self.after.setCurrentIndex(0)
                 self.after.blockSignals(False)

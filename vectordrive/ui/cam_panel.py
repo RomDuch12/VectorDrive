@@ -3080,6 +3080,34 @@ def _faced_warm(panel, s, tps) -> None:
         panel._computing = was
 
 
+def _reversed_again(panel, tps: list) -> list:
+    """`tps`, les parcours refaits d'une opération dont la liste montrait le parcours inversé, inversés aussi."""
+    from ..cam.edit import reversed_toolpath
+    was = {t.op_id for t in panel.toolpaths if t.op_id and getattr(t, 'reversed', False)}
+    out = []
+    for t in tps:
+        if t.op_id in was and not getattr(t, 'reversed', False):
+            t = reversed_toolpath(t)
+            t.reversed = True
+        out.append(t)
+    if any(a is not b for a, b in zip(out, tps)):        # retournés entiers : liaisons basses et reprise refaites
+        strategies.apply_faced_all(panel.setup(), out)
+    return out
+
+
+def _linked_after(panel, s: model.CamSetup, op: model.Operation) -> set:
+    """Opérations liées après `op`, que `_relink_after` refait avec elle : leur empreinte, qui compte celles
+    d'avant, a changé sans que rien d'autre soit à refaire. Aucune si une autre opération a été ajoutée, éteinte
+    ou déplacée depuis le calcul : tout est alors à revoir."""
+    was, now = panel._memo('_inputs_states'), panel._inputs_state()
+    if not (isinstance(was, tuple) and len(was) == 3 and len(now) == 3) or \
+            [k for k in was[2] if k != op.id] != [k for k in now[2] if k != op.id]:
+        return set()
+    ids = [o.id for o in s.operations]
+    k = ids.index(op.id) if op.id in ids else len(ids)
+    return {o.id for o in s.operations[k + 1:] if o.enabled and o.link_previous}
+
+
 class OpsTable(QTableWidget):
     """La liste des opérations. Colonne large : le nom et l'outil se partagent la place ; étroite : l'outil et le nom
     gardent au moins la largeur de leur titre (22/12 : « Opération » coupé en « pérati » à 250 px), le reste défile."""
@@ -3594,7 +3622,13 @@ class CamPanel(QWidget):
         """Ce que `memo_of` a gardé, remis pour le document affiché (session
         reprise) ; rien de gardé (session d'avant) : `from_session`. Les
         parcours calculés avant une correction : `strategies.mend_kept`."""
-        if strategies.mend_kept(self.setup(), self._readable_paths()):
+        redo = [tp for tp in self.toolpaths if getattr(tp, 'whole_kept', False)]
+        if redo:                                         # gardés entiers : reprise, liaisons basses refaites
+            _faced_warm(self, self.setup(), self.toolpaths)
+            strategies.apply_faced_all(self.setup(), self.toolpaths)
+            for tp in redo:
+                tp.whole_kept = False
+        if strategies.mend_kept(self.setup(), self._readable_paths()) or redo:
             self.display(self.toolpaths)                 # (leurs avertissements)
         if not isinstance(d, dict):
             self.from_session()
@@ -3688,18 +3722,25 @@ class CamPanel(QWidget):
         tools = {str(t.get('id')): t for t in fao.get('tools') or [] if isinstance(t, dict)}
         rest = {k: v for k, v in fao.items() if k not in ('operations', 'tools', 'post', 'post_options', 'arc_fit')}
         ops, before = {}, []
+        raw = fao.get('stock2d')
+        high, faced = bool(isinstance(raw, dict) and raw.get('kind') and raw.get('top')), False
         for d in fao.get('operations') or []:
             if isinstance(d, dict) and d.get('enabled', True) and d.get('instruction') != 'externe':
                 mine = {k: v for k, v in d.items() if k not in ('enabled', 'name', 'restart_from', 'restart_to',
                                                                 'restart_sig', 'link_group', 'link_color')}
                 own = strategies._digest((mine, tools.get(str(d.get('tool_id'))), tools.get(str(d.get('ref_tool_id')))))
                 # poche, seulement le reste : les opérations d'avant comptent aussi (retouchées, ou l'ordre changé)
-                after = d.get('rest_previous') or (d.get('kind') == 'prismatique' and d.get('prism_rest')) or (
+                after = d.get('link_previous') or d.get('rest_previous') or (
+                    d.get('kind') == 'prismatique' and d.get('prism_rest')) or (
                     d.get('kind') in ('reste', 'vcarve') and d.get('relief_band') and d.get('finish_skip_frame')
                     and d.get('ref_tool_id') and (d.get('gamme_rule') or 0) >= 885)   # (relief, gamme : relief8)
                 ops[str(d.get('id', ''))] = strategies._digest((own, before)) if after and \
                     own is not None and None not in before else own
                 before = before + [own]
+                if high:                                 # brut au-dessus de la plaque : surfacé avant elle, ou non
+                    k = str(d.get('id', ''))             # (`strategies.stock_top` : ses dégagements en dépendent)
+                    ops[k] = strategies._digest((ops[k], faced)) if ops[k] is not None else None
+                    faced = faced or d.get('kind') == 'surfacage' and not d.get('items') and not d.get('sources')
         state = (strategies._doc_signature(doc), strategies._digest(rest), ops)
         if state[0] is None or state[1] is None or None in ops.values():
             return ('?', next(_UNIQUE))
@@ -3855,6 +3896,8 @@ class CamPanel(QWidget):
             nxt = i
         out += [((i, 0, 0), tp) for i, tp in enumerate(old) if not tp.op_id]
         tps = [tp for _k, tp in sorted(out, key=lambda e: e[0])]
+        if any(getattr(tp, 'reversed', False) for tp in tps):    # retournés entiers (voir `_reversed_again`)
+            strategies.apply_faced_all(self.setup(), tps)
         self.display(tps)
         return tps
 
@@ -7552,7 +7595,7 @@ class CamPanel(QWidget):
         was = self._memo('_surface_states')              # en sont d'avant, même s'il revient comme il était
         if was is not None and was != surface2d.state(self.doc):
             self._remember('_surface_states', ('?',))
-        redo = self._rest_after(s, op)                   # « seulement le reste » d'après : refaites avec elle
+        redo = self._rest_after(s, op) | _linked_after(self, s, op)     # d'après elle : refaites avec elle
         if self._inputs_changed(self._memo('_inputs_states'), self._inputs_state(), skip={op.id} | redo, new=False):
             self._remember('_inputs_states', '?')        # objet, outil, autre opération retouchés : d'avant
         op = next((o for o in s.operations if o.id == op.id), op)
@@ -7587,6 +7630,8 @@ class CamPanel(QWidget):
         tps = self._relink_after(s, op, tps)
         _faced_warm(self, s, tps)                        # (leurs zones : dans le fil de calcul, 15/12)
         strategies.apply_faced_all(s, tps)               # liaisons basses : à jour de ce surfaçage, ou d'après lui
+        tps = _reversed_again(self, tps)
+        tp = next(t for t in tps if t.op_id == op.id)
         done = self._memo('_computed')                   # rien de calculé avant : la liste compte
         self._remember('_computed', (done if done is not None else {t.op_id for t in tps if t.op_id}) | {op.id})
         whole = self._memo('_whole')                     # calculée sur tous ses objets, même en mode sélection
@@ -7599,9 +7644,7 @@ class CamPanel(QWidget):
         if was is None or (isinstance(was, tuple) and len(was) == 3 and len(now) == 3):   # des opérations :
             if len(now) == 3:                            # celle-ci à jour, les autres comme elles étaient (une
                 have = {t.op_id for t in tps if t.op_id} if was is None else set(was[2])  # ajoutée sans
-                ops = {k: v for k, v in now[2].items() if k in have and k != op.id}       # calcul : refaite)
-                if op.id in now[2]:
-                    ops[op.id] = now[2][op.id]
+                ops = {k: v for k, v in now[2].items() if k in have or k == op.id}        # calcul : refaite)
                 for k in getattr(self, '_relink_stale', ()):     # recalcul annulé : l'ancien parcours n'est pas
                     if k in ops:                                 # à jour (refait avant l'écriture)
                         ops[k] = '?'
@@ -8860,6 +8903,9 @@ class CamPanel(QWidget):
         tp = reversed_toolpath(self.toolpaths[r])
         tp.reversed = not getattr(self.toolpaths[r], 'reversed', False)     # gardé si tout est recalculé
         self.toolpaths[r] = tp
+        s = self.setup()                                 # ses liaisons basses, sa reprise : comme au programme
+        _faced_warm(self, s, self.toolpaths)
+        strategies.apply_faced_all(s, self.toolpaths)
         self.display(self.toolpaths)
         self.paths.setCurrentRow(r)
 

@@ -29,6 +29,7 @@ from typing import Dict, List, Tuple
 
 import numpy as np
 
+from ...core import vol_native
 from .stepread import StepError, Ref, lire_entites, _Modele, EPS
 from .dxfimport import Cancelled
 
@@ -66,6 +67,12 @@ def appliquer(T, pts):
     return pts @ T[0].T + T[1]
 
 
+def _croix(a, b) -> np.ndarray:
+    """`np.cross` de deux vecteurs de 3 nombres, même résultat : des milliers de repères par fichier."""
+    (ax, ay, az), (bx, by, bz) = a.tolist(), b.tolist()
+    return np.array([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx])
+
+
 def _cadre_brut(mod: _Modele, ref):
     """Le repère AXIS2_PLACEMENT_3D d'une entité, en coordonnées du
     fichier (transformation courante NON appliquée), comme transformation
@@ -82,8 +89,7 @@ def _cadre_brut(mod: _Modele, ref):
             else np.array([0.0, 1.0, 0.0])
         u = u - np.dot(u, w) * w
     u = u / np.linalg.norm(u)
-    v = np.cross(w, u)
-    return (np.column_stack([u, v, w]), loc)
+    return (np.column_stack([u, _croix(w, u), w]), loc)
 
 
 def _point_brut(mod, ref):
@@ -1105,9 +1111,12 @@ class _Grille(_Param):
         self.pas_v = (v1 - v0) * self.sv / n
 
     def _brut(self, P):
+        idx = vol_native.nearest(self._g_p, P)
         d2 = ((self._g_p[None, :, :] - P[:, None, :]) ** 2).sum(axis=2) \
-            if len(P) * len(self._g_p) < 4e6 else None
-        if d2 is None:
+            if idx is None and len(P) * len(self._g_p) < 4e6 else None
+        if idx is not None:
+            pass
+        elif d2 is None:
             idx = np.array([int(np.argmin(((self._g_p - p) ** 2).sum(axis=1)))
                             for p in P])
         else:
@@ -1311,6 +1320,9 @@ def _bases(p, U, u):
 
 
 def _eval_bspline_surface(pu, pv, P, W, U, V, UV):
+    got = vol_native.bspline(pu, pv, P, W, U, V, UV)
+    if got is not None:
+        return got
     ku, Nu = _bases(pu, U, UV[:, 0])
     kv, Nv = _bases(pv, V, UV[:, 1])
     num = np.zeros((len(UV), 3))
@@ -1332,7 +1344,7 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
     côté de ses boucles, `sens_tri` (None : le même) tourne les triangles
     vers l'extérieur de la matière, `miroir` : placement indirect."""
     import shapely
-    from shapely.geometry import Polygon, box
+    from shapely.geometry import Polygon
     from shapely.validation import make_valid
 
     loops = []
@@ -1434,34 +1446,32 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
         pv = param.pas_v or (y1 - y0 + 1)
         nu = max(1, min(200, int(math.ceil((x1 - x0) / pu))))
         nv = max(1, min(200, int(math.ceil((y1 - y0) / pv))))
-        if nu * nv > 1:
-            morceaux = []
-            for i in range(nu):
-                for j in range(nv):
-                    cel = box(x0 + (x1 - x0) * i / nu,
-                              y0 + (y1 - y0) * j / nv,
-                              x0 + (x1 - x0) * (i + 1) / nu,
-                              y0 + (y1 - y0) * (j + 1) / nv)
-                    inter = poly.intersection(cel)
-                    if not inter.is_empty and inter.area > 0:
-                        morceaux.append(inter)
-    tris = []
-    for m in morceaux:
-        geoms = getattr(m, 'geoms', [m])
-        for g in geoms:
-            if g.geom_type != 'Polygon' or g.area <= 0:
-                continue
-            cdt = shapely.constrained_delaunay_triangles(g)
-            for tri in getattr(cdt, 'geoms', []):
-                c = np.array(tri.exterior.coords)[:3]
-                if len(c) == 3:
-                    tris.append(c)
-    if not tris:
+        if nu * nv > 1:                                  # toutes les cellules d'un coup, rangées par i puis j
+            i, j = (k.ravel() for k in np.meshgrid(np.arange(nu), np.arange(nv), indexing='ij'))
+            morceaux = shapely.intersection(poly, shapely.box(
+                x0 + (x1 - x0) * i / nu, y0 + (y1 - y0) * j / nv,
+                x0 + (x1 - x0) * (i + 1) / nu, y0 + (y1 - y0) * (j + 1) / nv))
+            morceaux = morceaux[shapely.area(morceaux) > 0]
+    tris = _delaunay(morceaux)
+    if not len(tris):
         return None
-    UV = _dans_le_sens(np.array(tris), sens_face if sens_tri is None else sens_tri, miroir).reshape(-1, 2)
+    UV = _dans_le_sens(tris, sens_face if sens_tri is None else sens_tri, miroir).reshape(-1, 2)
     if len(UV) > 3 * _MAX_TRI_FACE:
         UV = UV[:3 * _MAX_TRI_FACE]
     return _sur_le_bord(param, boucles, UV).reshape(-1, 3, 3)
+
+
+def _delaunay(morceaux) -> np.ndarray:
+    """Triangles (n, 3, 2) des polygones de `morceaux`, dans leur ordre : un
+    seul appel pour tous, au lieu de plusieurs objets par triangle (24/12 :
+    la moitié de la lecture d'un STEP)."""
+    import shapely
+    g = shapely.get_parts(np.asarray(morceaux, dtype=object))
+    g = g[(shapely.get_type_id(g) == 3) & (shapely.area(g) > 0)]
+    t = shapely.get_exterior_ring(shapely.get_parts(shapely.constrained_delaunay_triangles(g)))
+    c = shapely.get_coordinates(t)
+    debut = np.cumsum(np.r_[0, shapely.get_num_coordinates(t)])[:-1]
+    return c[debut[:, None] + np.arange(3)]
 
 
 def _miroir(T) -> bool:
@@ -1567,11 +1577,19 @@ def _sur_le_bord(param, boucles, UV):
 
     def cle(u, v):
         return (mod(u, P) if P else round(u, 7), mod(v, Pv) if Pv else round(v, 7))
+    bords = [(param.uv(pts), np.asarray(pts, dtype=float)) for pts, _e in boucles if len(pts) >= 2]
+    if not bords:
+        return XYZ
+    rang = vol_native.seam(UV, np.concatenate([b[0] for b in bords]), P, Pv)
+    if rang is not None:
+        pris = rang >= 0
+        XYZ[pris] = np.concatenate([b[1] for b in bords])[rang[pris]]
+        if not pris.all():
+            _sur_les_cordes(param, boucles, UV, XYZ, np.flatnonzero(~pris))
+        return XYZ
     exacts = {}
-    for pts, _e in boucles:
-        if len(pts) < 2:
-            continue
-        for (u, v), q in zip(param.uv(pts).tolist(), np.asarray(pts, dtype=float).tolist()):
+    for uv, pts in bords:
+        for (u, v), q in zip(uv.tolist(), pts.tolist()):
             exacts.setdefault(cle(u, v), q)
     if exacts:
         loose = []

@@ -102,10 +102,15 @@ def _manifest(source: str) -> dict | None:
         return None
     except (OSError, ValueError) as ex:
         raise UpdateError(f'manifeste illisible : {ex}') from ex
+    if not isinstance(data, dict):
+        raise UpdateError('manifeste illisible : ce n’est pas une fiche de version')
     for k in ('version', 'installer', 'sha256'):
         if not data.get(k):
             raise UpdateError(f'manifeste incomplet : « {k} » manquant')
-    return data
+    for k in ('version', 'installer', 'sha256', 'portable', 'portable_sha256'):
+        if data.get(k) and not isinstance(data[k], str):
+            raise UpdateError(f'manifeste incorrect : « {k} » n’est pas un texte')
+    return {**data, **{k: '' for k in ('notes', 'date') if not isinstance(data.get(k), str)}}
 
 
 @dataclass
@@ -202,6 +207,8 @@ def _from_manifest(source: str, data: dict) -> Update:
     from .portable import is_portable
     if is_portable() and data.get('portable') and data.get('portable_sha256'):
         inst, sha, port = data['portable'], data['portable_sha256'], True
+    elif is_portable():                                  # l'installateur ne met pas à jour un dossier portable
+        raise UpdateError(f"version {data['version']} publiée sans archive portable : rien à installer ici")
     if is_url(source):
         inst = urllib.parse.urljoin(source.rstrip('/') + '/', inst)
     elif not pathlib.Path(inst).is_absolute():

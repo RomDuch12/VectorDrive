@@ -1567,6 +1567,7 @@ class OptionsDialog(QDialog):
                               'définit register)'),
                    'reserve': tr('nom réservé à VectorDrive'),
                    'chemin': tr('chemin qui sortirait du dossier des plugins'),
+                   'version': tr('il ne va pas avec cette version de VectorDrive'),
                    'paquet': tr('paquet qui n’est pas un plugin : sa place est dans le dossier _lib de '
                                 'l’archive')}.get(ex.kind, ex.kind)
             self.plugin_status.setText(tr('Plugin non ajouté : {0} ({1}).').format(why, ex.detail))

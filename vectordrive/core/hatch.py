@@ -74,17 +74,15 @@ def _lines(polys: list[np.ndarray], spacing: float, angle: float) -> list[tuple]
     a = math.radians(angle)
     ca, sa = math.cos(a), math.sin(a)
     # repère tourné : les traits deviennent horizontaux
-    edges = []
-    for P in polys:
-        if len(P) < 3:
-            continue
-        x = P[:, 0] * ca + P[:, 1] * sa
-        y = -P[:, 0] * sa + P[:, 1] * ca
-        q = np.stack([x, y], 1)
-        edges.append(np.concatenate([q, np.roll(q, -1, axis=0)], 1))
-    if not edges:
+    polys = [P for P in polys if len(P) >= 3]
+    if not polys:
         return []
-    E = np.concatenate(edges)                 # (n, 4) : x0 y0 x1 y1
+    P = np.concatenate(polys)                 # tous les contours d'un coup ; le suivant du dernier point est le premier
+    ends = np.cumsum([len(q) for q in polys])
+    after = np.arange(1, len(P) + 1)
+    after[ends - 1] = np.concatenate([[0], ends[:-1]])
+    q = np.stack([P[:, 0] * ca + P[:, 1] * sa, -P[:, 0] * sa + P[:, 1] * ca], 1)
+    E = np.concatenate([q, q[after]], 1)      # (n, 4) : x0 y0 x1 y1
     y0, y1 = E[:, 1], E[:, 3]
     lo, hi = float(min(y0.min(), y1.min())), float(max(y0.max(), y1.max()))
     k0, k1 = math.floor(lo / spacing) + 1, int(math.ceil(hi / spacing))      # traits k0 … k1 - 1
@@ -127,7 +125,8 @@ def _lines(polys: list[np.ndarray], spacing: float, angle: float) -> list[tuple]
         Bs.append(B)
         Ys.append(np.full(len(A), int(ks[s0]) * spacing))
     A, B, Y = np.concatenate(As), np.concatenate(Bs), np.concatenate(Ys)
-    return list(zip(zip(A * ca - Y * sa, A * sa + Y * ca), zip(B * ca - Y * sa, B * sa + Y * ca)))
+    ax, ay, bx, by = ((v * p + Y * q).tolist() for v, p, q in ((A, ca, -sa), (A, sa, ca), (B, ca, -sa), (B, sa, ca)))
+    return list(zip(zip(ax, ay), zip(bx, by)))   # des nombres ordinaires : le moteur natif les lit, un np.float64 non
 
 
 def _motif(bounds, s: float, pattern: str) -> list[list[tuple[float, float]]]:
@@ -162,13 +161,12 @@ def _motif(bounds, s: float, pattern: str) -> list[list[tuple[float, float]]]:
         h = math.sqrt(3) * s
         cols = int(math.ceil((x1 - x0) / (1.5 * s))) + 3
         rws = int(math.ceil((y1 - y0) / h)) + 3
+        arm = [(s * math.cos(math.radians(60 * a)), s * math.sin(math.radians(60 * a))) for a in range(4)]
         for i in range(-1, cols):
+            cx = x0 + i * 1.5 * s
             for j in range(-1, rws):
-                cx = x0 + i * 1.5 * s
                 cy = y0 + j * h + (i % 2) * h / 2
-                pts = [(cx + s * math.cos(math.radians(60 * a)), cy + s * math.sin(math.radians(60 * a)))
-                       for a in range(4)]
-                out.append(pts)                      # trois côtés : les voisins font les autres
+                out.append([(cx + dx, cy + dy) for dx, dy in arm])   # trois côtés : les voisins font les autres
     return out
 
 
@@ -176,7 +174,6 @@ def _pattern_path(region: Path, spec: HatchSpec) -> Path:
     """Motif découpé dans les contours fermés (pair-impair), tourné de `angle`."""
     import shapely
     from shapely.affinity import rotate
-    from shapely.geometry import LineString
     from .geom import polyline
     from .pathops import _to_shapely
     reg = _to_shapely(region)
@@ -184,16 +181,16 @@ def _pattern_path(region: Path, spec: HatchSpec) -> Path:
         return Path()
     c = reg.centroid
     back = rotate(reg, -spec.angle, origin=c)
-    lines = [LineString(p) for p in _motif(back.bounds, spec.spacing, spec.pattern) if len(p) >= 2]
+    lines = _motif(back.bounds, spec.spacing, spec.pattern)      # toutes de même longueur dans un motif
     if not lines:
         return Path()
-    cut = shapely.intersection(shapely.union_all(lines), back)
+    cut = shapely.intersection(shapely.union_all(shapely.linestrings(np.asarray(lines, float))), back)
     cut = rotate(cut, spec.angle, origin=c)
-    out = []
-    for g in shapely.get_parts(shapely.line_merge(cut) if not cut.is_empty else cut):
-        if g.geom_type == 'LineString' and g.length > 1e-9:
-            out.append(polyline([tuple(xy) for xy in g.coords]))
-    return Path(out)
+    parts = shapely.get_parts(shapely.line_merge(cut) if not cut.is_empty else cut)
+    parts = parts[(shapely.get_type_id(parts) == 1) & (shapely.length(parts) > 1e-9)]
+    pts = [(x, y) for x, y in shapely.get_coordinates(parts).tolist()]
+    ends = np.cumsum(shapely.get_num_coordinates(parts)).tolist()
+    return Path([polyline(pts[a:b]) for a, b in zip([0] + ends, ends)])
 
 
 def pattern_lines(spec: HatchSpec) -> list:
@@ -265,10 +262,10 @@ def build_from(source: Path, spec: HatchSpec, tool: int = 0) -> Group | None:
     from .memory import bulk
     with bulk():                                     # des dizaines de milliers de traits : le ramasse-miettes attend
         lines = Shape(path=hatch_path(source, spec), tool=tool, name='Hachures')
-    lines.path.bbox()                                # encombrement et longueurs (barre d'état, Cotes) : calculés ici
-    for p in (source, lines.path):                   # (fil de travail), gardés avec les tracés neufs — rien n'est
-        p.length()                                   # écrit dans les contours du dessin
-        p.lengths()
+        lines.path.bbox()                            # encombrement et longueurs (barre d'état, Cotes) : calculés ici
+        for p in (source, lines.path):               # (fil de travail), gardés avec les tracés neufs — rien n'est
+            p.length()                               # écrit dans les contours du dessin
+            p.lengths()
     g = Group(children=[src, lines], tool=tool, name='Hachures')
     g.extra['hatch'] = spec.to_dict()
     return g

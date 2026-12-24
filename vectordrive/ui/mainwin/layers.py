@@ -201,7 +201,22 @@ class LayersMixin:
         if i >= 0:
             self.layer_tabs.setCurrentIndex(i)
 
+    def drop_hidden_selection(self) -> None:
+        """Un calque vient d'être masqué : ses objets quittent la sélection (24/12). Choisis sans qu'on les voie, ils
+        étaient effacés par Suppr, déplacés aux flèches, envoyés dans un autre calque. (« Inverser la visibilité »,
+        verrouiller et les onglets de calques le faisaient déjà.)"""
+        from ..canvas import _leaves
+        sel = self.canvas.selection
+        if not sel:
+            return
+        off = [it for L in self.canvas.doc.layers if not L.visible for it in L.items]
+        gone = {id(x) for x in off} | {id(x) for x in _leaves(off)}
+        keep = [it for it in sel if id(it) not in gone]
+        if len(keep) != len(sel):
+            self.canvas.select(keep)
+
     def _layers_visibility_changed(self) -> None:
+        self.drop_hidden_selection()
         if hasattr(self, 'layer_list') and self.layer_list.isVisible():
             self._fill_layer_list()
         elif hasattr(self, 'layer_check_all'):

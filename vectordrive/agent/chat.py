@@ -107,6 +107,10 @@ FOLDERS_NOTE = (
     "drawings; you cannot open a drawing found there: give its path, the user opens it.")
 
 
+#: ce que la discussion garde d'une réponse vide du modèle
+NO_ANSWER = '(no answer)'
+
+
 class Stopped(Exception):
     """L'utilisateur a arrêté la demande en cours."""
 
@@ -570,7 +574,9 @@ class _Anthropic:
             for _step in range(self.conv.max_steps):
                 msg = self._turn()
                 said += [b.text for b in msg.content if b.type == 'text']
-                self.messages.append({'role': 'assistant', 'content': msg.content})
+                # une réponse vide est refusée dans la demande suivante : jamais gardée telle quelle
+                self.messages.append({'role': 'assistant',
+                                      'content': msg.content or [{'type': 'text', 'text': NO_ANSWER}]})
                 if msg.stop_reason == 'pause_turn':
                     continue
                 uses = [b for b in msg.content if b.type == 'tool_use']
@@ -585,7 +591,7 @@ class _Anthropic:
                 self._answer(uses)
             return '\n'.join(said + [self.conv.note('steps')])
         except Stopped:
-            self._close()
+            self._close(text)
             raise
 
     def _answer(self, uses: list, cut: bool = False) -> None:
@@ -610,12 +616,16 @@ class _Anthropic:
         if stopped:
             raise Stopped()
 
-    def _close(self) -> None:
-        """Arrêté pendant un tour du modèle : une demande restée sans réponse est retirée (les résultats d'outils
-        déjà rendus restent : la demande suivante s'y ajoute)."""
+    def _close(self, text: str) -> None:
+        """Arrêté pendant un tour du modèle : la demande `text`, restée sans réponse, est retirée (les résultats
+        d'outils déjà rendus restent : la demande suivante s'y ajoute)."""
         last = self.messages[-1] if self.messages else None
-        if last and last['role'] == 'user' and isinstance(last['content'], str):
+        if not last or last['role'] != 'user':
+            return
+        if isinstance(last['content'], str):
             self.messages.pop()
+        elif last['content'] and last['content'][-1] == {'type': 'text', 'text': text}:
+            last['content'].pop()                        # jointe à des résultats d'outils ou à une demande en panne
 
 
 # --- ChatGPT (OpenAI) : le SDK officiel, l'API Responses ----------------------------------------------------
@@ -769,6 +779,17 @@ class _Chat:
         return len(self.messages) > 1
 
     def send(self, text: str) -> str:
+        try:
+            return self._send(text)
+        except Stopped:                                  # arrêtée sans réponse : pas refaite avec la suivante
+            last = self.messages[-1]
+            if last['role'] == 'user' and last['content'] == text:
+                self.messages.pop()
+            elif last['role'] == 'user' and last['content'].endswith('\n\n' + text):
+                last['content'] = last['content'][:-len(text) - 2]
+            raise
+
+    def _send(self, text: str) -> str:
         last = self.messages[-1]
         if last['role'] == 'user':                       # la demande d'avant restée sans réponse (panne)
             last['content'] = f"{last['content']}\n\n{text}"
@@ -789,7 +810,8 @@ class _Chat:
             if isinstance(content, list):                # des morceaux typés : le texte seulement
                 content = ''.join(p.get('text', '') for p in content if isinstance(p, dict))
             calls = msg.get('tool_calls') or []
-            keep = {'role': 'assistant', 'content': content}
+            # ni texte ni outil : le service refuserait ce message dans la demande suivante
+            keep = {'role': 'assistant', 'content': content or ('' if calls else NO_ANSWER)}
             if calls:
                 keep['tool_calls'] = calls
             self.messages.append(keep)

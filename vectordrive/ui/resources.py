@@ -44,7 +44,7 @@ def usage() -> dict:
     mb = 1024 * 1024
     return {'process': process_memory_mb(),
             'thumbs': _PREVIEWS.used / mb, 'thumbs_budget': _PREVIEWS.budget / mb,
-            'sims': sum(s.H.nbytes for s in simulate._SIM_CACHE.values()) / mb,
+            'sims': simulate.cache_used() / mb,
             'sims_budget': simulate.SIM_CACHE_BYTES / mb,
             'paths': len(strategies._TP_CACHE),
             'glyphs': fonts.glyph.cache_info().currsize}
@@ -68,7 +68,7 @@ def clear_all() -> None:
     from .symbols import _PREVIEWS, release_preview_processes
     _PREVIEWS.clear()
     release_preview_processes(force=True)             # processus des vignettes : rendus aussi
-    simulate._SIM_CACHE.clear()
+    simulate.clear_cache()
     strategies.clear_toolpath_cache()
     fonts.glyph.cache_clear()
     import gc

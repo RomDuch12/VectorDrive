@@ -43,7 +43,9 @@ import dataclasses
 import datetime as dt
 import json
 import math
+import re
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 
 from ..core import geom, text
 from ..core.geom import Affine, Path
@@ -348,30 +350,88 @@ def is_color(v) -> bool:
     return len(s) == 7 and s[0] == '#' and all(ch in '0123456789abcdefABCDEF' for ch in s[1:])
 
 
-def _num(v, default=None):
-    """Un nombre (virgule ou point, espaces des milliers) ; illisible ou infini : `default`."""
-    try:
-        n = float(str(v).replace(',', '.').replace(' ', '').replace(' ', '')) if v not in (None, '') else None
-    except (TypeError, ValueError):
+def cents(v: float, decimals: int = 2) -> float:
+    """Un montant arrondi comme en comptabilité : la moitié s'éloigne de zéro (498,705 → 498,71 ; un avoir de même). Le
+    seul arrondi des devis, appelé aussi par les modules : `round` va au chiffre pair, ou au hasard du binaire. Le bruit
+    des calculs (498,70499999999998) est d'abord retiré, à 14 chiffres. Jamais « -0 »."""
+    v = float(v)
+    if not math.isfinite(v):
+        return v
+    v = round(v, max(int(decimals), min(9, 14 - len(str(int(abs(v)))))))
+    return float(Decimal(repr(v)).quantize(Decimal(1).scaleb(-int(decimals)), ROUND_HALF_UP)) + 0.0
+
+
+#: ce qui peut suivre un nombre selon la case, blancs retirés. « 25 € TTC », « 2 k€ », « 25 $ » restent illisibles : lus
+#: tels quels, ils seraient faux
+MONEY, PIECES, PERCENT = r'(?:€|euros?|eur)?(?:ht)?', r'(?:pi[eè]ces?|p?cs|pces?|pc|unit[eé]s?|u|exemplaires?|ex)\.?', '%'
+
+
+def _num(v, default=None, unit: str = ''):
+    """Un nombre (virgule ou point, séparateurs des milliers, `unit` à la fin) ; vide, illisible ou infini : `default`."""
+    if v is None:
         return default
-    return n if n is not None and math.isfinite(n) else default
+    s = ''.join(str(v).split()).casefold()               # tous les blancs : espace, insécable, fine insécable
+    if unit:
+        s = re.sub(rf'(?<=[0-9.,]){unit}$', '', s)
+    for mil, dec in (('.', ','), (',', '.')):            # « 1.234,50 », « 1,234.50 », « 1.234.567 » ; « 1.234 » : 1,234
+        if (dec in s or s.count(mil) > 1) and re.fullmatch(rf'[+-]?\d{{1,3}}(\{mil}\d{{3}})+(\{dec}\d*)?', s):
+            s = s.replace(mil, '')
+            break
+    try:
+        n = float(s.replace(',', '.'))
+    except ValueError:
+        return default
+    return n if math.isfinite(n) else default
+
+
+def _bad(v, unit: str = '') -> bool:
+    """Une case remplie qu'on ne sait pas lire (vide : ce n'est pas une erreur)."""
+    return v is not None and bool(str(v).strip()) and _num(v, None, unit) is None
+
+
+def unreadable(data) -> list:
+    """Les nombres du devis qu'on ne sait pas lire et qui compteraient dans un prix, dits à l'utilisateur ; [] sinon."""
+    d = normalized(data)
+    out = []
+
+    def say(where, what, v):
+        out.append(tr('Page du devis : {0}, {1} « {2} » illisible, non compté').format(where, what, str(v).strip()))
+    for i, line in enumerate(d['lignes'], 1):
+        where = tr('ligne {0}').format(i)
+        keys = [('total', MONEY)]
+        if _num(line.get('total'), None, MONEY) is None:     # sinon le total de la ligne suffit
+            keys += [('quantite', PIECES), ('prix_unitaire', MONEY), ('remise', PERCENT)]
+        for k, unit in keys:
+            if _bad(line.get(k), unit):
+                say(where, tr(COLUMNS[k][0]), line[k])
+        opt = line.get('option')
+        if isinstance(opt, dict) and _bad(opt.get('total'), MONEY):
+            say(where, str(opt.get('libelle') or '').strip() or tr('option'), opt['total'])
+    for x in d.get('delais') or ():
+        for k, what, unit in (('total', tr('Total HT'), MONEY), ('majoration', tr('majoration'), PERCENT)):
+            if _bad(x.get(k), unit):
+                say(str(x.get('libelle') or x['cle']).strip(), what, x[k])
+    if d.get('port_illisible'):
+        out.append(tr('Page du devis : {0} « {1} » illisible, non compté').format(tr('Frais de port'),
+                                                                                  d['port_illisible']))
+    return out[:4] + ([tr('Page du devis : {0} autre(s) nombre(s) illisible(s)').format(len(out) - 4)] if out[4:] else [])
 
 
 def line_total(line: dict) -> float:
     """Le total HT d'une ligne : le sien, sinon quantité × prix unitaire, remise de la ligne déduite."""
-    t = _num(line.get('total'))
+    t = _num(line.get('total'), None, MONEY)
     if t is not None:
         return t
-    q = _num(line.get('quantite'), 1.0)
-    pu = _num(line.get('prix_unitaire'), 0.0)
-    r = _num(line.get('remise'), 0.0)
+    q = _num(line.get('quantite'), 1.0, PIECES)
+    pu = _num(line.get('prix_unitaire'), 0.0, MONEY)
+    r = _num(line.get('remise'), 0.0, PERCENT)
     return q * pu * (1 - r / 100)
 
 
 def port_of(data) -> dict | None:
     """Les frais de port du devis : {'libelle', 'montant' (HT), 'logo'} ; None s'il n'en donne pas (0, illisible)."""
     p = data.get('port') if isinstance(data, dict) else None
-    v = _num(p.get('montant')) if isinstance(p, dict) else None
+    v = _num(p.get('montant'), None, MONEY) if isinstance(p, dict) else None
     if v is None or v <= 0:
         return None
     return {'libelle': str(p.get('libelle') or '').strip(), 'montant': v, 'logo': str(p.get('logo') or '')}
@@ -389,6 +449,10 @@ def normalized(data) -> dict:
     port = port_of(d)
     if port:                                             # 22/12
         out['port'] = port
+    elif isinstance(d.get('port'), dict) and _bad(d['port'].get('montant'), MONEY):
+        out['port_illisible'] = str(d['port']['montant']).strip()    # pas de port, mais dit (`unreadable`)
+    elif d.get('port_illisible'):                        # (devis déjà passé ici)
+        out['port_illisible'] = str(d['port_illisible'])
     lines = d.get('lignes') or []
     out['lignes'] = [dict(x) for x in lines if isinstance(x, dict) and any(str(v).strip() for v in x.values())]
     return out
@@ -408,12 +472,12 @@ def totals(data: dict, layout: QuoteLayout) -> dict:
     sont la somme des montants écrits. TVA décochée : pas de TVA (TTC = HT). Avec des frais de port, 'port' en plus :
     hors remise et hors 'ht', compris dans la TVA et le TTC."""
     d = int(layout.decimals)
-    brut = round(sum(round(line_total(x), d) for x in normalized(data)['lignes']), d)
-    remise = round(brut * float(layout.discount) / 100, d)
-    ht = round(brut - remise, d)
-    port = round((port_of(data) or {}).get('montant', 0.0), d)
-    tva = round((ht + port) * float(layout.tva) / 100, d) if layout.show_tva else 0.0
-    return dict({'brut': brut, 'remise': remise, 'ht': ht, 'tva': tva, 'ttc': round(ht + port + tva, d)},
+    brut = cents(sum(cents(line_total(x), d) for x in normalized(data)['lignes']), d)
+    remise = cents(brut * float(layout.discount) / 100, d)
+    ht = cents(brut - remise, d)
+    port = cents((port_of(data) or {}).get('montant', 0.0), d)
+    tva = cents((ht + port) * float(layout.tva) / 100, d) if layout.show_tva else 0.0
+    return dict({'brut': brut, 'remise': remise, 'ht': ht, 'tva': tva, 'ttc': cents(ht + port + tva, d)},
                 **({'port': port} if port else {}))
 
 
@@ -443,16 +507,16 @@ def delay_rows(data, layout: QuoteLayout) -> list:
             or tr(DELAY_LABELS.get(k, k))
         dur = str(g.get('duree') or '').strip() or str(own.get('duree') or '').strip() \
             or (tr(DELAY_DURATIONS[k]) if k in DELAY_DURATIONS else '')
-        total = _num(g.get('total'))
+        total = _num(g.get('total'), None, MONEY)
         if total is not None:
-            ht = round(total, dec)                       # la remise arrondie comme dans `totals` : au centime près, le
-            ht = round(ht - round(ht * float(L.discount) / 100, dec), dec)     # prix du délai est le HT de la page
+            ht = cents(total, dec)                       # la remise arrondie comme dans `totals` : au centime près, le
+            ht = cents(ht - cents(ht * float(L.discount) / 100, dec), dec)     # prix du délai est le HT de la page
         else:
-            maj = _num(g.get('majoration'), _num(own.get('majoration'), 0.0))
-            ht = round(ht_page * (1 + maj / 100), dec)
-        ht = round(ht + port, dec)
-        tva = round(ht * float(L.tva) / 100, dec) if L.show_tva else 0.0
-        out.append({'cle': k, 'libelle': lab, 'duree': dur, 'ht': ht, 'ttc': round(ht + tva, dec)})
+            maj = _num(g.get('majoration'), _num(own.get('majoration'), 0.0), PERCENT)
+            ht = cents(ht_page * (1 + maj / 100), dec)
+        ht = cents(ht + port, dec)
+        tva = cents(ht * float(L.tva) / 100, dec) if L.show_tva else 0.0
+        out.append({'cle': k, 'libelle': lab, 'duree': dur, 'ht': ht, 'ttc': cents(ht + tva, dec)})
     return out
 
 
@@ -475,7 +539,7 @@ def money(v: float, layout: QuoteLayout, currency: str = '') -> str:
     """« 1 234,50 € » (espaces des milliers, séparateur décimal du document) ; `currency` : la devise écrite
     (`currency_of`), d'office celle de la mise en page."""
     d = int(layout.decimals)
-    s = f'{float(v):,.{d}f}'.replace(',', ' ').replace('.', decimal_sep())
+    s = f'{cents(v, d):,.{d}f}'.replace(',', ' ').replace('.', decimal_sep())
     cur = currency or layout.currency
     return f'{s} {cur}'.rstrip()
 
@@ -500,11 +564,11 @@ def _minutes(v) -> str:
 def _unit_price(line: dict, layout: QuoteLayout, currency: str = '') -> str:
     """Le prix unitaire d'une ligne ; tout petit, avec les décimales qu'il faut (six au plus) pour que « quantité ×
     prix » retrouve le total à 0,5 % près : 10 000 pièces à 0,047 €, pas à 0,05 €."""
-    v = _num(line.get('prix_unitaire'))
+    v = _num(line.get('prix_unitaire'), None, MONEY)
     if v is None:
         return str(line.get('prix_unitaire'))
     d = int(layout.decimals)
-    while d < 6 and abs(round(v, d) - v) > 0.005 * abs(v):
+    while d < 6 and abs(cents(v, d) - v) > 0.005 * abs(v):
         d += 1
     return money(v, dataclasses.replace(layout, decimals=d), currency)
 
@@ -520,12 +584,12 @@ def cell(line: dict, key: str, layout: QuoteLayout, currency: str = '') -> str:
     if key == 'prix_unitaire':
         return _unit_price(line, layout, currency)
     if kind == 'prix':
-        n = _num(v)
+        n = _num(v, None, MONEY)
         return money(n, layout, currency) if n is not None else str(v)
     if kind == 'nombre':
         return _qty(v)
     if kind == 'pct':
-        n = _num(v)
+        n = _num(v, None, PERCENT)
         return (_qty(n) + ' %') if n is not None else str(v)
     if kind == 'temps':
         return _minutes(v)
@@ -612,7 +676,7 @@ LINE_OPTIONS = True
 def option_of(line: dict) -> dict | None:
     """L'option proposée par une ligne du devis ; None sans option, sans libellé ou sans prix."""
     x = line.get('option')
-    if not isinstance(x, dict) or not str(x.get('libelle') or '').strip() or _num(x.get('total')) is None:
+    if not isinstance(x, dict) or not str(x.get('libelle') or '').strip() or _num(x.get('total'), None, MONEY) is None:
         return None
     return x
 
@@ -627,7 +691,7 @@ def _option_rows(line: dict, L: QuoteLayout, currency: str, cols: list, xs: list
     i = cols.index('designation') if 'designation' in cols else 0
     x, fs = xs[i] + pad, L.font
     room = max(1.0, xs[i + 1] - pad - x - L.size_text * 1.1 - 1.5)     # à droite de la case à cocher
-    name, price = str(opt['libelle']).strip(), tr('{0} HT').format(money(_num(opt['total']), L, currency))
+    name, price = str(opt['libelle']).strip(), tr('{0} HT').format(money(_num(opt['total'], None, MONEY), L, currency))
     whole = tr('{0} : {1}').format(name, price)
     size = _shrunk(whole, fs, L.size_text, room, L.size_text * 0.85)
     if _wide(whole, fs, size) <= room:
@@ -705,6 +769,27 @@ class _Page:
                                      proof._rgb(self.L.color_lines), width))
 
 
+def file_word(text) -> str:
+    """Un numéro ou une référence dans un nom de fichier : « 26/123 » donne « 26-123 » (sinon un dossier « 26 »)."""
+    s = str(text or '')
+    for ch in '/\\':
+        s = s.replace(ch, '-')
+    s = ''.join(' ' if ch in '<>:"|?*' or ord(ch) < 32 else ch for ch in s)
+    return ' '.join(s.split())
+
+
+def _own_names(page: QuotePage) -> QuotePage:
+    """Un nom de champ PDF par case, sur toutes les pages : deux champs de même nom n'en font qu'un, cochés ensemble."""
+    seen = set()
+    for pg in [page, *page.suite]:
+        for f in pg.fields:
+            name, n = f['nom'], 2
+            while f['nom'] in seen:
+                f['nom'], n = f'{name}_{n}', n + 1
+            seen.add(f['nom'])
+    return page
+
+
 def build(data, layout: QuoteLayout | None = None) -> QuotePage:
     """La page du devis `data` selon `layout` (d'office : la mise en page neutre). Un devis trop long continue sur des
     pages de suite (`QuotePage.suite`, 23/12) : en-tête et titres des colonnes repris, pages numérotées ; totaux,
@@ -713,7 +798,7 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
     d = normalized(data)
     only = _sheet(d, L)
     if not only.hidden:
-        return only
+        return _own_names(only)
     pages, start, count = [], 0, len(d['lignes'])
     while True:
         end = _sheet(d, L, start, several=True)
@@ -724,14 +809,14 @@ def build(data, layout: QuoteLayout | None = None) -> QuotePage:
         # les remarques et les conditions ont besoin de toute cette page
         full = _sheet(d, L, start, count if end.cut else max(start + 1, count - 1), several=True)
         if not full.shown:                               # même une ligne seule ne tient pas : page trop petite, dite
-            return only
+            return _own_names(only)
         pages.append(full)
         start += full.shown
     for i, page in enumerate(pages, 1):
         _number(page, L, i, len(pages))
     first = pages[0]
     first.suite, first.rappels, first.cut = pages[1:], end.rappels, end.cut
-    return first
+    return _own_names(first)
 
 
 def _number(page: QuotePage, L: QuoteLayout, i: int, n: int) -> None:
@@ -959,7 +1044,9 @@ def _sheet(d: dict, L: QuoteLayout, start: int = 0, stop: int | None = None, sev
     for s in foot:
         pg.text(s, L.size_small, PW / 2, fy, 'center', '#555555')
         fy -= small_lead
-    missing = [tr('Page du devis : {0} ligne(s) ne tiennent pas sur la page').format(hidden)] if hidden else []
+    missing = unreadable(d) if last else []
+    if hidden:
+        missing.append(tr('Page du devis : {0} ligne(s) ne tiennent pas sur la page').format(hidden))
     if cut:
         missing.append(tr('Page du devis : la fin des remarques ou des conditions ne tient pas sur la page'))
     if short:
@@ -1040,6 +1127,29 @@ def keep_doc_fields(doc, values: dict) -> bool:
     return True
 
 
+def kept_fields(doc, info=None) -> dict:
+    """`doc_fields`, sans le client ni la référence que le cartouche `info` a corrigés depuis : ils étaient ceux du BAT
+    gardé dans le dessin (un brouillon fait d'après un mail écrit les deux), pas une valeur propre au devis."""
+    kept = doc_fields(doc)
+    bat = proof.doc_fields(doc) if info is not None else {}
+    for k in ('client', 'reference'):
+        now, was = str(getattr(info, k, '') or '').strip(), kept[k].strip()
+        if now and was and now != was and was == bat.get(k, '').strip():
+            kept[k] = ''
+    return kept
+
+
+def follow_bat(doc, info) -> bool:
+    """Le BAT `info` validé, avant que le dessin ne garde son cartouche : le client et la référence du devis qui le
+    suivaient le suivent encore. Rend vrai si le dessin a changé."""
+    kept = kept_fields(doc, info)
+    return kept != doc_fields(doc) and keep_doc_fields(doc, kept)
+
+
+def same_client(a, b) -> bool:
+    return ' '.join(str(a or '').split()).casefold() == ' '.join(str(b or '').split()).casefold()
+
+
 def quote_ready() -> bool | None:
     """Un devis est-il réglé, sans le calculer (sondes `ready` d'`Api.add_quote`) ? Vrai, faux, ou None si un plugin
     donne un devis sans sonde (on ne le sait qu'en le calculant). Faux sans plugin de devis."""
@@ -1060,13 +1170,14 @@ def quote_ready() -> bool | None:
     return None if unknown else False
 
 
-def quote_for(doc, info=None, items=None, errors: list | None = None) -> dict | None:
+def quote_for(doc, info=None, items=None, errors: list | None = None, raw: dict | None = None) -> dict | None:
     """Le devis du dessin donné par un plugin (`Api.add_quote` : `fn(dessin, gravures, réglage du BAT)` → dict ou
     None), complété par le cartouche du BAT (client et référence passent avant ceux du plugin ; date, second logo),
     ce que l'utilisateur a tapé dans la fenêtre du devis et que le dessin garde (numéro, date, référence, client :
     `doc_fields`, avant tout) et le carnet ; None sans devis (aucun plugin, aucun devis réglé,
     devis vide). Un devis en défaut ou mal formé : None, la raison ajoutée à `errors`. Calcule le devis (le plugin
-    mesure les gravures) : à appeler une fois, à l'écriture ou à la demande."""
+    mesure les gravures) : à appeler une fois, à l'écriture ou à la demande. `raw` : reçoit le devis du plugin, à
+    compléter de nouveau (`completed`) quand le cartouche change, sans le recalculer."""
     from ..plugins import REGISTRY
     fns = list(getattr(REGISTRY, 'quotes', []) or [])
     if not fns:
@@ -1075,7 +1186,6 @@ def quote_for(doc, info=None, items=None, errors: list | None = None) -> dict | 
         eng = [it for it in proof.engravings(doc, info or proof.ProofInfo(), items) if it.bbox()]
     except Exception:                                    # noqa: BLE001 — sans gravures : le plugin décide
         eng = []
-    kept = doc_fields(doc)
     for fn in fns:
         try:
             v = fn(doc, eng, info)
@@ -1087,24 +1197,34 @@ def quote_for(doc, info=None, items=None, errors: list | None = None) -> dict | 
             continue
         if d is None or not d['lignes']:
             continue
-        first = d['client']
-        if info is not None:
-            for k in ('client', 'reference'):            # le cartouche du BAT passe avant le devis du plugin…
-                v = str(getattr(info, k, '') or '').strip()
-                if v:
-                    d[k] = v
-            if not d['date'].strip():
-                d['date'] = str(getattr(info, 'date', '') or '')
-        for k in DOC_FIELDS:                             # … et ce que l'utilisateur a tapé dans la fenêtre avant tout
-            if kept[k].strip():
-                d[k] = kept[k]
-        if d['client'] != first:
-            d['client_logo'] = ''                        # un autre client que celui du plugin : pas son logo
-        bat_client = str(getattr(info, 'client', '') or '').strip()
-        if info is not None and not d['client_logo'] and d['client'] == bat_client:
-            d['client_logo'] = str(getattr(info, 'logo2', '') or '')    # le second logo du cartouche, son client
-        return with_client(d)
+        if raw is not None:
+            raw.update(d)
+        return completed(d, doc, info)
     return None
+
+
+def completed(raw: dict, doc, info=None) -> dict:
+    """Le devis d'un plugin complété par le cartouche `info`, le dessin et le carnet (voir `quote_for`)."""
+    d = dict(raw)
+    first, kept = d['client'], kept_fields(doc, info)
+    if info is not None:
+        for k in ('client', 'reference'):                # le cartouche du BAT passe avant le devis du plugin…
+            v = str(getattr(info, k, '') or '').strip()
+            if v:
+                d[k] = v
+        if not d['date'].strip():
+            d['date'] = str(getattr(info, 'date', '') or '')
+    for k in DOC_FIELDS:                                 # … et ce que l'utilisateur a tapé dans la fenêtre avant tout
+        if kept[k].strip():
+            d[k] = kept[k]
+    if d['client'] != first:
+        d['client_logo'] = ''                            # un autre client que celui du plugin : pas son logo…
+        if first.strip() and not same_client(d['client'], first):
+            d['client_info'] = ''                        # … ni son adresse
+    bat_client = str(getattr(info, 'client', '') or '').strip()
+    if info is not None and not d['client_logo'] and d['client'] == bat_client:
+        d['client_logo'] = str(getattr(info, 'logo2', '') or '')    # le second logo du cartouche, son client
+    return with_client(d)
 
 
 class PageRefused(Exception):

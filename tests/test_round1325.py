@@ -66,10 +66,13 @@ class native_only:
             return out
         self.patch = mock.patch.object(AN, '_points', call)
         self.patch.start()
+        self.whole = mock.patch('vectordrive.cam.post_native.fit_moves', lambda *_a: None)     # suite par suite
+        self.whole.start()
         return self
 
     def __exit__(self, kind, *_):
         self.patch.stop()
+        self.whole.stop()
         if kind is None:
             self.test.assertGreater(self.calls, 0, 'moteur natif jamais appelé')
         return False

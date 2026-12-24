@@ -297,6 +297,7 @@ class BatDialog(QDialog):
         f_quote.addRow(self.keep_btn)
         #: le devis calculé pour « Mise en page du devis… » (une seule fois : le plugin mesure les gravures)
         self.quote_data, self._quote_done = None, False
+        self._quote_raw: dict = {}                       # le devis du module seul, avant le cartouche et le carnet
         from .page2_choice import Page2Choice             # 16/12 : « Page 2 : aucune / devis détaillé / … »
         self.page2 = Page2Choice(self, f_quote)          # (sans plugin qui donne une page : la case, comme avant)
         self.checks['quote_page'].toggled.connect(lambda _on: self.check_quote())
@@ -567,10 +568,15 @@ class BatDialog(QDialog):
         got = self.page2.open_layout(exec_dialog)        # 16/12 : celle de la page qui sera imprimée
         if got is not None:
             return got
+        info = self.result_info()                        # le cartouche tel qu'il est à l'écran
+        if self._quote_done and self._quote_raw:
+            self.quote_data = QP.completed(self._quote_raw, self.doc, info)      # corrigé depuis : suivi
         if not self._quote_done:
             errors: list = []
+            self._quote_raw = {}
             try:
-                self.quote_data = run(self, tr('Devis'), QP.quote_for, self.doc, self.info, self.items, errors)
+                self.quote_data = run(self, tr('Devis'), QP.quote_for, self.doc, info, self.items, errors,
+                                      self._quote_raw)
                 self._quote_done = True
             except Cancelled:
                 self.quote_data = None
@@ -581,7 +587,7 @@ class BatDialog(QDialog):
                 self._alerts()
         win = self.parent()
         dlg = open_quote_page(self, self.quote_data, getattr(win, 'settings', None), exec_dialog=exec_dialog,
-                              doc=self.doc)
+                              doc=self.doc, info=info)
         if exec_dialog:
             self.quote_kept(dlg)
         return dlg

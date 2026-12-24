@@ -17,6 +17,8 @@ from ..core.geom import Affine, Conic, Contour, Cubic, Line, Path, RunCubic
 from . import fich_native
 
 FORMAT_VERSION = 1
+#: `doc.extra` : la version du fichier, plus récente que celle-ci — ce que cette version ne connaît pas n'a pas été lu
+NEWER = 'vdz_plus_recent'
 #: taille décompressée la plus grande lue d'un membre du .vdz (octets) : au-delà, le fichier est refusé avant d'être
 #: décompressé (une archive piégée de quelques ko en donnait des Go en mémoire)
 MEMBER_MAX = 1 << 30
@@ -195,11 +197,22 @@ def _doc_extra(doc) -> dict:
     return extra
 
 
+def _drop_unknown(d: dict, key: str = 'items') -> int:
+    """Retire d'un calque (d'un groupe) les objets d'une nature inconnue ; rend leur nombre."""
+    items = d.get(key) or []
+    known = [i for i in items if i.get('kind') in ('shape', 'text', 'group', 'image')]
+    d[key] = known
+    return len(items) - len(known) + sum(_drop_unknown(i, 'children') for i in known if i['kind'] == 'group')
+
+
 def from_dict(d: dict, paths=None) -> Document:
     """`paths` : les tracés, sortis du JSON (`fich_native.vdz_split`)."""
     if not isinstance(d, dict) or d.get('format') != 'VectorDrive':
         raise ValueError('ce n\'est pas un document VectorDrive')
     doc = Document(layers=[])
+    v = d.get('version')
+    newer = v if type(v) is int and v > FORMAT_VERSION else 0
+    lost = [_drop_unknown(L) for L in d.get('layers') or []] if newer else []
     if d.get('plate'):
         from dataclasses import fields as _fields
         names = {f.name for f in _fields(Plate)}             # champs d'une autre version ignorés
@@ -215,6 +228,11 @@ def from_dict(d: dict, paths=None) -> Document:
             doc.layers[-1].tool = next((it.tool for it in doc.layers[-1].items), 0)
     doc.active = d.get('active', '')
     doc.extra = d['extra'] if isinstance(d.get('extra'), dict) else {}
+    if newer:                                            # ouvert quand même, et dit ; jamais réécrit à sa place
+        from ..i18n import tr
+        doc.extra[NEWER] = newer
+        doc.report.append(tr('fichier d’une version plus récente de VectorDrive : {0} objet(s) inconnu(s) ici, non '
+                             'lu(s) ; à enregistrer sous un autre nom').format(sum(lost)))
     bare = [lf for lf in doc.iter_leaves() if 'on_path' in lf.extra and lf.extra['on_path'] is None]
     for lf in bare:
         del lf.extra['on_path']
@@ -329,12 +347,31 @@ def snapshot(doc: Document) -> Document:
     return s
 
 
+def to_disk(path) -> None:
+    """Le fichier écrit jusqu'au disque avant de prendre sa place : sinon une coupure de courant peut laisser, sous le
+    bon nom, un fichier vide."""
+    import os
+    try:
+        with open(path, 'r+b') as f:
+            os.fsync(f.fileno())
+    except OSError:                                      # un partage qui ne sait pas le faire
+        pass
+
+
+def write_through(path, data: bytes) -> None:
+    """`data` écrit dans `path`, jusqu'au disque."""
+    with open(path, 'wb') as f:
+        f.write(data)
+    to_disk(path)
+
+
 def write_atomic(doc: Document, path, *, level: int | None = None) -> None:
     """Écrit à côté puis remplace : jamais de fichier à moitié écrit."""
     import os
     tmp = f'{path}.tmp'
     try:
         write(doc, tmp, level=level)
+        to_disk(tmp)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
