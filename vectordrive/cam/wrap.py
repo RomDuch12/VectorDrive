@@ -331,6 +331,76 @@ def flat(moves: list, op) -> list | None:
     return out
 
 
+def _thread_runs(moves: list, safe_z: float) -> list | None:
+    """Les filets d'un taraudage à plat : [(rang du premier mouvement sous le dégagement, rang après le dernier, axe
+    x, y)] ; None : un filet dont l'axe ne se retrouve pas."""
+    from .post import _helix_center
+    out, i = [], 0
+    while i < len(moves):
+        j = i
+        while j < len(moves) and moves[j].z < safe_z - 1e-9:
+            j += 1
+        if any(m.kind != 'rapid' for m in moves[i:j]):
+            c = _helix_center(moves[i:j])
+            if c is None:
+                return None
+            out.append((i, j, c))
+        i = max(j, i + 1)
+    return out
+
+
+def rigid_threads(moves: list[Move], safe_z: float, lay) -> tuple[list[Move], list[str]]:
+    """Un taraudage enroulé ou projeté : chaque filet posé d'un bloc, à la place et à la hauteur de l'axe de son trou.
+    Point par point, sa cote suivait la pente de la pièce à chaque tour (jusqu'à 0,3 mm sur un pas de 0,7 : filet
+    détruit, 25/12). `lay` : l'enroulement (mouvements → mouvements, avertissements), donné ici d'un perçage par
+    filet et de son approche."""
+    runs = _thread_runs(moves, safe_z)
+    if not runs:
+        return lay(moves)
+    sketch = []
+    for i, j, (cx, cy) in runs:
+        a, low = moves[i], min(m.z for m in moves[i:j])
+        near = a.z if a.kind == 'rapid' else safe_z
+        for x, y, kind, z in ((cx, cy, 'rapid', near), (cx, cy, 'plunge', low), (a.x, a.y, 'rapid', near)):
+            sketch += [Move('rapid', x, y, safe_z), Move(kind, x, y, z), Move('rapid', x, y, safe_z)]
+    laid, warnings = lay(sketch)
+    if not laid:
+        return laid, warnings
+    if len(laid) != len(sketch):                         # (jamais : rien à découper dans des montées droites)
+        return lay(moves)
+    out, k = [], 0
+    for r, (i, j, (cx, cy)) in enumerate(runs):
+        high, near, bottom, start = (laid[9 * r + n] for n in (0, 1, 4, 7))
+        dx, dy, dz = bottom.x - cx, bottom.y - cy, bottom.z - min(m.z for m in moves[i:j])
+        end = j                                          # la remontée au-dessus du trou est à lui aussi
+        while end < len(moves) and abs(moves[end].x - moves[j - 1].x) + abs(moves[end].y - moves[j - 1].y) < 1e-9 and \
+                moves[end].z >= safe_z - 1e-9:
+            end += 1
+        for n in range(k, end):
+            m = moves[n]
+            z = m.z + high.z - safe_z if m.z >= safe_z - 1e-9 else m.z + dz
+            if n == i and m.kind == 'rapid':             # l'approche : au-dessus de la pièce, bord de l'outil compris
+                z = max(near.z, start.z)
+            out.append(Move(m.kind, m.x + dx, m.y + dy, z, fin=m.fin))
+        k = end
+    return out + [Move(m.kind, out[-1].x, out[-1].y, m.z + high.z - safe_z, fin=m.fin) for m in moves[k:]], warnings
+
+
+def bent_thread(moves: list) -> bool:
+    """Un filet de ces mouvements monte-t-il irrégulièrement (enroulé point par point, avant le 25/12) ?"""
+    lo, hi, turn = 0.0, 0.0, 0
+    for a, b in zip(moves, moves[1:]):
+        dz, side = b.z - a.z, math.hypot(b.x - a.x, b.y - a.y)
+        if b.kind != 'feed' or side < 1e-9 or abs(dz) < 1e-9:       # (l'entrée et la sortie sont à plat)
+            turn = 0
+            continue
+        slope = dz / side
+        lo, hi, turn = (min(lo, slope), max(hi, slope), turn + 1) if turn else (slope, slope, 1)
+        if turn > 8 and hi - lo > 0.02:
+            return True
+    return False
+
+
 def low_rapids_hit(moves: list, op, tool) -> bool:
     """Un rapide bas de ce parcours enroulé (approche, ou traversée) touche-t-il la pièce, bord de l'outil compris ?"""
     z_at, foot = surface_of(op), _foot(tool)

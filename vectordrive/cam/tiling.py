@@ -115,13 +115,14 @@ def _clean(v: float) -> float:
 
 
 def _clip(p, q, t: Tile):
-    """Segment [p, q] coupé au rectangle du morceau (bords compris), ou None."""
+    """Segment [p, q] coupé au rectangle du morceau (bords compris), ou None. Un segment posé sur un bord, à `EPS` près,
+    est dedans : les bords, calculés, tombent à côté du dessin d'un dernier chiffre (25/12 : le trait du bas perdu)."""
     (px, py), (qx, qy) = p[:2], q[:2]
     dx, dy = qx - px, qy - py
     t0, t1 = 0.0, 1.0
     for pk, qk in ((-dx, px - t.x1), (dx, t.x2 - px), (-dy, py - t.y1), (dy, t.y2 - py)):
-        if pk == 0.0:
-            if qk < 0.0:
+        if abs(pk) < EPS:
+            if qk < -EPS:
                 return None
             continue
         r = qk / pk

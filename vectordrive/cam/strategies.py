@@ -2279,6 +2279,11 @@ def _first_stretch(spts: list, limit: float) -> tuple:
     return pts[:n + 1], cum[:n + 1]
 
 
+#: chemin plus court que cela (mm) : descendre en rampe dessus n'a pas de sens, l'outil plonge puis fait le chemin (un
+#: trou de Ø 2,01 pour un outil de Ø 2 : plus de 100 000 mouvements en tournant sur place, 25/12)
+RAMP_LEAST = 0.05
+
+
 def _ramp_open(em: Emitter, spts: list, sabs: list[float], z_from: float, z: float, angle: float, *,
                walk: bool = True, limit: float | None = None) -> None:
     """Descente en rampe le long d'un trait ouvert, en zigzag s'il est plus
@@ -2290,8 +2295,11 @@ def _ramp_open(em: Emitter, spts: list, sabs: list[float], z_from: float, z: flo
     if 0 < limit < sabs[-1] - 1e-9:
         spts, sabs = _first_stretch(spts, limit)
     L = sabs[-1]
-    if L <= 1e-9:
+    if L < RAMP_LEAST:
         em.plunge(z)
+        if L > 1e-9 and walk:
+            for p in whole[1:]:
+                em.feed(p[0], p[1], z)
         return
     run = (z_from - z) / math.tan(math.radians(angle))
     em.plunge(z_from)
@@ -2333,6 +2341,10 @@ def _ramp_lap(em: Emitter, spts: list, sabs: list, zf, z_from: float, z: float, 
     em.plunge(z_from)
     if L <= 1e-9 or z >= z_from:
         em.plunge(z)
+        return
+    if L < RAMP_LEAST and not edges:
+        em.plunge(z)
+        _walk(em, spts, sabs, zf, z, edges)
         return
     run = (z_from - z) / math.tan(math.radians(angle))
     turns = int((run + 1e-9) // L)
@@ -3523,6 +3535,11 @@ def round_corners(tp, reg, ra: float, outside: bool, qs: int, tol: float):
     return shapely.union_all([base, *kept]) if outside else base.difference(shapely.union_all(kept))
 
 
+def _area(v: float) -> str:
+    """Une surface dans un avis : trois chiffres, jamais « 1.34e+04 »."""
+    return f'{v:.3g}' if v < 1000 else f'{v:.0f}'
+
+
 def tell_narrow(tp, reg, paths, d: float, qs: int, what: str, why: str = 'où l\'outil n\'entre pas') -> None:
     """Dit les endroits que laisse un outil tenu à `d` du bord de `reg` (d < 0 : dedans), dont le centre suit le bord
     de `paths` : une fente, un bras, un angle très aigu où il n'entre pas ; le nombre de contours est le même, rien ne
@@ -3536,7 +3553,7 @@ def tell_narrow(tp, reg, paths, d: float, qs: int, what: str, why: str = 'où l\
     if len(left):
         q = left[int(shapely.area(left).argmax())].representative_point()
         tp.warnings.append(f'{what} : {len(left)} endroit(s) {why} (passages ou angles trop étroits), pas usiné(s) '
-                           f'(environ {float(shapely.area(left).sum()):.3g} mm², surtout vers X {q.x:.2f} Y '
+                           f'(environ {_area(float(shapely.area(left).sum()))} mm², surtout vers X {q.x:.2f} Y '
                            f'{q.y:.2f})')
 
 
@@ -5609,7 +5626,7 @@ def tell_ridges(tp, op, tool, moves, zone, step: float, z: float, r: float, qs: 
     if left:
         q = max(left, key=lambda p: p.area).representative_point()
         tp.warnings.append(f'poche : passes écartées de {step:g} mm, plus que la largeur de l\'outil ({2 * R:g} mm) — '
-                           f'{sum(p.area for p in left):.3g} mm² restent pleins entre elles (vers X {q.x:.2f} Y '
+                           f'{_area(sum(p.area for p in left))} mm² restent pleins entre elles (vers X {q.x:.2f} Y '
                            f'{q.y:.2f}) : réduire la distance entre passes')
 
 
@@ -5912,13 +5929,17 @@ def _order_sweep_chains(chains: list) -> list:
 
 def _sweep_entry(em, pts: list, z_from: float, z: float, angle) -> None:
     """Entrée d'une passe de balayage. En plongée angulaire, relevé dans TE13 : l'outil part de la passe d'avant le long de son trajet, puis revient au point de
-    départ en continuant de descendre. Trajet trop court : autant d'allers et retours qu'il faut pour tenir l'angle."""
+    départ en continuant de descendre. Trajet trop court : autant d'allers et retours qu'il faut pour tenir l'angle ;
+    moins de `RAMP_LEAST` : il plonge (25/12 : une rangée de 0,7 µm en donnait 4 000 sur place, à chaque passe)."""
     em.travel(*pts[0][:2])
     if angle is None or z >= z_from:
         em.plunge(z)
         return
-    em.plunge(z_from)
     cum = _cum(pts)
+    if cum[-1] < RAMP_LEAST:
+        em.plunge(z)
+        return
+    em.plunge(z_from)
     half = (z_from - z) / math.tan(math.radians(angle)) / 2
     turns = max(1, int(math.ceil(half / cum[-1] - 1e-9))) if cum[-1] > 1e-9 else 0
     if not turns:
@@ -6928,20 +6949,29 @@ def _compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> 
     if z0:                                               # Z de départ : tout le parcours suit le dessus de la matière
         for m in tp.moves:
             m.z += z0
-        if tp.cycles:                                    # les cycles machine partiraient de Z 0 : les mouvements font foi
-            tp.cycles = []
-            tp.warnings.append(f'Z de départ {z0:g} mm : cycles machine remplacés par les mouvements')
+        _cycles_off(tp, f'Z de départ {z0:g} mm')        # les cycles machine partiraient de Z 0
     if rise > 0:                                         # relevé de la surépaisseur : le fond revient à −profondeur
         for m in tp.moves:
             m.z += rise
-        if tp.cycles:
-            tp.cycles = []
-            tp.warnings.append(f'brut du dessin {rise:g} mm au-dessus de la plaque : cycles machine remplacés par '
-                               'les mouvements')
+    if top > 0:                                          # un cycle descend en rapide jusqu'à Z 0 : dans le brut (25/12,
+        _cycles_off(tp, f'brut du dessin {top:g} mm au-dessus de la plaque')       # taraudage, ébavurage, texte)
     if op.kind in LOOP_KINDS and tp.moves and (getattr(op, 'wrap', 'none') or 'none') == 'none':
         # boucles intérieures pas entièrement usinées (05/12), dans le repère final, celui des parcours d'avant
         loop_check(doc, setup, op, tool, tp, setup.tolerance, z0, loop_depth(op, tool, rise))
     return tp
+
+
+def _cycles_off(tp, why: str) -> None:
+    """Les cycles machine retirés, parce que la matière n'a pas son dessus à Z 0 (`why`) : les mouvements font foi. Un
+    texte machine n'en a pas : il ne sera pas gravé, dit."""
+    if not tp.cycles:
+        return
+    if any(isinstance(c, dict) and c.get('kind') == 'texte_machine' for c in tp.cycles):
+        tp.warnings.append(f'BLOQUANT : {why} : texte machine pas écrit (la commande le grave depuis Z 0) — le graver '
+                           'une fois la surface à Z 0')
+    else:
+        tp.warnings.append(f'{why} : cycles machine remplacés par les mouvements')
+    tp.cycles = []
 
 
 def copies_pitch(doc, op) -> tuple[float, float]:
@@ -7057,12 +7087,17 @@ def _wrap(op, setup, tool, tp) -> None:
         tp.warnings.append('enroulement : cycles machine seuls (texte machine…), impossibles à enrouler — '
                            'rien d\'écrit')
         return
-    if w.mode == 'surface':
-        moves, warnings = _project(op, setup, tp)
-    elif w.mode == 'locale':
-        moves, warnings = _project_local(op, setup, tp)
+
+    def lay(moves):
+        if w.mode == 'surface':
+            return _project(op, setup, tp, moves)
+        if w.mode == 'locale':
+            return _project_local(op, setup, tp, moves)
+        return WR.apply(moves, w, op.safe_z, setup.tolerance, tool)
+    if op.kind == 'taraudage':                           # un filet reste une hélice : posé d'un bloc
+        moves, warnings = WR.rigid_threads(tp.moves, op.safe_z, lay)
     else:
-        moves, warnings = WR.apply(tp.moves, w, op.safe_z, setup.tolerance, tool)
+        moves, warnings = lay(tp.moves)
     tp.warnings += warnings
     if tp.cycles and moves:
         tp.warnings.append('enroulement : cycles machine remplacés par les mouvements enroulés')
@@ -7072,8 +7107,9 @@ def _wrap(op, setup, tool, tp) -> None:
         tp.warnings.append(WR.describe(w))
 
 
-def _project(op, setup, tp) -> tuple[list, list]:
-    """Projection parallèle sur la pièce STEP de l'opération (cam.wrap)."""
+def _project(op, setup, tp, moves=None) -> tuple[list, list]:
+    """Projection parallèle sur la pièce STEP de l'opération (cam.wrap) ; `moves` : ces mouvements-là, sur l'étendue
+    du parcours."""
     from . import wrap as WR
     path = getattr(op, 'wrap_model', '') or ''
     if not path:
@@ -7089,11 +7125,12 @@ def _project(op, setup, tp) -> tuple[list, list]:
     tool = setup.tool(tp.tool_id)
     smap = WR.SurfaceMap(tris, (min(xs), min(ys), max(xs), max(ys)), max(0.02, setup.tolerance * 5),
                          tool.diameter / 2 if tool is not None else 0.0)
-    return WR.project(tp.moves, smap, op.safe_z, smap.res, tool)
+    return WR.project(tp.moves if moves is None else moves, smap, op.safe_z, smap.res, tool)
 
 
-def _project_local(op, setup, tp) -> tuple[list, list]:
-    """Projection locale le long de la courbe guide de l'opération (cam.wrap)."""
+def _project_local(op, setup, tp, moves=None) -> tuple[list, list]:
+    """Projection locale le long de la courbe guide de l'opération (cam.wrap) ; `moves` : ces mouvements-là, dans le
+    repère du parcours."""
     from . import wrap as WR
     path = getattr(op, 'wrap_model', '') or ''
     if not path:
@@ -7116,7 +7153,8 @@ def _project_local(op, setup, tp) -> tuple[list, list]:
     tool = setup.tool(tp.tool_id)
     smap = WR.SurfaceMap(tris, (min(gx) - span, min(gy) - span, max(gx) + span, max(gy) + span),
                          max(0.02, setup.tolerance * 5), tool.diameter / 2 if tool is not None else 0.0)
-    return WR.local_project(tp.moves, smap, guide, op.safe_z, smap.res, tool=tool)
+    return WR.local_project(tp.moves if moves is None else moves, smap, guide, op.safe_z, smap.res,
+                            ref=(min(m.x for m in low), min(m.y for m in low)), tool=tool)
 
 
 def _wobble(op, tool, tp) -> None:
@@ -7240,6 +7278,8 @@ def _old_wrapped(op, tool, moves) -> bool:
     touche la pièce par le bord de l'outil ; des copies restées à la hauteur de la première. Projeté sur une pièce
     modelée : ses rapides seulement."""
     from . import wrap as WR
+    if op.kind == 'taraudage' and WR.bent_thread(moves):
+        return True
     if WR.low_rapids_hit(moves, op, tool):
         return True
     if not WR.is_round(op):
@@ -7259,7 +7299,11 @@ def _old_wrapped(op, tool, moves) -> bool:
         return False                                     # pas de simples copies décalées
     pitch = [min((abs(q[i]) for q in shift if abs(q[i]) > 1e-9), default=0.0) for i in (0, 1)]
     on = copies_on_part(op, *pitch)
-    floors = [[m.z - z_at(m.x, m.y) for m in p if m.kind != 'rapid'] for p, q in zip(parts, shift)
+    tap = op.kind == 'taraudage'                         # un filet est posé d'un bloc : sa hauteur se lit sur son axe
+    if tap and op.thread_external:
+        return False
+    floors = [[m.z - z_at(m.x, m.y) for m in p if m.kind == 'plunge' or not tap and m.kind != 'rapid']
+              for p, q in zip(parts, shift)
               if all(on[i] or abs(q[i]) < 1e-9 for i in (0, 1))]     # (celles d'une autre pièce : c'est voulu)
     return any(abs(a - b) > 0.02 for p in floors[1:] for a, b in zip(floors[0], p))
 
@@ -7274,6 +7318,13 @@ def _kept_paths(setup, toolpaths, wrapped: bool = False):
         how = getattr(op, 'wrap', 'none') or 'none'
         if (how != 'none') == wrapped:
             yield tp, op, tool
+
+
+def _low_cycles(tp) -> bool:
+    """Un parcours gardé d'avant le 25/12, dégagements relevés au-dessus du brut du dessin mais pas ses cycles machine
+    (taraudage, ébavurage, texte) : ils descendraient en rapide dans la matière."""
+    return bool(tp.cycles if tp.uncut is None else tp.uncut[1]) and any(
+        str(w).startswith('brut du dessin') and 'dégagements relevés' in str(w) for w in tp.warnings)
 
 
 def old_paths(setup, toolpaths) -> set:
@@ -7292,7 +7343,7 @@ def old_paths(setup, toolpaths) -> set:
     cut = {o.id for o in setup.operations if getattr(o, 'restart_sig', '')}      # morceau d'une reprise, gardé sans le
     from .edit import rapid_into_cut                     # inversé avant le 24/12 : descente rapide dans la matière
     return {tp.op_id for tp in toolpaths if tp.op_id in known and (
-        refused_passes(tp) or crossed_kept(tp, tol) or narrow_kept(tp) or
+        refused_passes(tp) or crossed_kept(tp, tol) or narrow_kept(tp) or _low_cycles(tp) or
         tp.op_id in sharp and not any(
             str(w).startswith(ROUNDED_NOTE) for w in tp.warnings) or
         getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or

@@ -139,6 +139,10 @@ def unwritten(fn, toolpaths) -> list[str]:
     return out
 
 
+#: opérations sans profondeur demandée : celle de la pointe vient de la largeur du chanfrein (et du trou) et du cône
+OWN_DEPTH = frozenset({'chanfrein', 'chanfrein_bord'})
+
+
 def check(toolpaths, setup, surfaces=None) -> list[str]:
     """Contrôles communs à tous les post-processeurs ; `surfaces` : {opération : hauteur de la pièce ronde}
     (`wrap.surface_of`) des parcours enroulés."""
@@ -158,6 +162,8 @@ def check(toolpaths, setup, surfaces=None) -> list[str]:
             if str(op.kind).startswith('laser'):         # passages laser descendus : le dernier, −(n − 1) × descente
                 from ..strategies import _passes, pass_z
                 floor = max(floor, -pass_z(op, _passes(op) - 1))
+            elif op.kind in OWN_DEPTH or not op.depth:   # aucune cote demandée : chanfrein, profondeur 0 (automatique)
+                floor = float('inf')
             if lowest < -floor - 1e-6:
                 out.append(f'« {tp.name} » descend à {lowest:.3f} mm, sous la profondeur prévue')
         if tool is not None and tool.kind != 'laser' and not tool.spindle:

@@ -9685,3 +9685,17 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Poche : une distance entre passes plus grande que la largeur de l'outil laisse de la matière entre les passes. C'est signalé, avec la surface et la position.
 - Un détourage à angles arrondis qui n'a rien à usiner n'est plus indiqué à recalculer à chaque ouverture.
 - Les autres parcours ne changent pas.
+### v1.356.0 — Programmes relus machine par machine, rampe sur un trou au diamètre de l'outil
+
+- Entrée en rampe dans un trou presque au diamètre de l'outil (Ø 2,01 pour une fraise de Ø 2), ou le long d'un trait de quelques centièmes : le programme faisait tourner l'outil sur place pendant des dizaines de milliers de lignes. En dessous de 0,05 mm de chemin, l'outil plonge.
+- Un parcours lié au précédent, ou « seulement le reste », pouvait arrêter le calcul de tous les parcours quand le trajet d'avant se recoupait. C'est corrigé.
+- L'avertissement « descend sous la profondeur prévue » n'apparaît plus à tort sur les chanfreins, l'ébavurage des trous et les gravures à profondeur automatique (0).
+- Les grandes surfaces des avertissements s'écrivent en clair (13400 mm² au lieu de 1.34e+04).
+- Les autres parcours ne changent pas.
+### v1.357.0 — Taraudage sous un brut plus haut que la plaque, laser en morceaux, filets sur une pièce ronde
+
+- Taraudage et ébavurage dans un brut qui dépasse de la plaque : les cycles de la machine descendaient en rapide dans la matière. Le programme écrit maintenant les mouvements, relevés au-dessus du brut.
+- Texte machine dans le même cas, ou avec un Z de départ : il n'est pas écrit, et c'est dit avant l'écriture.
+- Laser « En morceaux » : un trait posé sur le bord du dessin ou sur la frontière de deux morceaux pouvait ne pas être gravé (le bas d'un cadre, par exemple). Il l'est toujours, une seule fois.
+- Taraudage enroulé sur un cylindre ou un cône, ou projeté sur une pièce modelée : le filet suivait la pente de la pièce et se déformait. Il reste régulier, au pas, dans l'axe du trou.
+- Les parcours d'un dessin enregistré avant cette version et concernés par ces défauts sont recalculés avant l'écriture ; le laser l'est à l'écriture.
