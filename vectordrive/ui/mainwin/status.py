@@ -686,6 +686,7 @@ class StatusMixin:
         self.program_changed()                           # le programme montré « en direct » suit le dessin
         self.layers_panel.refresh()
         self._layer_status()
+        self.say_unseen()
         dock = getattr(self, 'dock_assistant', None)     # les marqueurs de l'assistant (17/12) : un objet supprimé
         box = getattr(dock.widget() if dock is not None else None, 'markers', None)   # ou rendu : orphelin ou non
         if box is not None:

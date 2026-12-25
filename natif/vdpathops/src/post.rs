@@ -69,7 +69,7 @@ fn post_math(x: f64, y: f64, z: f64) -> (f64, f64, Option<f64>) {
 // --- les mouvements -----------------------------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Rapid,
     Feed,
     Plunge,
@@ -79,30 +79,30 @@ enum Kind {
 
 /// `Move.fin` : passe de finition ou non, ou avance propre (`model.Rate`).
 #[derive(Clone, Copy, PartialEq)]
-enum Fin {
+pub(crate) enum Fin {
     No,
     Yes,
     Rate(f64),
 }
 
 #[derive(Clone, Copy)]
-struct Mv {
-    kind: Kind,
-    p: [f64; 3],
-    c: [f64; 2],
+pub(crate) struct Mv {
+    pub(crate) kind: Kind,
+    pub(crate) p: [f64; 3],
+    pub(crate) c: [f64; 2],
     fin: Fin,
 }
 
 impl Mv {
-    fn arc(&self) -> bool {
+    pub(crate) fn arc(&self) -> bool {
         matches!(self.kind, Kind::Cw | Kind::Ccw)
     }
 }
 
 /// Les classes `Move` et `Rate` de `cam/model.py`.
-struct Reader<'a, 'py> {
-    cls: &'a Bound<'py, PyAny>,
-    rate: &'a Bound<'py, PyAny>,
+pub(crate) struct Reader<'a, 'py> {
+    pub(crate) cls: &'a Bound<'py, PyAny>,
+    pub(crate) rate: &'a Bound<'py, PyAny>,
 }
 
 impl<'py> Reader<'_, 'py> {
@@ -145,7 +145,7 @@ impl<'py> Reader<'_, 'py> {
     }
 
     /// Tous les mouvements d'une liste.
-    fn all(&self, moves: &Bound<'py, PyList>) -> PyResult<Option<Vec<Mv>>> {
+    pub(crate) fn all(&self, moves: &Bound<'py, PyList>) -> PyResult<Option<Vec<Mv>>> {
         let mut out = Vec::with_capacity(moves.len());
         for (k, m) in moves.clone().iter().enumerate() {
             if k % YIELD_MOVES == YIELD_MOVES - 1 {

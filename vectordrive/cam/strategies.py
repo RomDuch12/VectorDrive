@@ -595,6 +595,25 @@ def crossed_faces(pts: list) -> list:
     return out
 
 
+def crossed_trouble(pts: list, least: float, thin: float, outside: bool = True) -> list:
+    """Les boucles d'un contour fermé qui se croise où un outil tenu d'un côté du tracé passe du mauvais côté, la plus
+    grande d'abord : celles qui tournent dans l'autre sens que l'ensemble et, coupé dehors (`outside`), celles que le
+    tracé refait à l'intérieur de lui-même (le cœur d'une étoile, la boucle d'un limaçon) : leur dehors est encore dans
+    la pièce. Pas celles de moins de `least` mm² (le carré de la largeur de coupe) ou de moins de 2 × `thin` de large,
+    ni un contour repassé à moins d'une demi-largeur de coupe de lui-même : l'écart y est aussi petit."""
+    faces = [(f, t) for f, t in crossed_faces(pts) if f.area > least and not f.buffer(-thin).is_empty]
+    if not faces:
+        return []
+    ring = [p[:2] for p in pts]
+    ccw = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(ring, ring[1:] + ring[:1])) > 0
+    bad = [f for f, t in faces if (t > 0) != ccw]
+    if outside:
+        wide = [(g, u) for g, u in faces if (u > 0) == ccw and not g.buffer(-max(thin, least ** 0.5 / 4)).is_empty]
+        bad += [f for f, t in faces if (t > 0) == ccw and abs(t) > 1 and any(
+            abs(u) < abs(t) and f.boundary.intersection(g.boundary).length > thin for g, u in wide)]
+    return sorted(bad, key=lambda f: -f.area)
+
+
 def region_from_lines(lines: list, tol: float = 0.01):
     """`region` à partir des contours déjà aplatis (`polylines`, à la tolérance `tol`) : pour qui s'en sert aussi,
     sans aplatir deux fois (2 s sur un gros dessin)."""
@@ -7068,12 +7087,13 @@ def old_paths(setup, toolpaths) -> set:
     """Les opérations dont un parcours gardé (calculé par une version d'avant) a un défaut corrigé depuis : à
     recalculer, elles seules."""
     from . import restart
-    from .wire_edm import refused_passes                 # fil : refus d'avant le 23/12, un arrêt aujourd'hui
+    from .wire_edm import crossed_kept, refused_passes   # fil : refus d'avant le 23/12, un arrêt aujourd'hui
+    tol = float(getattr(setup, 'tolerance', 0.01) or 0.01)
     known = {o.id for o in setup.operations}
     cut = {o.id for o in setup.operations if getattr(o, 'restart_sig', '')}      # morceau d'une reprise, gardé sans le
     from .edit import rapid_into_cut                     # inversé avant le 24/12 : descente rapide dans la matière
     return {tp.op_id for tp in toolpaths if tp.op_id in known and (
-        refused_passes(tp) or getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or
+        refused_passes(tp) or crossed_kept(tp, tol) or getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or
         tp.uncut is None and (OLD_PATH in tp.warnings or tp.op_id in cut and any(
             w.startswith(restart.NOTE + ' :') for w in tp.warnings)))} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp))} | \

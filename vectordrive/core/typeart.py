@@ -173,6 +173,15 @@ def _apply(bounds, spec, field, tool: int, onto, name: str):
     return GB.encode(H, x0, y1, res, gspec, tool, (onto.name if onto is not None else '') or name)
 
 
+def window(X, Y, x0: float, y0: float, x1: float, y1: float) -> tuple:
+    """La partie (lignes, colonnes) de la grille X, Y de `_apply` qui couvre le rectangle, une case en plus autour : un
+    solide parmi d'autres ne se calcule que là (25/12)."""
+    import numpy as np
+    c0, c1 = np.searchsorted(X[0], (x0, x1))
+    r0, r1 = np.searchsorted(-Y[:, 0], (-y1, -y0))
+    return slice(max(0, int(r0) - 1), int(r1) + 1), slice(max(0, int(c0) - 1), int(c1) + 1)
+
+
 def dome(centers, spec: DomeSpec, tool: int = 0, onto=None):
     """Dômes centrés sur les points `centers` (marqueurs)."""
     import numpy as np
@@ -186,9 +195,10 @@ def dome(centers, spec: DomeSpec, tool: int = 0, onto=None):
         H = np.zeros(X.shape)
         inside = np.zeros(X.shape, bool)
         for cx, cy in centers:
-            r = np.hypot(X - cx, Y - cy)
-            H = np.maximum(H, dome_profile(spec.shape, r, R, spec.height))
-            inside |= r <= R
+            w = window(X, Y, cx - R, cy - R, cx + R, cy + R)
+            r = np.hypot(X[w] - cx, Y[w] - cy)
+            H[w] = np.maximum(H[w], dome_profile(spec.shape, r, R, spec.height))
+            inside[w] |= r <= R
         return H, inside
     return _apply((min(xs) - R, min(ys) - R, max(xs) + R, max(ys) + R), spec, field, tool, onto, 'Dôme')
 

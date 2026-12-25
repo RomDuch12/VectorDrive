@@ -201,6 +201,39 @@ class LayersMixin:
         if i >= 0:
             self.layer_tabs.setCurrentIndex(i)
 
+    def say_unseen(self) -> None:
+        """La commande qui vient de finir a posé des objets sur le calque actif alors qu'il est masqué ou verrouillé
+        (dessiner, coller, une forme de la bibliothèque…) : la barre d'état le dit, une fois par pas de Défaire.
+        Masqués, ils ne se voient pas et ne sont pas usinés : l'utilisateur recommençait, ou il manquait une gravure."""
+        doc = self.canvas.doc
+        L = doc.active_layer
+        if self.canvas.layer_shown(L) and not L.locked:
+            return
+        mark = getattr(self, '_step_mark', None)
+        if not self._undo or mark != (self._undo_pushes, id(self._undo[-1])):
+            return                                       # Défaire, un autre dessin : pas le pas d'une commande
+        was = next((x for x in self._undo[-1][0] if x.id == L.id), None)
+        if was is None:                                  # calque que la commande a fait ainsi
+            return
+        old = {it.id for it in was.items}
+        n = min(len(L.items) - len(was.items), sum(it.id not in old for it in L.items))
+        if n <= 0 or getattr(self, '_unseen_said', None) == (mark, L.id, n):
+            return
+        self._unseen_said = (mark, L.id, n)
+        text = (tr('{0} objet(s) posé(s) sur le calque actif « {1} », qui est masqué : ni montré(s), ni usiné(s) tant '
+                   'que ce calque reste masqué') if not self.canvas.layer_shown(L) else
+                tr('{0} objet(s) posé(s) sur le calque actif « {1} », qui est verrouillé : à déverrouiller pour les '
+                   'reprendre')).format(n, L.name)
+        waiting = getattr(self, '_unseen', None)
+        self._unseen = (text, self.statusBar().currentMessage() if waiting is None else waiting[1])
+        if waiting is None:
+            QTimer.singleShot(0, self, self._tell_unseen)          # après le message de la commande, qui reste
+
+    def _tell_unseen(self) -> None:
+        (text, before), self._unseen = self._unseen, None
+        now = self.statusBar().currentMessage()
+        self.statusBar().showMessage(now + ' — ' + text if now and now != before else text, 12000)
+
     def drop_hidden_selection(self) -> None:
         """Un calque vient d'être masqué : ses objets quittent la sélection (24/12). Choisis sans qu'on les voie, ils
         étaient effacés par Suppr, déplacés aux flèches, envoyés dans un autre calque. (« Inverser la visibilité »,

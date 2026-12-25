@@ -28,6 +28,7 @@ mod isoline;
 mod simplify;
 mod gil;
 mod geom;
+mod vif;
 mod reste;
 mod decal;
 mod post;
@@ -197,6 +198,7 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     simplify::register(m)?;
     gil::register(m)?;
     geom::register(m)?;
+    vif::register(m)?;
     reste::register(m)?;
     decal::register(m)?;
     post::register(m)?;

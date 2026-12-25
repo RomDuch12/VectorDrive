@@ -441,7 +441,15 @@ class ToolSet:
             it.tool = tool
             self.doc.add(it)
         self.win.canvas.select(list(items))
-        return {'ids': [it.id for it in items], 'bbox': _box(items[0].bbox()) if len(items) == 1 else None}
+        return {'ids': [it.id for it in items], 'bbox': _box(items[0].bbox()) if len(items) == 1 else None,
+                **self._unseen()}
+
+    def _unseen(self) -> dict:
+        """Ce qui vient d'être posé ne se voit pas : dit au modèle, qui l'annonçait fait."""
+        layer = self.doc.active_layer
+        return {} if layer.visible else {
+            'warning': f'the active layer "{layer.name}" is hidden: what was just added is neither shown nor machined '
+                       'until the user shows this layer; tell the user'}
 
     def _replace(self, pairs: list) -> None:
         """[(calque, ancien objet, nouvel objet ou None)] : remplacés à leur place, ou retirés."""
@@ -1180,9 +1188,11 @@ class ToolSet:
         n = sum(len(c.segments) for c in got.contours)
         if n > SCRIPT_SEGMENTS:
             raise ToolError(f'the script drew {n} segments (at most {SCRIPT_SEGMENTS}): nothing added')
+        if self.doc.active_layer.locked:                 # comme `_put`
+            raise ToolError(f'the active layer "{self.doc.active_layer.name}" is locked')
         shape = self.win._script_shape(got, code, path, path.stem if path is not None else '')
         self.win._add_items([shape])                     # un pas d'annulation
-        return {'drawn': shape.id, 'bbox': [round(v, 4) for v in shape.bbox()]}
+        return {'drawn': shape.id, 'bbox': [round(v, 4) for v in shape.bbox()], **self._unseen()}
 
     def save_script(self, args: dict) -> dict:
         import re as _re
@@ -2163,6 +2173,7 @@ class ToolSet:
             out['read_back'] = {'ok': False, 'error': str(ex)[:300]}
         if ready is not None:
             out['added'] = ST.put_solids(self.win, *ready, stepgen)
+            out.update(self._unseen())
         return out
 
     def step_generate(self, args: dict) -> dict:

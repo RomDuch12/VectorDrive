@@ -9635,3 +9635,24 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Marquage laser : un trait épais le long d'un contour qui se croise était marqué en partie seulement. Il l'est en entier.
 - Usinage trochoïdal en rainure : la passe de finition pouvait oublier un morceau du bord quand le contour est petit devant la largeur de la rainure. Elle fait tout le tour. À gauche ou à droite d'un huit, la boucle qui n'est pas usinée est signalée. De même pour un tracé ouvert qui se croise, dont une partie n'était pas usinée sans que rien ne le dise.
 - Recalculer les opérations concernées. Les contours qui ne se croisent pas gardent le même parcours.
+### v1.349.0 — Électroérosion à fil : étoiles, boucles et creux trop étroits
+
+- Une étoile d'un seul trait, ou un contour qui refait une boucle à l'intérieur de lui-même, coupé à l'extérieur : le fil traversait la pièce, sans avertissement. Le programme est maintenant refusé, avec l'endroit. De même quand seul le contour du dessus se croise (contours haut et bas).
+- Un creux plus étroit que la saignée (une fente de 0,1 mm pour un fil de 0,25) est signalé, avec l'endroit et ce que le fil entamerait. Si le trajet décalé partait à travers la forme, le programme est refusé.
+- Un dessin enregistré avant la correction des contours en huit : ses parcours de fil concernés sont recalculés avant l'écriture du programme.
+- Usinage trochoïdal en rainure, à gauche ou à droite d'une étoile : la boucle qui n'est pas usinée est signalée.
+- Décaler et Contour du trait : une encoche de quelques centièmes pouvait rester sur un tracé très replié.
+- Les autres parcours et programmes ne changent pas.
+### v1.350.0 — Calque actif masqué ou verrouillé : plus rien n’y disparaît sans le dire
+
+- **Calque actif masqué ou verrouillé** : ce qui vient d’y être posé (dessin, collage, forme, texte, code…) est signalé dans la barre d’état, à la suite du message de la commande. Avant, l’objet ne se voyait pas, n’était pas usiné, et rien ne le disait.
+- **Grouper**, **Brut de l’ensemble** et le **pinceau** : avec un calque actif masqué ou verrouillé, le résultat reste dans le calque des objets choisis. Avant, des objets bien visibles disparaissaient du dessin et des parcours.
+- **Pinceau** : une forme d’un calque verrouillé n’est plus fondue dans la peinture.
+- **Assistant** : il est prévenu que ce qu’il dessine est sur un calque masqué ; un script ne dessine plus sur un calque verrouillé.
+- **OBJ coupé entre deux lignes** : signalé quand le fichier annonce son nombre de faces, ou finit par des sommets que rien n’emploie. Les OBJ écrits par VectorDrive annoncent désormais ce nombre.
+### v1.351.0 — Parcours affichés plus vite, reliefs sur plusieurs marqueurs
+
+- Afficher les parcours d'un très gros travail : près de trois fois plus rapide dans le dessin, cinq fois et plus dans la vue 3D.
+- Dômes, sphères, cônes, tores et pavés posés d'un coup sur plusieurs marqueurs : la fenêtre ne se fige plus (40 dômes : de 3 à 4 secondes à moins d'une demi-seconde).
+- Fermer un onglet rend la mémoire de ses images.
+- L'affichage, les parcours et les reliefs sont exactement les mêmes qu'avant.

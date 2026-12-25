@@ -336,6 +336,7 @@ la main.
 | `core/galbe.py` | 302 | Galbe (TypeEdit : TypeArt ▸ Galbe) — relief bombé de formes fermées, en carte de hauteurs que la stratégie Relief usine. | core.document, core.geom, core.safe_image, core.sweep | 17 / 32 |
 | `core/gdt.py` | 428 | Cadres de tolérancement (GD&T, ISO 1101 / ASME Y14.5) : la chaîne d'un cadre comme l'entité TOLERANCE des DXF (lignes séparées par ^J, … | core.document, core.forms, core.geom, core.text | 3 / 1 |
 | `core/geom.py` | 1423 | Géométrie exacte : segments, contours, tracés. | core.text | 171 / 779 |
+| `core/vif_native.py` | 118 | Les parcours à l'écran par le moteur natif (`vdpathops`, Rust, module `vif`) : tracés de la fenêtre de dessin, tampon de la vue 3D ; repli Python. | cam.model, cam.post_native, cam.travel, vdpathops | 2 / 1 |
 | `core/geom_native.py` | 160 | Tracés du dessin par le moteur natif (`vdpathops`, Rust, module `geom`) : transformer, englober, aplatir, déformer un contour, le convertir pour l'affichage et les booléens … | core.progress, vdpathops | 7 / 1 |
 | `core/graduation.py` | 134 | Règles graduées et verniers (comme le générateur de verniers de TypeEdit) : une échelle droite de `divisions` pas, un grand trait tous les … | core.document, core.geom, core.text | 1 / 2 |
 | `core/guarded_process.py` | 274 | Un calcul sur une donnée non fiable (pièce jointe d'un mail) dans un PROCESSUS à part : le verrou de Python y est le sien (l'interface … | core.workers, i18n, plugins | 1 / 1 |

@@ -113,6 +113,8 @@ FORM_NOTE = ('Contours haut et bas : sélectionner le contour du dessous puis ce
              'suit l\'ordre du dessin : nommer alors les objets « dessous » et « dessus »), puis « Prendre sur la '
              'sélection », et donner la distance entre les guides. Les chutes qui se détachent sont signalées après '
              'le calcul, avec les propositions (incliner le fil, laisser une attache).')
+#: profondeur (mm) à partir de laquelle un creux trop étroit entamé par le fil est signalé
+TIGHT = 0.02
 #: niveaux de risque, du plus faible au plus fort
 RISKS = ('faible', 'moyen', 'fort')
 #: aire (mm²) en deçà de laquelle une petite chute tombe sans gêner le fil, même plus haute que large
@@ -348,6 +350,50 @@ def offset_path(pts: list, d: float, closed: bool) -> list:
         hi = miter_offset([p[2:4] for p in pts], d, closed, insert=False)
         return [(a[0], a[1], b[0], b[1]) for a, b in zip(lo, hi)]
     return miter_offset(pts, d, closed)
+
+
+def _tight(geo: list, path: list, d: float, r: float, full=None, outside: bool = True) -> tuple:
+    """(profondeur entamée, x, y, écart, x, y, dedans) du tracé du fil `path`, décalé de `d` du contour fermé `geo`,
+    pour un fil de rayon `r` étincelage compris. Un creux plus étroit que la saignée : le fil entame l'autre bord, sans
+    que rien ne l'arrête ; très aigu et court, l'angle décalé (`miter_offset`) part loin du contour (`écart`, 0 : non ;
+    `dedans` : à travers la forme). `full` : la surface du contour ; le fil y entre (coupé dehors, `outside`) ou en sort
+    le long d'un trait tracé aller et retour."""
+    import numpy as np
+    import shapely
+    def sides(g):                                        # ses segments, rangés (rien de préparé : voir round 1478)
+        rings = [shapely.get_coordinates(r) for r in shapely.get_parts(g).tolist()]
+        return shapely.STRtree(shapely.linestrings(np.concatenate([np.stack([c[:-1], c[1:]], 1) for c in rings])))
+
+    def closest(tree, many):                             # (rang, point du bord, distance) du plus proche de chacun
+        (k, near), gap = tree.query_nearest(many, return_distance=True, all_matches=False)
+        return k, near, gap
+    P = np.array([_xy(q) for q in path], float)
+    segs = shapely.linestrings(np.stack([P[:-1], P[1:]], 1))
+    ring = sides(shapely.LineString([_xy(q) for q in geo]))
+    known = full is not None and not full.is_empty
+    edge = sides(full.boundary) if known else ring       # (sans ce que le tracé refait dedans)
+    out = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, False]
+    near = np.unique(edge.query(segs, predicate='dwithin', distance=r - TIGHT)[0])
+    if len(near):
+        i, on, gap = closest(edge, segs[near])
+        k = int(np.argmin(gap))
+        q = shapely.shortest_line(edge.geometries[on[k]], segs[near[i[k]]]).coords[0]
+        out[:3] = r - float(gap[k]), q[0], q[1]
+    elif known:
+        mid = (P[:-1] + P[1:]) / 2
+        wrong = np.nonzero(shapely.contains_xy(full, mid) == outside)[0]
+        if len(wrong):
+            q = mid[wrong[0]]
+            out[:3] = 2 * r, q[0], q[1]
+    i, on, gap = closest(ring, shapely.points(P))
+    k = int(np.argmax(gap))
+    if gap[k] > 4.2 * d:                                 # (un onglet saillant va jusqu'à 4 × d)
+        gone = np.zeros(len(P), bool)
+        gone[i[gap > 4.2 * d]] = True
+        q = shapely.shortest_line(ring.geometries[on[k]], shapely.points(P[i[k]])).coords[0]
+        away = segs[gone[:-1] | gone[1:]]
+        out[3:] = float(gap[k]), q[0], q[1], len(edge.query(away, predicate='intersects')[0]) > 0
+    return tuple(out)
 
 
 def _sample(pts: list, ts: list) -> list:
@@ -1026,13 +1072,12 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
     polys = [Polygon([_xy(q) for q in c['geo']]).buffer(0) if c['closed'] else None for c in cuts]
     from shapely import STRtree
     from shapely.ops import unary_union
-    from .strategies import crossed_faces
+    from .strategies import crossed_faces, crossed_trouble
     for i, c in enumerate(cuts):                         # un tracé qui se croise (un huit) : ses boucles tournent dans
         faces = crossed_faces([_xy(q) for q in c['geo']]) if c['closed'] else []    # les deux sens, `buffer(0)` n'en
         if len({t > 0 for _f, t in faces}) == 2:                                    # gardait qu'un : un trou dans
             polys[i] = unary_union([f for f, _t in faces])                          # l'autre passait pour une pièce
-            ccw = signed_area(c['geo']) > 0
-            c['envers'] = max((f for f, t in faces if (t > 0) != ccw), key=lambda f: f.area)
+        c['plein'] = unary_union([f for f, _t in faces]) if faces else polys[i]
     have = [j for j, g in enumerate(polys) if g is not None and not g.is_empty]
     tree = STRtree([polys[j] for j in have]) if have else None
     for i, c in enumerate(cuts):
@@ -1065,9 +1110,11 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
     pos = (float(here[0]), float(here[1])) if here is not None else (0.0, 0.0)
     for n, c in enumerate(cuts, 1):
         c['n'] = n
-        back = c.pop('envers', None)
-        if back is not None and c['wire'] and back.area > k * k:
-            q = back.representative_point()
+        both = [[_xy(q[j:j + 2]) for q in c['geo']] for j in ((0, 2) if hb else (0,)) if c['wire']]     # (bas, haut)
+        back = [f for pts in both for f in crossed_trouble(pts, k * k, tol, c['side'] == 'exterieur')]
+        c['croise'] = bool(back)
+        if back:
+            q = back[0].representative_point()
             notes.append(f'{BLOCKING} : contour {n}{_name(c)} : le tracé se croise, le fil passerait du mauvais côté '
                          f'sur une de ses boucles (vers X {q.x:.2f} Y {q.y:.2f}) — séparer ses boucles dans le dessin, '
                          'ou couper sur le trait')
@@ -1124,6 +1171,23 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
             if a_q > amax:
                 amax, amax_at = a_q, (q[0], q[1])
         c['paths'] = paths
+        if wire and not c['croise']:                     # un creux plus étroit que la saignée (25/12)
+            got = [_tight([q[j:j + 2] for q in geo], [q[j:j + 2] for q in pa], d, ds[-1],
+                          None if j else c['plein'], c['side'] == 'exterieur')
+                   for pa, d in zip(paths, ds) for j in ((0, 2) if hb else (0,))]
+            bite, off = max(got, key=lambda g: g[0]), max(got, key=lambda g: g[3])
+            if off[3] > 0:
+                through = any(g[6] for g in got)
+                notes.append(f'{BLOCKING if through else "ATTENTION"}{" :" if through else ","} contour {c["n"]}'
+                             f'{_name(c)} : creux trop étroit pour le fil (vers X {off[4]:.2f} Y {off[5]:.2f}) : le '
+                             f'trajet décalé s\'écarterait de {off[3]:.2f} mm du contour'
+                             f'{" en traversant la forme" if through else ""} — élargir ou supprimer ce creux dans le '
+                             'dessin, ou couper sur le trait')
+            if bite[0] > 0 and not off[6]:
+                what = 'passe sur' if bite[0] > 0.99 * ds[-1] else f'entame de {bite[0]:.2f} mm'
+                notes.append(f'ATTENTION, contour {c["n"]}{_name(c)} : creux plus étroit que la saignée (vers X '
+                             f'{bite[1]:.2f} Y {bite[2]:.2f}) : le fil y {what} le bord à garder — élargir ou '
+                             'supprimer ce creux dans le dessin, ou prendre un fil plus fin')
         if not closed:
             _open_blocks(c, progs[0], paths[0], taper_side, abs(angle), p['approche'])
             continue
@@ -1297,6 +1361,22 @@ def refused_passes(tp) -> bool:
     """Un parcours gardé d'avant le 23/12, refusé pour ses reprises sur une pièce libérée : à recalculer (l'arrêt M00
     manque à ses blocs)."""
     return any(str(w).startswith(BLOCKING) and 'reprise(s) couperaient une pièce' in str(w) for w in tp.warnings)
+
+
+def crossed_kept(tp, tol: float) -> bool:
+    """Un parcours de fil gardé d'une version d'avant le 25/12, coupé d'un côté d'un contour qui se croise sans que rien
+    ne le refuse : à recalculer (le calcul d'aujourd'hui le refuse)."""
+    from .strategies import crossed_trouble
+    if any(str(w).startswith(BLOCKING) and 'se croise' in str(w) for w in tp.warnings):
+        return False
+    for cy in tp.cycles or ():
+        if not isinstance(cy, dict) or cy.get('kind') != KIND:
+            continue
+        k = float((cy.get('reglages') or {}).get('saignee') or 0.29)
+        if any(c.get('ferme') and c.get('fil') and len(c.get('pts') or ()) > 3 and crossed_trouble(
+                c['pts'], 1.02 * k * k, 1.02 * tol, c.get('cote') == 'exterieur') for c in cy.get('contours') or ()):
+            return True
+    return False
 
 
 def _step_data(st: dict, k1: float) -> dict:

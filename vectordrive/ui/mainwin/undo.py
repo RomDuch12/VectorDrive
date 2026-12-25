@@ -61,6 +61,7 @@ class UndoMixin:
         self._undo.append(snap)
         self._fold_steps(self._undo)
         self._undo_pushes = getattr(self, '_undo_pushes', 0) + 1          # pile pleine : la longueur ne bouge plus
+        self._step_mark = (self._undo_pushes, id(snap))  # le pas de la commande en cours (`say_unseen`)
         self.step_opened(sys._getframe(1))
         held = getattr(self, '_agent_ref', None)
         if held is not None and not getattr(self, '_agent_visit', 0) and (

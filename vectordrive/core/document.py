@@ -767,6 +767,20 @@ class Document:
                 home.setdefault(id(it), L)
         return [home.get(id(it)) for it in items]
 
+    def home_for(self, items) -> Layer:
+        """Le calque où poser l'objet qui remplace `items` (encore dans le dessin) : le calque actif ; s'il est masqué
+        ou verrouillé, celui du plus haut d'entre eux qui se voie et se modifie — ils disparaîtraient avec lui, sans
+        être usinés."""
+        act = self.active_layer
+        if act.visible and not act.locked:
+            return act
+        ids = {id(it) for it in items}
+        for L in reversed(self.layers):
+            if L.visible and not L.locked and any(
+                    id(it) in ids or any(id(x) in ids for x in _walk_children(it)) for it in L.items):
+                return L
+        return act
+
     def infer_layer_tools(self) -> None:
         """Outil de chaque calque = outil le plus fréquent de ses objets
         (fichiers importés sans notion d'outil par calque)."""

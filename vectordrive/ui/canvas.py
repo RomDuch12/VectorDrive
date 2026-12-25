@@ -242,6 +242,13 @@ def _bands_of(tp, tol: float, n: int, top=None, air=None, danger=None) -> tuple:
     module : bâtie aussi dans un fil de travail (QPainterPath seulement, rien de l'écran). `top` (haut du brut, s'il
     est connu) : les avances hors matière (`cam.travel`) vont dans le tracé `air` ; avec lui, les rapides dans la
     matière dans le tracé `danger`."""
+    if air is not None and danger is not None and air.isEmpty() and danger.isEmpty():
+        from ..core import vif_native
+        got = vif_native.bands(tp, tol, n, top)          # les mêmes tracés, d'un bloc (25/12)
+        if got is not None:
+            air.swap(got[n + 1])
+            danger.swap(got[n + 2])
+            return got[:n], got[n]
     bands = [QPainterPath() for _ in range(n)]
     rapid = QPainterPath()
     lines = tp.polylines(tol)
@@ -826,6 +833,11 @@ class Canvas(QWidget):
         import weakref
         self._path_stash[:] = [x for x in self._path_stash if x[0]() is not doc]
         self._no_stash = weakref.ref(doc) if doc is self.doc else None
+        shown = set() if doc is self.doc else {id(leaf.data) for L in self.doc.layers for leaf in _leaves(L.items)
+                                               if isinstance(leaf, Image)}
+        for d in (self._images, self._light_images):     # ses images décodées : gardées jusqu'à la fin de la séance
+            for k in [k for k in d if k not in shown]:   # (celles d'un autre onglet se redécodent à son retour)
+                del d[k]
 
     def invalidate(self, items=None) -> None:
         """Le document a changé. Les chemins d'affichage restent en cache :
@@ -2755,7 +2767,7 @@ class Canvas(QWidget):
         tool = self.current_tool_index
         touched = []
         for L in self.doc.layers:
-            if not self.layer_shown(L):
+            if not self.layer_shown(L) or L.locked:      # une forme d'un calque verrouillé n'est pas fondue
                 continue
             for it in L.items:
                 if isinstance(it, Shape) and it.visible and not it.locked and it.tool == tool and \
@@ -2770,10 +2782,11 @@ class Canvas(QWidget):
             self.undo_push()
         ids = {id(s) for s in touched}
         follow = self.ops_guard(touched) if self.ops_guard else None
+        home = self.doc.home_for(touched)
         for L in self.doc.layers:
             L.items = [it for it in L.items if id(it) not in ids]
         sh = Shape(path=new, tool=tool, filled=True)
-        self.doc.add(sh)
+        self.doc.add(sh, home)
         if follow:
             follow()                                     # peinte en plus : aucune opération ne visait cette forme
         self.select([sh])

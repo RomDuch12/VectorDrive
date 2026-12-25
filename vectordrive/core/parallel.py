@@ -779,10 +779,11 @@ def _rescued(ref: Path, path: Path, d: float, filled: bool, new: Path | None = N
             inside = pathops._to_shapely(pathops.normalize(path))
             true = inside.union(true) if d > 0 else inside.difference(true)
         per = path.length()
-        if new is not None and abs(pathops.area(new) - true.area) <= 0.002 * per + 0.005:
-            return new, True
         segs = np.concatenate([np.stack([p[:-1], p[1:]], axis=1) for p in flat])
         limit = min(RESCUE_GAP, r / 4)
+        if new is not None and abs(pathops.area(new) - true.area) <= 0.002 * per + 0.005 and \
+                _gap(new, segs, r) <= limit:             # (l'aire seule laissait passer une encoche : 25/12)
+            return new, True
         was = _gap(ref, segs, r)
         if abs(pathops.area(ref) - true.area) > min(0.012, 0.25 * r) * per + 0.01:       # un morceau perdu, ou de trop
             was = math.inf

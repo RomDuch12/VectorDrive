@@ -61,7 +61,7 @@ class ContoursMixin:
         if into is not None:                             # (un objet choisi dans un groupe y reste, mais il est fondu)
             made[into.id] = [leaf for leaf in traced(sel) if taken(leaf)]
         ids = {id(s) for s in sel}
-        target, index = self.canvas.doc.active_layer, None
+        target, index = self.canvas.doc.home_for(sel), None
         for L in self.canvas.doc.layers:
             items = []
             for it in L.items:
@@ -291,6 +291,7 @@ class ContoursMixin:
         from ...core.combine import traced
         chosen, taken = {id(top) for _leaf, top in src}, {id(leaf) for leaf, _top in src}
         before = [] if v['keep'] else self._ops_before(top for _leaf, top in src)
+        home = self.canvas.doc.home_for([top for _leaf, top in src])
         alone = sum(n for n, _d in steps) == 1 and not res['joined']    # rien de fondu : chacun suit (19/12)
         origin = {id(src[e[2]][0]): it.id for e, it in zip(res['out'], new)} if alone else {}
         made: dict = {}
@@ -310,7 +311,7 @@ class ContoursMixin:
                             made[origin[id(leaf.source)]] = [leaf]
                 L.items = items
         for left in by.values():                         # un objet choisi dans un groupe : au calque actif
-            self.canvas.doc.active_layer.items.extend(left)
+            home.items.extend(left)
         self._ops_follow(before, made, lost=True)
         self.canvas.invalidate()
         self.canvas.select(new)

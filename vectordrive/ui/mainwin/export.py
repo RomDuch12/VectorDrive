@@ -890,9 +890,10 @@ class ExportMixin:
         if len(sel) > 1:
             ids = {id(s) for s in sel}
             target = Group(children=sel, name=tr('Ensemble'))
+            home = self.canvas.doc.home_for(sel)
             for L in self.canvas.doc.layers:
                 L.items = [it for it in L.items if id(it) not in ids]
-            self.canvas.doc.add(target)
+            self.canvas.doc.add(target, home)
             self.canvas.select([target])
         else:
             target = sel[0]

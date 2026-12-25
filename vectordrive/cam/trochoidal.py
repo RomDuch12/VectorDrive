@@ -1358,7 +1358,8 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
                     sign = -1.0 if ccw == left else 1.0
                     poly = Polygon(pts).buffer(0)
                     lost = [f for f, _t in S.crossed_faces(pts) if f.area > s.D ** 2
-                            and poly.intersection(f).area < 0.5 * f.area]
+                            and poly.intersection(f).area < 0.5 * f.area] or \
+                        S.crossed_trouble(pts, s.D ** 2, tol)     # (ou la boucle qu'il refait en lui-même)
                     if lost:                             # un huit : gauche y est dedans, puis dehors
                         q = lost[0].representative_point()
                         tp.warnings.append('usinage trochoïdal : un tracé se croise, une de ses boucles n’est pas '

@@ -324,9 +324,10 @@ class ClipboardMixin:
         self.push_undo()
         ids = {id(s) for s in sel}
         g = Group(children=list(sel))
+        home = self.canvas.doc.home_for(sel)
         for L in self.canvas.doc.layers:
             L.items = [it for it in L.items if id(it) not in ids]
-        self.canvas.doc.add(g)
+        self.canvas.doc.add(g, home)
         self.canvas.select([g])
         self._on_doc_changed()
 

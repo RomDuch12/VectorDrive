@@ -416,6 +416,18 @@ def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float 
     from ..cam import travel
     from ..cam.model import arc_points
     mode = 'parcours' if colors is True else ('unie' if not colors else str(colors))
+    from ..core import vif_native
+    got = vif_native.batch(toolpaths, tops or {}, [PATH_COLORS[k % len(PATH_COLORS) if mode == 'parcours' else 0]
+                                                   for k in range(len(toolpaths))],
+                           (DEPTH_TOP, DEPTH_BOTTOM) if mode == 'profondeur' else None, exag, dz, bool(rapids),
+                           RAPID_COLOR, ALERT_COLOR)
+    if got is not None:                                  # le même tableau, d'un bloc (25/12)
+        arr, parts, away, warned = got
+        if meta is not None:
+            meta.extend(parts)
+        if alerts is not None:
+            alerts.extend(warned)
+        return _grey_away(arr, away), [p[:2] for p in parts]
     deep = min((m.z for tp in toolpaths for m in tp.moves if m.kind != 'rapid'), default=0.0)
     deep = deep if deep < -1e-9 else -1.0
     chunks, ranges = [], []
@@ -484,8 +496,13 @@ def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float 
             kind, prev = k, here
             g += 1
         flush()
-    arr = np.concatenate(chunks) if chunks else np.zeros((0, 9), np.float32)
-    if away:                                             # gris, et la longueur pour le pointillé : en une fois
+    return _grey_away(np.concatenate(chunks) if chunks else np.zeros((0, 9), np.float32), away), ranges
+
+
+def _grey_away(arr, away):
+    """Le tableau de `path_batch`, ses déplacements `away` [(début, fin)] en gris, avec leur longueur."""
+    import numpy as np
+    if len(away):                                        # gris, et la longueur pour le pointillé : en une fois
         r = np.asarray(away, dtype=np.int64)
         n = r[:, 1] - r[:, 0]
         start = np.repeat(r[:, 0], n)
@@ -495,7 +512,7 @@ def path_batch(toolpaths, *, exag: float = 1.0, rapids: bool = False, dz: float 
         cum = np.cumsum(seg)
         arr[rows, 3] = 1.0 + cum[rows] - cum[start]
         arr[rows, 6:9] = RAPID_COLOR
-    return np.ascontiguousarray(arr), ranges
+    return np.ascontiguousarray(arr)
 
 
 #: grille au sol (fond clair), et sur fond sombre

@@ -11421,5 +11421,7 @@
  "{0} tracé(s) abîmé(s) du SVG : lu(s) jusqu’à l’erreur seulement": "{0} damaged path(s) of the SVG: read up to the error only",
  "{0} ligne(s) du SVG sans toutes leurs flèches (trop nombreuses)": "{0} line(s) of the SVG without all their arrows (too many)",
  "{0} trait(s) ou texte(s) du SVG dépassant de leur détourage : gardé(s) entier(s)": "{0} stroke(s) or text(s) of the SVG extending beyond their clipping: kept whole",
- "{0} forme(s) du SVG sans trait ni fond, invisible(s) dans le fichier : dans le calque masqué « {1} »": "{0} shape(s) of the SVG with neither stroke nor fill, invisible in the file: put in the hidden layer “{1}”"
+ "{0} forme(s) du SVG sans trait ni fond, invisible(s) dans le fichier : dans le calque masqué « {1} »": "{0} shape(s) of the SVG with neither stroke nor fill, invisible in the file: put in the hidden layer “{1}”",
+ "{0} objet(s) posé(s) sur le calque actif « {1} », qui est masqué : ni montré(s), ni usiné(s) tant que ce calque reste masqué": "{0} object(s) placed on the active layer “{1}”, which is hidden: neither shown nor machined while this layer stays hidden",
+ "{0} objet(s) posé(s) sur le calque actif « {1} », qui est verrouillé : à déverrouiller pour les reprendre": "{0} object(s) placed on the active layer “{1}”, which is locked: unlock it to edit them"
 }
