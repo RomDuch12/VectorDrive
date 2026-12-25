@@ -455,11 +455,13 @@ def _soft_rapids(moves: list, top: float) -> list:
     return out
 
 
-def joined_plan(setup, g: dict, by_op: dict) -> tuple:
+def joined_plan(setup, g: dict, by_op: dict, doc=None) -> tuple:
     """([(opération, None)], {opération : ses parcours}, {copie : opération d'origine}) d'un seul programme : les
     opérations actives des étapes, dans l'ordre ; à un niveau du zéro, une copie dont le Z de départ et les mouvements
     sont à ce niveau. Entre deux opérations, l'outil passe au plus haut des dégagements de tout le programme : chaque
-    parcours en part et y revient."""
+    parcours en part et y revient. `doc` : le dessin, dont le brut plus haut que la plaque relève les rapides d'un
+    niveau plus bas (25/12 : ils passaient dans ce brut)."""
+    from . import strategies
     items, paths, origin, lowered = [], {}, {}, []
     for st in g.get('steps') or []:
         k = st.get('kind')
@@ -487,7 +489,14 @@ def joined_plan(setup, g: dict, by_op: dict) -> tuple:
                     t.cycles, t.uncut, t.unfaced = [], None, None       # leurs cotes sont celles d'avant
                     paths[c.id].append(t)
             items.append(c)
-    low = {c.id: max(0.0, c.z_start - z) + c.clear_z for c, z in lowered}
+    order = copy.copy(setup)                             # l'ordre du programme : ce qui est surfacé avant, ou non
+    order.operations = items
+    low = {}
+    for c, z in lowered:
+        c2 = copy.copy(c)
+        c2.z_start = c.z_start - z
+        high = strategies.stock_top(doc, order, c2) if doc is not None else 0.0
+        low[c.id] = max(0.0, c2.z_start, high) + c.clear_z
     every = [t for tps in paths.values() for t in tps if t.moves]
     own = [t for x in set(origin.values()) for t in by_op.get(x, [])]     # (les hauteurs d'avant comptent aussi)
     top = max([0.0, *low.values(), *(m.z for t in every + own for m in t.moves if m.kind == 'rapid')])
@@ -767,7 +776,7 @@ def generate(doc, setup, g: dict, post_key: str, toolpaths, folder: str, *, titl
         return plan
     origin_of = {}
     if single:
-        items, by_op, origin_of = joined_plan(setup, g, by_op)
+        items, by_op, origin_of = joined_plan(setup, g, by_op, doc)
     else:
         items = main_plan(setup, g, calls)
     ops = [o for o, _x in items]

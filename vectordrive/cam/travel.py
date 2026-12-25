@@ -53,15 +53,27 @@ class Top(float):
         return self
 
 
-def faced_before(setup, op) -> bool:
-    """Un surfaçage actif de toute l'emprise du brut (ni objet ni couleur choisis) placé avant `op` : le dessus est
-    alors à Z 0 (la même règle que `strategies.stock_top`)."""
+def faced_top(setup, op, top: float, doc=None) -> float:
+    """Le dessus de la matière quand `op` commence, d'un brut dont le haut est à `top` : descendu par les surfaçages
+    actifs de toute son emprise (ni objet ni couleur choisis) placés avant elle. Sans Z de départ, un surfaçage part du
+    haut du brut et finit à Z 0 ou dessous : 0. Avec, il finit à son Z de départ moins sa profondeur, parfois encore
+    au-dessus de Z 0 (25/12 : les cycles d'après descendaient en rapide dans ce reste). Sans outil, au laser ou dans une
+    autre prise de la pièce, il ne surface rien ici."""
+    from ..core import workspace as WS
+    top = max(0.0, float(top))
     for o in getattr(setup, 'operations', None) or ():
-        if o is op or o.id == op.id:
-            return False
-        if o.enabled and o.kind == 'surfacage' and not o.items and not o.sources:
-            return True
-    return False
+        if top <= 0 or o is op or o.id == op.id:
+            break
+        if not o.enabled or o.kind != 'surfacage' or o.items or o.sources:
+            continue
+        tool = setup.tool(o.tool_id)
+        if tool is None or tool.kind == 'laser' or (getattr(o, 'wrap', 'none') or 'none') != 'none' \
+                or WS.op_setup(o, doc) != ('', -1):
+            continue
+        z = float(getattr(o, 'z_start', 0.0) or 0.0)
+        left = z - abs(o.depth) if z else 0.0
+        top = min(top, left if left > EPS else 0.0)
+    return top
 
 
 def top_of(tp, op, tool, s2, s3, setup=None) -> float | None:
@@ -79,8 +91,9 @@ def top_of(tp, op, tool, s2, s3, setup=None) -> float | None:
     top = max(0.0, float(getattr(op, 'z_start', 0.0) or 0.0))
     if s3.active():
         top = max(top, float(s3.top or 0.0))
-    if s2.active() and not (setup is not None and faced_before(setup, op)):
-        top = max(top, float(s2.top or 0.0))             # (surfacé avant : le dessus est à Z 0, c'est prouvé)
+    if s2.active():                                      # (surfacé avant : plus bas, c'est prouvé)
+        high = float(s2.top or 0.0)
+        top = max(top, high if setup is None else faced_top(setup, op, high))
     return top
 
 
@@ -90,10 +103,11 @@ def floor_of(op, setup, s2, s3, doc=None) -> float:
     d'un brut 3D, un Z de départ plus haut. Un Z de départ négatif ne la baisse pas : rien ne prouve que la matière
     au-dessus a été enlevée (`rapid_check` y voit un rapide dans la matière)."""
     rise = 0.0
-    if s2.active() and not s3.active() and not faced_before(setup, op):
+    if s2.active() and not s3.active():
         from ..core import stock2d
-        if doc is None or stock2d.box_for(doc, setup) is not None:
-            rise = max(0.0, float(s2.top or 0.0))
+        rise = faced_top(setup, op, float(s2.top or 0.0), doc)
+        if rise > 0 and doc is not None and stock2d.box_for(doc, setup) is None:
+            rise = 0.0
     if s3.active():
         rise = max(rise, float(s3.top or 0.0))
     return max(rise, float(getattr(op, 'z_start', 0.0) or 0.0))

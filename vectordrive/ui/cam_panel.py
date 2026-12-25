@@ -3531,7 +3531,7 @@ class CamPanel(QWidget):
         opérations désactivées ou supprimées depuis le calcul n'en sont plus."""
         from ..core import surface2d
         s = self.setup()
-        old = strategies.old_paths(s, self.toolpaths)        # session d'avant une correction : elles seules refaites
+        old = strategies.old_paths(s, self.toolpaths, self.doc)   # session d'avant une correction : elles seules
         if old and (self._memo('_only') or ('couleur',))[0] == 'couleur':
             for o in [o for o in s.operations if o.id in old and o.enabled]:
                 if self.compute_op(o) is None:               # annulé : rien d'écrit
@@ -3586,7 +3586,7 @@ class CamPanel(QWidget):
         placed = self._memo('_placement_states')
         if placed is not None and placed != self._placement_state():
             return True
-        if strategies.old_paths(self.setup(), self.toolpaths):   # d'une session d'avant une correction
+        if strategies.old_paths(self.setup(), self.toolpaths, self.doc):   # d'une session d'avant une correction
             return True
         return self._inputs_changed(self._memo('_inputs_states'), self._inputs_state(), new=False)
 
@@ -3644,7 +3644,8 @@ class CamPanel(QWidget):
             strategies.apply_faced_all(self.setup(), self.toolpaths)
             for tp in redo:
                 tp.whole_kept = False
-        if strategies.mend_kept(self.setup(), self._readable_paths()) or redo:
+        if strategies.mend_kept(self.setup(), self._readable_paths(),
+                                self.doc) or redo:
             self.display(self.toolpaths)                 # (leurs avertissements)
         if not isinstance(d, dict):
             self.from_session()
@@ -3742,7 +3743,7 @@ class CamPanel(QWidget):
         rest = {k: v for k, v in fao.items() if k not in ('operations', 'tools', 'post', 'post_options', 'arc_fit')}
         ops, before = {}, []
         raw = fao.get('stock2d')
-        high, faced = bool(isinstance(raw, dict) and raw.get('kind') and raw.get('top')), False
+        high, faced = bool(isinstance(raw, dict) and raw.get('kind') and raw.get('top')), []
         for d in fao.get('operations') or []:
             if isinstance(d, dict) and d.get('enabled', True) and d.get('instruction') != 'externe':
                 mine = {k: v for k, v in d.items() if k not in ('enabled', 'name', 'restart_from', 'restart_to',
@@ -3759,7 +3760,11 @@ class CamPanel(QWidget):
                 if high:                                 # brut au-dessus de la plaque : surfacé avant elle, ou non
                     k = str(d.get('id', ''))             # (`strategies.stock_top` : ses dégagements en dépendent)
                     ops[k] = strategies._digest((ops[k], faced)) if ops[k] is not None else None
-                    faced = faced or d.get('kind') == 'surfacage' and not d.get('items') and not d.get('sources')
+                    if d.get('kind') == 'surfacage' and not d.get('items') and not d.get('sources'):
+                        z = d.get('z_start') or 0        # (`travel.faced_top` : ce qu'il laisse)
+                        t = tools.get(str(d.get('tool_id')))
+                        faced = faced + [[z, d.get('depth') if z else 0, t is not None, (t or {}).get('kind'),
+                                          d.get('setup_face') or '', d.get('body3d', -1), d.get('wrap') or '']]
         state = (strategies._doc_signature(doc), strategies._digest(rest), ops)
         if state[0] is None or state[1] is None or None in ops.values():
             return ('?', next(_UNIQUE))

@@ -9699,3 +9699,10 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Laser « En morceaux » : un trait posé sur le bord du dessin ou sur la frontière de deux morceaux pouvait ne pas être gravé (le bas d'un cadre, par exemple). Il l'est toujours, une seule fois.
 - Taraudage enroulé sur un cylindre ou un cône, ou projeté sur une pièce modelée : le filet suivait la pente de la pièce et se déformait. Il reste régulier, au pas, dans l'axe du trou.
 - Les parcours d'un dessin enregistré avant cette version et concernés par ces défauts sont recalculés avant l'écriture ; le laser l'est à l'écriture.
+### v1.358.0 — Rapides au-dessus de la matière qu'un surfaçage laisse, vérification des cycles
+
+- Brut plus haut que la plaque, surfaçage qui s'arrête au-dessus de Z 0 (ou surfaçage sans outil) : le logiciel croyait le dessus à Z 0. Le taraudage et l'ébavurage descendaient en rapide dans ce qui restait, et les dégagements passaient trop bas. La hauteur laissée est maintenant connue des opérations d'après.
+- Vérification des rapides : la descente rapide des cycles de la commande Datron est vérifiée elle aussi.
+- Gamme écrite en un seul programme, étape à un niveau plus bas dans un brut plus haut que la plaque : les rapides restent au-dessus du brut.
+- Vérification des programmes ISO : un en-tête sans cote Z, ou un retour en cotes machine (« G53 Z0 »), n'est plus pris pour une descente à Z 0. Les avis à tort disparaissent, et une approche trop basse juste après est vue.
+- Les parcours d'un dessin enregistré avant cette version et concernés par le premier défaut sont recalculés avant l'écriture.

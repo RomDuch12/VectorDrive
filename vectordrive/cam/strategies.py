@@ -6792,8 +6792,8 @@ def left_on_floor(op) -> float:
 
 def stock_top(doc, setup, op) -> float:
     """Surépaisseur du brut du dessin 2D (`core.stock2d`) au-dessus de Z 0 au début de l'opération. 0 : pas de brut
-    (ou sans surépaisseur), un surfaçage actif de toute l'emprise du brut (ni objet ni couleur choisis) placé avant
-    elle — le dessus est alors à Z 0 —, une autre prise (pièce retournée, face, corps 3D) ou un brut 3D, un Z de
+    (ou sans surépaisseur), un surfaçage de toute l'emprise du brut placé avant elle et qui va jusqu'à Z 0 (plus haut :
+    ce qu'il laisse, `travel.faced_top`), une autre prise (pièce retournée, face, corps 3D) ou un brut 3D, un Z de
     départ, une opération enroulée ou projetée, le laser."""
     if doc is None or op.kind.startswith('laser'):
         return 0.0
@@ -6809,12 +6809,9 @@ def stock_top(doc, setup, op) -> float:
     from ..core import workspace as WS
     if WS.op_setup(op, doc) != ('', -1):
         return 0.0
-    for o in setup.operations:
-        if o is op or o.id == op.id:
-            break
-        if o.enabled and o.kind == 'surfacage' and not o.items and not o.sources:
-            return 0.0
-    return float(st.top) if stock2d.box_for(doc, setup) is not None else 0.0
+    from .travel import faced_top
+    top = faced_top(setup, op, float(st.top), doc)
+    return top if top > 0 and stock2d.box_for(doc, setup) is not None else 0.0
 
 
 _FIN = _operator.attrgetter('fin')
@@ -7327,9 +7324,29 @@ def _low_cycles(tp) -> bool:
         str(w).startswith('brut du dessin') and 'dégagements relevés' in str(w) for w in tp.warnings)
 
 
-def old_paths(setup, toolpaths) -> set:
+def _under_left(doc, setup, op, tp) -> bool:
+    """Un parcours gardé d'avant le 25/12, calculé comme si le surfaçage d'avant avait mis le dessus à Z 0 alors qu'il
+    laisse de la matière (`travel.faced_top`) : un cycle machine, ou un rapide sous ce reste là où rien n'est coupé."""
+    from . import restart
+    top = 0.0 if op.kind == 'surfacage' or not any(
+        o.kind == 'surfacage' and o.enabled for o in setup.operations) else stock_top(doc, setup, op)
+    if top <= 0:
+        return False
+    if any(c.get('kind') != 'instruction' for c in (tp.cycles if tp.uncut is None else tp.uncut[1]) or ()):
+        return True
+    cut = set()
+    for m in tp.unfaced or restart.full_moves(tp):       # (sans les liaisons baissées sur une zone surfacée)
+        at = (round(m.x, 3), round(m.y, 3))
+        if m.kind != 'rapid':
+            cut.add(at)
+        elif m.z < top - 1e-6 and at not in cut:
+            return True
+    return False
+
+
+def old_paths(setup, toolpaths, doc=None) -> set:
     """Les opérations dont un parcours gardé (calculé par une version d'avant) a un défaut corrigé depuis : à
-    recalculer, elles seules."""
+    recalculer, elles seules. `doc` : leur dessin (l'emprise de son brut)."""
     from . import restart
     from .wire_edm import crossed_kept, narrow_kept, refused_passes      # fil : refus d'avant le 23/12, un arrêt
     tol = float(getattr(setup, 'tolerance', 0.01) or 0.01)
@@ -7349,17 +7366,18 @@ def old_paths(setup, toolpaths) -> set:
         getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or
         tp.uncut is None and (OLD_PATH in tp.warnings or tp.op_id in cut and any(
             w.startswith(restart.NOTE + ' :') for w in tp.warnings)))} | \
-        {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp))} | \
+        {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp)) or
+         doc is not None and _under_left(doc, setup, op, tp)} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths, wrapped=True)
          if tool.kind != 'laser' and tp.moves and _old_wrapped(op, tool, restart.full_moves(tp))}
 
 
-def mend_kept(setup, toolpaths) -> bool:
+def mend_kept(setup, toolpaths, doc=None) -> bool:
     """Parcours repris d'une session : les cycles machine qu'on n'écrirait plus aujourd'hui (`cycle_faithful`) retirés —
     leurs mouvements, eux, sont justes : rien à recalculer — et ceux qui sont à recalculer (`old_paths`) signalés.
     Rend vrai si un parcours a changé."""
     from . import restart
-    changed, old = False, old_paths(setup, toolpaths)
+    changed, old = False, old_paths(setup, toolpaths, doc)
     for tp, op, tool in _kept_paths(setup, toolpaths):
         uncut = tp.uncut
         cycles = tp.cycles if uncut is None else uncut[1]

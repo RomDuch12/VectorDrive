@@ -13,7 +13,7 @@ Deux entrées pour chaque machine :
   programmes appelés (usermodule, comme un programme d'ensemble qui appelle des modules écrits par VectorDrive), en
   tenant compte des décalages `ShiftWcsInc` (les autres changements de repère sont dits non suivis), et trace les
   cycles de la machine qui enlèvent de la matière (surfaçage RectangleFace, contour RectFromMid, poches et perçages :
-  à peu près).
+  à peu près) ; leur course rapide (`strokeRapidZ`) est vérifiée au centre du cycle, comme une descente rapide.
 
 Les décalages `ShiftWcsInc` d'un SimPL suivent la règle de la DATRON (demande du 05/12 : « Datron ShiftWcsInc n'est
 actif que pendant le programme, à la fin prog l'origine machine revient à la même valeur qu'avant l'execution ») : un
@@ -811,6 +811,10 @@ _Z_WORD = re.compile(r'(?<![A-Za-z_])I?Z[ \t]*(?:(?:=[ \t]*[-+]?|[-+])[ \t]*(?:\
 _DEPTH_CYCLE = re.compile(r'\bCYCL[ \t]+DEF[ \t]+20[0-5](?![\d.])|(?<![A-Za-z_\d])G8[1-9](?!\d)', re.I)
 
 
+#: déplacement en cotes de la machine
+_G53 = re.compile(r'(?<![A-Za-z_\d])G0*53(?![\d.])', re.I)
+
+
 def has_z(text: str, cycles: bool = True) -> bool:
     """Le programme ISO ou Heidenhain `text` donne-t-il un Z (hors commentaires entre parenthèses ou après « ; ») :
     un mot Z ou IZ (nombre, ou paramètre Q / R après un signe ou « = »), ou, avec `cycles`, un cycle de profondeur
@@ -854,6 +858,7 @@ def _nc_runs(text: str, name: str, setup, heights: Heights, cycles: bool = True)
     if cuts and cuts[0][0] == 0:
         labels[0] = cuts[0][1]
     runs = []
+    above = _Above(text, tp.moves) if getattr(tp, 'iso', False) and tp.moves else None
     for k in range(len(bounds) - 1):
         a, b = bounds[k], bounds[k + 1]
         if a >= b:
@@ -865,8 +870,41 @@ def _nc_runs(text: str, name: str, setup, heights: Heights, cycles: bool = True)
         tname = tool.name if tool is not None else labels[k]
         steps = [(m.kind, m.x, m.y, m.z, m.cx, m.cy, lines[i] if i < len(lines) else 0)
                  for i, m in enumerate(tp.moves[a:b], start=a)]
+        if above is not None:
+            steps = above.steps(steps)
         runs.append(Run(name, tool, tname, heights, steps))
     return runs
+
+
+class _Above:
+    """Un programme ISO dont la cote Z n'est pas encore connue : l'outil y est en haut, il n'est pas à Z 0. Au début
+    (un en-tête « X0 Y0 » sans Z), et après une cote de la machine (« G53 Z0 ») jusqu'au Z suivant : lu à Z 0 (avant le
+    25/12), un en-tête était un rapide dans la matière, et une approche « G43 Z5 » dans un brut de 7 mm une remontée."""
+
+    def __init__(self, text: str, moves):
+        self.high = max(m.z for m in moves) + 100.0
+        self.rows = _COMMENT.sub('', text).splitlines()
+        self.machine = {i for i, row in enumerate(self.rows, 1) if '53' in row and _G53.search(row)}
+        self.unknown = True
+
+    def _gives_z(self, line: int) -> bool:
+        return not 0 < line <= len(self.rows) or _Z_WORD.search(self.rows[line - 1]) is not None
+
+    def steps(self, steps: list) -> list:
+        out = []
+        for i, s in enumerate(steps):
+            kind, x, y, line = s[0], s[1], s[2], s[6]
+            if line in self.machine:                     # XY et Z de la machine : pas des points de la pièce
+                self.unknown = self.unknown or self._gives_z(line)
+                continue
+            if self.unknown and kind == 'rapid' and not self._gives_z(line):
+                s = (kind, x, y, self.high, 0.0, 0.0, line)
+            else:                                        # (première cote en X Y Z d'un coup : pas jugée, comme avant)
+                self.unknown = False
+                if not self.machine:                     # plus rien à changer dans ce programme
+                    return out + steps[i:]
+            out.append(s)
+        return out
 
 
 def _read_nc(text: str, name: str, cycles: bool = True):
@@ -884,7 +922,9 @@ def _read_nc(text: str, name: str, cycles: bool = True):
         return None
     if d == 'heidenhain':
         return ncread.read_heidenhain(text, name)
-    return ncread.read_iso(text, name)
+    tp = ncread.read_iso(text, name)
+    tp.iso = True                                        # (`_Above`)
+    return tp
 
 
 # --- lecture SimPL avec les lignes, les appels et les décalages ----------------------------------------------------
@@ -1182,6 +1222,8 @@ class _SimplReader:
         flags = set(re.findall(r'\b(Outside|Inside|Over)\b', code))
         if self.pos is not None and self.cut_shift is None:
             self.cut_shift = self.shift[2]               # tout cycle usine, tracé ou non (texte gravé…)
+        if self.pos is not None:
+            self._drop(ctx, p, line)
         if name not in CYCLES or self.pos is None:
             return                                       # cycle sans matière enlevée connue (texte gravé…)
         x, y = self.pos[0], self.pos[1]
@@ -1223,6 +1265,20 @@ class _SimplReader:
         srz = p.get('strokeRapidZ')
         if srz is not None:                              # fin du cycle : l'outil au plan de dégagement du cycle
             self.pos = (x, y, self.shift[2] + self.wp_top + _num(srz) * k)
+
+    def _drop(self, ctx, p: dict, line: int) -> None:
+        """La course rapide d'un cycle (`strokeRapidZ`) : une descente rapide de la cote où il trouve l'outil, puis le
+        retour à cette cote (25/12 : un cycle qui descendait dans un brut plus haut que la plaque passait sans un mot).
+        Une course de coupe plus courte que `GRAZE` est celle du réglage de la machine : elle n'est pas une alerte. Un
+        en-tête dont le brut ne finit pas à Z 0 : pas jugé, le cycle compte alors depuis ce haut."""
+        srz = _num(p.get('strokeRapidZ')) * ctx['k']
+        if srz <= 0 or abs(self.wp_top) > TOL:
+            return
+        x, y, z = self.pos
+        low = z - srz + max(0.0, GRAZE + TOL - _num(p.get('strokeCuttingZ')) * ctx['k'])
+        if low < z - 1e-9:
+            self._step(ctx, 'rapid', x, y, low, line=line)
+            self._step(ctx, 'rapid', x, y, z, line=line)
 
     def _call(self, ctx, word: str, line: int) -> None:
         """Programme appelé (usermodule) : suivi à sa place, avec les décalages du moment — les siens s'y ajoutent et
