@@ -185,6 +185,7 @@ def window(X, Y, x0: float, y0: float, x1: float, y1: float) -> tuple:
 def dome(centers, spec: DomeSpec, tool: int = 0, onto=None):
     """Dômes centrés sur les points `centers` (marqueurs)."""
     import numpy as np
+    from . import progress
     if not centers:
         return None
     R = max(1e-6, spec.diameter / 2)
@@ -194,7 +195,8 @@ def dome(centers, spec: DomeSpec, tool: int = 0, onto=None):
     def field(X, Y):
         H = np.zeros(X.shape)
         inside = np.zeros(X.shape, bool)
-        for cx, cy in centers:
+        for i, (cx, cy) in enumerate(centers):
+            progress.step(i, len(centers), 'Objet {0} sur {1}')
             w = window(X, Y, cx - R, cy - R, cx + R, cy + R)
             r = np.hypot(X[w] - cx, Y[w] - cy)
             H[w] = np.maximum(H[w], dome_profile(spec.shape, r, R, spec.height))

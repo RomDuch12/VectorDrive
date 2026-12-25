@@ -396,6 +396,20 @@ def _tight(geo: list, path: list, d: float, r: float, full=None, outside: bool =
     return tuple(out)
 
 
+def _lean(angle: float, wire: str, T: float, zp: float) -> float:
+    """De combien le fil d'une dépouille constante s'écarte du contour (mm), du côté de sa saignée : au-dessus du plan
+    de programmation s'il penche de ce côté, au-dessous sinon."""
+    if not angle or not wire:
+        return 0.0
+    return math.tan(math.radians(abs(angle))) * (T - zp if (angle > 0) == (wire == 'gauche') else zp)
+
+
+def _tight_lean(geo: list, sgn: float, d: float, r: float, lean: float, full, outside: bool) -> tuple:
+    """`_tight` là où le fil penché est le plus loin du contour : les deux bords d'un creux s'y rapprochent de `lean`
+    chacun, comme pour un fil plus gros d'autant (25/12)."""
+    return _tight(geo, miter_offset(geo, sgn * (d + lean)), d + lean, r + lean, full, outside)
+
+
 def _sample(pts: list, ts: list) -> list:
     cum = cumulative(pts)
     return [point_at(pts, t * cum[-1], cum)[0] for t in ts]
@@ -1188,6 +1202,14 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
                 notes.append(f'ATTENTION, contour {c["n"]}{_name(c)} : creux plus étroit que la saignée (vers X '
                              f'{bite[1]:.2f} Y {bite[2]:.2f}) : le fil y {what} le bord à garder — élargir ou '
                              'supprimer ce creux dans le dessin, ou prendre un fil plus fin')
+            lean = _lean(angle, wire, T, zp)             # dépouille : le même creux, plus étroit à l'autre bout du fil
+            if lean > 0 and bite[0] <= 0 and off[3] <= 0:
+                tight = _tight_lean(geo, sgn, ds[0], ds[-1], lean, c['plein'], c['side'] == 'exterieur')
+                if tight[0] > 0:
+                    notes.append(f'ATTENTION, contour {c["n"]}{_name(c)} : creux trop étroit pour le fil penché de '
+                                 f'{abs(angle):g}° (vers X {tight[1]:.2f} Y {tight[2]:.2f}) : à l\'autre bout de '
+                                 f'l\'épaisseur, décalé de {lean:.2f} mm, il entame de {tight[0]:.2f} mm le bord à '
+                                 'garder — élargir ce creux (ou arrondir plus son angle), ou réduire la dépouille')
         if not closed:
             _open_blocks(c, progs[0], paths[0], taper_side, abs(angle), p['approche'])
             continue
@@ -1376,6 +1398,31 @@ def crossed_kept(tp, tol: float) -> bool:
         if any(c.get('ferme') and c.get('fil') and len(c.get('pts') or ()) > 3 and crossed_trouble(
                 c['pts'], 1.02 * k * k, 1.02 * tol, c.get('cote') == 'exterieur') for c in cy.get('contours') or ()):
             return True
+    return False
+
+
+def narrow_kept(tp) -> bool:
+    """Un parcours de fil gardé d'une version d'avant le 25/12, dont le fil (droit ou penché) entame la pièce dans un
+    creux trop étroit sans que rien ne le dise : à recalculer (le calcul d'aujourd'hui le dit)."""
+    from shapely.ops import unary_union
+    from .strategies import crossed_faces
+    if any('creux' in str(w) or 'se croise' in str(w) for w in tp.warnings):
+        return False
+    for cy in tp.cycles or ():
+        if not isinstance(cy, dict) or cy.get('kind') != KIND:
+            continue
+        s = cy.get('reglages') or {}
+        r = float(s.get('saignee') or 0.29) / 2
+        angle, T, zp = (float(s.get(key) or 0.0) for key in ('angle', 'epaisseur', 'plan'))
+        for c in cy.get('contours') or ():
+            geo, wire = [tuple(q) for q in c.get('pts') or ()], c.get('fil')
+            if not c.get('ferme') or not wire or len(geo) < 4:
+                continue
+            full = unary_union([f for f, _t in crossed_faces(geo)])
+            got = _tight_lean(geo, -1.0 if wire == 'droite' else 1.0, r, r, _lean(angle, wire, T, zp), full,
+                              c.get('cote') == 'exterieur')
+            if got[0] > 2 * TIGHT:                       # (franchement : pas un parcours juste à la limite)
+                return True
     return False
 
 

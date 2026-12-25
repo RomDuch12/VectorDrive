@@ -513,8 +513,9 @@ class CleanupMixin:
         self.statusBar().showMessage(tr('Rien à changer.'), 4000)
         return True
 
-    def _fit_selection(self, title: str, fn) -> None:
-        """Chaque forme choisie remplacée par `fn(tracé)` ; ses opérations suivent, à vérifier si des contours
+    def _fit_selection(self, title: str, fn, together: bool = False) -> None:
+        """Chaque forme choisie remplacée par `fn(tracé)` (`together` : `fn` prend tous les tracés d'un
+        coup) ; ses opérations suivent, à vérifier si des contours
         s'ajoutent, disparaissent, s'ouvrent ou se ferment (trait double, trous retirés)."""
         shapes = self._selected_shapes()
         if not shapes:
@@ -525,10 +526,11 @@ class CleanupMixin:
 
         def work():
             out = []
+            made = fn([s.path for s in shapes]) if together else None
             for i, s in enumerate(shapes):
                 P.step(i, len(shapes), 'Objet {0} sur {1}')
                 c = copy.copy(s)
-                c.path = fn(s.path)
+                c.path = fn(s.path) if made is None else made[i]
                 out.append(c)
             return out
         before = sum(s.path.segment_count() for s in shapes)
@@ -642,7 +644,8 @@ class CleanupMixin:
         fit = tol if self.points_tolerance() > 0 else 0.0  # points minimaux (F10 › Dessin) : à l'écart de tracé
         before = [s.path for s in shapes]
         report: dict = {}
-        self._fit_selection(tr('Courbe lisse'), lambda path: curvefit.smooth(path, length, sharp, tol, fit, report))
+        self._fit_selection(tr('Courbe lisse'), lambda paths: curvefit.smooth_paths(
+            paths, length, sharp, tol, fit, report), together=True)
         after = [s.path for s in self._selected_shapes()]
         if len(after) != len(before) or all(a is b for a, b in zip(after, before)):
             return None                                  # abandonné

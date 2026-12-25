@@ -58,6 +58,16 @@ class SolidsMixin:
             self._refresh3d.start()
         return new
 
+    def _made_solids(self, title: str, jobs: list) -> list | None:
+        """Les formes de `SO.made_shapes`, calcul suivi (avancement, Annuler) ; None : annulé."""
+        from ...core import solids as SO
+        from ..progress import Cancelled, run
+        tool = self.canvas.current_tool_index
+        try:
+            return run(self, title, SO.made_shapes, [(*job, tool) for job in jobs])
+        except Cancelled:
+            return None
+
     def solid_primitive(self, kind: str, params: dict | None = None) -> list:
         """Pavé, coin, cylindre, cône, sphère, pyramide ou tore, posé sur les
         marqueurs choisis (ou au centre des objets choisis, de la plaque)."""
@@ -87,24 +97,23 @@ class SolidsMixin:
         p = self._ask(f'solide_{kind}', title, spec[kind], params=params)
         if p is None:
             return []
-        out = []
+        jobs = []
+        for cx, cy in self._solid_centers():
+            if kind in ('box', 'wedge'):
+                args = cx - p['dx'] / 2, cy - p['dy'] / 2, p['z0'], p['dx'], p['dy'], p['dz']
+            elif kind == 'cylinder':
+                args = cx, cy, p['z0'], p['r'], p['h']
+            elif kind == 'cone':
+                args = cx, cy, p['z0'], p['r'], p['h'], p['r_top']
+            elif kind == 'sphere':
+                args = cx, cy, p['z'], p['r']
+            elif kind == 'pyramid':
+                args = cx, cy, p['z0'], int(p['sides']), p['r'], p['h'], p['r_top']
+            else:
+                args = cx, cy, p['z'], p['R'], p['r']
+            jobs.append((kind, args, title))
         try:
-            for cx, cy in self._solid_centers():
-                if kind in ('box', 'wedge'):
-                    fn = SO.box if kind == 'box' else SO.wedge
-                    s = fn(cx - p['dx'] / 2, cy - p['dy'] / 2, p['z0'], p['dx'], p['dy'], p['dz'])
-                elif kind == 'cylinder':
-                    s = SO.cylinder(cx, cy, p['z0'], p['r'], p['h'])
-                elif kind == 'cone':
-                    s = SO.cone(cx, cy, p['z0'], p['r'], p['h'], p['r_top'])
-                elif kind == 'sphere':
-                    s = SO.sphere(cx, cy, p['z'], p['r'])
-                elif kind == 'pyramid':
-                    s = SO.pyramid(cx, cy, p['z0'], int(p['sides']), p['r'], p['h'], p['r_top'])
-                else:
-                    s = SO.torus(cx, cy, p['z'], p['R'], p['r'])
-                s.name = title
-                out.append(s)
+            out = self._made_solids(title, jobs) or []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []

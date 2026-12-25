@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.351.0
+# Command guide — VectorDrive 1.353.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 

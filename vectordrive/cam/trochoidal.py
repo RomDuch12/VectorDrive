@@ -1339,6 +1339,9 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
         if split:
             tp.warnings.append('usinage trochoïdal : passage trop étroit entre deux formes (ou forme trop petite) : la '
                                f'rainure de {s.width:g} mm n’y passe pas, cet endroit n’est pas usiné')
+        elif not s.passes or not out and S.lost_parts(wall, path):       # (sinon la finition le dit : `_blind`)
+            S.tell_narrow(tp, reg, path, sign * axis_at, qs, 'usinage trochoïdal',
+                          f'où la rainure de {s.width:g} mm n’entre pas')
         right = climb if out else not climb
         rings = S.holes_first(path, right, here, getattr(op, 'small_first', False),
                               getattr(op, 'small_first_by', 'aire'),
@@ -1409,7 +1412,14 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
     levels = _levels(op, s, tab_z, S)
     half = s.loop + s.left + s.R                         # demi-largeur que prennent les boucles
     plate = _plate(doc, setup)
-    plans = [_plan(pts, closed, near, s, climb, None, plate, doc, op, tp) for pts, closed, near, _f2 in jobs]
+    trace, rims = None, [None] * len(jobs)               # les tracés choisis, si l'outil reste d'un de leurs côtés
+    if s.geom != 'detourage' and op.troch_side in ('gauche', 'droite'):
+        trace = MultiLineString([[p[:2] for p in pts] for pts, _c in lines if len(pts) > 1])
+        rims = [_around_ends(near, f[1], edge, f[2], axis_at) if f[0] == 'bord' else None
+                for _p, _c, near, f in jobs]
+        _over_drawn(jobs, trace, s, tp)
+    plans = [_plan(pts, closed, near, s, climb, None, plate, doc, op, tp, trace, rim)
+             for (pts, closed, near, _f2), rim in zip(jobs, rims)]
     tabs_of = []
     for pts, closed, _near, _f2 in jobs:
         zones = []
@@ -1427,13 +1437,13 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
         tabs_of.append(zones)
     w = Writer(em, s)
     for z0, z, low in levels:
-        for (pts, closed, near, fin), whole, zones in zip(jobs, plans, tabs_of):
+        for (pts, closed, near, fin), whole, zones, rim in zip(jobs, plans, tabs_of, rims):
             keep = shapely.union_all([zone for _v, zone in zones]) if low and zones else None
             runs = [whole]
             if keep is not None:
                 pieces = S.dashes(pts, [iv for iv in _tab_gaps(pts, zones, op.tab_width / 2 + half + 0.02 * s.D, closed,
                                                                keep, half)], closed)
-                runs = [_plan(p, False, near, s, climb, keep, None, doc, op, tp) for p in pieces
+                runs = [_plan(p, False, near, s, climb, keep, None, doc, op, tp, trace, rim) for p in pieces
                         if LineString(p).length > 1e-6]
                 if not runs:
                     note = 'usinage trochoïdal : pontets trop serrés, plus rien à usiner entre eux sous leur hauteur'
@@ -1519,9 +1529,46 @@ def _tab_gaps(pts, zones, gap: float, closed: bool, keep, half: float) -> list:
     return merged
 
 
-def _plan(pts, closed: bool, near, s, climb: bool, keep, plate, doc, op, tp):
+def _over_drawn(jobs, trace, s, tp) -> None:
+    """Dit où une rainure tenue d'un côté d'un tracé passe quand même sur un tracé choisi : le voisin, plus près que
+    sa largeur, ou une petite boucle que le tracé refait."""
+    from shapely.geometry import LineString
+    from shapely.ops import nearest_points
+    worst = None
+    for pts, _closed, near, _fin in jobs:                # l'axe des boucles, le bord de ses coins et de sa finition
+        for line, least in ((LineString(pts), s.loop + s.left + s.R), (near, s.R)):
+            d = line.distance(trace) - least if line is not None else 0.0
+            if d < -0.05 and (worst is None or d < worst[0]):
+                worst = d, nearest_points(line, trace)[1]
+    if worst:
+        tp.warnings.append('usinage trochoïdal : la rainure à gauche ou à droite d’un tracé passe sur un tracé choisi '
+                           f'(vers X {worst[1].x:.2f} Y {worst[1].y:.2f}) et l’entame — « Détourage » garde les pièces '
+                           'entières')
+
+
+def _around_ends(near, pts, d: float, left: bool, axis_at: float):
+    """Le bord `near` d'un tracé ouvert, à `d` de lui, avec un demi-cercle autour de ses deux bouts : une boucle
+    d'angle passait par là et mordait sur le tracé. Un tracé qui se resserre (l'axe, à `axis_at`, est en morceaux) :
+    tout ce qui est à `d` de lui, `near` n'en a qu'une partie."""
+    from shapely.geometry import LineString, MultiLineString
+    more: list = []
+    _offset_open(pts, d, left, more)
+    _offset_open(pts, axis_at, left, more)
+    if more:
+        ring = LineString(pts).buffer(d, quad_segs=32).boundary
+        return MultiLineString([list(g.coords) for g in getattr(ring, 'geoms', [ring])])
+    out = [list(near.coords)]
+    for a, b in ((pts[0], pts[1]), (pts[-1], pts[-2])):
+        q = math.atan2(a[1] - b[1], a[0] - b[0])
+        out.append([(a[0] + d * math.cos(q + k * math.pi / 64), a[1] + d * math.sin(q + k * math.pi / 64))
+                    for k in range(-32, 33)])
+    return MultiLineString(out)
+
+
+def _plan(pts, closed: bool, near, s, climb: bool, keep, plate, doc, op, tp, trace=None, rim=None):
     """Les boucles d'un axe, à plat : son entrée, ses pas, ses coins. `keep` : la matière des pontets, jamais touchée
-    (alors l'entrée est en hélice)."""
+    (alors l'entrée est en hélice). `trace` : les tracés choisis, d'un côté desquels l'outil reste ; `rim` : le bord
+    que ses coins ne passent pas (`near` d'office)."""
     from shapely.geometry import LineString, Point
     pts = [tuple(float(v) for v in p[:2]) for p in pts]
     pts = [pts[0]] + [b for a, b in zip(pts, pts[1:]) if math.dist(a, b) > 1e-9]
@@ -1551,7 +1598,7 @@ def _plan(pts, closed: bool, near, s, climb: bool, keep, plate, doc, op, tp):
             tp.warnings += [note] if note not in tp.warnings else []
             how = 'helice'
     elif how == 'dehors':
-        lead = _from_outside(pts, closed, s, plate, near)
+        lead = _from_outside(pts, closed, s, plate, near, trace)
         if lead is None:
             note = ('usinage trochoïdal : pas de chemin depuis l’extérieur de la matière (plaque inconnue, ou trop '
                     'loin) — entrée en hélice')
@@ -1592,6 +1639,8 @@ def _plan(pts, closed: bool, near, s, climb: bool, keep, plate, doc, op, tp):
     if near is not None:
         tips = [(axis.project(Point(p)), p) for p, _g in apexes(near, axis, r, s.left, s)
                 if axis.distance(Point(p)) < 4 * (r + s.left) + s.R]
+        if trace is not None:                            # (l'autre bras d'une spirale : à travers le tracé, 25/12)
+            tips = [(v, p) for v, p in tips if not LineString([axis.interpolate(v), p]).intersects(trace)]
         if keep is not None:
             tips = [(v, p) for v, p in tips if keep.distance(Point(p)) > s.R + 1e-6]
         tips.sort()
@@ -1600,7 +1649,7 @@ def _plan(pts, closed: bool, near, s, climb: bool, keep, plate, doc, op, tp):
     def corners(done, j):
         while tips and tips[0][0] <= done + 1e-9:
             _v, p = tips.pop(0)
-            cl.corner(p, near, j)
+            cl.corner(p, near if rim is None else rim, j)
         return j
     i = corners(0.0, i)
     i = cl.walk(pts, None, i, slow=slow, on_loop=corners)
@@ -1623,22 +1672,29 @@ def _ramp_room(start, axis, u, s, ra: float, tp) -> float:
     return 0.0
 
 
-def _from_outside(pts, closed: bool, s, plate, near):
-    """Le chemin depuis l'extérieur de la matière jusqu'à l'axe (son dernier point est sur l'axe) ; None : aucun."""
+def _from_outside(pts, closed: bool, s, plate, near, trace=None):
+    """Le chemin depuis l'extérieur de la matière jusqu'à l'axe (son dernier point est sur l'axe) ; None : aucun.
+    `trace` : les tracés que l'outil ne franchit pas."""
     from shapely.geometry import LineString, Point
     out = s.loop + s.R + 0.5                             # la première boucle à un demi-millimètre de la matière
     if not closed:
         best = None
+
+        def clear(p, a):
+            return trace is None or LineString([p, a]).distance(trace) >= s.loop + s.left + s.R + s.stock - 0.02
         for a, b in ((pts[0], pts[1]), (pts[-1], pts[-2])):
             L = math.dist(a, b)
             t = ((a[0] - b[0]) / L, (a[1] - b[1]) / L)
             if plate is None:
-                return [(a[0] + t[0] * out, a[1] + t[1] * out), a]
+                p = (a[0] + t[0] * out, a[1] + t[1] * out)
+                if clear(p, a):
+                    return [p, a]
+                continue
             for k in range(0, 400):
                 d = k * 0.25 * s.D
                 p = (a[0] + t[0] * d, a[1] + t[1] * d)
                 if plate.distance(Point(p)) >= out:
-                    if best is None or d < best[0]:
+                    if (best is None or d < best[0]) and clear(p, a):
                         best = (d, [p, a] if d > 1e-9 else [a])
                     break
         return best[1] if best else None
@@ -1685,7 +1741,8 @@ def _finish(w, s, fin, runs, z, keep, climb, qs, S, pts) -> None:
         for r, closed in rings:
             pieces, cut = [(r, closed)], keep is not None
             # passage trop étroit pour les boucles : ce qu'elles dégagent
-            if not cut and kind == 'mur' and (split or _blind(r, runs, s)):
+            split = kind == 'mur' and fin[4]
+            if not cut and kind != 'rainure' and (split or _blind(r, runs, s)):
                 got = _cleared(r, runs, s.left - more + 0.004 * s.D, s)
                 blind = blind or not split
                 if len(got) != 1 or LineString(got[0][0]).length < LineString(r).length - 0.05 * s.D:

@@ -885,13 +885,16 @@ class SolidsFeaturesMixin:
                 far = SO.through_all_distance([s for _it, s in targets], z0)
                 d, d2 = (-far if d < 0 else far) * (2 if p['direction'] == 'sym' else 1), far
             lo, hi = SO.extent_sides(p['direction'], d, d2)
+            if p['operation'] == 'nouveau':
+                made = self._made_solids(tr('Extrusion'), [
+                    ('extrude_between', (sh.path, lo, hi, z0, p['taper']), sh.name or tr('Extrusion'))
+                    for sh in shapes])
+                return [] if made is None else self._put_solids(made, shapes if p['delete'] else ())
             out = []
             for sh in shapes:
                 s = SO.extrude_between(sh.path, lo, hi, z0, p['taper'])
                 s.name = sh.name or tr('Extrusion')
                 out.append(s)
-            if p['operation'] == 'nouveau':
-                return self._put_solids(out, shapes if p['delete'] else ())
             tool = out[0] if len(out) == 1 else SO.boolean('union', out)
             mapping = [(it, [SO.boolean(p['operation'], [s] + ([tool] if p['operation'] != 'union' else out))])
                        for it, s in targets]
@@ -934,11 +937,10 @@ class SolidsFeaturesMixin:
         if p is None:
             return []
         try:
-            out = []
-            for sh in shapes:
-                s = SO.revolve(sh.path, axis, p['angle'], p['start'])
-                s.name = sh.name or tr('Révolution')
-                out.append(s)
+            out = self._made_solids(tr('Révolution'), [
+                ('revolve', (sh.path, axis, p['angle'], p['start']), sh.name or tr('Révolution')) for sh in shapes])
+            if out is None:
+                return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []

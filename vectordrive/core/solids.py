@@ -1585,6 +1585,19 @@ def pipe(path_contour, diameter: float, wall: float = 0.0, z: float | None = Non
 HEAVY_SWEEP = 200_000
 
 
+def made_shape(kind: str, args: tuple, name: str, tool: int):
+    """La forme du dessin du volume `kind(*args)` : une primitive, `extrude_between`, `revolve`."""
+    s = globals()[kind](*args)
+    s.name = name
+    return make_shape(s, tool)
+
+
+def made_shapes(jobs: list) -> list:
+    """[made_shape(*job)], dans l'ordre : dans des processus si c'est long. Avancement, Annuler."""
+    from . import workers
+    return workers.adaptive_map(made_shape, jobs)
+
+
 def swept_shape(kind: str, path_contour, args: tuple, name: str, tool: int):
     """La forme du dessin d'un tube (`pipe`) ou d'un balayage (`sweep`) le long de `path_contour`."""
     s = (pipe if kind == 'tube' else sweep)(path_contour, *args)

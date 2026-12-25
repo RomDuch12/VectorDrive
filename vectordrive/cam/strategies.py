@@ -2610,6 +2610,18 @@ def knife_corners(pts: list, closed: bool, min_angle: float) -> list[int]:
     return out
 
 
+def _loop_line(loop: list):
+    """Le trajet d'une boucle d'angle (`corner_loops`) avec ses deux prolongements, à un centième près du sommet, qui
+    est sur le tracé : contrôlée sans eux, la boucle passait à travers une pièce mince et tournait derrière (25/12)."""
+    from shapely.geometry import LineString
+
+    def off(a, b):
+        L = math.dist(a, b)
+        k = min(0.01, L / 2) / L if L > 0 else 0.0
+        return a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k
+    return LineString([off(loop[0], loop[1]), *loop[1:-1], off(loop[-1], loop[-2])])
+
+
 def corner_loops(pts: list, closed: bool, min_angle: float, max_angle: float = 165.0, length: float = 5.5,
                  radius: float = 2.5, min_side: float = 0.1, accept=None, steps: int = 16,
                  turn_sign: int = 0) -> tuple[list, int]:
@@ -2740,6 +2752,9 @@ def _edge_chamfer(doc, setup, op, tool, tp, em, here) -> None:
     if g.is_empty:
         tp.warnings.append("chanfrein : forme trop petite pour la pointe de l'outil")
         return
+    if rt > 0:
+        tell_narrow(tp, reg, g, rt if side == 'exterieur' else -rt, _quad_segs(max(rt, tol), tol), 'chanfrein',
+                    "où la pointe de l'outil n'entre pas")
     region_right = op.climb if side == 'exterieur' else not op.climb
     order = holes_first(g, region_right, here)
     for pts, closed in order:
@@ -2775,7 +2790,7 @@ def _vinyl(doc, setup, op, tool, tp, em, here) -> None:
         shapely.prepare(matter)
 
         def accept(loop):                                   # ni dans la matière, ni sur le dessin
-            body = LineString(loop[1:-1])
+            body = _loop_line(loop)
             return not matter.intersects(body) and not len(lines.query(body, predicate='intersects'))
     nloops = 0
     for pts, closed in chains:
@@ -2944,9 +2959,7 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
     loops = bool(getattr(op, 'corner_loops', False)) and op.kind in ('contour', 'laser_decoupe') \
         and not getattr(op, 'common_line', False)
     if ra > 0:                                           # angles de la pièce arrondis en plus de l'outil
-        base = reg.buffer(-ra if ext else ra, quad_segs=qs).buffer(ra if ext else -ra, quad_segs=qs)
-        if not ext:
-            base = keep_small_islands(tp, reg, base, ra, qs)
+        base = round_corners(tp, reg, ra, ext, qs, tol)
         path_geom = drop_splinters(base.buffer(d, quad_segs=qs), base, d, qs)
     elif loops:                                          # angles vifs : décalage à onglet, boucles ensuite
         path_geom = drop_splinters(reg.buffer(d, join_style=2, mitre_limit=5.0), reg, d, qs)
@@ -2958,8 +2971,15 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
     # avalant (broche horaire) : matière à droite de l'avance
     region_right = op.climb if op.side == 'exterieur' else not op.climb
     rings = [(pts, True) for pts in rings_of(path_geom, region_right)]
+    piece = base if ra > 0 else reg                      # ce que la finition longe : la pièce aux angles arrondis, au
+    r_fin = cut_radius(op, tool) + float(getattr(op, 'offset_add', 0.0) or 0.0)      # décalage demandé (25/12)
     if not getattr(op, 'common_line', False):
+        said = len(tp.warnings)
         check_contours(op, reg, path_geom, tp)
+        if len(tp.warnings) == said and not getattr(op, 'trochoidal', False) and r_fin > 0:
+            d_fin = r_fin if ext else -r_fin             # là où pas même la finition n'entre
+            tell_narrow(tp, piece, path_geom if d_fin == d and not loops else buffer_checked(piece, d_fin, qs), d_fin,
+                        qs, 'détourage')
     order = holes_first(path_geom, region_right, here, getattr(op, 'small_first', False),
                         getattr(op, 'small_first_by', 'aire'), rank=drawing_rank(geoms, tol, abs(r)),
                         all_holes=getattr(op, 'holes_order', 'element') == 'tous')
@@ -3055,10 +3075,11 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
         if op.kind == 'laser_decoupe' or not (op.finish and op.stock > 0):
             return
         em.fin = True                                    # la passe de finition : à l'avance de finition
-        fin = buffer_checked(reg, cut_radius(op, tool) if op.side == 'exterieur' else -cut_radius(op, tool),
-                             _quad_segs(max(cut_radius(op, tool), tol), tol))
+        fin = buffer_checked(piece, r_fin if op.side == 'exterieur' else -r_fin, _quad_segs(max(r_fin, tol), tol))
         rings, fixed = apply_starts([(p, True) for p in rings_of(fin, region_right, exteriors=keep_exteriors(op, reg))], starts, near,
-                                    abs(cut_radius(op, tool)))
+                                    abs(r_fin))
+        if len(zs) > 1 and not gaps:
+            tell_shut(tp, op, tool, em.moves, [p for p, _c in rings])
         mine = marked_leads([p for p, _c in rings], own_leads, near) if own_leads else {}
         for k, (pts, _closed) in enumerate(rings):
             ld = mine.get(k, lead)                       # (jamais un départ dans un pontet de l'ébauche)
@@ -3076,7 +3097,7 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
                                  tool.diameter)
     if getattr(op, 'common_line', False) and op.side == 'exterieur':
         lost: list = []
-        chains, shared = common_line_chains(reg, d, region_right, tol, here, cut_radius(op, tool), lost)
+        chains, shared = common_line_chains(piece, d, region_right, tol, here, cut_radius(op, tool), lost)
         if shared > 0:
             tp.warnings.append(f'découpe sur ligne commune : {shared:.1f} mm de bords partagés coupés une fois')
         if lost:
@@ -3095,7 +3116,7 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
         return
     marks = []
     if getattr(op, 'trochoidal', False):
-        _trochoidal_contour(op, tool, tp, em, reg, r, region_right, here, zs, tol, tab_z)
+        _trochoidal_contour(op, tool, tp, em, piece, r, region_right, here, zs, tol, tab_z)
     elif getattr(op, 'chain_cut', False) and op.side == 'exterieur' and tab_z is None:
         _chain_cut(em, order, reg, abs(r), zs, tp)
     else:
@@ -3121,9 +3142,10 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
                           tab_shape=getattr(op, 'tab_shape', 'droit'), lift=lift)
     if op.finish and op.stock > 0:
         em.fin = True                                    # la passe de finition : à l'avance de finition
-        fin = buffer_checked(reg, cut_radius(op, tool) if op.side == 'exterieur' else -cut_radius(op, tool),
-                             _quad_segs(max(cut_radius(op, tool), tol), tol))
+        fin = buffer_checked(piece, r_fin if op.side == 'exterieur' else -r_fin, _quad_segs(max(r_fin, tol), tol))
         rings = rings_of(fin, region_right, exteriors=keep_exteriors(op, reg))
+        if len(zs) > 1 and not gaps:
+            tell_shut(tp, op, tool, em.moves, rings)
         for pts, closed in apply_starts(order_chains([(p, True) for p in rings], em.pos), starts, near, abs(r))[0]:
             pts = seam_off_tabs(pts, marks, wtab, finish_near)       # jamais un départ dans un pontet de l'ébauche
             tabs = manual_tab_intervals(pts, marks, wtab, finish_near) if marks else None
@@ -3184,6 +3206,8 @@ def _trochoidal_contour(op, tool, tp, em, reg, r, region_right, here, zs, tol, t
     if geom_c.is_empty:
         tp.warnings.append('détourage trochoïdal : rainure trop large pour la forme')
         return
+    tell_narrow(tp, reg, geom_c, dd if op.side == 'exterieur' else -dd, qs_c, 'détourage trochoïdal',
+                f'où la rainure de {width:g} mm n\'entre pas')
     rings = [(p, True) for p in rings_of(geom_c, region_right)]
     for pts, _closed in order_chains(rings, here):
         # boucles dans le sens de l'avalant : anti-horaire en avalant (broche horaire)
@@ -3334,12 +3358,11 @@ def _with_corner_loops(op, order, reg, r: float, ext: bool, region_right: bool, 
     « Gérer les collisions », chaque boucle qui toucherait une pièce est
     réduite, ou omise."""
     import shapely
-    from shapely.geometry import LineString
     keep = buffer_checked(reg, r - 1e-3) if ext else buffer_checked(reg, -(r - 1e-3))
     shapely.prepare(keep)
 
     def accept(loop):
-        body = LineString(loop[1:-1])
+        body = _loop_line(loop)
         return not keep.intersects(body) if ext else keep.contains(body)
     out, n = [], 0
     for pts, closed in order:
@@ -3409,6 +3432,131 @@ def keep_small_islands(tp, reg, base, ra: float, qs: int = 8):
             if g.geom_type == 'Polygon' and not g.is_empty:
                 tp.zones.append({'kind': 'ile', 'pts': [[round(x, 4), round(y, 4)] for x, y in g.exterior.coords]})
     return base.difference(unary_union(kept))
+
+
+#: début de l'avis d'un détourage aux angles arrondis : un parcours gardé sans lui vient d'avant (`old_paths`)
+ROUNDED_NOTE = 'détourage : angles de la pièce arrondis'
+
+
+def _rounded_away(piece, near, outside: bool, tol: float) -> tuple:
+    """(garder ?, longueur perdue) pour `piece`, la matière que l'arrondi ôte. `near` : les côtés (STRtree) de ce qui
+    reste de la pièce (détourage extérieur, `outside`), ou de la région vidée d'origine (intérieur). Un angle — un seul
+    bout du contour, qui tourne de moins d'un demi-tour — s'arrondit ; le reste est une matière plus mince que deux
+    fois l'arrondi : une languette (son contour fait demi-tour), une cloison (deux bouts ou plus, ou deux arrondis qui
+    se croisent dessous), une pièce entière."""
+    import numpy as np
+    import shapely
+    if len(piece.interiors):
+        return True, 0.0
+    P = np.asarray(piece.exterior.coords)[:, :2]
+    P = P[np.r_[True, np.hypot(*np.diff(P, axis=0).T) > 1e-9]]
+    seg = np.diff(P, axis=0)
+    size = np.hypot(*seg.T)
+    own = np.full(len(seg), outside)                     # les côtés du dessin, pas le bord de l'arrondi
+    own[near.query(shapely.points((P[:-1] + P[1:]) / 2), predicate='dwithin', distance=1e-6)[0]] = not outside
+    if own.all() or not own.any():
+        return bool(own.all()), 0.0
+    arcs = np.stack([P[:-1][~own], P[1:][~own]], 1)      # le bord de l'arrondi
+    k = int(np.argmin(own))                              # lu depuis lui
+    own, seg, size = (np.concatenate([a[k:], a[:k]]) for a in (own, seg, size))
+    runs, cur = [], []
+    for i in range(len(own) + 1):
+        if i < len(own) and own[i]:
+            cur.append(i)
+        elif cur:
+            runs += [cur] if size[cur].sum() > 2 * tol else []
+            cur = []
+    if len(runs) != 1:
+        return len(runs) > 1, 0.0
+    a = np.arctan2(seg[:, 1], seg[:, 0])
+    turn = (np.diff(a) + math.pi) % (2 * math.pi) - math.pi          # au sommet entre le côté i et le suivant
+    convex = turn if piece.exterior.is_ccw else -turn
+    if (convex[~own[:-1] & ~own[1:]] > math.radians(20)).any():      # un étranglement : arrondi des deux côtés
+        return True, 0.0
+    turn = abs(float(turn[runs[0][0]:runs[0][-1]].sum()))
+    arc = shapely.multilinestrings(shapely.linestrings(arcs))
+    return turn > math.radians(165), float(shapely.distance(shapely.points(P), arc).max())
+
+
+def round_corners(tp, reg, ra: float, outside: bool, qs: int, tol: float):
+    """La pièce `reg` aux angles arrondis de `ra` (détourage extérieur : ouverture ; intérieur : fermeture de la
+    région vidée). Une matière plus mince que deux fois l'arrondi y disparaissait, l'outil passait à travers :
+    languette, cloison entre deux formes ou deux bras, pièce étroite (25/12). Elle est gardée telle quelle, comme les
+    petites îles (`keep_small_islands`), et dite ; un angle très aigu raccourci de plus que l'arrondi est dit aussi."""
+    import numpy as np
+    import shapely
+    base = reg.buffer(-ra if outside else ra, quad_segs=qs).buffer(ra if outside else -ra, quad_segs=qs)
+    if not outside:
+        base = keep_small_islands(tp, reg, base, ra, qs)
+    tp.warnings.append(f'{ROUNDED_NOTE} à {ra:g} mm')
+    parts = shapely.get_parts(reg.difference(base) if outside else base.difference(reg))
+    parts = parts[shapely.get_type_id(parts) == 3]
+    parts = parts[~shapely.is_empty(shapely.buffer(parts, -tol))]        # (les écarts des arcs aplatis)
+    lines = [shapely.get_coordinates(r) for r in shapely.get_parts((base if outside else reg).boundary).tolist()]
+    near = shapely.STRtree(shapely.linestrings(np.concatenate(
+        [np.stack([c[:-1], c[1:]], 1) for c in lines] or [np.zeros((0, 2, 2))])))
+    kept, short = [], []
+    for p in parts.tolist():
+        thin, gone = _rounded_away(p, near, outside, tol)
+        if thin:
+            kept.append(p)
+        elif gone > ra:
+            short.append((gone, p))
+    if short:
+        gone, p = max(short, key=lambda g: g[0])
+        q = p.representative_point()
+        tp.warnings.append(f'détourage : {len(short)} angle(s) très aigu(s) raccourci(s) par l\'arrondi, jusqu\'à '
+                           f'{gone:.2f} mm (vers X {q.x:.2f} Y {q.y:.2f})')
+    if not kept:
+        return base
+    q = max(kept, key=lambda p: p.area).representative_point()
+    tp.warnings.append(f'détourage : {len(kept)} partie(s) de la pièce plus mince(s) que deux fois l\'arrondi, '
+                       f'gardée(s) telle(s) quelle(s), sans arrondi (vers X {q.x:.2f} Y {q.y:.2f})')
+    return shapely.union_all([base, *kept]) if outside else base.difference(shapely.union_all(kept))
+
+
+def tell_narrow(tp, reg, paths, d: float, qs: int, what: str, why: str = 'où l\'outil n\'entre pas') -> None:
+    """Dit les endroits que laisse un outil tenu à `d` du bord de `reg` (d < 0 : dedans), dont le centre suit le bord
+    de `paths` : une fente, un bras, un angle très aigu où il n'entre pas ; le nombre de contours est le même, rien ne
+    le disait. Comme en trochoïdal (`trochoidal._narrow`) : les angles de plus de 60° environ ne comptent pas."""
+    import shapely
+    if abs(d) < 1e-6 or paths.is_empty:
+        return
+    full = paths.buffer(-1.02 * d, quad_segs=qs)         # (2 % : la flèche des arcs aplatis)
+    left = shapely.get_parts(reg.difference(full) if d < 0 else full.difference(reg))
+    left = left[(shapely.get_type_id(left) == 3) & (shapely.area(left) > max(0.65 * d * d, 0.01))]
+    if len(left):
+        q = left[int(shapely.area(left).argmax())].representative_point()
+        tp.warnings.append(f'{what} : {len(left)} endroit(s) {why} (passages ou angles trop étroits), pas usiné(s) '
+                           f'(environ {float(shapely.area(left).sum()):.3g} mm², surtout vers X {q.x:.2f} Y '
+                           f'{q.y:.2f})')
+
+
+def tell_shut(tp, op, tool, moves, rings: list) -> None:
+    """Dit où la finition d'un détourage, d'un coup à pleine profondeur, entre dans de la matière que l'ébauche n'a
+    pas ouverte : un passage plus étroit que l'outil et deux surépaisseurs (au moins un diamètre de long)."""
+    import numpy as np
+    import shapely
+    r, stock = cut_radius(op, tool), op.stock
+    segs = [((a.x, a.y), (b.x, b.y)) for a, b in zip(moves, moves[1:]) if b.kind != 'rapid' and b.z < 0]
+    if not segs or r <= 0 or tool.kind in ('conique', 'boule'):      # (cône : son flanc ouvre à chaque passe)
+        return
+    segs = np.unique(np.array(segs, float), axis=0)      # (les mêmes à chaque passe)
+    tree = shapely.STRtree(shapely.linestrings(segs))
+    for pts in rings:
+        P = np.asarray(shapely.segmentize(shapely.LineString([p[:2] for p in pts]), r / 2).coords)[:, :2]
+        far = np.ones(len(P), bool)
+        far[tree.query(shapely.points(P), predicate='dwithin', distance=r / 2 + 1.5 * stock)[0]] = False
+        if not far.any():
+            continue
+        run = 0.0
+        for a, b, bad in zip(P, P[1:], far[1:]):
+            run = run + math.dist(a, b) if bad else 0.0
+            if run >= 2 * r:
+                tp.warnings.append(f'détourage : la finition entre dans un passage où l\'ébauche n\'est pas allée, à '
+                                   f'{abs(op.depth):g} mm de profondeur d\'un coup (vers X {b[0]:.2f} Y {b[1]:.2f}) — '
+                                   'réduire la surépaisseur, ou un outil plus petit')
+                return
 
 
 def check_contours(op, reg, paths, tp) -> None:
@@ -7087,13 +7235,18 @@ def old_paths(setup, toolpaths) -> set:
     """Les opérations dont un parcours gardé (calculé par une version d'avant) a un défaut corrigé depuis : à
     recalculer, elles seules."""
     from . import restart
-    from .wire_edm import crossed_kept, refused_passes   # fil : refus d'avant le 23/12, un arrêt aujourd'hui
+    from .wire_edm import crossed_kept, narrow_kept, refused_passes      # fil : refus d'avant le 23/12, un arrêt
     tol = float(getattr(setup, 'tolerance', 0.01) or 0.01)
     known = {o.id for o in setup.operations}
+    sharp = {o.id for o in setup.operations if o.kind in ('contour', 'laser_decoupe') and o.side != 'sur' and
+             float(getattr(o, 'corner_round', 0.0) or 0.0) > 0}      # angles arrondis d'avant le 25/12 : à revoir
     cut = {o.id for o in setup.operations if getattr(o, 'restart_sig', '')}      # morceau d'une reprise, gardé sans le
     from .edit import rapid_into_cut                     # inversé avant le 24/12 : descente rapide dans la matière
     return {tp.op_id for tp in toolpaths if tp.op_id in known and (
-        refused_passes(tp) or crossed_kept(tp, tol) or getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or
+        refused_passes(tp) or crossed_kept(tp, tol) or narrow_kept(tp) or
+        tp.op_id in sharp and not any(
+            str(w).startswith(ROUNDED_NOTE) for w in tp.warnings) or
+        getattr(tp, 'reversed', False) and rapid_into_cut(tp.moves) or
         tp.uncut is None and (OLD_PATH in tp.warnings or tp.op_id in cut and any(
             w.startswith(restart.NOTE + ' :') for w in tp.warnings)))} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp))} | \

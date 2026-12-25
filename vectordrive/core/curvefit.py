@@ -165,9 +165,10 @@ def _fit_circle(P: np.ndarray, tol: float):
     points, exactement par le premier et le dernier (un tour entier si ce sont les mêmes) ; None sinon."""
     if len(P) < 3:
         return None
-    m = P.mean(axis=0)
+    m = np.add.reduce(P, axis=0) / len(P)                # (`P.mean(axis=0)` sans ses détours)
     X = P - m
-    A = np.column_stack([X[:, 0], X[:, 1], np.ones(len(X))])
+    A = np.ones((len(X), 3))
+    A[:, :2] = X
     sol, *_ = np.linalg.lstsq(A, (X ** 2).sum(axis=1), rcond=None)
     c = np.array([sol[0] / 2, sol[1] / 2]) + m
     if not np.isfinite(c).all():
@@ -184,8 +185,11 @@ def _fit_circle(P: np.ndarray, tol: float):
         return None
     if float(np.abs(np.hypot(*(P - c).T) - r).max()) > tol:
         return None
-    a = np.unwrap(np.arctan2(P[:, 1] - c[1], P[:, 0] - c[0]))
-    d = np.diff(a)
+    a = np.arctan2(P[:, 1] - c[1], P[:, 0] - c[0])
+    d = a[1:] - a[:-1]
+    if not np.abs(d).max() < 3.14:                       # (sinon `unwrap` rendrait les mêmes angles)
+        a = np.unwrap(a)
+        d = np.diff(a)
     sweep = float(a[-1] - a[0])
     sign = 1.0 if sweep >= 0 else -1.0
     if (d * sign < -1e-6).any():                         # l'arc revient en arrière : pas un cercle parcouru
@@ -278,7 +282,11 @@ def _polyline(segs: list, tol: float) -> np.ndarray:
 class _Run:
     """Un morceau sans coin : ses segments, leurs points, ses unités (droites alignées réunies, courbes une à une)."""
 
-    def __init__(self, segs: list, tol: float):
+    def __init__(self, segs: list, tol: float, first: int = 0, known: dict | None = None):
+        """`first`, `known` : la même boucle partant d'ailleurs (`_ring`), le rang d'origine de son premier segment
+        et les cercles et Bézier déjà calculés sur les mêmes points."""
+        self.first = first
+        self.known = {} if known is None else known
         self.segs = segs
         self.tol = tol
         self.ftol = tol * FIT_SHARE
@@ -294,6 +302,8 @@ class _Run:
         self.nodes = np.asarray([segs[0].start] + [s.end for s in segs], float)
         self.units = self._units()
         self._arcs = None                                # la recherche d'arcs du moteur natif, à la première demande
+        self._exact: dict = {}                           # unité → contient-elle un arc déjà exact ?
+        self._pieces = None
 
     def points(self, i0: int, i1: int) -> np.ndarray:
         return self.flat[self.off[i0]:self.off[i1] + 1]
@@ -341,18 +351,37 @@ class _Run:
             i = j
         return anchor
 
+    def _has_exact(self, a: int, b: int) -> bool:
+        """Un des segments des unités a à b − 1 est-il déjà un arc exact ?"""
+        known = self._exact
+        for k in range(a, b):
+            if k not in known:
+                known[k] = any(_exact_arc(s) for s in self.segs[self.units[k][0]:self.units[k][1]])
+            if known[k]:
+                return True
+        return False
+
+    def _span(self, i0: int, i1: int) -> tuple:
+        """Ce qui désigne les points des segments i0 à i1 − 1 d'où que parte la boucle."""
+        return (i0 + self.first) % len(self.segs), i1 - i0
+
     def _longest_arc(self, u0: int, stop: int):
         """La plus longue suite d'unités depuis u0 (avant `stop`) qui suit un cercle : (fin, cercle) ou None."""
         u = self.units
 
         def fit(v):
-            return _fit_circle(self.points(u[u0][0], u[v - 1][1]), self.ftol)
+            key = self._span(u[u0][0], u[v - 1][1])
+            if key not in self.known:
+                self.known[key] = _fit_circle(self.points(u[u0][0], u[v - 1][1]), self.ftol)
+            return self.known[key]
         if self._arcs is None:
             self._arcs = decal_native.arc_search(self.flat, [int(self.off[k]) for k in
                                                             [x[0] for x in u] + [u[-1][1]]])
         v = None if self._arcs is None else self._arcs.longest(u0, stop, u[u0][2] == 'L', self.ftol)
         if v == 0:
             return None
+        if v is not None and u[v - 1][1] - u[u0][0] < 2 and not self._has_exact(u0, v):
+            return None                                  # un seul segment, pas un arc exact : `pieces` n'en veut pas
         if v is not None:                                # la fin est connue : un seul cercle à calculer
             c = fit(v)
             if c is not None:
@@ -384,26 +413,27 @@ class _Run:
 
     def pieces(self) -> list:
         """[sorte, unité de début, unité de fin, cercle] : 'L' droite, 'A' arc, 'F' courbe libre."""
+        if self._pieces is not None:                     # (`_ring` les demande, puis `result`)
+            return self._pieces
         u = self.units
         anchor = self._anchors()
         # une vraie droite arrête un arc ; un morceau de courbe presque droit (le bout d'un arc coupé par le moteur
         # des booléens, un côté droit d'une courbe lissée) peut en faire partie, sinon il devient une droite
         hard = [a and any(isinstance(s, Line) for s in self.segs[x:y]) for a, (x, y, _k) in zip(anchor, u)]
         out = []
-        i = 0
+        i = stop = 0
         while i < len(u):
             if hard[i]:
                 out.append(['L', i, i + 1, None])
                 i += 1
                 continue
-            stop = i
+            stop = max(stop, i)                          # (connue : la prochaine vraie droite reste la même)
             while stop < len(u) and not hard[stop]:
                 stop += 1
             got = self._longest_arc(i, stop)
             if got is not None:
                 v, circle = got
-                exact = any(_exact_arc(s) for a, b, _k in u[i:v] for s in self.segs[a:b])
-                if exact or (abs(circle[3]) >= ARC_MIN_DEG and u[v - 1][1] - u[i][0] >= 2):
+                if self._has_exact(i, v) or (abs(circle[3]) >= ARC_MIN_DEG and u[v - 1][1] - u[i][0] >= 2):
                     out.append(['A', i, v, circle])
                     i = v
                     continue
@@ -416,6 +446,7 @@ class _Run:
             else:
                 out.append(['F', i, i + 1, None])
             i += 1
+        self._pieces = out
         return out
 
     def build(self, pieces: list, ring: bool) -> list:
@@ -442,7 +473,10 @@ class _Run:
             if whole:                                    # couture d'une boucle lisse : tangente commune
                 t0 = _unit(tuple(P[1] - P[-2]))
                 t1 = t0
-            fit = _bezier(P, t0, t1, self.ftol)
+            key = (*self._span(i0, i1), t0, t1)
+            fit = self.known.get(key)
+            if fit is None:
+                fit = self.known[key] = _bezier(P, t0, t1, self.ftol)
             made[k] = fit if fit and len(fit) < i1 - i0 else list(segs[i0:i1])
         return made
 
@@ -450,10 +484,9 @@ class _Run:
         """Les mêmes pièces, les arcs reconnus de moins de `below` degrés (pas ceux qui étaient déjà des arcs exacts)
         rendus aux courbes libres : sur une courbe quelconque, quelques Bézier font parfois mieux qu'une suite
         d'arcs."""
-        u, out = self.units, []
+        out = []
         for kind, a, b, circle in pieces:
-            if kind == 'A' and abs(circle[3]) < below and \
-                    not any(_exact_arc(s) for x, y, _k in u[a:b] for s in self.segs[x:y]):
+            if kind == 'A' and abs(circle[3]) < below and not self._has_exact(a, b):
                 kind, circle = 'F', None
             if kind == 'F' and out and out[-1][0] == 'F':
                 out[-1][2] = b
@@ -492,9 +525,11 @@ def _ring(segs: list, tol: float) -> list:
         starts.append(run.units[p[-1][1]][0])
     line = next((k for k, s in enumerate(segs) if isinstance(s, Line)), 0)
     starts.append(line)
+    # bouts exactement communs : un même morceau a les mêmes points d'où que parte la boucle
+    known = run.known if all(a.end == b.start for a, b in zip(segs, segs[1:] + segs[:1])) else None
     best, cost = None, None
     for k in dict.fromkeys(starts):
-        r = run if k == 0 else _Run(segs[k:] + segs[:k], tol)
+        r = run if k == 0 else _Run(segs[k:] + segs[:k], tol, k, known)
         out = r.result(True)
         if best is None or r.cost < cost:
             best, cost = out, r.cost
@@ -650,6 +685,21 @@ def smooth(path: Path, length: float, sharpness: float, tol: float, fit: float, 
     if report is not None and got is not out:
         report['deviation'] = max(float(report.get('deviation', 0.0)), SC.deviation(path, got, tol))
     return got
+
+
+def _smooth_one(path: Path, length: float, sharpness: float, tol: float, fit: float) -> tuple:
+    report: dict = {}
+    return smooth(path, length, sharpness, tol, fit, report), float(report.get('deviation', 0.0))
+
+
+def smooth_paths(paths: list, length: float, sharpness: float, tol: float, fit: float,
+                 report: dict | None = None) -> list:
+    """`smooth` de chaque tracé, sur plusieurs processus quand le travail est long (avancement, Annuler)."""
+    from . import workers
+    got = workers.adaptive_map(_smooth_one, [(p, length, sharpness, tol, fit) for p in paths])
+    if report is not None and got:
+        report['deviation'] = max(float(report.get('deviation', 0.0)), max(d for _p, d in got))
+    return [p for p, _d in got]
 
 
 def minimal_paths(paths: list, tol: float) -> list:

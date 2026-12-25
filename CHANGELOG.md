@@ -9656,3 +9656,18 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Dômes, sphères, cônes, tores et pavés posés d'un coup sur plusieurs marqueurs : la fenêtre ne se fige plus (40 dômes : de 3 à 4 secondes à moins d'une demi-seconde).
 - Fermer un onglet rend la mémoire de ses images.
 - L'affichage, les parcours et les reliefs sont exactement les mêmes qu'avant.
+### v1.352.0 — Courbe lisse plus rapide, reliefs et volumes qu'on peut arrêter
+
+- Courbe lisse : environ trois fois plus rapide, et répartie sur plusieurs cœurs quand beaucoup d'objets sont choisis. Le tracé obtenu est exactement le même.
+- Dôme, sphère et autres solides en relief, relief extrudé, surface bilinéaire, mode prismatique : la fenêtre ne se fige plus, l'avancement s'affiche et Annuler arrête le calcul.
+- Volumes 3D posés sur beaucoup d'objets, extrusion et révolution : de même.
+### v1.353.0 — Détourage : cloisons et languettes gardées, endroits oubliés signalés
+
+- Détourage avec « Angles arrondis » : une languette, ou une cloison entre deux formes, plus mince que deux fois l'arrondi était emportée par l'outil, sans avertissement. Elle est maintenant gardée telle quelle et signalée. Les parcours gardés d'un dessin enregistré avant sont à recalculer : c'est indiqué.
+- Boucles aux angles (détourage, laser, couteau) : le prolongement d'une boucle pouvait traverser une lettre mince voisine, la boucle tournant derrière. La boucle est maintenant réduite ou omise.
+- La passe de finition d'un détourage suit les angles arrondis et le décalage demandé ; elle les ignorait.
+- Usinage trochoïdal en rainure, à gauche ou à droite d'un tracé ouvert replié sur lui-même : l'outil ne passe plus à travers le tracé. S'il passe sur un tracé voisin, c'est signalé.
+- Un endroit où l'outil n'entre pas (fente, bras, angle très aigu) est signalé en détourage, en découpe laser, en chanfrein et en trochoïdal, avec sa position.
+- Une finition qui entre d'un coup, à pleine profondeur, dans un passage que l'ébauche n'a pas ouvert est signalée.
+- Électroérosion à fil avec dépouille : un creux assez large au plan du dessin, mais trop étroit à l'autre bout de l'épaisseur, est signalé.
+- Les autres parcours ne changent pas.

@@ -243,6 +243,14 @@ class ReliefMixin:
         self.settings.setValue(f'typeart/{key}', asdict(spec))
         return spec
 
+    def _typeart_build(self, label: str, fn, *args):
+        """Le relief `fn(*args)`, calcul suivi (avancement, Annuler) ; None : annulé, ou rien à poser."""
+        from ..progress import Cancelled, run
+        try:
+            return run(self, label, fn, *args)
+        except Cancelled:
+            return None
+
     def _typeart_put(self, img, onto, label: str):
         if img is None:
             return None
@@ -270,7 +278,8 @@ class ReliefMixin:
                                         choices={'shape': [(k, tr(v)) for k, v in TA.DOME_SHAPES]}, onto=onto)
             if spec is None:
                 return None
-        return self._typeart_put(TA.dome(centers, spec, self.canvas.current_tool_index, onto), onto, tr('Dôme'))
+        img = self._typeart_build(tr('Dôme'), TA.dome, centers, spec, self.canvas.current_tool_index, onto)
+        return self._typeart_put(img, onto, tr('Dôme'))
 
     def relief_primitive(self, spec=None, kind: str | None = None):
         """Primitive en relief (TypeEdit : surfaces Sphère, Cône, Tore…) :
@@ -299,8 +308,9 @@ class ReliefMixin:
                                         keep=('kind',) if kind else ())
             if spec is None:
                 return None
-        img = P3.primitive_relief(spec, centers, self.canvas.current_tool_index, onto)
-        return self._typeart_put(img, onto, tr(dict(P3.KINDS).get(spec.kind, 'Primitive 3D')))
+        label = tr(dict(P3.KINDS).get(spec.kind, 'Primitive 3D'))
+        img = self._typeart_build(label, P3.primitive_relief, spec, centers, self.canvas.current_tool_index, onto)
+        return self._typeart_put(img, onto, label)
 
     def relief_revolution(self, spec=None):
         """Dôme par profil : le premier trait ouvert choisi est le profil,
@@ -356,7 +366,8 @@ class ReliefMixin:
                                         onto=onto)
             if spec is None:
                 return None
-        img = P3.bilinear_relief(spec, bounds, self.canvas.current_tool_index, onto, reg)
+        img = self._typeart_build(tr('Surface bilinéaire'), P3.bilinear_relief, spec, bounds,
+                                  self.canvas.current_tool_index, onto, reg)
         return self._typeart_put(img, onto, tr('Surface bilinéaire'))
 
     def _typeart_region(self, items):
@@ -390,7 +401,7 @@ class ReliefMixin:
             if spec is None:
                 return None
         try:
-            img = TA.prism(reg, points, spec, self.canvas.current_tool_index, onto)
+            img = self._typeart_build(title, TA.prism, reg, points, spec, self.canvas.current_tool_index, onto)
         except ValueError:
             self.statusBar().showMessage(tr('Ce profil n’a pas de largeur.'), 6000)
             return None
@@ -409,8 +420,8 @@ class ReliefMixin:
                                         {'z': tr('Décalage en Z (mm)')}, onto=onto)
             if spec is None:
                 return None
-        return self._typeart_put(TA.extrude(reg, spec, self.canvas.current_tool_index, onto), onto,
-                                 tr('Relief extrudé'))
+        img = self._typeart_build(tr('Relief extrudé'), TA.extrude, reg, spec, self.canvas.current_tool_index, onto)
+        return self._typeart_put(img, onto, tr('Relief extrudé'))
 
     def typeart_revolution(self, spec=None):
         """TypeArt de révolution : la courbe choisie tournée autour de l'axe

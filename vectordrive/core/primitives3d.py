@@ -75,6 +75,7 @@ def primitive_relief(spec: PrimitiveSpec, centers, tool: int = 0, onto=None):
     """Image du relief : le solide à chaque centre de `centers`, combiné
     avec `onto` selon spec.mode (entre eux : le plus haut)."""
     import numpy as np
+    from . import progress
     from .typeart import _apply, window
     a = spec.size_x / 2
     b = (spec.size_x if spec.kind == 'sphere' else spec.size_y) / 2
@@ -84,11 +85,12 @@ def primitive_relief(spec: PrimitiveSpec, centers, tool: int = 0, onto=None):
 
     def field(X, Y):
         H, ok = np.zeros_like(X), np.zeros(X.shape, bool)
-        for cx, cy in centers:
+        for i, (cx, cy) in enumerate(centers):
+            progress.step(i, len(centers), 'Objet {0} sur {1}')
             w = window(X, Y, cx - a, cy - b, cx + a, cy + b)
-            h, i = heights(spec, X[w], Y[w], cx, cy)
-            H[w] = np.maximum(H[w], np.where(i, h, 0.0))
-            ok[w] |= i
+            h, into = heights(spec, X[w], Y[w], cx, cy)
+            H[w] = np.maximum(H[w], np.where(into, h, 0.0))
+            ok[w] |= into
         return H, ok
     return _apply(bounds, spec, field, tool, onto, dict(KINDS).get(spec.kind, 'Relief'))
 

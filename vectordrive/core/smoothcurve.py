@@ -37,9 +37,7 @@ OVERSAMPLE_MAX = 8
 
 
 def _polyline(c: Contour, tol: float) -> np.ndarray:
-    pts = [c.segments[0].start]
-    for s in c.segments:
-        pts.extend(s.flatten(tol))                       # sans le départ : c'est l'arrivée du précédent
+    pts = c.flatten(tol)                                 # d'un bloc par le moteur natif quand il y est
     P = np.asarray(pts, float)
     if c.closed and np.hypot(*(P[-1] - P[0])) > 1e-9:
         P = np.vstack([P, P[0]])
@@ -196,7 +194,8 @@ def smooth_contour(c: Contour, length: float = 2.0, sharpness: float = 1.0, tol:
             break
         spans *= 2
     segs = [Cubic((b[0].real, b[0].imag), (b[1].real, b[1].imag), (b[2].real, b[2].imag), (b[3].real, b[3].imag))
-            for b in B]
+            for b in B.tolist()]                         # en nombres de Python : ceux de numpy, le moteur natif
+    #                                                      les refuse, et tout ce qui suivait restait en Python
     if c.closed:                                         # fermée exactement : le dernier point est le premier
         last = segs[-1]
         segs[-1] = Cubic(last.p0, last.p1, last.p2, segs[0].p0)
