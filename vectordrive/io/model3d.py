@@ -162,17 +162,18 @@ def from_mesh(path) -> Model3D:
     if ext in _EXCHANGE:                            # 3MF, OBJ, SolidCraft : corps nommés et couleurs (io.mesh_exchange)
         from . import mesh_exchange
         return mesh_exchange.load_model(path)
+    notes: list = []
     if ext in ('.igs', '.iges'):
         from . import iges
-        raw = iges.triangles(path)
+        raw = iges.triangles(path, notes)
         if not len(raw):
             raise ValueError('IGES sans surface')
     else:
-        raw = mesh3d.read_3dxml(path) if ext == '.3dxml' else mesh3d.read_stl(path)
+        raw = mesh3d.read_3dxml(path, notes) if ext == '.3dxml' else mesh3d.read_stl(path)
     tris = np.asarray(raw, dtype=np.float32).reshape(-1, 3, 3)
     progress.check()
     cols = np.tile(np.array(ALU, np.float32), (len(tris), 1))
-    return Model3D(tris, cols, sharp_edges(tris.astype(np.float64)), pathlib.Path(path).name)
+    return Model3D(tris, cols, sharp_edges(tris.astype(np.float64)), pathlib.Path(path).name, notes)
 
 
 #: doc.extra : fichier 3D d'où vient le dessin, gardé dans le .vdz (io.native)

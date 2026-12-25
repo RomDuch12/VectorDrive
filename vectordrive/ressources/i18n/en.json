@@ -11416,5 +11416,10 @@
  "{0} texte(s) du SVG non lu(s) (sur une courbe, ou en HTML) : à vectoriser dans le logiciel d’origine": "{0} text(s) of the SVG not read (on a curve, or in HTML): convert them to outlines in the original software",
  "{0} copie(s) d’un objet absent du SVG": "{0} copy(ies) of an object missing from the SVG",
  "{0} détourage(s) du SVG non appliqué(s) : les formes sont entières": "{0} clipping(s) of the SVG not applied: the shapes are whole",
- "{0} texte(s) du SVG écrit(s) d’un trait, alors que leurs morceaux avaient chacun leur place : à comparer avec l’original": "{0} text(s) of the SVG written in one run although their pieces each had their own position: compare them with the original"
+ "{0} texte(s) du SVG écrit(s) d’un trait, alors que leurs morceaux avaient chacun leur place : à comparer avec l’original": "{0} text(s) of the SVG written in one run although their pieces each had their own position: compare them with the original",
+ "3D XML : {0} représentation(s) sans maillage lisible ({1}) : absente(s) de la pièce": "3D XML: {0} representation(s) without a readable mesh ({1}): missing from the part",
+ "{0} tracé(s) abîmé(s) du SVG : lu(s) jusqu’à l’erreur seulement": "{0} damaged path(s) of the SVG: read up to the error only",
+ "{0} ligne(s) du SVG sans toutes leurs flèches (trop nombreuses)": "{0} line(s) of the SVG without all their arrows (too many)",
+ "{0} trait(s) ou texte(s) du SVG dépassant de leur détourage : gardé(s) entier(s)": "{0} stroke(s) or text(s) of the SVG extending beyond their clipping: kept whole",
+ "{0} forme(s) du SVG sans trait ni fond, invisible(s) dans le fichier : dans le calque masqué « {1} »": "{0} shape(s) of the SVG with neither stroke nor fill, invisible in the file: put in the hidden layer “{1}”"
 }

@@ -9606,3 +9606,32 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Relief depuis une image : une image en miroir, retournée ou tournée est usinée comme on la voit.
 - STEP : une pièce en pouces n'est plus lue 25,4 fois trop petite. Une face très percée n'est plus coupée, les surfaces ondulées sont plus fidèles. Les sphères, les tubes et d'autres faces qui manquaient sont lus.
 - OBJ : un polygone en creux n'est plus rempli ; les fichiers à tabulations sont lus. STL : des octets en trop à la fin ou un texte en majuscules ne gênent plus, un fichier texte coupé est refusé.
+### v1.345.0 — Onglets, déplacements et reliefs 3D plus rapides
+
+- Passer d'un onglet à l'autre entre de grands dessins : environ quatre fois plus rapide.
+- Déplacer, tourner ou retourner tout un grand dessin : un tiers de temps en moins.
+- Étirer tout un grand dessin : deux fois plus rapide.
+- Ouvrir une pièce STEP au relief ondulé : près de trois fois plus rapide.
+- Les tracés et les pièces obtenus sont exactement les mêmes qu'avant.
+### v1.346.0 — Fichiers : la page juste, le SVG tel qu’on le voit, les pièces 3D entières
+
+- **Page écrite** (SVG, PDF, EPS, image) et origine du HPGL : les calques et objets masqués n’agrandissent plus la page. IGES : les objets masqués ne sont plus écrits.
+- **SVG lu** : les détourages sont appliqués aux surfaces, les flèches des lignes sont reprises, `currentColor` est suivi, un `<switch>` ne montre qu’une branche. Un tracé abîmé ne fait plus refuser tout le fichier.
+- **SVG lu** : une forme sans trait ni fond (cadre invisible des icônes) va dans un calque masqué, au lieu de devenir un contour à graver.
+- **3D XML** : une pièce avec niveaux de détail est lue en entier, une pièce en miroir garde son dehors, une pièce sans maillage lisible est signalée.
+- **STL, OBJ, 3D XML vers le dessin** : une pièce aux faces retournées donne ses vraies hauteurs.
+- **IGES** : les surfaces d’une sous-figure sont posées à chacune de ses places ; textes et cotes non repris signalés.
+- **Fichier coupé** : un OBJ, un IGES, un 3MF ou un 3D XML dont la fin manque est signalé ou refusé, avec le conseil.
+- **Faces 3D vers calques 2D** : des trous qui se touchent par un coin, ou qui touchent le bord, sont gardés.
+### v1.347.0 — Décaler et Contour du trait : contours repliés sur eux-mêmes
+
+- Décaler : un contour qui se croise ou se replie pouvait perdre une partie de sa surface, garder une encoche, ou disparaître. Le résultat est maintenant contrôlé, et refait s'il est faux.
+- Contour du trait : un trait large autour d'un petit contour pouvait garder un trou au milieu. Il est plein.
+- Décaler vers l'intérieur : un petit reste au milieu d'une forme n'est plus oublié.
+- Les hachures en retrait, l'ombre et le tampon, qui se servent du même calcul, en profitent aussi.
+### v1.348.0 — FAO : contours fermés qui se croisent (un huit, une étoile d'un seul trait)
+
+- Électroérosion à fil : sur un contour en huit coupé à l'extérieur ou à l'intérieur, le fil passait du mauvais côté d'une des deux boucles, sans avertissement. Le programme est maintenant refusé, avec l'endroit : séparer les boucles dans le dessin, ou couper sur le trait. Un trou placé dans l'une ou l'autre boucle est toujours coupé comme un trou.
+- Marquage laser : un trait épais le long d'un contour qui se croise était marqué en partie seulement. Il l'est en entier.
+- Usinage trochoïdal en rainure : la passe de finition pouvait oublier un morceau du bord quand le contour est petit devant la largeur de la rainure. Elle fait tout le tour. À gauche ou à droite d'un huit, la boucle qui n'est pas usinée est signalée. De même pour un tracé ouvert qui se croise, dont une partie n'était pas usinée sans que rien ne le dise.
+- Recalculer les opérations concernées. Les contours qui ne se croisent pas gardent le même parcours.

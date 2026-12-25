@@ -1025,6 +1025,14 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
         return tp
     polys = [Polygon([_xy(q) for q in c['geo']]).buffer(0) if c['closed'] else None for c in cuts]
     from shapely import STRtree
+    from shapely.ops import unary_union
+    from .strategies import crossed_faces
+    for i, c in enumerate(cuts):                         # un tracé qui se croise (un huit) : ses boucles tournent dans
+        faces = crossed_faces([_xy(q) for q in c['geo']]) if c['closed'] else []    # les deux sens, `buffer(0)` n'en
+        if len({t > 0 for _f, t in faces}) == 2:                                    # gardait qu'un : un trou dans
+            polys[i] = unary_union([f for f, _t in faces])                          # l'autre passait pour une pièce
+            ccw = signed_area(c['geo']) > 0
+            c['envers'] = max((f for f, t in faces if (t > 0) != ccw), key=lambda f: f.area)
     have = [j for j, g in enumerate(polys) if g is not None and not g.is_empty]
     tree = STRtree([polys[j] for j in have]) if have else None
     for i, c in enumerate(cuts):
@@ -1057,6 +1065,12 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
     pos = (float(here[0]), float(here[1])) if here is not None else (0.0, 0.0)
     for n, c in enumerate(cuts, 1):
         c['n'] = n
+        back = c.pop('envers', None)
+        if back is not None and c['wire'] and back.area > k * k:
+            q = back.representative_point()
+            notes.append(f'{BLOCKING} : contour {n}{_name(c)} : le tracé se croise, le fil passerait du mauvais côté '
+                         f'sur une de ses boucles (vers X {q.x:.2f} Y {q.y:.2f}) — séparer ses boucles dans le dessin, '
+                         'ou couper sur le trait')
         c['tab'] = None
         geo = c['geo']
         if not c['closed']:

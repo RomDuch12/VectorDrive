@@ -725,26 +725,107 @@ def misses(res: Path, path: Path, r: float, sides: bool = True) -> bool:
     return bool((near < lim).any())
 
 
+#: écart à la distance demandée (mm) au-delà duquel le décalage de secours est refait
+RESCUE_GAP = 0.012
+#: finesse de ce second secours : aplatissement des tracés et des arcs, puis courbes ajustées dessus (mm)
+RESCUE_FLAT, RESCUE_FIT = 0.001, 0.002
+#: au-delà de tant de segments, ou de points à ajuster, le secours reste tel quel (l'ajustement prendrait des secondes)
+RESCUE_SEGMENTS, RESCUE_POINTS = 1500, 12_000
+
+
+def _gap(res: Path, segs, r: float) -> float:
+    """Le plus grand écart à `r` des points du bord de `res`, côtés compris, au tracé (`segs` : ses segments (n, 2, 2)).
+    Le bord d'un décalage juste, ou d'un contour de trait juste, est partout à `r` exactement."""
+    import shapely
+    pts = []
+    for c in res.contours:
+        if not c.segments:
+            continue
+        p = _polyline(c, CHECK_FLAT)
+        pts.append(p)
+        a, v = p[:-1], p[1:] - p[:-1]
+        n = np.clip(np.ceil(np.hypot(*v.T) / max(0.2 * r, 0.02)), 1, 100).astype(np.int64)      # tous les r / 5
+        i = np.repeat(np.arange(len(n)), n)
+        k = np.arange(len(i)) - np.repeat(np.cumsum(n) - n, n)
+        pts.append(a[i] + v[i] * (k / n[i])[:, None])
+    if not pts:
+        return 0.0
+    _i, near = shapely.STRtree(shapely.linestrings(segs)).query_nearest(
+        shapely.points(np.concatenate(pts)), return_distance=True, all_matches=False)
+    return float(np.abs(near - r).max())
+
+
+def _rescued(ref: Path, path: Path, d: float, filled: bool, new: Path | None = None) -> tuple[Path, bool]:
+    """(tracé, exact ?) à rendre quand le calcul exact est refusé, ou douteux (`new` : lui et le secours n'ont pas autant
+    de contours). `ref` : le décalage de secours du tracé `path` à la distance `d` (`filled` faux : son contour de trait,
+    de demi-largeur `d`). Shapely sert de juge, sur les tracés aplatis au micron ; si `ref` est faux, c'est le tracé du
+    juge, courbes ajustées, qui est rendu. Le moteur de secours se trompe sur un contour très replié : encoche ou bosse,
+    trou dans le trait large d'un petit contour, forme entière perdue (25/12)."""
+    from . import curvefit, pathops
+    r = abs(d)
+    if r < 1e-9 or path.segment_count() > RESCUE_SEGMENTS:
+        return ref, False
+    try:
+        import shapely
+        lines = Path([c for c in path.contours if c.segments])
+        flat = [p for p in (_polyline(c, RESCUE_FLAT) for c in lines.contours) if len(p) >= 2]
+        if not flat:
+            return ref, False
+        arc = math.acos(1 - min(0.5, RESCUE_FLAT / r))   # demi-angle d'une corde à RESCUE_FLAT de l'arc
+        # (réunis d'abord : le tampon d'une ligne qui se croise, prise telle quelle, est parfois faux)
+        true = shapely.unary_union([shapely.LineString(p) for p in flat]).buffer(
+            r, quad_segs=max(8, min(256, math.ceil(math.pi / 4 / arc))))
+        if filled:
+            inside = pathops._to_shapely(pathops.normalize(path))
+            true = inside.union(true) if d > 0 else inside.difference(true)
+        per = path.length()
+        if new is not None and abs(pathops.area(new) - true.area) <= 0.002 * per + 0.005:
+            return new, True
+        segs = np.concatenate([np.stack([p[:-1], p[1:]], axis=1) for p in flat])
+        limit = min(RESCUE_GAP, r / 4)
+        was = _gap(ref, segs, r)
+        if abs(pathops.area(ref) - true.area) > min(0.012, 0.25 * r) * per + 0.01:       # un morceau perdu, ou de trop
+            was = math.inf
+        if not was > limit:                              # presque toujours : juste, rendu tel quel
+            return ref, False
+        progress.check()                                 # Annuler
+        # un aller-retour sans épaisseur à côté d'une autre forme : ignoré ou non selon le calcul, laissé tel quel
+        if filled and (not all(c.closed for c in lines.contours) or len(lines.contours) > 1 and any(
+                2 * pathops.area(Path([c])) <= 0.001 * c.length() for c in lines.contours)):
+            return (ref if new is None else new), new is not None
+        if true.is_empty or shapely.get_num_coordinates(true) > RESCUE_POINTS:
+            return ref, False
+        out = curvefit.minimal_path(pathops._from_shapely(true), RESCUE_FIT)
+        good = _gap(out, segs, r) < max(limit, min(was / 4, 4 * limit))
+        return (out if good else ref), False
+    except progress.Cancelled:
+        raise
+    except Exception:                                    # filet de sécurité : le secours d'avant
+        return ref, False
+
+
 def offset_checked(path: Path, d: float, tol: float = TOL) -> tuple[Path, bool]:
     """Décalage à raccords ronds : version exacte si elle est cohérente avec
     le décalage par polygones de `pathops` (aires égales à 1,2 % du
     périmètre près, ou au quart de l'aire de la bande), sinon ce dernier (formes dégénérées : pics d'aire
-    nulle, allers-retours). Renvoie (tracé, exact ?)."""
+    nulle, allers-retours), contrôlé à son tour (`_rescued`). Renvoie (tracé, exact ?)."""
     from . import pathops
     ref = pathops.offset(path, d)
     if path.segment_count() > EXACT_LIMIT:
         return ref, False
     try:
         new = offset_region(path, d, tol)
+    except progress.Cancelled:
+        raise
     except Exception:                                   # filet de sécurité
-        return ref, False
+        return _rescued(ref, path, d, True)
     per = path.length()
     # écart permis : celui du décalage par polygones (≈ 1 % du périmètre),
     # borné par le quart de l'aire de la bande (petits décalages) ; et aucun
     # sommet trop près du tracé (`misses`)
     if abs(pathops.area(new) - pathops.area(ref)) <= min(0.012, 0.25 * abs(d)) * per + 1e-6 and not misses(new, path, abs(d)):
-        return new, True
-    return ref, False
+        return (new, True) if len(new.contours) == len(ref.contours) else _rescued(ref, path, d, True, new)
+    return _rescued(ref, path, d, True)
 
 
 def stroke_checked(path: Path, width: float, tol: float = TOL) -> tuple[Path, bool]:
@@ -767,11 +848,11 @@ def stroke_checked(path: Path, width: float, tol: float = TOL) -> tuple[Path, bo
     except progress.Cancelled:                           # annulé : jamais pris pour un calcul raté
         raise
     except Exception:
-        return ref, False
+        return _rescued(ref, path, r, False)
     room = min(0.012, 0.25 * r) * path.length() + 1e-6
     if abs(pathops.area(new) - pathops.area(ref)) <= room and not misses(new, path, r, False):
-        return new, True
-    return ref, False
+        return (new, True) if len(new.contours) == len(ref.contours) else _rescued(ref, path, r, False, new)
+    return _rescued(ref, path, r, False)
 
 
 #: un contour ouvert dont les bouts sont plus près que cela (mm) est décalé comme un fermé (round 1170)

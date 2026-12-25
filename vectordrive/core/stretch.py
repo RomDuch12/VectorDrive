@@ -10,9 +10,12 @@ nouveaux bouts.
 """
 from __future__ import annotations
 
+import math
+import weakref
 from dataclasses import replace
 
-from .geom import Conic, Contour, Cubic, Line, Path, RunCubic
+from . import geom_native as _GN
+from .geom import Affine, Conic, Contour, Cubic, Line, Path, RunCubic
 
 
 def _in(p, rect) -> bool:
@@ -49,15 +52,36 @@ def stretch_contour(c: Contour, rect, dx: float, dy: float) -> tuple[Contour, in
     return Contour(out, c.closed), n
 
 
+def _whole(c: Contour, dx: float, dy: float) -> tuple[Contour, int] | None:
+    """`stretch_contour` d'un contour dont tous les nœuds sont dans la fenêtre : il se déplace d'un bloc, par le moteur
+    natif (les mêmes nombres) ; None : à faire segment par segment."""
+    segs = c.segments
+    if _GN.KIT is None or type(segs) is not list or not segs:
+        return None
+    got = _GN.KIT.transform(segs, 1.0, 0.0, 0.0, 1.0, dx, dy)
+    return None if got is None else (Contour(got, c.closed), len(segs) + (not c.closed))
+
+
 def stretch_path(path: Path, rect, dx: float, dy: float) -> tuple[Path, int]:
-    """Tracé étiré (contours ouverts et fermés ; le tracé donné si aucun nœud n'est pris) ; nombre de nœuds déplacés."""
+    """Tracé étiré (contours ouverts et fermés ; le tracé donné si aucun nœud n'est pris) ; nombre de nœuds déplacés.
+    Déplacé d'un bloc, il dit d'où il vient (`_from`), comme après `Path.transformed`."""
     cs, n = [], 0
     box = path.bbox()                                    # (gardée avec le tracé)
     if box and (box[0] > max(rect[0], rect[2]) + 1e-6 or box[2] < min(rect[0], rect[2]) - 1e-6
                 or box[1] > max(rect[1], rect[3]) + 1e-6 or box[3] < min(rect[1], rect[3]) - 1e-6):
         return path, 0                                   # loin de la fenêtre : rien à y chercher
+    # tout entier dans la fenêtre, sans être juste au bord (tout le dessin étiré : presque tous les objets, 25/12)
+    whole = (box and box[0] > min(rect[0], rect[2]) + 1e-6 and box[2] < max(rect[0], rect[2]) - 1e-6
+             and box[1] > min(rect[1], rect[3]) + 1e-6 and box[3] < max(rect[1], rect[3]) - 1e-6
+             and type(dx) is float and type(dy) is float and math.isfinite(dx) and math.isfinite(dy))
     for c in path.contours:
-        nc, k = stretch_contour(c, rect, dx, dy)
+        got = _whole(c, dx, dy) if whole else None
+        if got is None:
+            whole, got = False, stretch_contour(c, rect, dx, dy)
+        nc, k = got
         cs.append(nc)
         n += k
-    return Path(cs), n
+    out = Path(cs)
+    if whole and n:
+        out.__dict__['_from'] = (weakref.ref(path), Affine.translation(dx, dy), False)
+    return out, n

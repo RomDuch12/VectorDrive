@@ -38,6 +38,8 @@ JOIN = 0.01                                              # raccord des courbes l
 MAX_CELLS = 128                                          # cases d'une surface, par direction
 MESH_TOL = 0.005                                         # écart entre une surface et son maillage (mm)
 MAX_DEPTH = 32
+SOLID_PARTS = (143, 144, 186, 510, 514)                  # surfaces détourées, solides et leurs morceaux
+MAX_POSED = 20000                                        # éléments posés par des sous-figures, au plus
 FLAT_FACE = 1e-3                                         # une face plate : pas plus de creux que cela (unités du fichier)
 CRACK = 0.02                                             # fentes entre faces, refermées dans la silhouette (mm)
 #: les couleurs que l'IGES désigne par un numéro (champ 13 de l'entrée)
@@ -572,7 +574,7 @@ class _Reader:
     def __init__(self, path):
         self.notes: list[str] = []
         self.skipped: collections.Counter = collections.Counter()
-        self.lines = {'S': [], 'G': [], 'D': [], 'P': []}
+        self.lines = {'S': [], 'G': [], 'D': [], 'P': [], 'T': []}
         try:
             text = pathlib.Path(path).read_bytes().decode('latin-1')
         except OSError as ex:
@@ -581,6 +583,9 @@ class _Reader:
             if len(line) >= 73 and line[72] in self.lines:
                 self.lines[line[72]].append(line)
         if not self.lines['D'] or not self.lines['P']:
+            if self.lines['G'] and not self.lines['T']:  # coupé avant ses données
+                from .file_check import incomplete
+                raise incomplete()
             raise ValueError('IGES illisible : pas de sections D et P en lignes de 80 colonnes (fichier compressé ou binaire ?)')
         self._global()
         self.entries: dict[int, _Entry] = {}
@@ -588,6 +593,9 @@ class _Reader:
         for i in range(0, len(d) - 1, 2):
             de = _int(d[i][73:80], i + 1)
             self.entries[de] = _Entry(de, d[i].ljust(80), d[i + 1].ljust(80))
+        #: coupé : ni ligne de fin, ni tous les paramètres que son répertoire annonce
+        self.cut = not self.lines['T'] and any(
+            e.ptr - 1 + e.count > len(self.lines['P']) for e in self.entries.values())
         self._params: dict[int, list[str]] = {}
         self._matrices: dict[int, np.ndarray | None] = {}
         self._surfaces: dict[int, _Surface] = {}
@@ -1004,6 +1012,41 @@ class _Reader:
         self._surfaces = {d: x for d, x in self._surfaces.items() if isinstance(x, _Nurbs)}    # la tolérance dépend de l'unité
         return float((hi - lo).max()) if lo is not None else 0.0
 
+    def _placements(self) -> dict[int, list]:
+        """{surface ou solide d'une sous-figure (308) : ses matrices}, une par endroit où une instance (408) la pose."""
+        out: dict[int, list] = {}
+        count = [0]
+
+        def pose(e: _Entry, parent, depth: int) -> None:
+            v = self.params(e.de)
+            d = self.entries.get(_int(v[0])) if v else None
+            if d is None or d.kind != 308 or depth > MAX_DEPTH or count[0] > MAX_POSED:
+                return
+            m = parent @ self._pose(e)
+            f = self.params(d.de)
+            for x in f[3:3 + _int(f[2])] if len(f) > 2 else ():
+                child = self.entries.get(_int(x))
+                if child is None or child.blank:
+                    continue
+                count[0] += 1
+                if child.kind == 408:
+                    pose(child, m, depth + 1)
+                elif child.kind in SOLID_PARTS or child.kind in SURFACES:
+                    out.setdefault(child.de, []).append(m)
+        for e in self.entries.values():
+            if e.free and e.kind == 408:
+                pose(e, np.eye(4), 0)
+        if count[0] > MAX_POSED:
+            self.notes.append(f'IGES : plus de {MAX_POSED} éléments de sous-figures à poser : pièce partielle')
+        return out
+
+    def _shells(self, de: int) -> list[int]:
+        """Les coques (514) d'un solide (186), ou la coque elle-même."""
+        e, v = self.entries[de], self.params(de)
+        if e.kind != 186 or len(v) < 3:
+            return [de] if e.kind == 514 else []
+        return [_int(v[0]), *(_int(x) for x in v[3:3 + 2 * _int(v[2]):2])]
+
     def triangles(self) -> np.ndarray:
         """Toutes les faces, en unités du fichier."""
         self.untrimmed = 0
@@ -1023,6 +1066,18 @@ class _Reader:
                     faces.append((face, bool(same)))
         faces += [(e.de, None) for e in self.entries.values() if e.kind == 510 and e.de not in used_face and not e.blank]
         jobs = [('face', d, s) for d, s in faces]
+        placed = self._placements()                      # {entité : ses matrices} ; absente : à sa place
+        for e in self.entries.values():                  # un solide et ses coques : leur matrice, celles des instances
+            if e.kind not in (186, 514) or e.blank:
+                continue
+            own = self.matrix(e.matrix) if e.matrix > 0 else None
+            if own is None and e.de not in placed:
+                continue
+            ms = [m if own is None else m @ own for m in placed.get(e.de, [np.eye(4)])]
+            for shell in self._shells(e.de):
+                f = self.params(shell) if shell in self.entries and self.entries[shell].kind == 514 else ['0']
+                for i in range(_int(f[0])):
+                    placed[_int(f[1 + 2 * i])] = ms
         surfaces_used = set()
         for e in self.entries.values():
             if e.blank:
@@ -1039,7 +1094,7 @@ class _Reader:
             except IndexError:
                 pass
         for e in self.entries.values():
-            if e.kind in SURFACES and not e.blank and e.sub == '00' and e.de not in surfaces_used:
+            if e.kind in SURFACES and not e.blank and (e.sub == '00' or e.de in placed) and e.de not in surfaces_used:
                 jobs.append(('whole', e.de, None))
             elif e.kind in (114, 140, 190, 192, 194, 196, 198) and e.free and e.de not in surfaces_used:
                 self.skipped[str(e.kind)] += 1
@@ -1060,9 +1115,13 @@ class _Reader:
             except (ValueError, IndexError, ZeroDivisionError):
                 self.skipped[f'{self.entries[de].kind} (abîmée)'] += 1
                 continue
-            if len(t):
-                out.append(t)
-                flat.append(np.full(len(t), float(np.ptp(t[:, :, 2])) <= FLAT_FACE))
+            own = self.entries[de].matrix
+            own = self.matrix(own) if own > 0 and self.entries[de].kind in (143, 144) else None
+            for m in placed.get(de, [None]) if len(t) else ():
+                m = own if m is None else m if own is None else m @ own
+                here = t if m is None else _posed(t, m, same is not False)
+                out.append(here)
+                flat.append(np.full(len(here), float(np.ptp(here[:, :, 2])) <= FLAT_FACE))
                 self.faces += 1
         if out:
             self.flat = np.concatenate(flat)
@@ -1081,6 +1140,8 @@ class _Reader:
                 self._instance(e, np.eye(4), by_level, 0, self.tint(e))
             elif e.free and e.kind == 116:
                 self.skipped['116 (points)'] += 1
+            elif 202 <= e.kind <= 230 and not e.blank and e.sub == '00':
+                self.skipped[f'{e.kind} (textes, cotes)'] += 1
         return by_level
 
     def _keep(self, by_level, level: int, cs: list, color) -> None:
@@ -1108,13 +1169,16 @@ class _Reader:
         return None
 
     def _instance(self, e: _Entry, parent, by_level, depth: int, color=None) -> None:
+        self._figure(_int(self.params(e.de)[0]), parent @ self._pose(e), by_level, depth + 1, color)
+
+    def _pose(self, e: _Entry) -> np.ndarray:
+        """Où une instance (408) pose sa sous-figure : sa place et son échelle, puis sa matrice."""
         v = self.params(e.de)
         s = _num(v[4], 1.0) if len(v) > 4 else 1.0
         here = np.diag([s, s, s, 1.0])
         here[:3, 3] = [_num(v[1]), _num(v[2]), _num(v[3])]
         own = self.matrix(e.matrix) if e.matrix > 0 else None
-        m = parent @ (here if own is None else own @ here)
-        self._figure(_int(v[0]), m, by_level, depth + 1, color)
+        return here if own is None else own @ here
 
     def _figure(self, de: int, m, by_level, depth: int, color=None) -> None:
         d = self.entries.get(de)
@@ -1132,6 +1196,15 @@ class _Reader:
                 cs = _contours_of([p.moved(m) for p in self.curve(ptr)])
                 if cs:                                   # sans couleur : celle de l'instance
                     self._keep(by_level, e.level, cs, self.tint(e) or color)
+
+
+def _posed(tris: np.ndarray, m, up: bool) -> np.ndarray:
+    """Une face déplacée par `m`, ses triangles tournés vers le haut (ou le bas) comme le fait `_Reader._face`."""
+    t = tris @ m[:3, :3].T + m[:3, 3]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])[:, 2]
+    flip = (n < 0) if up else (n > 0)
+    t[flip] = t[flip][:, ::-1]
+    return t
 
 
 def _oriented(pieces: list[_Piece], same: bool) -> list[_Piece]:
@@ -1214,12 +1287,20 @@ def _size(r: _Reader, by_level) -> float:
     return top
 
 
-def triangles(path) -> np.ndarray:
-    """Le maillage des surfaces du fichier, en millimètres (n, 3, 3)."""
+def triangles(path, notes: list | None = None) -> np.ndarray:
+    """Le maillage des surfaces du fichier, en millimètres (n, 3, 3). `notes` reçoit ce qui manque."""
     r = _Reader(path)
     k = _scale(r, _size(r, {}))
     r.tol = MESH_TOL / k
-    return r.triangles() * k
+    got = r.triangles() * k
+    if notes is not None:
+        notes += _cut_note(r) + r.notes + _note_skipped(r)
+    return got
+
+
+def _cut_note(r: _Reader) -> list[str]:
+    from .file_check import cut_note
+    return [cut_note()] if r.cut else []
 
 
 def read(path) -> Document:
@@ -1264,6 +1345,10 @@ def read(path) -> Document:
     if r.untrimmed:
         doc.report.append(f'IGES : {r.untrimmed} face(s) à bord illisible, prises entières')
     doc.report += r.notes + _note_skipped(r)
+    doc.report[:0] = _cut_note(r)
     if not doc.layers:
+        if r.cut:
+            from .file_check import incomplete
+            raise incomplete()
         doc.layers.append(Layer(name=pathlib.Path(path).stem))
     return doc

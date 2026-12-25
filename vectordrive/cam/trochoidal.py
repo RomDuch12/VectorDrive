@@ -1231,15 +1231,19 @@ def _drilled(doc, op, s, near_to, reach_mm: float):
     return best[1] if best else None
 
 
-def _offset_open(pts, d: float, left: bool):
-    """La polyligne ouverte décalée de d d'un côté : le plus long morceau, dans le même sens ; None : rien."""
+def _offset_open(pts, d: float, left: bool, dropped: list | None = None):
+    """La polyligne ouverte décalée de d d'un côté : le plus long morceau, dans le même sens ; None : rien. `dropped`
+    reçoit les autres (un tracé qui se croise)."""
     import shapely
     from shapely.geometry import LineString
     if d <= 1e-9:
         return LineString(pts)
     g = LineString(pts).offset_curve(d if left else -d, quad_segs=32)
     parts = [p for p in shapely.get_parts(g) if p.length > 1e-6]
-    return max(parts, key=lambda p: p.length) if parts else None
+    best = max(parts, key=lambda p: p.length) if parts else None
+    if dropped is not None:
+        dropped += [p for p in parts if p is not best]
+    return best
 
 
 def compute(doc, setup, op, tool, tp, em, here) -> None:
@@ -1353,6 +1357,13 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
                     ccw = LinearRing(pts).is_ccw
                     sign = -1.0 if ccw == left else 1.0
                     poly = Polygon(pts).buffer(0)
+                    lost = [f for f, _t in S.crossed_faces(pts) if f.area > s.D ** 2
+                            and poly.intersection(f).area < 0.5 * f.area]
+                    if lost:                             # un huit : gauche y est dedans, puis dehors
+                        q = lost[0].representative_point()
+                        tp.warnings.append('usinage trochoïdal : un tracé se croise, une de ses boucles n’est pas '
+                                           f'usinée (vers X {q.x:.2f} Y {q.y:.2f}) — séparer ses boucles dans le '
+                                           'dessin, ou passer sur l’axe du tracé')
                     path, wall = poly.buffer(sign * axis_at, quad_segs=qs), poly.buffer(sign * edge, quad_segs=qs)
                     right = climb if sign > 0 else not climb
                     edges = [LineString(r) for r in S.rings_of(wall, right)] if not wall.is_empty else []
@@ -1363,7 +1374,14 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
                                            'laissé')
                     jobs += [(r, True, near, ('mur', poly, sign, right, False)) for r in found]
                     continue
-                axis = _offset_open(pts, axis_at, left)
+                rest: list = []
+                axis = _offset_open(pts, axis_at, left, rest)
+                rest = [g for g in rest if g.length > s.D]
+                if rest:                                 # il se croise : un seul morceau est usiné (25/12)
+                    q = max(rest, key=lambda g: g.length).interpolate(0.5, normalized=True)
+                    tp.warnings.append('usinage trochoïdal : un tracé ouvert se croise, une partie de ce côté n’est pas '
+                                       f'usinée (vers X {q.x:.2f} Y {q.y:.2f}) — le couper à ses croisements dans le '
+                                       'dessin, ou passer sur l’axe du tracé')
                 near = _offset_open(pts, edge, left)
                 if axis is None or near is None:
                     tp.warnings.append('usinage trochoïdal : pas la place d’une boucle de ce côté d’un des tracés — il '
@@ -1650,7 +1668,7 @@ def _finish(w, s, fin, runs, z, keep, climb, qs, S, pts) -> None:
     blind = False                                        # un cul-de-sac laissé
     for more in s.passes_left:
         if kind == 'rainure':
-            area = axis.buffer(s.loop + s.left - more, quad_segs=qs)
+            area = S.widened([axis], s.loop + s.left - more, qs)[0]   # (un axe fermé qui se croise compris)
             rings = [(r, True) for r in S.rings_of(area, not climb)]
         elif kind == 'mur':
             _k, reg, sign, right, split = fin

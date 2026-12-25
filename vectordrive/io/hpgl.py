@@ -685,7 +685,7 @@ def write_text(doc: Document, *, tolerance: float = FLATTEN) -> tuple[str, int]:
     """(programme HPGL, images laissées de côté). Le coin bas gauche du dessin va en (0, 0) : un traceur n'a pas de négatif."""
     from ..cam.fixture import without_plates
     doc = without_plates(doc)                            # plaque de reprise posée : un repère, jamais tracée
-    bb = doc.bbox(visible_only=True)
+    bb = doc.page_box(include_plate=False)
     ox, oy = (bb[0], bb[1]) if bb else (0.0, 0.0)
     by_tool: dict = {}
     images = 0

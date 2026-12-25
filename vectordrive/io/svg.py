@@ -95,24 +95,25 @@ def _view_box(el) -> list | None:
 _CSS_ONE = re.compile(r'(\*|[A-Za-z][\w-]*)?((?:[.#][\w-]+)*)')
 
 
-def _apply_css(root) -> None:
+def _apply_css(root) -> bool:
     """Les règles des feuilles `<style>` (Illustrator : `.cls-1{fill:#f00}`, un calque masqué par `display:none`)
     portées dans l'attribut `style` des éléments qu'elles visent, avant ce qu'il dit déjà. Sélecteurs simples :
-    balise, classes, identifiant ; les autres (descendants, états) sont laissés."""
-    rules = []
+    balise, classes, identifiant ; les autres (descendants, états) sont laissés : vrai s'il y en a."""
+    rules, passed = [], False
     for sheet in root.iter(SVG_NS + 'style'):
         text = re.sub(r'/\*.*?\*/|<!--|-->', ' ', ''.join(sheet.itertext()), flags=re.S)
         for names, body in re.findall(r'([^{}@;]+)\{([^{}]*)\}', re.sub(r'@[^{};]+;', ' ', text)):
             for one in names.split(','):
                 m = _CSS_ONE.fullmatch(one.strip())
                 if m is None or not one.strip():
+                    passed |= m is None
                     continue
                 parts = re.findall(r'[.#][\w-]+', m.group(2))
                 cls, own = {p[1:] for p in parts if p[0] == '.'}, [p[1:] for p in parts if p[0] == '#']
                 tag = m.group(1) if m.group(1) != '*' else None
                 rules.append(((len(own), len(cls), bool(tag)), tag, cls, own, body.replace('!important', '')))
     if not rules:
-        return
+        return passed
     rules.sort(key=lambda r: r[0])                       # la plus précise l'emporte ; à égalité, la dernière
     by: dict = {}                                        # rangées par ce qui les désigne : des centaines de classes
     for k, (_w, t, cls, own, _b) in enumerate(rules):
@@ -129,6 +130,7 @@ def _apply_css(root) -> None:
                 got.append(body)
         if got:
             el.set('style', ';'.join(got + [el.get('style') or '']))
+    return passed
 
 
 def parse_transform(text: str | None) -> Affine:
@@ -202,6 +204,36 @@ def _arc_flags(d: str):
             k += 1
         return cmd + ' ' + ' '.join(nums) + ' '
     return re.sub(r'([Aa])([^A-Za-df-z]*)', fix, d)
+
+
+#: nombres que prend chaque commande de chemin
+_ARITY = {'M': 2, 'L': 2, 'H': 1, 'V': 1, 'C': 6, 'S': 4, 'Q': 4, 'T': 2, 'A': 7, 'Z': 0}
+
+
+def _sound_part(d: str) -> str:
+    """Le début d'un chemin abîmé, jusqu'à sa première erreur : ce qu'en dessinent les navigateurs (norme SVG)."""
+    out = []
+    for cmd, body in re.findall(r'([A-DF-Za-df-z])([^A-DF-Za-df-z]*)', _arc_flags(d)):
+        n = _ARITY.get(cmd.upper())
+        if n is None or not out and cmd not in 'Mm':
+            break
+        nums, at = [], 0
+        while at < len(body):
+            if body[at] in ' ,\t\r\n':
+                at += 1
+                continue
+            got = _NUM.match(body, at)
+            if got is None:
+                break
+            nums.append(got.group())
+            at = got.end()
+        whole = len(nums) // n * n if n else 0
+        if n and not whole:
+            break
+        out.append(cmd + ' '.join(nums[:whole]))
+        if at < len(body) or whole != len(nums):
+            break
+    return ' '.join(out)
 
 
 def parse_path(d: str, m: Affine) -> Path:
@@ -475,6 +507,101 @@ def repair(raw: bytes) -> tuple[bytes, list[str]]:
 USE_MAX = 500_000
 
 
+def _branch(el) -> list:
+    """Ce qu'un `<switch>` montre : sa première branche qui convient. Du HTML (`foreignObject`), que VectorDrive ne lit
+    pas, laisse sa place à la suivante."""
+    kids = [ch for ch in el if isinstance(ch.tag, str) and not (ch.get('requiredExtensions') or '').strip()]
+    kids = [ch for ch in kids if ch.tag != SVG_NS + 'foreignObject'] or kids
+
+    def speaks(ch, code: str) -> bool:
+        langs = ch.get('systemLanguage')
+        return langs is None if not code else any(x.strip().lower().split('-')[0] == code
+                                                  for x in (langs or '').split(','))
+    for ch in kids:
+        if speaks(ch, '') or speaks(ch, 'fr'):
+            return [ch]
+    return [ch for ch in kids if speaks(ch, 'en')][:1] or kids[:1]
+
+
+def _nothing(paint) -> bool:
+    return paint is None or paint.strip().lower() in ('none', 'transparent')
+
+
+def _reference(text) -> str:
+    """« url(#fleche) » → « fleche » ; '' : rien."""
+    m = re.match(r'\s*url\(\s*["\']?#([^"\')]+)["\']?\s*\)', text or '')
+    return m.group(1).strip() if m else ''
+
+
+def _half_planes(clip: Path):
+    """[(a, b, c)] : dedans où a·x + b·y ≤ c, pour un détourage convexe d'un seul contour ; None sinon."""
+    if len(clip.contours) != 1:
+        return None
+    pts = [p for p in clip.contours[0].flatten(0.001)]
+    pts = [p for p, q in zip(pts, pts[1:] + pts[:1]) if dist(p, q) > 1e-6]
+    if len(pts) < 3:
+        return None
+    turn = [(q[0] - p[0]) * (r[1] - q[1]) - (q[1] - p[1]) * (r[0] - q[0])
+            for p, q, r in zip(pts, pts[1:] + pts[:1], pts[2:] + pts[:2])]
+    sign = 1.0 if sum(turn) > 0 else -1.0
+    if any(t * sign < -1e-9 for t in turn):
+        return None
+    out = []
+    for p, q in zip(pts, pts[1:] + pts[:1]):
+        n = dist(p, q) * sign
+        a, b = (q[1] - p[1]) / n, (p[0] - q[0]) / n
+        out.append((a, b, a * p[0] + b * p[1]))
+    return out
+
+
+def _holds(planes, path: Path) -> bool:
+    """Le détourage convexe contient-il tout le tracé ? (ses points de contrôle, dont la courbe ne sort jamais)"""
+    if planes is None:
+        return False
+    import numpy as np
+    pts = [q for c in path.contours for s in c.segments
+           for q in ((s.p0, s.p1) if isinstance(s, Line) else (s.p0, s.p1, s.p2)
+                     if isinstance(s, Conic) else (s.p0, s.p1, s.p2, s.p3))]
+    P, H = np.asarray(pts, float), np.asarray(planes, float)
+    if not len(P):
+        return True
+    return all(bool((P @ h[:2] <= h[2] + 1e-3).all()) for h in H)
+
+
+#: flèches et marques posées au plus par fichier
+MARKS_MAX = 20_000
+
+
+def _tips(path: Path) -> list:
+    """Où se posent les marques d'une ligne : [(sorte, point, direction en degrés)], sorte 'start', 'mid' ou 'end',
+    dans le repère de la ligne. Entre deux morceaux d'un même arc, rien : ce n'est pas un sommet du fichier."""
+    def way(a, b):
+        return math.degrees(math.atan2(b[1] - a[1], b[0] - a[0]))
+
+    def ends(s) -> tuple:                                # direction au départ et à l'arrivée
+        pts = [s.p0, s.p1] + [getattr(s, k) for k in ('p2', 'p3') if hasattr(s, k)]
+        one = next((q for q in pts[1:] if dist(q, pts[0]) > 1e-9), pts[-1])
+        last = next((q for q in pts[-2::-1] if dist(q, pts[-1]) > 1e-9), pts[0])
+        return way(pts[0], one), way(last, pts[-1]), pts[-1]
+
+    def between(a, b):
+        return a + ((b - a + 180.0) % 360.0 - 180.0) / 2.0
+    out = []
+    for c in path.contours:
+        if not c.segments:
+            continue
+        rows = [ends(s) for s in c.segments]
+        turn = between(rows[-1][1], rows[0][0]) if c.closed else None
+        out.append(('mid', c.start, rows[0][0] if turn is None else turn))
+        for s, t, a, b in zip(c.segments, c.segments[1:], rows, rows[1:]):
+            if not (isinstance(s, Conic) and isinstance(t, Conic) and abs(s.w - 1) > 1e-12 and abs(t.w - 1) > 1e-12):
+                out.append(('mid', a[2], between(a[1], b[0])))
+        out.append(('mid', rows[-1][2], rows[-1][1] if turn is None else turn))
+    if out:
+        out[0], out[-1] = ('start', *out[0][1:]), ('end', *out[-1][1:])
+    return out
+
+
 @memory.bulk()                                           # des centaines de milliers de segments neufs (23/12)
 def read_data(raw: bytes, source: str = '') -> Document:
     """SVG en mémoire (presse-papiers, glisser-déposer…)."""
@@ -514,7 +641,7 @@ def read_data(raw: bytes, source: str = '') -> Document:
     if origin is not None:                                               # sa plaque, et le dessin à sa place
         doc.plate = plate_note.from_text(root.get(plate_note.SVG_PLATE))
         top = Affine.translation(origin[0], origin[1]) @ top
-    _apply_css(root)
+    unsure = _apply_css(root)
     ids = {el.get('id'): el for el in root.iter() if el.get('id')}
     layers: dict[str, Layer] = {}
     from .colors import ToolColors, parse_css
@@ -541,18 +668,156 @@ def read_data(raw: bytes, source: str = '') -> Document:
             return mm @ Affine.translation(-vb[0], -vb[1]), (vb[2], vb[3])
         return mm @ _fit_box(vb, w, h, el.get('preserveAspectRatio')), (vb[2], vb[3])
 
-    def walk(el, m: Affine, layer_name: str, out: list, depth=0, paint=FIRST, port=port):
+    def hue(paint: dict, key: str):
+        """La couleur du trait ou du fond : `currentColor`, et pour une flèche celle de sa ligne, suivies."""
+        text = (paint[key] or '').strip()
+        low = text.lower()
+        if low in ('context-stroke', 'context-fill'):
+            return paint[low]
+        return parse_css(paint['color']) if low == 'currentcolor' else parse_css(text)
+
+    def clip_shape(ref, m: Affine) -> Path | None:
+        """Le contour d'un `<clipPath>` posé dans `m` ; None : on ne sait pas le suivre."""
+        if (ref.get('clipPathUnits') or 'userSpaceOnUse') != 'userSpaceOnUse' or _style(ref).get('clip-path') \
+                or ref.get('clip-path'):
+            return None
+        key = (id(ref), m.a, m.b, m.c, m.d, m.e, m.f)
+        if key in clips:
+            return clips[key]
+        from ..core import pathops
+        from .pdf import _axis_rect, _closed_surface
+        base = m @ parse_transform(_style(ref).get('transform') or ref.get('transform'))
+        paths, clips[key] = [], None
+        for ch in ref:
+            if not isinstance(ch.tag, str) or ch.tag in (SVG_NS + 'title', SVG_NS + 'desc'):
+                continue
+            st, at = _style(ch), base @ parse_transform(_style(ch).get('transform') or ch.get('transform'))
+            if st.get('display') == 'none':
+                continue
+            if ch.tag == SVG_NS + 'use':
+                at = at @ Affine.translation(*spot(ch, port))
+                ch = ids.get((ch.get(XLINK) or ch.get('href') or '').lstrip('#'))
+                if ch is None:
+                    continue
+                at = at @ parse_transform(_style(ch).get('transform') or ch.get('transform'))
+            kind = ch.tag.replace(SVG_NS, '')
+            if kind not in ('path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon') or \
+                    st.get('clip-path') or ch.get('clip-path'):
+                return None                              # un texte, un détourage dans le détourage…
+            try:
+                p = _shape_path(kind, ch, at, port)
+                if p and p.contours:
+                    p = _closed_surface(p)
+                    rule = st.get('clip-rule') or ch.get('clip-rule') or ref.get('clip-rule')
+                    paths.append(p if _axis_rect(p) else pathops.normalize(p, evenodd=rule == 'evenodd'))
+            except Exception:                            # noqa: BLE001 — détourage abîmé : pas suivi, et dit
+                return None
+        if paths:
+            clips[key] = paths[0] if len(paths) == 1 else pathops.union_all(paths)
+        return clips[key]
+
+    def clipped_by(el, st: dict, m: Affine, clip):
+        """Le détourage qui vaut dans `el` (posé par `m`) : celui d'avant, coupé par le sien."""
+        if (el.get('mask') or st.get('mask') or 'none') != 'none':
+            left['clip'] += 1
+        own = st.get('clip-path') or el.get('clip-path') or 'none'
+        if own == 'none':
+            return clip
+        ref = ids.get(_reference(own))
+        got = clip_shape(ref, m) if ref is not None and ref.tag == SVG_NS + 'clipPath' else None
+        if got is None:
+            left['clip'] += 1
+            return clip
+        if clip is None:
+            return got
+        from ..core import pathops
+        try:
+            return pathops.boolean(clip, got, 'intersect')
+        except Exception:                                # noqa: BLE001 — moteur en défaut : le premier seul
+            left['clip'] += 1
+            return clip
+
+    def cut_out(shape: Shape, clip: Path, filled: bool) -> Shape | None:
+        """La forme telle que le détourage la montre ; None : toute dehors. Une surface est coupée ; un trait seul qui
+        déborde reste entier (le couper changerait son tracé), et c'est dit."""
+        from ..core import pathops
+        from .pdf import _clipped, _closed_surface
+        if not clip.contours:
+            return None
+        sb, cb = shape.path.bbox(), clip.bbox()
+        if sb[2] < cb[0] or sb[0] > cb[2] or sb[3] < cb[1] or sb[1] > cb[3]:
+            return None
+        if id(clip) not in hulls:                        # (les détourages restent dans `clips` ou dans `kept`)
+            kept.append(clip)
+            hulls[id(clip)] = _half_planes(clip)
+        if _holds(hulls[id(clip)], shape.path):          # le cas courant : toute dedans
+            return shape
+        surface = _closed_surface(shape.path)
+        closed = surface is shape.path
+        if not closed and filled:                        # un trait droit n'a pas de fond, même s'il est noir d'office
+            filled = pathops.area(surface) > 1e-6
+        if closed or filled:
+            got = _clipped(Shape(path=surface), clip, budget)
+            if got is None:
+                return None
+            if got.path is surface and not budget[1]:    # rien à couper
+                return shape
+            if filled and got.path is not surface:
+                shape.path = got.path
+                return shape
+        left['over'] += 1
+        return shape
+
+    def place_marks(el, tag: str, mm: Affine, layer_name: str, out: list, depth: int, paint: dict, port) -> None:
+        """Les flèches et marques (`marker-start`, `-mid`, `-end`) que porte une ligne, posées comme à l'écran."""
+        refs = {k: ids.get(_reference(paint['marker-' + k])) for k in ('start', 'mid', 'end')}
+        refs = {k: r for k, r in refs.items() if r is not None and r.tag == SVG_NS + 'marker' and id(r) not in using}
+        if not refs:
+            return
+        width = _user(paint['stroke-width'], port and _whole(port, 'r'))
+        width = 1.0 if width is None else width
+        look = {'context-stroke': hue(paint, 'stroke'), 'context-fill': hue(paint, 'fill')}
+        for kind, spot_, angle in _tips(_shape_path(tag, el, Affine(), port)):
+            ref = refs.get(kind)
+            if ref is None:
+                continue
+            if marks[0] >= MARKS_MAX:
+                left['mark'] += 1
+                return
+            marks[0] += 1
+            turn = (ref.get('orient') or '0').strip()
+            if turn == 'auto-start-reverse':
+                angle += 180.0 if kind == 'start' else 0.0
+            elif turn != 'auto':
+                angle = _user(turn) or 0.0
+            w, h = (3.0 if v is None else v for v in (_user(ref.get('markerWidth')), _user(ref.get('markerHeight'))))
+            vb = _view_box(ref)
+            if w <= 0 or h <= 0:
+                continue
+            box = _fit_box(vb, w, h, ref.get('preserveAspectRatio')) if vb is not None else Affine()
+            rx, ry = box.apply((_user(ref.get('refX')) or 0.0, _user(ref.get('refY')) or 0.0))
+            size = 1.0 if ref.get('markerUnits') == 'userSpaceOnUse' else width
+            at = mm @ Affine.translation(*spot_) @ Affine.rotation(angle) @ Affine.scaling(size, size) \
+                @ Affine.translation(-rx, -ry) @ box
+            own = {**_inherit(ref, _style(ref), FIRST), **look}
+            using.add(id(ref))
+            try:
+                for ch in ref:
+                    walk(ch, at, layer_name, out, depth + 1, own, (vb[2], vb[3]) if vb else (w, h))
+            finally:
+                using.discard(id(ref))
+
+    def walk(el, m: Affine, layer_name: str, out: list, depth=0, paint=FIRST, port=port, clip=None):
         tag = el.tag.replace(SVG_NS, '') if isinstance(el.tag, str) else ''
         st = _style(el)
-        if (el.get('clip-path') or el.get('mask') or st.get('clip-path') or st.get('mask') or 'none') != 'none':
-            left['clip'] += 1
         paint = _inherit(el, st, paint)                  # trait et fond, visibilité, police : hérités
-        color = parse_css(paint['stroke']) or parse_css(paint['fill'])
+        color = hue(paint, 'stroke') or hue(paint, 'fill')
         if st.get('display') == 'none' or tag in ('defs', 'symbol', 'clipPath', 'mask',
                                                    'pattern', 'marker', 'metadata', 'title', 'desc',
                                                    'linearGradient', 'radialGradient', 'style'):
             return
         mm = m @ parse_transform(st.get('transform') or el.get('transform'))
+        clip = clipped_by(el, st, mm, clip)
         if tag == 'svg' and depth:                       # un dessin posé dans le dessin : à sa place, à son échelle
             mm, port = framed(el, mm @ Affine.translation(*spot(el, port)), port)
         if tag in ('svg', 'g', 'a', 'switch') or depth == 0:
@@ -560,8 +825,8 @@ def read_data(raw: bytes, source: str = '') -> Document:
             is_layer = el.get('{http://www.inkscape.org/namespaces/inkscape}groupmode') == 'layer'
             name = (label or el.get('id') or layer_name) if is_layer else layer_name
             items: list = []
-            for ch in el:
-                walk(ch, mm, name, items, depth + 1, paint, port)
+            for ch in _branch(el) if tag == 'switch' else el:
+                walk(ch, mm, name, items, depth + 1, paint, port, clip)
             if is_layer or depth == 0:
                 layer_for(name).items.extend(items)
             elif items:
@@ -581,16 +846,17 @@ def read_data(raw: bytes, source: str = '') -> Document:
                 kind, rst = ref.tag.replace(SVG_NS, ''), _style(ref)
                 try:
                     if kind not in ('symbol', 'svg', 'g'):
-                        walk(ref, at, layer_name, inner, depth + 1, paint, port)
+                        walk(ref, at, layer_name, inner, depth + 1, paint, port, clip)
                     elif rst.get('display') != 'none':   # son contenu, sous sa transformation, son trait et son fond
                         at = at @ parse_transform(rst.get('transform') or ref.get('transform'))
+                        clip = clipped_by(ref, rst, at, clip)
                         if kind == 'svg':
                             at = at @ Affine.translation(*spot(ref, port))
                         if kind != 'g':
                             at, port = framed(ref, at, port, (el.get('width'), el.get('height')))
                         paint = _inherit(ref, rst, paint)
                         for ch in ref:
-                            walk(ch, at, layer_name, inner, depth + 1, paint, port)
+                            walk(ch, at, layer_name, inner, depth + 1, paint, port, clip)
                 finally:
                     using.discard(id(ref))
                 out.extend(inner)
@@ -615,15 +881,39 @@ def read_data(raw: bytes, source: str = '') -> Document:
                 return
             if t is not None:
                 t.tool = colors.tool(color)
+                if clip is not None:                     # (sa place seule est connue ici, pas son contour)
+                    sb, cb = t.bbox(), clip.bbox()
+                    if not cb or sb[2] < cb[0] or sb[0] > cb[2] or sb[3] < cb[1] or sb[1] > cb[3]:
+                        return
+                    left['over'] += sb[0] < cb[0] or sb[1] < cb[1] or sb[2] > cb[2] or sb[3] > cb[3]
                 out.append(t)
                 texts[0] += 1
             return
-        p = _shape_path(tag, el, mm, port)
+        try:
+            p = _shape_path(tag, el, mm, port)
+        except SvgError:                                 # un seul tracé abîmé : ce qui le précède, le reste du dessin
+            left['path'] += 1
+            el.set('d', _sound_part(el.get('d') or ''))
+            p = _shape_path(tag, el, mm, port)
         if p:
-            out.append(Shape(path=p, name=el.get('id') or '', tool=colors.tool(color)))
+            bare = _nothing(paint['stroke']) and _nothing(paint['fill'])
+            shape = Shape(path=p, name=el.get('id') or '', tool=0 if bare else colors.tool(color))
+            if clip is not None:
+                shape = cut_out(shape, clip, not _nothing(paint['fill']))
+            if shape is not None:
+                if bare:
+                    shape.extra[UNSEEN] = True
+                    left['bare'] += 1
+                out.append(shape)
+            if tag in ('path', 'line', 'polyline', 'polygon') and (
+                    paint['marker-start'] or paint['marker-mid'] or paint['marker-end']):
+                place_marks(el, tag, mm, layer_name, out, depth, paint, port)
 
     texts, font_notes = [0], set()
-    left = dict.fromkeys(('image', 'text', 'use', 'clip', 'spread'), 0)      # ce qui n'est pas repris : dit
+    left = dict.fromkeys(('image', 'text', 'use', 'clip', 'over', 'spread', 'path', 'mark', 'bare'), 0)
+    clips, hulls, kept, marks = {}, {}, [], [0]          # détourages lus, leurs demi-plans ; marques posées
+    from .pdf import CLIP_MAX
+    budget = [CLIP_MAX, False]
     uses, using = [0, 0], set()                          # copies suivies et laissées ; `<use>` en cours de lecture
     walk(root, top, 'Calque 1', [])
     from ..i18n import tr
@@ -634,11 +924,19 @@ def read_data(raw: bytes, source: str = '') -> Document:
                        ('text', tr('{0} texte(s) du SVG non lu(s) (sur une courbe, ou en HTML) : à vectoriser dans le '
                                    'logiciel d’origine')),
                        ('use', tr('{0} copie(s) d’un objet absent du SVG')),
+                       ('path', tr('{0} tracé(s) abîmé(s) du SVG : lu(s) jusqu’à l’erreur seulement')),
+                       ('mark', tr('{0} ligne(s) du SVG sans toutes leurs flèches (trop nombreuses)')),
                        ('clip', tr('{0} détourage(s) du SVG non appliqué(s) : les formes sont entières')),
+                       ('over', tr('{0} trait(s) ou texte(s) du SVG dépassant de leur détourage : gardé(s) entier(s)')),
                        ('spread', tr('{0} texte(s) du SVG écrit(s) d’un trait, alors que leurs morceaux avaient chacun '
                                      'leur place : à comparer avec l’original'))):
         if left[key]:
             doc.report.append(words.format(left[key]))
+    if left['bare']:
+        n = _put_aside(doc, unsure)
+        if n:
+            doc.report.append(tr('{0} forme(s) du SVG sans trait ni fond, invisible(s) dans le fichier : dans le '
+                                 'calque masqué « {1} »').format(n, ASIDE))
     if texts[0]:
         doc.report.append(f'{texts[0]} texte(s) SVG repris en textes vivants')
         doc.report.extend(sorted(font_notes))
@@ -648,6 +946,40 @@ def read_data(raw: bytes, source: str = '') -> Document:
     return doc
 
 
+#: marque, le temps de la lecture, d'une forme sans trait ni fond ; nom du calque masqué qui les reçoit
+UNSEEN = 'svg_invisible'
+ASIDE = 'SVG (invisible)'
+
+
+def _put_aside(doc: Document, unsure: bool) -> int:
+    """Les formes sans trait ni fond (cadre posé par les logiciels d'icônes, zone de clic) rangées dans un calque
+    masqué : montrées, elles seraient gravées. Rend leur nombre. Laissées à leur place si tout le dessin est ainsi, ou
+    si une règle de style du fichier n'a pas été lue (`unsure`) : on ne sait plus ce qui se voit."""
+    leaves = list(doc.iter_leaves())
+    some = any(UNSEEN not in it.extra for it in leaves)
+    aside: list = []
+
+    def sift(items: list) -> list:
+        out = []
+        for it in items:
+            if isinstance(it, Group):
+                it.children = sift(it.children)
+                if not it.children:
+                    continue
+            elif UNSEEN in it.extra:
+                aside.append(it)
+                continue
+            out.append(it)
+        return out
+    if some and not unsure:
+        for L in doc.layers:
+            L.items = sift(L.items)
+        doc.layers.append(Layer(name=ASIDE, items=list(aside), visible=False))
+    for it in leaves:
+        it.extra.pop(UNSEEN, None)
+    return len(aside)
+
+
 # --- textes ------------------------------------------------------------------
 
 _ANCHOR = {'start': 'left', 'middle': 'center', 'end': 'right'}
@@ -655,14 +987,20 @@ _ANCHOR = {'start': 'left', 'middle': 'center', 'end': 'right'}
 
 #: ce qu'un élément tient de ceux qui le contiennent, et sa valeur de départ (corps : 16 px, défaut CSS)
 FIRST = {'stroke': None, 'fill': 'black', 'visibility': None, 'font-family': None, 'font-style': None,
-         'text-anchor': None, 'font-size': 16.0}
+         'text-anchor': None, 'font-size': 16.0, 'color': 'black', 'stroke-width': None, 'marker-start': None,
+         'marker-mid': None, 'marker-end': None, 'context-stroke': None, 'context-fill': None}
 
 
 def _inherit(el, st: dict, had: dict) -> dict:
     """`had` mis à jour par ce que dit l'élément (style `st`, puis attributs) ; le même objet s'il ne dit rien."""
     own = {k: v for d in (el.attrib, st) for k, v in d.items() if k in had and v != 'inherit'}      # (le style prime)
+    line = st.get('marker')                              # les trois d'un coup (style seulement)
+    if line is not None:
+        own = {**{'marker-' + k: line for k in ('start', 'mid', 'end')}, **own}
     if not own:
         return had
+    if own.get('color', '').strip().lower() == 'currentcolor':
+        del own['color']
     if 'font-size' in own:
         own['font-size'] = _font_px(own['font-size'], had['font-size'])
     return {**had, **own}
@@ -809,7 +1147,7 @@ def write(doc: Document, path) -> None:
 def to_string(doc: Document, *, include_plate: bool = True, note: bool = False) -> str:
     """Le SVG du dessin. `note` (fichier enregistré) : la racine porte la plaque et la place de la page dans le
     dessin, pour le relire tel quel."""
-    bb = doc.bbox(include_plate=include_plate) or (0, 0, 100, 100)
+    bb = doc.page_box(include_plate=include_plate) or (0, 0, 100, 100)
     x0, y0, x1, y1 = bb
     w, h = max(x1 - x0, 1e-3), max(y1 - y0, 1e-3)
     H = y1

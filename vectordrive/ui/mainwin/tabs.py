@@ -279,6 +279,7 @@ class TabsMixin:
         from PySide6.QtCore import QTimer
 
         from ...core import memory
+        self.canvas.drop_paths(doc)
         if memory.is_large(doc):
             QTimer.singleShot(0, self, memory.give_back)
 

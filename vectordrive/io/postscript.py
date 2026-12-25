@@ -825,7 +825,7 @@ def _f(v: float) -> str:
 
 
 def write(doc: Document, path, *, line_width_mm: float = 0.1) -> None:
-    bb = doc.bbox(include_plate=True) or (0, 0, 100, 100)
+    bb = doc.page_box() or (0, 0, 100, 100)
     m = Affine.scaling(1 / PT_MM) @ Affine.translation(-bb[0], -bb[1])
     W, H = (bb[2] - bb[0]) / PT_MM, (bb[3] - bb[1]) / PT_MM
     out = ['%!PS-Adobe-3.0 EPSF-3.0', f'%%BoundingBox: 0 0 {int(W + 0.999)} {int(H + 0.999)}',

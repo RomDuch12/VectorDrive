@@ -43,7 +43,10 @@ def _hollerith(s: str) -> str:
 
 
 def _leaves(items):
+    """Objets feuilles visibles (un groupe masqué masque ses enfants), comme en DXF."""
     for it in items:
+        if not it.visible:
+            continue
         if isinstance(it, Group):
             yield from _leaves(it.children)
         else:

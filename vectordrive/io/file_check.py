@@ -255,12 +255,14 @@ def explain(path, ex: Exception) -> UnfitFile | None:
             and b'svg>' not in _tail(path) else None
     if ext == '.dxf':                                    # coupé dans son en-tête : l'erreur ne disait rien
         return incomplete() if b'SECTION' in _head(path) and _cut(path, ext) else None
-    if ext not in ('.pdf', '.ai', '.eps', '.ps'):
+    if ext not in ('.pdf', '.ai', '.eps', '.ps', '.3mf', '.3dxml'):
         return None
     try:
         head, tail = _head(path), _tail(path)
     except OSError:
         return None
+    if ext in ('.3mf', '.3dxml'):                        # une archive : sa table est à la fin
+        return incomplete() if head.startswith(b'PK\x03\x04') and b'PK\x05\x06' not in tail else None
     if b'%PDF' in head:
         if type(ex).__name__ in ('FileNotDecryptedError', 'WrongPasswordError', 'DependencyError') \
                 and b'/Encrypt' in head + tail:

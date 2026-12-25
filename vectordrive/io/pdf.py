@@ -850,7 +850,7 @@ def path_ops(p: Path, m: Affine) -> list[str]:
 
 
 def write(doc: Document, path, *, margin_mm: float = 5.0, line_width_mm: float = 0.1) -> None:
-    bb = doc.bbox(include_plate=True) or (0, 0, 100, 100)
+    bb = doc.page_box() or (0, 0, 100, 100)
     x0, y0, x1, y1 = bb
     x0 -= margin_mm
     y0 -= margin_mm

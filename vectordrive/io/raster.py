@@ -284,7 +284,7 @@ def render(doc: Document, spec: RasterSpec):
     doc = without_plates(doc)
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QTransform
-    bb = doc.bbox(include_plate=spec.include_plate and doc.plate is not None)
+    bb = doc.page_box(include_plate=spec.include_plate)
     if not bb:
         raise ValueError('dessin vide : rien à exporter')
     m = spec.margin

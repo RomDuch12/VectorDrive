@@ -251,6 +251,7 @@ class Gestures(Win):
         fit = (c.scale, c.ox)
         c.zoom_at(3.0, QPointF(at))
         QTest.mouseDClick(c, B.MiddleButton)
+        QTest.mouseRelease(c, B.MiddleButton)                         # sinon tenu pour les essais suivants
         self.assertEqual((c.scale, c.ox), fit)
         c._view_t = 0.0
         self.w.A['zoom_in'].trigger()
@@ -316,6 +317,7 @@ class Gestures(Win):
             QTest.keyClick(v, k, M.KeypadModifier)
             self.assertAlmostEqual(v.yaw % 360, VIEWS[name][0] % 360, 3, name)
         QTest.mouseDClick(v, B.LeftButton)
+        QTest.mouseRelease(v, B.LeftButton)                         # sinon tenu pour les essais suivants
         self.assertAlmostEqual(v.yaw % 360, VIEWS['iso'][0] % 360, 3)
         self.assertEqual(c.tool, 'select')
 

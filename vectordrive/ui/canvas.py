@@ -170,6 +170,11 @@ def item_path(it: Item) -> Path | None:
     return None
 
 
+def _known_path(it: Item) -> Path | None:
+    """`item_path` sans calculer le tracé d'un texte qui n'en a pas encore."""
+    return it.path if isinstance(it, Shape) else getattr(it, 'outline', None)
+
+
 #: textes restés sans tracé (police absente ou illisible) : {id : (réf. faible, police, chaîne)} — pas d'essai à chaque
 #: rendu, un nouvel essai si la police ou la chaîne change
 _NO_OUTLINE: dict = {}
@@ -204,7 +209,7 @@ def _transformed_shapes(items: list, m: Affine, qt: QTransform, entries: list) -
     from ..core import memory
     from ..core import progress as P
     out = []
-    with memory.bulk():
+    with memory.bulk(plain=True):
         for k, (it, e) in enumerate(zip(items, entries)):
             if not k % 500:
                 P.step(k, len(items))
@@ -224,7 +229,7 @@ def _transformed_each(jobs: list) -> list:
     from ..core import memory
     from ..core import progress as P
     out = []
-    with memory.bulk():                                  # une fois pour toutes : une par forme, les collectes repartaient
+    with memory.bulk(plain=True):                        # une fois pour toutes : une par forme, les collectes repartaient
         for k, (it, m, e) in enumerate(jobs):            # entre deux formes (Aligner 20 000 objets : 1 s de plus)
             if not k % 500:
                 P.step(k, len(jobs))
@@ -423,6 +428,8 @@ class Canvas(QWidget):
         #: tracé) : l'entrée vaut tant que le tracé existe, et sert aussi aux
         #: copies qui le partagent (annuler / refaire, presse-papiers).
         self._cache: dict[int, tuple] = {}
+        self._path_stash: list = []       # [(réf. faible du dessin, son `_cache`, sa taille)] des autres onglets
+        self._no_stash = None             # réf. faible du dessin d'un onglet qui se ferme (`drop_paths`)
         self._images: dict[int, object] = {}
         self._drag = None                 # état du geste en cours
         self._last_mouse = QPointF()
@@ -772,13 +779,53 @@ class Canvas(QWidget):
                 self.marksChanged.emit()
         self.selection = []
         self._bb_memo = None
-        self._cache.clear()
+        if doc is old:
+            self._cache.clear()
+        else:
+            self._swap_paths(old, doc)
         self._images_seen.clear()        # celles de l'autre dessin (200 Mo parfois)
         self._views = []                 # zoom précédent : jamais la vue d'un autre dessin
         self.fit()
         self._views = []
         self.selectionChanged.emit()
         self.update()
+
+    #: chemins d'affichage gardés pour les autres onglets : ceux des derniers dessins montrés, à concurrence de tant
+    #: d'octets en tout (à peu près : 24 par point, 600 par objet) ; un petit dessin se refait aussi vite
+    STASH_DOCS, STASH_BYTES, STASH_MIN = 8, 100_000_000, 500
+
+    def _swap_paths(self, old, doc) -> None:
+        """Le dessin montré change : ses chemins d'affichage sont mis de côté, rendus à son retour (25/12 : passer d'un
+        onglet de 7 000 objets à l'autre les refaisait tous, 0,4 s chaque fois). Rien ne peut dater : chaque entrée tient
+        son tracé et n'est servie que pour lui (`_entry`), ce qui a changé entre-temps se refait. Un dessin fermé
+        n'est pas tenu : sa référence est faible, ses chemins partent avec lui (ou dès `drop_paths`)."""
+        import weakref
+        stash, cache, self._cache = self._path_stash, self._cache, {}
+        gone, self._no_stash = self._no_stash, None
+        for k, (r, c, _n) in enumerate(stash):
+            if r() is doc:
+                self._cache = c
+                del stash[k]
+                break
+        if old is None or len(cache) < self.STASH_MIN or (gone is not None and gone() is old):
+            return
+        live = {id(src) for L in old.layers for leaf in _leaves(L.items) if (src := _known_path(leaf)) is not None}
+        if not live.issuperset(cache):                   # les tracés d'avant une modification : pas gardés
+            cache = {k: e for k, e in cache.items() if k in live}
+        size = sum([e[1].elementCount() for e in cache.values()]) * 24 + 600 * len(cache)
+
+        def forget(ref):
+            stash[:] = [x for x in stash if x[0] is not ref]
+        stash.append((weakref.ref(old, forget), cache, size))
+        while len(stash) > self.STASH_DOCS or stash and sum(x[2] for x in stash) > self.STASH_BYTES:
+            del stash[0]
+
+    def drop_paths(self, doc) -> None:
+        """L'onglet de `doc` se ferme : ses chemins d'affichage ne sont pas gardés (le dessin peut l'être : Rouvrir un
+        onglet fermé)."""
+        import weakref
+        self._path_stash[:] = [x for x in self._path_stash if x[0]() is not doc]
+        self._no_stash = weakref.ref(doc) if doc is self.doc else None
 
     def invalidate(self, items=None) -> None:
         """Le document a changé. Les chemins d'affichage restent en cache :
@@ -2536,8 +2583,8 @@ class Canvas(QWidget):
         new_sel = []
         qt = QTransform(m.a, m.b, m.c, m.d, m.e, m.f)
         from ..core import memory
-        with memory.bulk():                              # des centaines de milliers de segments neufs : une collecte
-            for L in self.doc.layers:                    # après, pas trois pendant
+        with memory.bulk(plain=True):                    # des centaines de milliers de segments neufs : une collecte
+            for L in self.doc.layers:                    # avant, pas trois pendant
                 for i, it in enumerate(L.items):
                     if id(it) in ids:
                         t = it.transformed(m)
@@ -3083,17 +3130,25 @@ class Canvas(QWidget):
         """Étirer : nœuds des formes (de la sélection, sinon toutes les formes
         visibles et libres) pris dans `rect` déplacés de (dx, dy). Annulable ;
         rend le nombre de nœuds déplacés."""
+        from ..core import memory
         from ..core import stretch as ST
         shapes = [s for s in _leaves(self.selection) if isinstance(s, Shape)] if self.selection else \
             [s for L in self.doc.layers if self.layer_shown(L) for s in _leaves(L.items, True)
              if isinstance(s, Shape) and s.visible]
-        changes = []
-        for s in shapes:
-            if s.locked or not s.path:
-                continue
-            new, n = ST.stretch_path(s.path, rect, dx, dy)
-            if n:
-                changes.append((s, new, n))
+        changes, ready = [], []
+        move = QTransform.fromTranslate(dx, dy)
+        with memory.bulk(plain=True):
+            for s in shapes:
+                if s.locked or not s.path:
+                    continue
+                old = s.path
+                new, n = ST.stretch_path(old, rect, dx, dy)
+                if n:
+                    changes.append((s, new, n))
+                    e = self._cache.get(id(old)) if '_from' in new.__dict__ else None     # déplacé d'un bloc : son
+                    if e is not None and e[0] is old:                                     # chemin d'affichage aussi
+                        q = move.map(e[1])
+                        ready.append((new, q, _cull_rect(q)))
         if not changes:
             return 0
         if self.undo_push:
@@ -3101,6 +3156,7 @@ class Canvas(QWidget):
         for s, new, _n in changes:
             s.path = new
         self.invalidate([s for s, _p, _n in changes])
+        self.keep_entries(ready)
         self.documentChanged.emit()
         self.update()
         return sum(n for _s, _p, n in changes)

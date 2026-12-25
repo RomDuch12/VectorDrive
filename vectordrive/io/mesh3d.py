@@ -78,10 +78,34 @@ def _indices(text: str) -> list[list[int]]:
     return [[int(x) for x in grp.split()] for grp in (text or '').split(',') if grp.strip()]
 
 
+def _own(rep):
+    """Les éléments d'une représentation, sans ceux de ses niveaux de détail (`PolygonalLOD`, le même corps en plus
+    grossier avec ses propres sommets) ni des représentations qu'elle contient."""
+    for el in rep:
+        if _local(el.tag) not in ('PolygonalLOD', 'Rep'):
+            yield el
+            yield from _own(el)
+
+
 def _rep_triangles(rep) -> list:
-    """Triangles d'une représentation polygonale 3D XML."""
+    """Triangles d'une représentation polygonale 3D XML : le corps lui-même, sinon son niveau de détail le plus fin."""
+    got = _mesh_of(list(_own(rep)))
+    if got:
+        return got
+    lods = [el for el in rep if _local(el.tag) == 'PolygonalLOD']
+
+    def accuracy(el) -> float:
+        try:
+            return float(el.get('accuracy', 'inf'))
+        except ValueError:
+            return math.inf
+    return next((t for t in (_mesh_of(list(_own(el))) for el in sorted(lods, key=accuracy)) if t), [])
+
+
+def _mesh_of(elements: list) -> list:
+    """Triangles des faces de `elements`, sur leurs sommets."""
     pos = None
-    for el in rep.iter():
+    for el in elements:
         if _local(el.tag) == 'Positions' and el.text:
             pts = []
             for trip in el.text.replace('\n', ' ').split(','):
@@ -93,7 +117,7 @@ def _rep_triangles(rep) -> list:
     if not pos:
         return []
     tris = []
-    for el in rep.iter():
+    for el in elements:
         if _local(el.tag) != 'Face':
             continue
         for grp in _indices(el.get('triangles', '')):
@@ -126,9 +150,10 @@ def _matrix(text: str):
 MEMBER_MAX = 1 << 30
 
 
-def read_3dxml(path):
+def read_3dxml(path, notes: list | None = None):
     """Triangles (n, 3, 3) d'un fichier 3D XML : représentations polygonales
-    placées selon la structure produit (instances, matrices)."""
+    placées selon la structure produit (instances, matrices). `notes` reçoit
+    ce qui manque : les pièces sans maillage lisible."""
     import numpy as np
     with zipfile.ZipFile(path) as z:
         names = z.namelist()
@@ -191,18 +216,24 @@ def read_3dxml(path):
                 return tris
         return None
 
-    out = []
+    out, absent = [], set()
     for agg, rr in instreps:
         fname = refreps.get(rr, '')
         tris = rep_tris(fname) if fname else None
         if not tris:
+            absent.add(fname or rr)
             continue
         T = np.array(tris, dtype=float)
         for m in placements(agg):
             P = T @ m[:3, :3].T + m[:3, 3]
-            out.append(P)
+            out.append(P[:, ::-1] if np.linalg.det(m[:3, :3]) < 0 else P)    # pièce en miroir : le dehors gardé
     if not out:                                         # pas de structure lisible : tout tel quel
         out = [np.array(t, dtype=float) for t in reps.values()]
+    elif absent and notes is not None:
+        from ..i18n import tr
+        names = ', '.join(sorted(str(x) for x in absent)[:4]) + (' …' if len(absent) > 4 else '')
+        notes.append(tr('3D XML : {0} représentation(s) sans maillage lisible ({1}) : absente(s) de la pièce').format(
+            len(absent), names))
     return np.concatenate(out, axis=0)
 
 
@@ -221,6 +252,16 @@ def _contours(geom_) -> list[Contour]:
     return out
 
 
+def _inside_out(T, N, L) -> bool:
+    """Le maillage `T` (normales `N`, de longueurs `L`) est-il fermé et retourné ? (volume négatif)"""
+    import numpy as np
+    if float(np.abs(N.sum(axis=0)).max()) > 1e-6 * float(L.sum()):
+        return False                                     # ouvert : son volume ne dit rien
+    P = T - T.reshape(-1, 3).mean(axis=0)
+    size = float(np.abs(P).max())
+    return float(np.einsum('ij,ij->', P[:, 0], N)) < -1e-6 * size * float(L.sum())
+
+
 def top_view(tris, name: str = 'pièce', *, silhouette: bool = True, flat=None, close: float = 0.0) -> Document:
     """Document de la vue de dessus : un calque par hauteur de faces
     horizontales tournées vers le haut, et la silhouette. `flat` : les seuls
@@ -233,6 +274,8 @@ def top_view(tris, name: str = 'pièce', *, silhouette: bool = True, flat=None, 
         raise ValueError('aucun triangle')
     N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
     L = np.linalg.norm(N, axis=1)
+    if flat is None and _inside_out(T, N, L):            # normales vers le dedans : le dessous passait pour le dessus
+        T, N = T[:, ::-1], -N
     ok = L > 1e-12
     T, N, L = T[ok], N[ok], L[ok]
     nz = N[:, 2] / L
@@ -273,8 +316,10 @@ def top_view(tris, name: str = 'pièce', *, silhouette: bool = True, flat=None, 
 def read(path) -> Document:
     """STL ou 3D XML → vue de dessus."""
     ext = pathlib.Path(path).suffix.lower()
-    tris = read_3dxml(path) if ext == '.3dxml' else read_stl(path)
+    notes: list = []
+    tris = read_3dxml(path, notes) if ext == '.3dxml' else read_stl(path)
     doc = top_view(tris, pathlib.Path(path).name)
+    doc.report[:0] = notes
     doc.source_path, doc.source_format = str(path), ext.lstrip('.')
     return doc
 

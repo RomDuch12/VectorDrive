@@ -155,6 +155,8 @@ class Item:
         return c
 
     def _after_transform(self, c: 'Item', m: Affine) -> None:
+        if type(self.extra) is dict and _FOLLOWING.isdisjoint(self.extra):
+            return                                       # une forme ordinaire (presque toutes) : rien à faire suivre
         # objet TypeEdit d'origine (texte, cote, trou) : une simple
         # translation est cumulée (l'objet sera translaté à l'écriture) ;
         # toute autre transformation le rend caduc
@@ -255,6 +257,9 @@ class Item:
 
 #: objets refaits depuis leurs réglages, qui ne disent pas leur orientation : elle est gardée à côté (`extra['pose']`)
 POSED = ('barcode', 'codeplate', 'braille', 'halftone')
+#: tout ce que `Item._after_transform` fait suivre (une clé de plus là-bas : ici aussi)
+_FOLLOWING = frozenset(POSED + ('vnd_obj', 'brut', 'tabs_xy', 'start_xy', 'lead_xy', 'open_start', 'vnd', 'cote',
+                                'tolerance', 'solide', 'corners', 'dial', 'graduation', 'forme'))
 #: tailles d'un code-barres, qui suivent un agrandissement (la fenêtre montre celles du dessin)
 CODE_SIZES = ('module', 'height', 'text_height')
 
@@ -305,7 +310,7 @@ class Shape(Item):
         return self.path.bbox()
 
     def transformed(self, m: Affine) -> 'Shape':
-        c = copy.copy(self)
+        c = _shallow(self)
         c.path = self.path.transformed(m)
         self._after_transform(c, m)
         return c
@@ -335,7 +340,7 @@ class Text(Item):
         return (x, y, x + self.size * 0.6 * max(1, len(self.text)), y + self.size)
 
     def transformed(self, m: Affine) -> 'Text':
-        c = copy.copy(self)
+        c = _shallow(self)
         c.matrix = m @ self.matrix
         if self.outline:
             c.outline = self.outline.transformed(m)
@@ -431,10 +436,23 @@ class Group(Item):
         return bbox_union(ch.bbox() for ch in self.children if ch.visible) or bbox_union(ch.bbox() for ch in self.children)
 
     def transformed(self, m: Affine) -> 'Group':
-        c = copy.copy(self)
+        c = _shallow(self)
         c.children = [ch.transformed(m) for ch in self.children]
         self._after_transform(c, m)
         return c
+
+
+def _shallow(item: Item) -> Item:
+    """`copy.copy(item)`, sans son détour (15/12) quand sa classe est ordinaire (`_plain`)."""
+    cls = type(item)
+    fast = _PLAIN_COPY.get(cls)
+    if fast is None:
+        fast = _PLAIN_COPY[cls] = _plain(cls)
+    if not fast:
+        return copy.copy(item)
+    c = cls.__new__(cls)
+    c.__dict__.update(item.__dict__)
+    return c
 
 
 def struct_copy(item: Item) -> Item:
@@ -442,15 +460,7 @@ def struct_copy(item: Item) -> Item:
     partage les tracés : ceux-ci ne sont jamais modifiés en place (toute
     transformation crée un nouveau `Path`). Coût proportionnel au nombre
     d'objets, pas au nombre de segments."""
-    cls = type(item)
-    fast = _PLAIN_COPY.get(cls)
-    if fast is None:
-        fast = _PLAIN_COPY[cls] = _plain(cls)
-    if fast:                                             # ce que ferait `copy.copy`, sans son détour (15/12)
-        c = cls.__new__(cls)
-        c.__dict__.update(item.__dict__)
-    else:
-        c = copy.copy(item)
+    c = _shallow(item)
     c.extra = dict(item.extra)
     if isinstance(item, Group):
         c.children = [struct_copy(ch) for ch in item.children]
@@ -644,11 +654,29 @@ class Document:
             yield from walk(it)
 
     def bbox(self, *, include_plate: bool = False, visible_only: bool = False):
-        boxes = [it.bbox() for it in self.iter_items(visible_only=visible_only)]
+        from . import scene_native
+        box = scene_native.union(list(self.iter_items(visible_only=visible_only)))
         if include_plate and self.plate:
             p = self.plate
-            boxes.append((p.x, p.y, p.x + p.width, p.y + p.height))
-        return bbox_union(boxes)
+            box = bbox_union([box, (p.x, p.y, p.x + p.width, p.y + p.height)])
+        return box
+
+    def page_box(self, *, include_plate: bool = True):
+        """Le cadre de la page d'un fichier écrit : ce qui se voit (calques, objets et membres de groupes masqués ne
+        comptent pas, ils ne sont pas écrits) et la plaque ; rien ne se voit : le dessin entier."""
+        def shown(items):
+            for it in items:
+                if not it.visible:
+                    continue
+                if isinstance(it, Group):
+                    yield from shown(it.children)
+                else:
+                    yield it.bbox()
+        box = bbox_union(b for L in self.layers if L.visible for b in shown(L.items))
+        if include_plate and self.plate:
+            p = self.plate
+            return bbox_union([box, (p.x, p.y, p.x + p.width, p.y + p.height)])
+        return box or self.bbox()
 
     def tool_width(self, index: int) -> float:
         for t in self.tools:

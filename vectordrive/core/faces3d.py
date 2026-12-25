@@ -249,7 +249,9 @@ def boundary_loops(tris: np.ndarray, which=None, exact: bool = False) -> list[np
     qui bordent les triangles `which` (indices ; tous si None) : arêtes
     qu'un seul de ces triangles emploie, chaînées. Une arête en trop
     (maillage non manifold) interrompt la chaîne : seules les boucles
-    fermées sont rendues. `exact` : les sommets tels que lus, pas ramenés
+    fermées sont rendues. Deux contours qui se touchent par un sommet (trou
+    au bord, trous voisins) font deux boucles, jamais une seule croisée : une
+    boucle ne passe qu'une fois par un sommet. `exact` : les sommets tels que lus, pas ramenés
     au pas de `MERGE` (faces → calques 2D : rayons et centres justes)."""
     t = np.asarray(tris, dtype=np.float64).reshape(-1, 3, 3)
     if which is not None:
@@ -285,8 +287,25 @@ def boundary_loops(tris: np.ndarray, which=None, exact: bool = False) -> list[np
             chain.append(c)
             prev, cur = cur, c
         if cur == a0 and len(chain) >= 4:
-            loops.append(verts[chain])
+            loops += [verts[c] for c in ([chain] if len(set(chain)) == len(chain) - 1 else _simple(chain))]
     return loops
+
+
+def _simple(chain: list) -> list:
+    """Une chaîne fermée (premier sommet répété à la fin) coupée là où elle repasse par un même sommet."""
+    out, path, at = [], [], {}
+    for v in chain:
+        if v in at:
+            k = at[v]
+            if len(path) - k >= 3:
+                out.append(path[k:] + [v])
+            for w in path[k + 1:]:
+                del at[w]
+            del path[k + 1:]
+        else:
+            at[v] = len(path)
+            path.append(v)
+    return out
 
 
 def face_triangles(face_of: np.ndarray, faces) -> np.ndarray:

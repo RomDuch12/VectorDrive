@@ -556,6 +556,45 @@ def ring_polygon(pts: list, tol: float = 0.01):
     return poly if poly.is_valid else even_odd_faces(poly, tol)
 
 
+def widened(lines, r: float, quad_segs: int = 16):
+    """`shapely.buffer(lignes, r)`, ligne par ligne (tableau de polygones). GEOS perd une partie de la surface d'une
+    ligne FERMÉE qui se croise, quand elle est petite devant `r` : celles-là sont d'abord coupées à leurs croisements
+    (`unary_union`). Les autres : le même appel, au bit près."""
+    import numpy as np
+    import shapely
+    arr = np.empty(len(lines), dtype=object)
+    arr[:] = lines
+    for k in np.nonzero(shapely.is_closed(arr))[0].tolist():
+        if not shapely.is_simple(arr[k]):
+            arr[k] = shapely.unary_union(arr[k])
+    return shapely.buffer(arr, r, quad_segs=quad_segs)
+
+
+def crossed_faces(pts: list) -> list:
+    """Les boucles d'un contour fermé qui se croise : [(face, sens)], sens > 0 là où le tracé tourne en trigonométrique,
+    < 0 dans l'autre sens (les deux côtés d'un huit) ; [] s'il ne se croise pas. `Polygon(pts).buffer(0)` ne garde que
+    les faces d'un des deux sens."""
+    import shapely
+    from shapely.geometry import LineString, Polygon
+    ring = [tuple(p[:2]) for p in pts]
+    if len(ring) < 3:
+        return []
+    if ring[0] != ring[-1]:
+        ring.append(ring[0])
+    if len(ring) < 4 or Polygon(ring).is_valid:
+        return []
+    out = []
+    for f in shapely.get_parts(shapely.polygonize([shapely.unary_union(LineString(ring))])).tolist():
+        q = f.representative_point()
+        x, y, turns = q.x, q.y, 0
+        for (ax, ay), (bx, by) in zip(ring, ring[1:]):   # combien de tours autour de ce point, et dans quel sens
+            if (ay > y) != (by > y) and ax + (y - ay) / (by - ay) * (bx - ax) > x:
+                turns += 1 if by > ay else -1
+        if turns:
+            out.append((f, turns))
+    return out
+
+
 def region_from_lines(lines: list, tol: float = 0.01):
     """`region` à partir des contours déjà aplatis (`polylines`, à la tolérance `tol`) : pour qui s'en sert aussi,
     sans aplatir deux fois (2 s sur un gros dessin)."""
@@ -2792,20 +2831,26 @@ def thicken(chains: list, width: float, step: float) -> list:
     retiré (deux tracés voisins ne reçoivent pas deux fois l'énergie, ce
     qui brûlerait la matière). Rend [(points, fermé)]."""
     from shapely.geometry import LineString, MultiLineString, Polygon
-    from shapely.ops import unary_union
+    from shapely.ops import linemerge, unary_union
     count = int(width / step / 2 + 1e-9) if width > 0 and step > 0 else 0
     if count <= 0:
         return list(chains)
     out = list(chains)
     kept = [LineString(pts) for pts, _c in chains if len(pts) >= 2]
     zone = unary_union(kept).buffer(step * 0.9, quad_segs=4) if kept else None
+    crossed = {i: linemerge(unary_union(LineString(pts))) for i, (pts, closed) in enumerate(chains)
+               if closed and len(pts) >= 4 and not Polygon(pts).is_valid}
     for k in range(1, count + 1):
         added = []
-        for pts, closed in chains:
+        for i, (pts, closed) in enumerate(chains):
             if len(pts) < 2:
                 continue
             offsets = []
-            for sign in (1, -1):
+            if i in crossed:                             # il se croise : ses deux côtés d'un coup, par le bord du trait
+                g = crossed[i].buffer(k * step, join_style='mitre', mitre_limit=4.0)     # élargi (un
+                for poly in getattr(g, 'geoms', [g]):    # polygone croisé perdrait une boucle)
+                    offsets += [LineString(r.coords) for r in [poly.exterior, *poly.interiors]]
+            for sign in () if i in crossed else (1, -1):
                 try:
                     if closed and len(pts) >= 4:             # contour fermé : anneaux décalés, fermés
                         g = Polygon(pts).buffer(sign * k * step, join_style='mitre', mitre_limit=4.0)

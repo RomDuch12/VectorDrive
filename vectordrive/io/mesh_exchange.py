@@ -460,11 +460,12 @@ def _mtl_colors(path, names) -> dict:
 def read_obj(data: bytes, default_name: str = '', path=None) -> Read:
     """Corps d'un fichier OBJ : un par objet `o` (sinon groupe `g`), polygones en éventail (les rentrants par leurs
     pointes, `_cut_corners`)."""
+    from . import file_check
     if len(data) > MAX_OBJ_BYTES:
         raise MeshFileError(f'OBJ trop gros ({len(data) >> 20} Mo)')
     try:
         return _read_obj(data, default_name, path)
-    except MeshFileError:
+    except (MeshFileError, file_check.UnfitFile):
         raise
     except (ValueError, OverflowError, TypeError, IndexError, MemoryError) as ex:
         raise MeshFileError(f'OBJ illisible ({type(ex).__name__} : {ex})') from None
@@ -519,21 +520,39 @@ def _cut_corners(idx: list, verts) -> list:
     return out + [idx[k] for k in left]
 
 
+def _obj_cut(data: bytes, faces: list, count: int, used, broken: bool) -> bool:
+    """L'OBJ s'arrête-t-il au milieu ? Aucune marque de fin dans ce format : il faut que sa dernière ligne ne soit pas
+    finie, et qu'il manque quelque chose — elle est illisible (`broken`), des sommets que rien n'emploie, ou une peau
+    fermée sauf en un endroit. `faces` : triangles à plat de chaque corps ; `count` : sommets lus ; `used` : ceux
+    d'une face, d'un trait, d'un point."""
+    if data[-1:] in (b'\n', b'\r') or not data.rstrip(b'\0 \t'):
+        return False
+    if broken or len(used) < count:
+        return True
+    F = np.concatenate([np.frombuffer(t, dtype=np.int64) for t in faces if t]).reshape(-1, 3)
+    E = np.sort(np.concatenate([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1)
+    n = np.unique(E, axis=0, return_counts=True)[1]
+    alone = int(np.count_nonzero(n == 1))
+    return 0 < alone <= max(4, len(n) // 10) and 3 * alone < len(n)
+
+
 def _read_obj(data: bytes, default_name: str, path) -> Read:
     text = data.decode('utf-8', errors='replace')
     if '\\' in text:                                     # ligne coupée par une barre : la suite est sur la suivante
         text = re.sub(r'\\[ \t]*\r?\n', ' ', text)
     verts = array('d')                                # à plat : x, y, z de chaque sommet (nan : ligne illisible)
     objects: list = [[default_name, array('q'), []]]  # [nom, triangles (indices à plat), matériau de chaque triangle]
-    bad = 0
+    bad = before = 0                                     # lignes illisibles, en tout et avant la dernière
     count = 0
     named_by_o = False
     mtllibs: list = []
     material = None
+    used: set = set()                                    # sommets d'une face, d'un trait ou d'un point
     for raw in text.splitlines():
         line = raw.split('#', 1)[0].strip()
         if not line:
             continue
+        before = bad
         head, _, rest = line.partition(' ')
         if '\t' in head:                                  # séparés par des tabulations
             head, rest = line.split(None, 1) if len(line.split(None, 1)) == 2 else (line, '')
@@ -578,12 +597,18 @@ def _read_obj(data: bytes, default_name: str, path) -> Read:
             if idx is None or len(idx) < 3:
                 bad += 1
                 continue
+            used.update(idx)
             tris, mats = objects[-1][1], objects[-1][2]
             tris.extend(_cut_corners(idx, verts))
             mats += [material] * (len(idx) - 2)
             count += len(idx) - 2
             if count > MAX_ELEMENTS:
                 raise MeshFileError(f'OBJ de plus de {MAX_ELEMENTS} triangles')
+        elif head in ('l', 'p'):                          # fil, point : pas une surface
+            for tok in rest.split():
+                ref = tok.split('/', 1)[0]
+                if ref.lstrip('-').isdigit():
+                    used.add(int(ref) - 1 if int(ref) > 0 else len(verts) // 3 + int(ref))
     out = Read()
     if bad:
         out.warnings.append(f'{bad} ligne(s) de sommet ou de face illisible(s), laissée(s) de côté')
@@ -598,8 +623,13 @@ def _read_obj(data: bytes, default_name: str, path) -> Read:
             C = np.array([colors.get(mt, (np.nan,) * 3) for mt in mats], dtype=float)
         own = next((colors[mt] for mt in mats if mt in colors), None)
         out.bodies.append(Body(name, T, C, own))
+    from . import file_check
     if not out.bodies:
+        if len(V) and data[-1:] not in (b'\n', b'\r') and b'\nf' not in data:    # rien que des sommets, puis plus rien
+            raise file_check.incomplete()
         raise MeshFileError('OBJ sans face')
+    if _obj_cut(data, [t for _n, t, _m in objects], len(V), used, bad > before):
+        out.warnings.insert(0, file_check.cut_note())
     return out
 
 

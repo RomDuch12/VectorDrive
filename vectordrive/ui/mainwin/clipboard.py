@@ -247,7 +247,7 @@ class ClipboardMixin:
         except Exception as ex:
             QMessageBox.critical(self, tr('Coller'), str(ex))
             return
-        items = [it for L in d.layers for it in L.items]
+        items = [it for L in d.layers if L.visible for it in L.items]     # sans les formes invisibles du SVG
         bb = Group(children=items).bbox() if items else None
         if not bb:
             return

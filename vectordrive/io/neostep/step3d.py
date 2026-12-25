@@ -1585,7 +1585,7 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
         poly = make_valid(poly)
     if poly.is_empty or poly.area <= 0:
         return None
-    morceaux = [poly]
+    morceaux, entieres = [poly], None
     if param.courbe and (param.pas_u or param.pas_v):
         x0, y0, x1, y1 = poly.bounds
         pu = param.pas_u or (x1 - x0 + 1)
@@ -1602,8 +1602,9 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
                 shapely.prepare(poly)
                 coupees = ~shapely.contains_properly(poly, morceaux)
             morceaux[coupees] = shapely.intersection(poly, morceaux[coupees])
-            morceaux = morceaux[shapely.area(morceaux) > 0]
-    tris = _delaunay(morceaux)
+            garde = shapely.area(morceaux) > 0
+            morceaux, entieres = morceaux[garde], ~coupees[garde]
+    tris = _delaunay(morceaux, entieres)
     if not len(tris):
         return None
     UV = _dans_le_sens(tris, sens_tri, miroir).reshape(-1, 2)
@@ -1612,17 +1613,62 @@ def _trianguler(param: _Param, boucles, tol, sens_face=True, sens_tri=None, miro
     return _sur_le_bord(param, boucles, UV).reshape(-1, 3, 3)
 
 
-def _delaunay(morceaux) -> np.ndarray:
+def _delaunay(morceaux, entieres=None) -> np.ndarray:
     """Triangles (n, 3, 2) des polygones de `morceaux`, dans leur ordre : un
     seul appel pour tous, au lieu de plusieurs objets par triangle (24/12 :
-    la moitié de la lecture d'un STEP)."""
+    la moitié de la lecture d'un STEP). `entieres` : ceux qui sont des
+    rectangles de `shapely.box`, coupés en deux sans GEOS (25/12)."""
     import shapely
-    g = shapely.get_parts(np.asarray(morceaux, dtype=object))
-    g = g[(shapely.get_type_id(g) == 3) & (shapely.area(g) > 0)]
-    t = shapely.get_exterior_ring(shapely.get_parts(shapely.constrained_delaunay_triangles(g)))
+    if entieres is not None and entieres.any() and _rectangles_surs():
+        rects = _rectangles(shapely.get_coordinates(morceaux[entieres]).reshape(-1, 5, 2)[:, :4])
+        if entieres.all():
+            return rects.reshape(-1, 3, 2)
+        autres = np.flatnonzero(~entieres)
+        tris, rang = _delaunay_geos(morceaux[autres])
+        rang = np.concatenate([np.repeat(np.flatnonzero(entieres), 2), autres[rang]])
+        return np.concatenate([rects.reshape(-1, 3, 2), tris])[np.argsort(rang, kind='stable')]
+    return _delaunay_geos(morceaux)[0]
+
+
+def _delaunay_geos(morceaux):
+    """Triangles (n, 3, 2) par GEOS, et le rang du morceau de chacun."""
+    import shapely
+    g, r = shapely.get_parts(np.asarray(morceaux, dtype=object), return_index=True)
+    bon = (shapely.get_type_id(g) == 3) & (shapely.area(g) > 0)
+    g, r = g[bon], r[bon]
+    t, k = shapely.get_parts(shapely.constrained_delaunay_triangles(g), return_index=True)
+    t = shapely.get_exterior_ring(t)
     c = shapely.get_coordinates(t)
     debut = np.cumsum(np.r_[0, shapely.get_num_coordinates(t)])[:-1]
-    return c[debut[:, None] + np.arange(3)]
+    return c[debut[:, None] + np.arange(3)], r[k]
+
+
+def _rectangles(c) -> np.ndarray:
+    """Les deux triangles (n, 2, 3, 2) que GEOS donne pour chaque rectangle,
+    coins `c` (n, 4, 2) dans l'ordre de `shapely.box`. Les quatre coins sont
+    sur un même cercle : c'est l'arrondi du test « dans le cercle » qui choisit
+    la diagonale, refait ici opération pour opération."""
+    ax, ay, bx, by, cx, cy = (c[:, i, k] - c[:, 3, k] for i in (0, 2, 1) for k in (0, 1))
+    ab, bc, ca = ax * by - bx * ay, bx * cy - cx * by, cx * ay - ax * cy
+    v = (ax * ax + ay * ay) * bc + (bx * bx + by * by) * ca + (cx * cx + cy * cy) * ab
+    coins = np.where((v < 0)[:, None], (2, 0, 3, 0, 2, 1), (0, 3, 2, 2, 1, 0))
+    return np.take_along_axis(c, coins[:, :, None], axis=1).reshape(-1, 2, 3, 2)
+
+
+_RECTANGLES = [None]
+
+
+def _rectangles_surs() -> bool:
+    """GEOS coupe-t-il bien les rectangles comme `_rectangles` ? Vérifié une
+    fois, sur 400 : une autre version de GEOS pourrait choisir autrement."""
+    if _RECTANGLES[0] is None:
+        import shapely
+        k = np.arange(400.0)
+        x, y = 200 * np.sin(k), 200 * np.cos(1.7 * k)
+        g = shapely.box(x, y, x + .3 + np.sin(3 * k) ** 2, y + .3 + np.cos(5 * k) ** 2)
+        a = _rectangles(shapely.get_coordinates(g).reshape(-1, 5, 2)[:, :4]).reshape(-1, 3, 2)
+        _RECTANGLES[0] = bool(np.array_equal(a, _delaunay_geos(g)[0]))
+    return _RECTANGLES[0]
 
 
 def _miroir(T) -> bool:
@@ -1785,17 +1831,39 @@ def _sur_les_cordes(param, boucles, UV, XYZ, idx) -> None:
             q[:, 0] -= np.round((q[:, 0] - float(a[:, 0].mean())) / P) * P
         if Pv:
             q[:, 1] -= np.round((q[:, 1] - float(a[:, 1].mean())) / Pv) * Pv
+        pres = _pres_des_segments(q, a, b, eps)
         segs = shapely.linestrings(np.stack([a, b], axis=1))
         tree = shapely.STRtree(segs)
-        pi, si = tree.query(shapely.points(q), predicate='dwithin', distance=eps)
+        pi, si = tree.query(shapely.points(q[pres]), predicate='dwithin', distance=eps)
         if not len(pi):
             continue
+        pi = pres[pi]
         d = b[si] - a[si]
         L2 = (d * d).sum(axis=1)
         ok = L2 > 0
         t = np.clip(((q[pi] - a[si]) * d).sum(axis=1) / np.where(ok, L2, 1.0), 0.0, 1.0)
         pos = p3[si] + t[:, None] * (b3[si] - p3[si])
         XYZ[idx[pi[ok]]] = pos[ok]
+
+
+def _pres_des_segments(q, a, b, eps) -> np.ndarray:
+    """Rangs des points `q` qui peuvent être à `eps` d'un segment [a, b] : ceux
+    des cases d'un damier que touche le cadre d'un segment. Un relief a des
+    centaines de milliers de sommets, dont une poignée au bord (25/12)."""
+    tous = np.arange(len(q))
+    if len(q) < 5000 or len(a) > len(q) // 20 or not (np.isfinite(q).all() and np.isfinite(a).all()):
+        return tous
+    n = 512
+    bas = q.min(axis=0)
+    pas = np.maximum((q.max(axis=0) - bas) / n, 1e-300)
+    marge = eps * 2 + 1e-9 * np.abs(q).max()             # l'arrondi des cases en plus : jamais un point de trop peu
+    lo = np.clip(np.floor((np.minimum(a, b) - marge - bas) / pas), 0, n).astype(int)
+    hi = np.clip(np.floor((np.maximum(a, b) + marge - bas) / pas), 0, n).astype(int)
+    cases = np.zeros((n + 1, n + 1), dtype=bool)
+    for (i0, j0), (i1, j1) in zip(lo.tolist(), hi.tolist()):
+        cases[i0:i1 + 1, j0:j1 + 1] = True
+    k = np.clip(np.floor((q - bas) / pas), 0, n).astype(int)
+    return tous[cases[k[:, 0], k[:, 1]]]
 
 
 def _derouler(u, P):

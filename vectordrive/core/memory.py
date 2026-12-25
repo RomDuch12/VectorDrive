@@ -53,7 +53,8 @@ def give_back() -> None:
 
 
 #: créations en masse en cours (`bulk`, imbriquées ou dans plusieurs fils) ; ramasse-miettes actif avant la première
-_BULK = [0, False]
+#: et rien que des objets sans cycle (`bulk(plain=True)`)
+_BULK = [0, False, False]
 _BULK_LOCK = threading.Lock()
 
 
@@ -64,32 +65,40 @@ CLEAN_EVERY = 20_000_000
 _KEPT = [0]
 
 
-def _keep(count: int) -> None:
+def _keep(count: int, plain: bool = False) -> None:
     """Les `count` objets qu'on vient de créer en masse (tracés d'un gros dessin déplacé, pas de Défaire) vivent
     longtemps : comme au chargement (`settle`), gelés après une collecte des jeunes. Sinon la collecte complète suivante
-    parcourait tout l'historique : 0,9 à 1,2 s sans réponse, au hasard, une fois sur cinq Ctrl+Z environ (23/12)."""
+    parcourait tout l'historique : 0,9 à 1,2 s sans réponse, au hasard, une fois sur cinq Ctrl+Z environ (23/12).
+    `plain` : aucun cycle parmi eux, et les jeunes d'avant déjà collectés (`bulk`) : gelés tels quels."""
     _KEPT[0] += count
     if _KEPT[0] >= CLEAN_EVERY:
         _KEPT[0] = 0
         gc.unfreeze()
         gc.collect()
-    else:
+    elif not plain:
         gc.collect(1)
     gc.freeze()
 
 
 @contextlib.contextmanager
-def bulk(grown: int | None = None):
+def bulk(grown: int | None = None, plain: bool = False):
     """Beaucoup d'objets créés d'un coup (Déplacer 20 000 formes : 230 000 segments neufs, des hachures : des dizaines
     de milliers de traits) : le ramasse-miettes attend la fin. Sinon, pendant la création, il parcourt plusieurs fois
     tous les objets vivants non gelés — trois collectes complètes, 0,4 à 0,65 s du fil de l'interface pour Déplacer
     20 000 formes ; après, une seule collecte des jeunes objets. Rien d'autre ne change : le comptage de références
     libère toujours ce qui ne sert plus. Imbriquable ; sûr entre fils (le dernier sorti rétablit l'état d'avant). Au
-    moins `grown` objets neufs à la sortie (`GROWN` d'office) : gelés (`_keep`)."""
+    moins `grown` objets neufs à la sortie (`GROWN` d'office) : gelés (`_keep`). `plain` : l'appelant ne crée que des
+    objets sans cycle (tracés, segments, points) — les jeunes objets sont collectés avant, quand il y en a peu, et les
+    neufs ne sont pas parcourus après (Déplacer 20 000 formes : 0,15 à 0,2 s de moins)."""
     with _BULK_LOCK:
         if _BULK[0] == 0:
             _BULK[1] = gc.isenabled()
             gc.disable()
+            _BULK[2] = plain
+            if plain and _BULK[1]:
+                gc.collect(1)
+        else:
+            _BULK[2] = _BULK[2] and plain
         _BULK[0] += 1
     try:
         yield
@@ -99,7 +108,7 @@ def bulk(grown: int | None = None):
             if _BULK[0] == 0 and _BULK[1]:
                 new = gc.get_count()[0]
                 if new >= (GROWN if grown is None else grown):
-                    _keep(new)
+                    _keep(new, _BULK[2])
                 gc.enable()
 
 
