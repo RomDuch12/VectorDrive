@@ -446,7 +446,7 @@ la main.
 | `core/underlay.py` | 150 | Images posées sous les contours : réglages d'affichage, ordre, calage par deux points. | core.document, core.geom | 3 / 1 |
 | `core/variables.py` | 418 | Textes variables (comme TypeEdit : Variables, Insérer un texte variable, Séries, Date et Heure). | core.document, core.duplicate, core.geom, core.text | 8 / 5 |
 | `core/varstroke.py` | 201 | Trait à largeur variable (comme le profil de largeur des logiciels de dessin vectoriel) : un trait devient le contour fermé d'une bande … | core.geom, core.pathops | 2 / 3 |
-| `core/vol_native.py` | 190 | La 3D et les images par le moteur natif (`vdpathops`, Rust, module `vol`) : sommets confondus, arêtes partagées et morceaux d'un maillage, cartes de hauteurs, distance à une surface, STEP, vectorisation d'une image ; repli Python. | cam.advanced, vdpathops | 9 / 1 |
+| `core/vol_native.py` | 277 | La 3D et les images par le moteur natif (`vdpathops`, Rust, module `vol`) : sommets confondus, arêtes partagées et morceaux d'un maillage, cartes de hauteurs, distance à une surface, STEP, vectorisation d'une image, retouches d'un relief ; repli Python. | cam.advanced, vdpathops | 9 / 1 |
 | `core/watertight.py` | 323 | Maillage fermé (étanche) d'un corps triangulé face par face (STEP), pour en faire un volume du dessin qu'on modifie (booléens, … | core.faces3d, core.solids | 2 / 5 |
 | `core/winfnt.py` | 217 | Polices à traits de Windows (.fon vectoriels : Modern, Roman, Script), lues comme polices monotrait : traits ouverts, gravés en un … | core.geom | 1 / 1 |
 | `core/workers.py` | 300 | Fils de calcul partagés : les opérations de géométrie de shapely (GEOS) libèrent le verrou de Python, plusieurs retraits d'une même région … | core.progress, plugins, winpaths | 15 / 9 |

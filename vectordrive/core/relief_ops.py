@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import math
 
-from . import galbe as GB
+from . import galbe as GB, progress, vol_native
 
 REFERENCES = (('haut', 'Haut'), ('milieu', 'Milieu'), ('bas', 'Bas'), ('valeur', 'Cote donnée'))
 PUNCH_KINDS = (('poincon', 'Poinçon'), ('matrice', 'Matrice'), ('les_deux', 'Matrice et poinçon'))
@@ -127,6 +127,7 @@ def slices(H, x0: float, y1: float, res: float, first: float, step: float, count
     m = Affine(res, 0, 0, -res, x0, y1)
     out = []
     for k in range(max(0, int(count))):
+        progress.step(k, count)
         z = top - first - k * step if top_down else bot + first + k * step
         if z > top + 1e-12 or z < bot - 1e-12:
             break
@@ -150,9 +151,13 @@ def border(H, inside, band, mode: str = 'continuite', z: float = 0.0):
     if mode == 'z_constant':
         out[band] = float(z)
         return out
+    got = vol_native.border(out, inside, band)
+    if got is not None:
+        return got
     known = inside.copy()
     todo = band.copy()
     while todo.any():
+        progress.check()
         s = np.zeros_like(out)
         n = np.zeros_like(out)
         for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)):
@@ -269,13 +274,17 @@ def bas_relief(H, res: float, depth: float, detail_radius: float = 2.0, detail_s
     return (out - lo2) * (depth / (hi2 - lo2)) if hi2 - lo2 > 1e-12 else out - lo2
 
 
-def fill_holes(H, max_iter: int = 5000):
+def fill_holes(H, max_iter: int | None = None):
     """Remplir les trous : chaque cuvette fermée comblée jusqu'au niveau de
     son point de débordement (reconstruction par érosion depuis le bord)."""
     import numpy as np
+    got = vol_native.fill_holes(H) if max_iter is None else None
+    if got is not None:
+        return got
     F = np.full(H.shape, float(H.max()))
     F[0, :], F[-1, :], F[:, 0], F[:, -1] = H[0, :], H[-1, :], H[:, 0], H[:, -1]
-    for _ in range(max_iter):
+    for _ in range(H.size if max_iter is None else max_iter):    # jusqu'au bout (5 000 passes avant le 25/12)
+        progress.check()
         P = np.pad(F, 1, mode='edge')
         m = np.minimum.reduce([P[1:-1, 1:-1], P[:-2, 1:-1], P[2:, 1:-1], P[1:-1, :-2], P[1:-1, 2:],
                                P[:-2, :-2], P[:-2, 2:], P[2:, :-2], P[2:, 2:]])
@@ -295,14 +304,20 @@ def dilate_disc(H, radius_px: float, sphere: bool = True, res: float = 1.0):
         return H.copy()
     ny, nx = H.shape
     P = np.pad(H, k, mode='edge')
-    out = H.copy()
+    offs = []                                            # (ligne, colonne, ce que la boule y perd en hauteur)
     for dy in range(-k, k + 1):
         for dx in range(-k, k + 1):
             d2 = dx * dx + dy * dy
-            if d2 > radius_px * radius_px:
-                continue
-            lift = (math.sqrt(radius_px * radius_px - d2) - radius_px) * res if sphere else 0.0
-            np.maximum(out, P[k + dy:k + dy + ny, k + dx:k + dx + nx] + lift, out=out)
+            if d2 <= radius_px * radius_px:
+                lift = (math.sqrt(radius_px * radius_px - d2) - radius_px) * res if sphere else 0.0
+                offs.append((dy, dx, -lift))
+    got = vol_native.raised(P, k, offs)
+    if got is not None:
+        return np.maximum(H, got)
+    out = H.copy()
+    for i, (dy, dx, drop) in enumerate(offs):
+        progress.step(i, len(offs))
+        np.maximum(out, P[k + dy:k + dy + ny, k + dx:k + dx + nx] - drop, out=out)
     return out
 
 
@@ -332,12 +347,15 @@ def adapt_to_tool(H, res: float, tool, dilation_only: bool = True):
     k = max(0, int(math.ceil(r / res)))
     ny, nx = H.shape
     P = np.pad(T, k, mode='constant', constant_values=np.inf)
-    out = np.full(H.shape, np.inf)
-    for dy in range(-k, k + 1):
-        for dx in range(-k, k + 1):
-            prof = tool_profile(tool, np.array([math.hypot(dx, dy) * res]))[0]
-            if not math.isfinite(prof):
-                continue
+    offs = [(dy, dx, float(prof)) for dy in range(-k, k + 1) for dx in range(-k, k + 1)
+            if math.isfinite(prof := tool_profile(tool, np.array([math.hypot(dx, dy) * res]))[0])]
+    out = vol_native.raised(-P, k, offs)                 # le plus bas de P + profil, par les hauteurs opposées
+    if out is not None:
+        out = -out
+    else:
+        out = np.full(H.shape, np.inf)
+        for i, (dy, dx, prof) in enumerate(offs):
+            progress.step(i, len(offs))
             np.minimum(out, P[k + dy:k + dy + ny, k + dx:k + dx + nx] + prof, out=out)
     return np.where(np.isfinite(out), np.maximum(out, H), H)
 
@@ -384,12 +402,26 @@ def multicopy(H, x0: float, y1: float, res: float, zone, center, placements, mod
     même carte ; ce qui sort de la carte est perdu."""
     import numpy as np
     ny, nx = H.shape
-    X, Y = np.meshgrid(x0 + (np.arange(nx) + 0.5) * res, y1 - (np.arange(ny) + 0.5) * res)
+    xs, ys = x0 + (np.arange(nx) + 0.5) * res, y1 - (np.arange(ny) + 0.5) * res
     out = H.copy()
+    rows, cols = np.flatnonzero(zone.any(axis=1)), np.flatnonzero(zone.any(axis=0))
+    if not len(rows):
+        return out
     cx, cy = center
-    for dx, dy, ang in placements:
+    ends = [(xs[i], ys[j]) for i in (cols[0], cols[-1]) for j in (rows[0], rows[-1])]
+    for n, (dx, dy, ang) in enumerate(placements):
+        progress.step(n, len(placements))
         a = math.radians(ang)
         ca, sa = math.cos(a), math.sin(a)
+        # la copie ne tombe que dans la boîte des coins de la zone, posés à leur place (deux cases de plus autour)
+        to = [(cx + dx + ca * (x - cx) - sa * (y - cy), cy + dy + sa * (x - cx) + ca * (y - cy)) for x, y in ends]
+        i0, i1 = (int(np.clip(v, 0, nx)) for v in (math.floor((min(p[0] for p in to) - x0) / res) - 2,
+                                                   math.floor((max(p[0] for p in to) - x0) / res) + 3))
+        j0, j1 = (int(np.clip(v, 0, ny)) for v in (math.floor((y1 - max(p[1] for p in to)) / res) - 2,
+                                                   math.floor((y1 - min(p[1] for p in to)) / res) + 3))
+        if i0 >= i1 or j0 >= j1:
+            continue
+        X, Y = np.meshgrid(xs[i0:i1], ys[j0:j1])
         # point source de chaque pixel : translation puis rotation inverses
         u, v = X - dx - cx, Y - dy - cy
         sx, sy = cx + ca * u + sa * v, cy - sa * u + ca * v
@@ -399,7 +431,7 @@ def multicopy(H, x0: float, y1: float, res: float, zone, center, placements, mod
         ii, jj = np.where(ok, i, 0), np.where(ok, j, 0)
         src_in = ok & zone[jj, ii]
         src = H[jj, ii]
-        out = GB.combine(out, np.where(src_in, src, 0.0), src_in, mode)
+        out[j0:j1, i0:i1] = GB.combine(out[j0:j1, i0:i1], np.where(src_in, src, 0.0), src_in, mode)
     return out
 
 

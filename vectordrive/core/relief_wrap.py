@@ -15,7 +15,7 @@ import math
 from dataclasses import dataclass
 
 from . import galbe as GB
-from . import progress
+from . import progress, vol_native
 
 KINDS = (('parallele', 'Projection parallèle'), ('spherique', 'Sphérique'),
          ('cyl_y', 'Cylindrique, autour de l’axe Y'), ('cyl_x', 'Cylindrique, autour de l’axe X'))
@@ -70,9 +70,10 @@ def _along_surface(H, x0: float, y1: float, res: float, X, Y, ax: float, ay: flo
     if kind == 'spherique':
         dx, dy = X - ax, Y - ay
         r = np.hypot(dx, dy)
-        length = np.zeros_like(r)
+        length = vol_native.rays(H, x0, y1, res, X[0], Y[:, 0], ax, ay, RAY_STEPS)
+        done, length = length is not None, np.zeros_like(r) if length is None else length
         before = _bilinear(H, x0, y1, res, np.array(float(ax)), np.array(float(ay)))
-        for k in range(1, RAY_STEPS + 1):
+        for k in () if done else range(1, RAY_STEPS + 1):
             if k % 8 == 0:
                 progress.check()
             t = k / RAY_STEPS

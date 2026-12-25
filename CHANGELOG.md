@@ -9671,3 +9671,17 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Une finition qui entre d'un coup, à pleine profondeur, dans un passage que l'ébauche n'a pas ouvert est signalée.
 - Électroérosion à fil avec dépouille : un creux assez large au plan du dessin, mais trop étroit à l'autre bout de l'épaisseur, est signalé.
 - Les autres parcours ne changent pas.
+### v1.354.0 — Reliefs et volumes sans fenêtre figée
+
+- Reliefs : copies, bordure, facettes au bord, trous comblés, adaptation à un outil, enroulement sphérique, mode prismatique et galbe sont au moins cinq fois plus rapides sur un grand relief. Le résultat est exactement le même.
+- Toutes les retouches de relief, les facettes, les révolutions, le relief mis en volume, l'extrusion combinée à des volumes, les réunions et soustractions de volumes : la fenêtre ne se fige plus, l'avancement s'affiche et Annuler arrête le calcul sans toucher au dessin.
+- Une sphère posée sur des milliers de points : un quart de temps en moins.
+### v1.355.0 — Entrée en rampe respectée partout, matière restante par passes
+
+- Poche en spirale, ou « seulement le reste », avec « Entrée en rampe » : sans hélice, ou sans la place d'une hélice, l'outil plongeait droit dans la matière pleine. Il descend maintenant en rampe le long du parcours.
+- Reste matière : l'entrée en rampe et les profondeurs des passes demandées sont suivies ; elles étaient ignorées.
+- Détourage avec rampe ou passes connectées et pontets droits : derrière un pontet, l'outil redescendait presque à pic à l'avance de coupe. Il descend maintenant sur place, à l'avance de plongée.
+- Usinage trochoïdal en détourage : quand les boucles ne passent pas partout, la passe de finition pouvait disparaître sans avertissement. Elle est faite là où la rainure est ouverte, et le reste est signalé.
+- Poche : une distance entre passes plus grande que la largeur de l'outil laisse de la matière entre les passes. C'est signalé, avec la surface et la position.
+- Un détourage à angles arrondis qui n'a rien à usiner n'est plus indiqué à recalculer à chaque ouverture.
+- Les autres parcours ne changent pas.

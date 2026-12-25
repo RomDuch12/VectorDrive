@@ -1,6 +1,6 @@
 //! La 3D et les images (`core/vol_native.py`) : tris des maillages (sommets confondus, arêtes partagées, morceaux),
 //! cartes de hauteurs, distance d'un point à une surface, lecture d'un STEP (entités, B-splines, bords des faces),
-//! vectorisation d'une image (contours, trait central, ajustement de courbes).
+//! vectorisation d'une image (contours, trait central, ajustement de courbes), retouches d'une carte de relief.
 //!
 //! Même résultat que le code Python, au bit près : mêmes opérations flottantes dans le même ordre, sommes par paquets
 //! de numpy (`pairwise`), `pow` et `hypot` de la bibliothèque C pour ce qui vient de numpy, `vector_norm` de CPython
@@ -1644,6 +1644,387 @@ fn vol_step<'py>(
     Ok(Some(out))
 }
 
+// --- reliefs : retouches d'une carte de hauteurs -------------------------------------------------------------------
+
+/// `f(ligne, sa partie de `out`)` pour chaque ligne de `width` cases, sur plusieurs fils si `work` le vaut.
+fn each_row<T: Send>(out: &mut [T], width: usize, work: usize, f: impl Fn(usize, &mut [T]) + Sync) {
+    if out.is_empty() || width == 0 {
+        return;
+    }
+    let share = (out.len() / width).div_ceil(threads(work, 300_000)).max(1);
+    if share * width >= out.len() {
+        out.chunks_mut(width).enumerate().for_each(|(k, row)| f(k, row));
+        return;
+    }
+    std::thread::scope(|s| {
+        for (t, part) in out.chunks_mut(share * width).enumerate() {
+            let f = &f;
+            s.spawn(move || part.chunks_mut(width).enumerate().for_each(|(k, row)| f(t * share + k, row)));
+        }
+    });
+}
+
+fn map_of(py: Python<'_>, a: &Bound<'_, PyAny>, h: usize, w: usize) -> PyResult<Option<Vec<f64>>> {
+    let v = floats(py, a, 1)?;
+    if h == 0 || w == 0 || v.as_ref().is_some_and(|v| h.checked_mul(w) != Some(v.len())) {
+        return Ok(None);
+    }
+    Ok(v)
+}
+
+fn mask_of(py: Python<'_>, a: &Bound<'_, PyAny>, n: usize) -> PyResult<Vec<u8>> {
+    let v = read::<u8>(py, a, 1)?;
+    if v.len() != n {
+        return Err(PyValueError::new_err("masque : taille"));
+    }
+    Ok(v)
+}
+
+/// `galbe._inside` : 1 dedans, 0 dehors, 2 : à moins d'une marge d'un bord, à demander à GEOS. `ends` : la fin de chaque
+/// anneau (fermé) dans `xy`. Parité des bords traversés sur la ligne, comme GEOS.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn vol_inside<'py>(
+    py: Python<'py>,
+    xy: &Bound<'py, PyAny>,
+    ends: &Bound<'py, PyAny>,
+    x0: f64,
+    y1: f64,
+    res: f64,
+    nx: usize,
+    ny: usize,
+) -> PyResult<Option<Out<'py>>> {
+    let ends = read::<i64>(py, ends, 1)?;
+    let Some(p) = floats(py, xy, 2)?.map(points) else { return Ok(None) };
+    let big = p.iter().fold(x0.abs().max(y1.abs()), |m, q| m.max(q.0.abs()).max(q.1.abs())) + res * nx.max(ny) as f64;
+    if !(big < 1e6 && res > 1e-6) || nx == 0 || ny == 0 || nx.saturating_mul(ny) > 1 << 28 {
+        return Ok(None);
+    }
+    let near = 1e-9 * big.max(1.0);                          // l'erreur sur le point traversé : moins de 1e-14 × big
+    let mut from = 0;
+    let mut sides: Vec<[f64; 4]> = Vec::with_capacity(p.len());
+    for &e in &ends {
+        let e = e as usize;
+        if e < from || e > p.len() {
+            return Ok(None);
+        }
+        sides.extend(p[from..e].windows(2).map(|s| [s[0].0, s[0].1, s[1].0, s[1].1]));
+        from = e;
+    }
+    let out = py.allow_threads(|| {
+        let x = |i: usize| x0 + (i as f64 + 0.5) * res;
+        let y = |j: usize| y1 - (j as f64 + 0.5) * res;
+        // les lignes que chaque côté peut toucher, une de plus de part et d'autre
+        let row = |v: f64, n: usize| v.clamp(0.0, n as f64) as usize;
+        let span = |s: &[f64; 4]| (row(((y1 - s[1].max(s[3])) / res - 0.5).floor() - 1.0, ny),
+                                   row(((y1 - s[1].min(s[3])) / res - 0.5).ceil() + 2.0, ny));
+        let mut first = vec![0usize; ny + 1];
+        sides.iter().for_each(|s| (span(s).0..span(s).1).for_each(|j| first[j + 1] += 1));
+        (0..ny).for_each(|j| first[j + 1] += first[j]);
+        if first[ny] > 1 << 27 {
+            return None;
+        }
+        let mut at = first.clone();
+        let mut list = vec![0u32; first[ny]];
+        for (k, s) in sides.iter().enumerate() {
+            for j in span(s).0..span(s).1 {
+                list[at[j]] = k as u32;
+                at[j] += 1;
+            }
+        }
+        let mut out = vec![0u8; nx * ny];
+        each_row(&mut out, nx, nx * ny / 4 + 8 * list.len(), |j, line| {
+            let yj = y(j);
+            let (mut cross, mut doubt) = (Vec::new(), Vec::new());
+            for &k in &list[first[j]..first[j + 1]] {
+                let [ax, ay, bx, by] = sides[k as usize];
+                if ay == by {
+                    if ay == yj {
+                        doubt.push((ax.min(bx), ax.max(bx)));
+                    }
+                    continue;
+                }
+                if ay == yj {
+                    doubt.push((ax, ax));
+                }
+                if by == yj {
+                    doubt.push((bx, bx));
+                }
+                if (ay > yj) != (by > yj) {
+                    let c = ax + (yj - ay) / (by - ay) * (bx - ax);
+                    cross.push(c);
+                    doubt.push((c, c));
+                }
+            }
+            if cross.is_empty() && doubt.is_empty() {
+                return;
+            }
+            // la première case à droite de v
+            let right = |v: f64| {
+                let mut i = row(((v - x0) / res - 0.5).floor(), nx);
+                while i > 0 && x(i - 1) > v {
+                    i -= 1;
+                }
+                while i < nx && x(i) <= v {
+                    i += 1;
+                }
+                i
+            };
+            let mut cut: Vec<usize> = cross.iter().map(|&c| right(c)).collect();
+            cut.sort_unstable();
+            cut.chunks_exact(2).for_each(|c| line[c[0]..c[1]].fill(1));
+            if cut.len() % 2 == 1 {                          // un anneau ouvert : jamais vu, tout à GEOS
+                line.fill(2);
+            }
+            for (a, b) in doubt {
+                line[right(a - near)..right(b + near)].fill(2);
+            }
+        });
+        Some(out)
+    });
+    Ok(out.map(|v| PyBytes::new(py, &v)))
+}
+
+/// `galbe._edt` : la distance (cases) de chaque case du masque à la plus proche case dehors, exacte (Meijster, sur des
+/// entiers : la racine du même nombre que le code Python).
+#[pyfunction]
+fn vol_edt<'py>(py: Python<'py>, mask: &Bound<'py, PyAny>, h: usize, w: usize) -> PyResult<Option<Out<'py>>> {
+    if h == 0 || w == 0 || h + w > 1 << 20 {
+        return Ok(None);
+    }
+    let m = mask_of(py, mask, h * w)?;
+    let out = py.allow_threads(|| {
+        let mut g: Vec<i64> = m.iter().map(|&b| if b != 0 { (h + w) as i64 } else { 0 }).collect();
+        for i in w..h * w {
+            g[i] = g[i].min(g[i - w] + 1);
+        }
+        for i in (0..(h - 1) * w).rev() {
+            g[i] = g[i].min(g[i + w] + 1);
+        }
+        let mut out = vec![0.0f64; h * w];
+        each_row(&mut out, w, h * w * 8, |j, row| {
+            let g = &g[j * w..(j + 1) * w];
+            let f = |x: i64, i: usize| (x - i as i64) * (x - i as i64) + g[i] * g[i];
+            let mut top: Vec<(usize, i64)> = vec![(0, 0)];                // (colonne, première case qu'elle gagne)
+            for u in 1..w {
+                while top.last().is_some_and(|&(s, t)| f(t, s) > f(t, u)) {
+                    top.pop();
+                }
+                let Some(&(s, _)) = top.last() else {
+                    top.push((u, 0));
+                    continue;
+                };
+                let (a, b) = (s as i64, u as i64);
+                let t = 1 + (b * b - a * a + g[u] * g[u] - g[s] * g[s]).div_euclid(2 * (b - a));
+                if t < w as i64 {
+                    top.push((u, t));
+                }
+            }
+            let mut q = top.len() - 1;
+            for x in (0..w).rev() {
+                while top[q].1 > x as i64 {
+                    q -= 1;
+                }
+                row[x] = (f(x as i64, top[q].0) as f64).sqrt();
+            }
+        });
+        out
+    });
+    Ok(Some(bytes_f64(py, &out)?))
+}
+
+/// Les huit voisins (ligne, colonne) dans l'ordre de `relief_ops.border`.
+const AROUND: [(isize, isize); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)];
+
+fn around(i: usize, h: usize, w: usize) -> impl Iterator<Item = usize> {
+    let (y, x) = ((i / w) as isize, (i % w) as isize);
+    AROUND.into_iter().filter_map(move |(dy, dx)| {
+        let (a, b) = (y + dy, x + dx);
+        (a >= 0 && b >= 0 && a < h as isize && b < w as isize).then_some(a as usize * w + b as usize)
+    })
+}
+
+/// `relief_ops.border`, dans la continuité : `known`, les cases dont la hauteur est donnée ; `todo`, celles à remplir.
+#[pyfunction]
+fn vol_border<'py>(
+    py: Python<'py>,
+    map: &Bound<'py, PyAny>,
+    known: &Bound<'py, PyAny>,
+    todo: &Bound<'py, PyAny>,
+    h: usize,
+    w: usize,
+) -> PyResult<Option<Out<'py>>> {
+    let Some(mut out) = map_of(py, map, h, w)? else { return Ok(None) };
+    let (mut known, mut todo) = (mask_of(py, known, h * w)?, mask_of(py, todo, h * w)?);
+    let out = py.allow_threads(move || {
+        let mut front: Vec<usize> = (0..h * w)
+            .filter(|&i| todo[i] != 0 && around(i, h, w).any(|q| known[q] != 0)).collect();
+        while !front.is_empty() {
+            // toute la rangée d'après la carte d'avant elle, puis posée
+            let new: Vec<f64> = front.iter().map(|&i| {
+                let (mut s, mut n) = (0.0, 0.0);
+                for q in around(i, h, w).filter(|&q| known[q] != 0) {
+                    s += out[q];
+                    n += 1.0;
+                }
+                s / n
+            }).collect();
+            for (&i, v) in front.iter().zip(new) {
+                out[i] = v;
+                known[i] = 1;
+                todo[i] = 0;
+            }
+            let mut next = Vec::new();
+            for &i in &front {
+                for q in around(i, h, w) {
+                    if todo[q] == 1 {
+                        todo[q] = 2;                         // déjà dans la rangée suivante
+                        next.push(q);
+                    }
+                }
+            }
+            front = next;
+        }
+        out
+    });
+    Ok(Some(bytes_f64(py, &out)?))
+}
+
+/// Une cote et sa case, la plus basse d'abord dans un `BinaryHeap`.
+#[derive(PartialEq)]
+struct Low(f64, usize);
+
+impl Eq for Low {}
+
+impl PartialOrd for Low {
+    fn partial_cmp(&self, o: &Low) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+
+impl Ord for Low {
+    fn cmp(&self, o: &Low) -> std::cmp::Ordering {
+        o.0.total_cmp(&self.0).then(o.1.cmp(&self.1))
+    }
+}
+
+/// `relief_ops.fill_holes` : chaque case à la cote du passage le plus bas qui la relie au bord, la sienne au moins.
+#[pyfunction]
+fn vol_fill<'py>(py: Python<'py>, map: &Bound<'py, PyAny>, h: usize, w: usize) -> PyResult<Option<Out<'py>>> {
+    let Some(mut out) = map_of(py, map, h, w)? else { return Ok(None) };
+    let out = py.allow_threads(move || {
+        let mut seen = vec![false; h * w];
+        let mut heap = std::collections::BinaryHeap::new();
+        for i in (0..h * w).filter(|i| i / w == 0 || i / w == h - 1 || i % w == 0 || i % w == w - 1) {
+            seen[i] = true;
+            heap.push(Low(out[i], i));
+        }
+        let mut level = Vec::new();                          // les cases noyées : à la même cote, sans passer par le tas
+        while let Some(Low(z, i)) = heap.pop() {
+            level.push(i);
+            while let Some(i) = level.pop() {
+                for q in around(i, h, w) {
+                    if !seen[q] {
+                        seen[q] = true;
+                        if out[q] <= z {
+                            out[q] = z;
+                            level.push(q);
+                        } else {
+                            heap.push(Low(out[q], q));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    });
+    Ok(Some(bytes_f64(py, &out)?))
+}
+
+/// Une passe de `galbe.smooth` : la moyenne 3 × 3 (bords répétés), dans `zone` seulement si elle est donnée.
+#[pyfunction]
+#[pyo3(signature = (map, zone, h, w))]
+fn vol_mean<'py>(
+    py: Python<'py>,
+    map: &Bound<'py, PyAny>,
+    zone: Option<&Bound<'py, PyAny>>,
+    h: usize,
+    w: usize,
+) -> PyResult<Option<Out<'py>>> {
+    let Some(m) = map_of(py, map, h, w)? else { return Ok(None) };
+    let zone = zone.map(|z| mask_of(py, z, h * w)).transpose()?;
+    let out = py.allow_threads(|| {
+        let mut out = vec![0.0; h * w];
+        each_row(&mut out, w, h * w * 4, |j, row| {
+            let line = |k: usize| &m[k * w..(k + 1) * w];
+            let near = [line(j.saturating_sub(1)), line(j), line((j + 1).min(h - 1))];
+            for (i, v) in row.iter_mut().enumerate() {
+                if zone.as_ref().is_some_and(|z| z[j * w + i] == 0) {
+                    *v = near[1][i];
+                    continue;
+                }
+                let (a, b) = (i.saturating_sub(1), (i + 1).min(w - 1));
+                *v = near.iter().fold(0.0, |s, l| s + l[a] + l[i] + l[b]) / 9.0;
+            }
+        });
+        out
+    });
+    Ok(Some(bytes_f64(py, &out)?))
+}
+
+/// `relief_wrap`, enroulement sphérique : la longueur du chemin de (ax, ay) à chaque point des lignes `ys` (colonnes
+/// `xs`), mesurée sur la carte en `steps` pas.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn vol_rays<'py>(
+    py: Python<'py>,
+    map: &Bound<'py, PyAny>,
+    h: usize,
+    w: usize,
+    at: (f64, f64, f64),
+    xs: &Bound<'py, PyAny>,
+    ys: &Bound<'py, PyAny>,
+    from: (f64, f64),
+    steps: usize,
+) -> PyResult<Option<Out<'py>>> {
+    let (Some(m), Some(xs), Some(ys)) = (map_of(py, map, h, w)?, floats(py, xs, 1)?, floats(py, ys, 1)?) else {
+        return Ok(None);
+    };
+    let ((x0, y1, res), (ax, ay)) = (at, from);
+    if !(res > 1e-9 && [x0, y1, ax, ay].iter().all(|v| v.abs() < HUGE)) || steps == 0 {
+        return Ok(None);
+    }
+    let out = py.allow_threads(|| {
+        let z = |x: f64, y: f64| {
+            let fx = ((x - x0) / res - 0.5).max(0.0).min(w as f64 - 1.0);
+            let fy = ((y1 - y) / res - 0.5).max(0.0).min(h as f64 - 1.0);
+            let (i0, j0) = (fx as usize, fy as usize);
+            let (i1, j1) = ((i0 + 1).min(w - 1), (j0 + 1).min(h - 1));
+            let (u, v) = (fx - i0 as f64, fy - j0 as f64);
+            (m[j0 * w + i0] * (1.0 - u) + m[j0 * w + i1] * u) * (1.0 - v)
+                + (m[j1 * w + i0] * (1.0 - u) + m[j1 * w + i1] * u) * v
+        };
+        let start = z(ax, ay);
+        let mut out = vec![0.0; xs.len() * ys.len()];
+        each_row(&mut out, xs.len(), xs.len() * ys.len() * steps * 4, |j, row| {
+            let dy = ys[j] - ay;
+            for (v, &x) in row.iter_mut().zip(&xs) {
+                let dx = x - ax;
+                let step = dx.hypot(dy) / steps as f64;
+                let mut before = start;
+                for k in 1..=steps {
+                    let t = k as f64 / steps as f64;
+                    let now = z(ax + dx * t, ay + dy * t);
+                    *v += step.hypot(now - before);
+                    before = now;
+                }
+            }
+        });
+        out
+    });
+    Ok(Some(bytes_f64(py, &out)?))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("VOL_API", VOL_API)?;
     m.add_function(wrap_pyfunction!(vol_math, m)?)?;
@@ -1663,5 +2044,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(vol_nearest, m)?)?;
     m.add_function(wrap_pyfunction!(vol_seam, m)?)?;
     m.add_function(wrap_pyfunction!(vol_step, m)?)?;
+    m.add_function(wrap_pyfunction!(vol_inside, m)?)?;
+    m.add_function(wrap_pyfunction!(vol_edt, m)?)?;
+    m.add_function(wrap_pyfunction!(vol_border, m)?)?;
+    m.add_function(wrap_pyfunction!(vol_fill, m)?)?;
+    m.add_function(wrap_pyfunction!(vol_mean, m)?)?;
+    m.add_function(wrap_pyfunction!(vol_rays, m)?)?;
     Ok(())
 }

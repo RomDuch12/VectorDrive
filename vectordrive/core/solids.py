@@ -26,9 +26,12 @@ l'échelle par axe (Scale) et les cellules (BoundaryFill,
 from __future__ import annotations
 
 import base64
+import functools
 import io
 import math
+import struct
 import uuid
+import zlib
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -138,16 +141,44 @@ class Solid:
 
     # --- enregistrement --------------------------------------------------------------
     def to_dict(self) -> dict:
-        buf = io.BytesIO()
-        np.savez_compressed(buf, v=self.verts.astype(np.float64), t=self.tris.astype(np.int32))
+        data = _packed(self.verts.astype(np.float64), self.tris.astype(np.int32))
         return {'id': self.id, 'name': self.name, 'color': list(self.color), 'visible': self.visible,
-                'mesh': base64.b64encode(buf.getvalue()).decode('ascii')}
+                'mesh': base64.b64encode(data).decode('ascii')}
 
     @classmethod
     def from_dict(cls, d: dict) -> 'Solid':
         z = np.load(io.BytesIO(base64.b64decode(d['mesh'])))
         return cls(z['v'].astype(np.float64), z['t'].astype(np.int64), d.get('name', ''),
                    tuple(d.get('color', ALU)), d.get('id') or uuid.uuid4().hex[:12], bool(d.get('visible', True)))
+
+
+def _deflated(raw: bytes) -> tuple:
+    z = zlib.compressobj(-1, zlib.DEFLATED, -15)
+    return zlib.crc32(raw), z.compress(raw) + z.flush()
+
+
+#: les triangles comprimés du dernier maillage : ceux de mille sphères sont les mêmes
+_same_tris = functools.lru_cache(maxsize=4)(_deflated)
+
+
+def _packed(v, t) -> bytes:
+    """Le fichier de `np.savez_compressed(v=v, t=t)` (un ZIP de deux tableaux, relu par `np.load`)."""
+    def npy(a) -> bytes:
+        buf = io.BytesIO()
+        np.lib.format.write_array(buf, a, allow_pickle=False)
+        return buf.getvalue()
+    if v.nbytes + t.nbytes > 1 << 30:                    # au-delà des tailles d'un ZIP ordinaire
+        buf = io.BytesIO()
+        np.savez_compressed(buf, v=v, t=t)
+        return buf.getvalue()
+    body, index = b'', b''
+    for name, a, deflate in ((b'v.npy', v, _deflated), (b't.npy', t, _same_tris if t.nbytes < 1 << 20 else _deflated)):
+        raw = npy(a)
+        crc, z = deflate(raw)
+        head = struct.pack('<5H3L2H', 20, 0, 8, 0, 0x21, crc, len(z), len(raw), len(name), 0)    # 1er janvier 1980
+        index += b'PK\1\2' + struct.pack('<H', 20) + head + struct.pack('<3H2L', 0, 0, 0, 0, len(body)) + name
+        body += b'PK\3\4' + head + name + z
+    return body + index + b'PK\5\6' + struct.pack('<4H2LH', 0, 0, 2, 2, len(index), len(body), 0)
 
 
 def _solid(man, name: str) -> Solid:
@@ -200,11 +231,18 @@ def cone(cx: float, cy: float, z0: float, r: float, h: float, r_top: float = 0.0
     return s
 
 
+@functools.lru_cache(maxsize=8)
+def _ball_at_zero(r: float, segments: int):
+    """La sphère à l'origine, gardée : des milliers de même rayon ne font que la déplacer."""
+    man = _m().Manifold.sphere(r, segments)
+    man.status()                                         # calculée ici, une fois
+    return man
+
+
 def sphere(cx: float, cy: float, cz: float, r: float, segments: int = SEGMENTS) -> Solid:
-    M = _m()
     if r <= 0:
         raise SolidError('rayon nul')
-    return _solid(M.Manifold.sphere(r, segments).translate((cx, cy, cz)), 'Sphère')
+    return _solid(_ball_at_zero(float(r), segments).translate((cx, cy, cz)), 'Sphère')
 
 
 def pyramid(cx: float, cy: float, z0: float, sides: int, r: float, h: float, r_top: float = 0.0,
@@ -429,12 +467,11 @@ def silhouette(s: Solid):
     return Path(out)
 
 
-def make_shape(s: Solid, tool: int = 0):
-    """Forme du dessin portant le volume `s`."""
+def make_shape(s: Solid, tool: int = 0, made: tuple | None = None):
+    """Forme du dessin portant le volume `s` (`made` : `carried(s)`, déjà fait)."""
     from .document import Shape
-    sd = s.to_dict()
-    sd['m'] = np.eye(4).ravel().tolist()
-    return Shape(path=silhouette(s), tool=tool, name=s.name, extra={KEY: sd})
+    sd, path = made if made is not None else carried(s)
+    return Shape(path=path, tool=tool, name=s.name, extra={KEY: sd})
 
 
 def is_solid(it) -> bool:
@@ -459,16 +496,30 @@ def of_item(it) -> Solid | None:
     return s if np.allclose(m, np.eye(4)) else s.transformed(m)
 
 
-def with_solid(it, s: Solid):
+def carried(s: Solid) -> tuple:
+    """(ce qu'une forme garde du volume `s`, sa silhouette) : la part longue de `with_solid` et de `make_shape`."""
+    return dict(s.to_dict(), m=np.eye(4).ravel().tolist()), silhouette(s)
+
+
+def carried_all(solids: list) -> list:
+    """`carried` de chaque volume. Avancement, Annuler."""
+    from . import progress
+    out = []
+    for i, s in enumerate(solids):
+        progress.step(i, len(solids), 'Objet {0} sur {1}')
+        out.append(carried(s))
+    return out
+
+
+def with_solid(it, s: Solid, made: tuple | None = None):
     """La forme `it` portant désormais le volume `s` (même nom, outil,
-    identifiant) — après un booléen, une coupe…"""
+    identifiant) — après un booléen, une coupe… `made` : `carried(s)`, déjà fait."""
     import copy as _copy
     c = _copy.copy(it)
-    sd = s.to_dict()
-    sd['m'] = np.eye(4).ravel().tolist()
+    sd, path = made if made is not None else carried(s)
     sd['color'] = list(it.extra[KEY].get('color', ALU)) if is_solid(it) else sd['color']
     c.extra = dict(getattr(it, 'extra', {}) or {}, **{KEY: sd})
-    c.path = silhouette(s)
+    c.path = path
     return c
 
 
@@ -542,7 +593,8 @@ def from_triangles(T, name: str = 'Volume', tol: float = 1e-6) -> Solid:
     man = s.manifold()                                   # contrôle : fermé, orienté
     if man.volume() < 0:
         s.tris = s.tris[:, ::-1].copy()
-    return Solid.from_manifold(s.manifold(), name)
+        man = s.manifold()
+    return Solid.from_manifold(man, name)
 
 
 def from_heightmap(H, x0: float, y1: float, res: float, floor: float = 2.0, max_cells: int = 250_000,
@@ -1596,6 +1648,35 @@ def made_shapes(jobs: list) -> list:
     """[made_shape(*job)], dans l'ordre : dans des processus si c'est long. Avancement, Annuler."""
     from . import workers
     return workers.adaptive_map(made_shape, jobs)
+
+
+#: triangles au-delà desquels un booléen se calcule dans un processus à part (Manifold garde le verrou de Python)
+HEAVY_BOOLEAN = 600_000
+
+
+def apart(fn, *args, solids: list):
+    """`fn(*args)`, dans un processus si les volumes `solids` sont gros : la fenêtre répond, Annuler l'arrête net."""
+    from . import workers
+    if sum(len(s.tris) for s in solids) > HEAVY_BOOLEAN:
+        return workers.run_pool(fn, [args])[0]
+    return fn(*args)
+
+
+def extruded_onto(op: str, solids: list, paths: list, lo: float, hi: float, z0: float, taper_deg: float) -> list:
+    """Chaque volume de `solids` avec les extrusions de `paths` : réuni ('union'), moins elles ('subtract') ou leur
+    partie commune ('intersect'). Avancement, Annuler entre deux volumes."""
+    from . import progress
+    n, out = len(paths) + len(solids), []
+    for i, path in enumerate(paths):
+        progress.step(i, n)
+        out.append(extrude_between(path, lo, hi, z0, taper_deg))
+    if op != 'union' and len(out) > 1:
+        out = [boolean('union', out)]
+    done = []
+    for s in solids:
+        progress.step(len(paths) + len(done), n)
+        done.append(boolean(op, [s] + out))
+    return done
 
 
 def swept_shape(kind: str, path_contour, args: tuple, name: str, tool: int):

@@ -4,18 +4,33 @@ Méthodes de `MainWindow` rangées ici par sujet (outil `split_mw.py`, texte inc
 `MainWindow` hérite de `ReliefMixin` (voir `ui/main_window.py`)."""
 from __future__ import annotations
 
+import functools
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from ...core.document import Shape, Text
+from ...core.progress import Cancelled
 from .. import words
 from ..canvas import _leaves
 from ...i18n import tr
 
 
+def _stops(command):
+    """Une commande dont un calcul suivi peut être annulé : elle rend alors None, le dessin n'a pas changé."""
+    @functools.wraps(command)
+    def run_it(self, *args, **kw):
+        try:
+            return command(self, *args, **kw)
+        except Cancelled:
+            return None
+    return run_it
+
+
 class ReliefMixin:
     """Méthodes de la fenêtre principale : TypeArt et reliefs, galbe, sculpture."""
 
+    @_stops
     def galbe_dialog(self, spec=None):
         """Galbe (TypeArt) : relief bombé des formes fermées sélectionnées
         (trous compris), posé en image de hauteurs (blanc au plus haut) à
@@ -65,8 +80,8 @@ class ReliefMixin:
             self.settings.setValue('galbe/dernier', {k: v for k, v in asdict(spec).items() if k != 'profile_pts'})
         if profile_pts:
             spec.profile_pts = profile_pts
-        reg = S.region([g for it in items if (g := S.item_geometry(it))], 0.01)
-        from ..progress import Cancelled, run
+        reg = self._region_followed(items, tr('Galbe'))
+        from ..progress import run
         try:
             img = run(self, tr('Galbe'), GB.build_image, reg, spec, self.canvas.current_tool_index, onto)
         except Cancelled:
@@ -89,6 +104,7 @@ class ReliefMixin:
         m = str(self.settings.value('typeart/mode', 'ajouter') or 'ajouter')
         return (m if m in dict(MODES) else 'ajouter'), self.settings.value('typeart/limiter', False) in (True, 'true')
 
+    @_stops
     def relief_merge(self):
         """Combiner des reliefs (TypeEdit) : le premier choisi reçoit les
         autres selon le mode de combinaison ; ils sont remplacés par le résultat."""
@@ -99,7 +115,8 @@ class ReliefMixin:
             self.statusBar().showMessage(tr('Sélectionnez au moins deux reliefs (le courant d\'abord).'), 6000)
             return None
         mode, limit = self.typeart_mode()
-        img = R.merge_reliefs(sel, mode, limit)
+        from ..progress import run
+        img = run(self, tr('Combiner'), R.merge_reliefs, sel, mode, limit)
         if img is None:
             self.statusBar().showMessage(tr('Relief illisible (tourné ou étiré ?).'), 6000)
             return None
@@ -140,7 +157,7 @@ class ReliefMixin:
             return None
         keep = bool(v.get('keep'))
         spec = RW.WrapSpec(**{k: v[k] for k in ('kind', 'anchor', 'mode', 'copies_x', 'copies_y', 'resolution')})
-        from ..progress import Cancelled, run
+        from ..progress import run
         try:
             img = run(self, title, RW.wrap, base, motif, spec, markers)
         except Cancelled:
@@ -159,6 +176,7 @@ class ReliefMixin:
         self._on_doc_changed()
         return img
 
+    @_stops
     def relief_place(self, mode: str | None = None):
         """Poser (TypeArt) : le second relief choisi posé sur le premier ;
         les deux remplacés par le résultat."""
@@ -178,7 +196,8 @@ class ReliefMixin:
                 return None
             mode = R.PLACE_MODES[labels.index(text)][0]
             self.settings.setValue('relief/poser', mode)
-        img = R.place(sel[0], sel[1], mode)
+        from ..progress import run
+        img = run(self, tr('Poser'), R.place, sel[0], sel[1], mode)
         if img is None:
             self.statusBar().showMessage(tr('Relief illisible ou vide.'), 6000)
             return None
@@ -245,7 +264,7 @@ class ReliefMixin:
 
     def _typeart_build(self, label: str, fn, *args):
         """Le relief `fn(*args)`, calcul suivi (avancement, Annuler) ; None : annulé, ou rien à poser."""
-        from ..progress import Cancelled, run
+        from ..progress import run
         try:
             return run(self, label, fn, *args)
         except Cancelled:
@@ -339,16 +358,18 @@ class ReliefMixin:
                                          'height': tr('Hauteur ramenée à (mm, 0 : celle du profil)')}, onto=onto)
             if spec is None:
                 return None
-        img = P3.revolution_relief(pts, spec, center, self.canvas.current_tool_index, onto)
+        img = self._typeart_build(tr('Dôme par profil'), P3.revolution_relief, pts, spec, center,
+                                  self.canvas.current_tool_index, onto)
         return self._typeart_put(img, onto, tr('Dôme par profil'))
 
+    @_stops
     def relief_bilinear(self, spec=None):
         """Surface bilinéaire (TypeEdit) : sur les formes fermées choisies
         (leur encombrement, leur intérieur), sinon le relief choisi, sinon
         la plaque."""
         from ...core import primitives3d as P3
         onto, _markers, others = self._typeart_selection()
-        reg = self._typeart_region(others)
+        reg = self._region_followed(others, tr('Relief'))
         if reg is not None:
             bounds = reg.bounds
         elif onto is not None:
@@ -375,6 +396,16 @@ class ReliefMixin:
         reg = S.region([g for it in items if (g := S.item_geometry(it))], 0.01)
         return reg if reg is not None and not reg.is_empty else None
 
+    def _region_followed(self, items, title: str):
+        """`_typeart_region`, calcul suivi quand il y a beaucoup de formes ou de segments ; lève `Cancelled`."""
+        from ...cam import strategies as S
+        cs = [c for it in items if (g := S.item_geometry(it)) for c in g.contours]
+        if len(cs) < 100 and sum(len(c.segments) for c in cs) < 5_000:
+            return self._typeart_region(items)
+        from ..progress import run
+        return run(self, title, self._typeart_region, items)
+
+    @_stops
     def relief_prism(self, spec=None):
         """Mode prismatique : le dernier objet ouvert choisi est le profil, les autres les objets à mettre en relief."""
         from ...cam import strategies as S
@@ -407,11 +438,12 @@ class ReliefMixin:
             return None
         return self._typeart_put(img, onto, title)
 
+    @_stops
     def typeart_extrude(self, spec=None):
         """TypeArt extrudé : l'intérieur des formes fermées décalé en Z."""
         from ...core import typeart as TA
         onto, _markers, others = self._typeart_selection()
-        reg = self._typeart_region(others)
+        reg = self._region_followed(others, tr('Relief'))
         if reg is None:
             self.statusBar().showMessage(tr('Sélectionnez des formes fermées.'), 5000)
             return None
@@ -450,17 +482,19 @@ class ReliefMixin:
                 return None
         pts = [q for c in curves for q in c.flatten(0.01)]
         try:
-            img = TA.revolution(pts, axis[0], axis[1], spec, self.canvas.current_tool_index, onto)
+            img = self._typeart_build(tr('Relief de révolution'), TA.revolution, pts, axis[0], axis[1], spec,
+                                      self.canvas.current_tool_index, onto)
         except ValueError as ex:
             self.statusBar().showMessage(str(ex), 6000)
             return None
         return self._typeart_put(img, onto, tr('Relief de révolution'))
 
+    @_stops
     def typeart_plane(self, spec=None):
         """Facette : plan incliné par trois marqueurs, dans les formes fermées."""
         from ...core import typeart as TA
         onto, markers, others = self._typeart_selection()
-        reg = self._typeart_region(others)
+        reg = self._region_followed(others, tr('Relief'))
         if reg is None or len(markers) < 3:
             self.statusBar().showMessage(tr('Sélectionnez des formes fermées et trois marqueurs.'), 6000)
             return None
@@ -471,7 +505,8 @@ class ReliefMixin:
             if spec is None:
                 return None
         try:
-            img = TA.plane(reg, markers[:3], spec, self.canvas.current_tool_index, onto)
+            img = self._typeart_build(tr('Facette'), TA.plane, reg, markers[:3], spec,
+                                      self.canvas.current_tool_index, onto)
         except ValueError as ex:
             self.statusBar().showMessage(str(ex), 6000)
             return None
@@ -509,7 +544,7 @@ class ReliefMixin:
             self.statusBar().showMessage(tr('Sélectionnez le premier chemin, le second, puis le profil '
                                             '(et un profil d\'arrivée pour un morphing).'), 6000)
             return None
-        from ..progress import Cancelled, run
+        from ..progress import run
         try:
             if spec.kind == 'deux_chemins':
                 rail_b, prof = curves[1], curves[2]
@@ -527,12 +562,13 @@ class ReliefMixin:
             return None
         return self._typeart_put(img, onto, tr('Balayage'))
 
+    @_stops
     def relief_op(self, key: str, params=None):
         """Retouche du relief choisi (TypeArt) ; dans les formes fermées
         sélectionnées avec lui, sinon partout. `params` : réglages donnés
         d'avance (essais). Rend la nouvelle image (la matrice pour
         Matrice/Poinçon)."""
-        import numpy as np
+        from ..progress import run
         from dataclasses import asdict, field, make_dataclass
         from ...core import galbe as GB, relief_ops as R
         onto, _markers, others = self._typeart_selection()
@@ -543,7 +579,7 @@ class ReliefMixin:
         if got is None:
             self.statusBar().showMessage(tr('Relief illisible (tourné ou étiré ?).'), 6000)
             return None
-        H, x0, y1, res = got
+        H = got[0]
         fields_ = {
             'relief_z_align': [('ref', str, 'bas', tr('Point de référence')), ('target', float, 0.0,
                                 tr('Déplacer vers Z (mm)')), ('value', float, 0.0, tr('Cote de référence (mm)'))],
@@ -591,6 +627,24 @@ class ReliefMixin:
             params = asdict(dlg.result_params())
             self.settings.setValue(f'relief/{key}', params)
         params = dict(params or {})
+        label = {'relief_facets': tr('Facettes au bord'), 'relief_border': tr('Bordure'),
+                 'relief_tool': tr('Adapter à un outil'), 'relief_punch': tr('Matrice/Poinçon')}.get(key)
+        img = run(self, label or tr(self.A[key].text()), self._relief_op_image, key, params, onto, got,
+                  self._region_followed(others, label or tr(self.A[key].text())), tools)
+        if key == 'relief_punch':
+            return self._relief_punch(onto, img, params.get('kind', 'les_deux'))
+        if img is None or not self._replace_item(onto, img, tr(self.A[key].text()) if key == 'relief_tool' else
+                                                 label or tr(self.A[key].text())):
+            return None
+        return img
+
+    @staticmethod
+    def _relief_op_image(key: str, params: dict, onto, got, reg, tools):
+        """La retouche `key` du relief `onto` (décodé : `got`), dans la région `reg` ou partout ; la matrice pour
+        Matrice/Poinçon. Calcul seul : rien de la fenêtre ni du dessin n'y change."""
+        import numpy as np
+        from ...core import galbe as GB, relief_ops as R
+        H, x0, y1, res = got
         if key == 'relief_z_align':
             new = R.z_align(H, params.get('ref', 'bas'), float(params.get('target', 0)), float(params.get('value', 0)))
         elif key == 'relief_dynamic':
@@ -612,40 +666,24 @@ class ReliefMixin:
             new = R.make_seamless(H)
         elif key == 'relief_tool':
             tool = next((t for t in tools if t.name == params.get('tool')), tools[0])
-            from ..progress import Cancelled, run
-            try:
-                new = run(self, tr('Adapter à un outil'), R.adapt_to_tool, H, res, tool,
-                          bool(params.get('dilation_only', True)))
-            except Cancelled:
-                return None
+            new = R.adapt_to_tool(H, res, tool, bool(params.get('dilation_only', True)))
         elif key == 'relief_punch':
-            return self._relief_punch(onto, H, x0, y1, res, params.get('kind', 'les_deux'),
-                                      float(params.get('offset', 0)))
+            return R.punch_die(H, res, float(params.get('offset', 0)))[1]
         elif key == 'relief_facets':
-            img = R.apply_to_image(onto, R.edge_facets(H, res, max(0.0, float(params.get('distance', 1.0)))))
-            if img is None or not self._replace_item(onto, img, tr('Facettes au bord')):
-                return None
-            return img
+            return R.apply_to_image(onto, R.edge_facets(H, res, max(0.0, float(params.get('distance', 1.0)))))
         elif key == 'relief_border':
-            reg = self._typeart_region(others)
             w = max(0.0, float(params.get('width', 2.0)))
             ny, nx = H.shape
             new = R.border(H, GB._inside(reg, x0, y1, nx, ny, res), GB._inside(reg.buffer(w), x0, y1, nx, ny, res),
                            params.get('mode', 'continuite'), float(params.get('z', 0.0)))
-            img = R.apply_to_image(onto, new)
-            if img is None or not self._replace_item(onto, img, tr('Bordure')):
-                return None
-            return img
+            return R.apply_to_image(onto, new)
         else:
             return None
-        reg = self._typeart_region(others)
         if reg is not None:                              # seulement dans la zone choisie
             new = np.where(GB._inside(reg, x0, y1, H.shape[1], H.shape[0], res), new, H)
-        img = R.apply_to_image(onto, new)
-        if img is None or not self._replace_item(onto, img, tr(self.A[key].text())):
-            return None
-        return img
+        return R.apply_to_image(onto, new)
 
+    @_stops
     def relief_level(self):
         """Aligner un plan à zéro (TypeArt) : le relief choisi redressé par
         les trois marqueurs choisis avec lui."""
@@ -657,15 +695,17 @@ class ReliefMixin:
             return None
         H, x0, y1, res = got
         try:
-            new = R.level_plane(H, x0, y1, res, markers)
+            from ..progress import run
+            img = run(self, tr('Aligner un plan à zéro'), lambda: R.apply_to_image(
+                onto, R.level_plane(H, x0, y1, res, markers)))
         except ValueError as ex:
             self.statusBar().showMessage(str(ex), 6000)
             return None
-        img = R.apply_to_image(onto, new)
         if img is None or not self._replace_item(onto, img, tr('Aligner un plan à zéro')):
             return None
         return img
 
+    @_stops
     def relief_slices(self, params: dict | None = None):
         """Tranches (TypeArt) : une forme par cote, contours de ce qui
         dépasse ; rend les formes créées."""
@@ -692,8 +732,9 @@ class ReliefMixin:
                 return None
             params = asdict(dlg.result_params())
             self.settings.setValue('relief/slices', params)
-        levels = R.slices(H, x0, y1, res, float(params.get('first', 0.01)), float(params.get('step', 0.5)),
-                          int(params.get('count', 5)), bool(params.get('top_down', True)))
+        from ..progress import run
+        levels = run(self, tr('Tranches'), R.slices, H, x0, y1, res, float(params.get('first', 0.01)),
+                     float(params.get('step', 0.5)), int(params.get('count', 5)), bool(params.get('top_down', True)))
         shapes = [Shape(path=Path(cs), tool=onto.tool, name=tr('Tranche Z {0}').format(f'{z:.3f}'))
                   for z, cs in levels if cs]
         if not shapes:
@@ -706,7 +747,7 @@ class ReliefMixin:
         """(relief choisi, hauteurs, x0, y1, pas, masque de la zone) ou None."""
         from ...core import galbe as GB
         onto, _markers, others = self._typeart_selection()
-        reg = self._typeart_region(others)
+        reg = self._region_followed(others, tr('Relief'))
         if onto is None or reg is None:
             self.statusBar().showMessage(tr('Sélectionnez le relief et les formes fermées de la zone.'), 6000)
             return None
@@ -715,13 +756,15 @@ class ReliefMixin:
             self.statusBar().showMessage(tr('Relief illisible (tourné ou étiré ?).'), 6000)
             return None
         H, x0, y1, res = got
-        return onto, H, x0, y1, res, GB._inside(reg, x0, y1, H.shape[1], H.shape[0], res)
+        from ..progress import run
+        return onto, H, x0, y1, res, run(self, tr('Relief'), GB._inside, reg, x0, y1, H.shape[1], H.shape[0], res)
 
     @staticmethod
     def _ctrl_held() -> bool:
         from PySide6.QtWidgets import QApplication
         return bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ControlModifier)
 
+    @_stops
     def relief_keep(self, invert: bool | None = None):
         """Effacer une partie (TypeArt) : le relief gardé dans la zone
         seulement (`invert` / Ctrl : effacé dans la zone)."""
@@ -732,11 +775,13 @@ class ReliefMixin:
         onto, H, _x0, _y1, _res, inside = got
         if invert is None:
             invert = self._ctrl_held()
-        img = R.apply_to_image(onto, R.keep_zone(H, inside, invert))
+        from ..progress import run
+        img = run(self, tr('Effacer une partie'), lambda: R.apply_to_image(onto, R.keep_zone(H, inside, invert)))
         if img is None or not self._replace_item(onto, img, tr('Effacer une partie')):
             return None
         return img
 
+    @_stops
     def relief_extract(self, cut: bool | None = None):
         """Extraire une partie (TypeArt) : un nouveau relief, recadré sur la
         zone ; ôtée de l'original si `cut` (sans Ctrl)."""
@@ -753,9 +798,11 @@ class ReliefMixin:
             cut = not self._ctrl_held()
         P, r0, c0 = part
         spec = GB.GalbeSpec.from_dict(onto.extra.get('galbe') or {})
-        new = GB.encode(P, x0 + c0 * res, y1 - r0 * res, res, spec, onto.tool, (onto.name or 'Relief') + ' (extrait)')
+        from ..progress import run
+        new, rest = run(self, tr('Extraire une partie'), lambda: (
+            GB.encode(P, x0 + c0 * res, y1 - r0 * res, res, spec, onto.tool, (onto.name or 'Relief') + ' (extrait)'),
+            R.apply_to_image(onto, R.keep_zone(H, inside, invert=True)) if cut else None))
         if cut:
-            rest = R.apply_to_image(onto, R.keep_zone(H, inside, invert=True))
             if rest is None or not self._replace_item(onto, rest, tr('Extraire une partie')):
                 return None
         self._add_items([new])
@@ -790,7 +837,7 @@ class ReliefMixin:
                 self.statusBar().showMessage(tr('Sélectionnez un relief, ou calculez des parcours.'), 6000)
                 return None
             from ...cam import simulate as SIM
-            from ..progress import Cancelled, run
+            from ..progress import run
             try:
                 sim = run(self, tr('Mesure de volume'), SIM.simulate, tps, panel.setup(),
                           stock=SIM.stock_of(self.canvas.doc, panel.setup(), tps))
@@ -822,7 +869,7 @@ class ReliefMixin:
                                         choices={'view': [(k, tr(v)) for k, v in MR.VIEWS]}, onto=onto)
             if spec is None:
                 return None
-        from ..progress import Cancelled, run
+        from ..progress import run
         try:
             mod = run(self, tr('Relief d\'un modèle 3D'), M3.load, path)
             at = (onto.bbox()[0], onto.bbox()[1]) if onto is not None else (0.0, 0.0)
@@ -835,6 +882,7 @@ class ReliefMixin:
             return None
         return self._typeart_put(img, onto, tr('Relief d\'un modèle 3D'))
 
+    @_stops
     def relief_texture(self, kind: str, spec=None):
         """Textures de relief : 'photo' (l'image choisie en relief), 'fractal',
         'weave' — sur le relief choisi (dans la zone des formes fermées
@@ -906,13 +954,14 @@ class ReliefMixin:
                 h = T3.fractal(X, Y, spec, center) if kind == 'fractal' else T3.weave(X, Y, spec)
                 return h, inside
         label = {'photo': tr('Relief d\'une image'), 'fractal': tr('Texturing algorithmique'), 'weave': tr('Tissage')}[kind]
-        from ..progress import Cancelled, run
+        from ..progress import run
         try:
             img = run(self, label, TA._apply, bounds, spec, field, self.canvas.current_tool_index, onto, label)
         except Cancelled:
             return None
         return self._typeart_put(img, onto, label)
 
+    @_stops
     def relief_tile(self, gap: float | None = None):
         """Remplissage par texture : le plus petit relief choisi est le motif,
         répété dans les formes fermées choisies, combiné au plus grand relief
@@ -922,7 +971,7 @@ class ReliefMixin:
         from ...core.document import Image
         reliefs = [it for it in _leaves(self.canvas.selection) if isinstance(it, Image) and 'galbe' in it.extra]
         others = [it for it in _leaves(self.canvas.selection) if not isinstance(it, Image)]
-        zone = self._typeart_region(others)
+        zone = self._region_followed(others, tr('Texture'))
         if not reliefs or zone is None:
             self.statusBar().showMessage(tr('Sélectionnez le motif (un relief) et la zone (forme fermée).'), 6000)
             return None
@@ -945,9 +994,11 @@ class ReliefMixin:
             res = abs(X[0, 1] - X[0, 0]) if X.shape[1] > 1 else 1.0
             inside = GB._inside(zone, X[0, 0] - res / 2, Y[0, 0] + res / 2, X.shape[1], X.shape[0], res)
             return T3.tile(X, Y, T, tx0, ty1, tres, gap), inside
-        img = TA._apply(zone.bounds, spec, field, self.canvas.current_tool_index, onto, tr('Texture'))
+        img = self._typeart_build(tr('Texture'), TA._apply, zone.bounds, spec, field, self.canvas.current_tool_index,
+                                  onto, tr('Texture'))
         return self._typeart_put(img, onto, tr('Remplissage par texture'))
 
+    @_stops
     def relief_copy(self, kind: str, params: dict | None = None):
         """Multicopie (linéaire, circulaire) ou perlage du relief d'une zone,
         dans le relief choisi ; combinaison : le mode TypeArt en cours."""
@@ -961,7 +1012,7 @@ class ReliefMixin:
         if kind == 'curve' and not curves and len(closed) > 1:          # courbe fermée : la 2e forme fermée
             curves = [c for c in S.item_geometry(closed[1]).contours]
             closed = closed[:1]
-        reg = self._typeart_region(closed)
+        reg = self._region_followed(closed, tr('Multicopie'))
         if onto is None or reg is None or (kind == 'curve' and not curves):
             self.statusBar().showMessage(
                 tr('Sélectionnez le relief, la zone à recopier (forme fermée) et, pour le perlage, la courbe.'), 7000)
@@ -995,25 +1046,26 @@ class ReliefMixin:
         else:
             pts = [q for c in curves for q in c.flatten(0.02)]
             places, center = R.placements_on_curve(pts, zc, int(params['count']), bool(params.get('rotate', True))), zc
-        zone = GB._inside(reg, x0, y1, H.shape[1], H.shape[0], res)
         mode = self.typeart_mode()[0]
-        new = R.multicopy(H, x0, y1, res, zone, center, places, mode)
-        img = R.apply_to_image(onto, new)
+        from ..progress import run
+        img = run(self, tr('Multicopie'), lambda: R.apply_to_image(onto, R.multicopy(
+            H, x0, y1, res, GB._inside(reg, x0, y1, H.shape[1], H.shape[0], res), center, places, mode)))
         if img is None or not self._replace_item(onto, img, tr('Multicopie')):
             return None
         return img
 
-    def _relief_punch(self, onto, H, x0, y1, res, kind: str, offset: float):
+    def _relief_punch(self, onto, die, kind: str):
         """Matrice/Poinçon : le poinçon reste (relief), la matrice est posée à
         côté (à droite) ; « matrice » seule remplace le relief."""
-        from ...core import galbe as GB, relief_ops as R
-        punch, die = R.punch_die(H, res, offset)
+        from ...core import galbe as GB
+        x0, _y0, x1, y1 = onto.bbox()
+        res = (x1 - x0) / die.shape[1]                   # comme `GB.decode`
         spec = GB.GalbeSpec.from_dict(onto.extra.get('galbe') or {})
         if kind == 'matrice':
             img = GB.encode(die, x0, y1, res, spec, onto.tool, tr('Matrice'))
             self._replace_item(onto, img, tr('Matrice/Poinçon'))
             return img
-        w = H.shape[1] * res
+        w = die.shape[1] * res
         img = GB.encode(die, x0 + w + 5.0, y1, res, spec, onto.tool, tr('Matrice'))
         self._add_items([img])
         return img
@@ -1114,11 +1166,11 @@ class ReliefMixin:
         self._on_doc_changed()
         return True
 
+    @_stops
     def galbe_smooth(self, passes: int | None = None):
         """Lissage d'un galbe (TypeArt) : moyenne répétée, sur tout le galbe ou
         dans les formes fermées sélectionnées avec lui ; rend la nouvelle image."""
         from dataclasses import dataclass
-        from ...cam import strategies as S
         from ...core import galbe as GB
         from ...core.document import Image
         sel = list(_leaves(self.canvas.selection))
@@ -1138,8 +1190,9 @@ class ReliefMixin:
             passes = max(1, int(dlg.result_params().passes))
             self.settings.setValue('galbe/passes', passes)
         zone = [it for it in sel if not isinstance(it, Image)]
-        reg = S.region([g for it in zone if (g := S.item_geometry(it))], 0.01) if zone else None
-        new = GB.smooth(img, passes, reg if reg is not None and not reg.is_empty else None)
+        reg = self._region_followed(zone, tr('Lissage')) if zone else None
+        from ..progress import run
+        new = run(self, tr('Lissage'), GB.smooth, img, passes, reg)
         if new is None or not self._replace_item(img, new, tr('Lissage')):
             return None
         return new

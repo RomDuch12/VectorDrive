@@ -1730,10 +1730,13 @@ def _finish(w, s, fin, runs, z, keep, climb, qs, S, pts) -> None:
         elif kind == 'mur':
             _k, reg, sign, right, split = fin
             area = reg.buffer(sign * (s.R + s.stock + more), quad_segs=qs)
-            rings = [(r, True) for r in S.rings_of(area, right)
-                     if (split or LineString(r).hausdorff_distance(axis) < 6 * (s.loop + s.left + s.R) + s.width)
-                     and LineString(r).distance(axis) < s.loop + s.left + 1e-3]
+            along = [(r, True) for r in S.rings_of(area, right)
+                     if LineString(r).distance(axis) < s.loop + s.left + 1e-3]
+            rings = [(r, c) for r, c in along
+                     if split or LineString(r).hausdorff_distance(axis) < 6 * (s.loop + s.left + s.R) + s.width]
             rings = rings if split else _own_rings(rings, axis, s)
+            lone = not rings and bool(along)             # une grande part du bord est hors de portée des boucles : il
+            rings = along if lone else rings             # n'avait aucune finition, sans un mot (25/12)
         else:
             _k, line, left, same = fin
             g = _offset_open(line, s.R + s.stock + more, left)
@@ -1741,7 +1744,8 @@ def _finish(w, s, fin, runs, z, keep, climb, qs, S, pts) -> None:
         for r, closed in rings:
             pieces, cut = [(r, closed)], keep is not None
             # passage trop étroit pour les boucles : ce qu'elles dégagent
-            split = kind == 'mur' and fin[4]
+            split = kind == 'mur' and (fin[4] or lone)
+            blind = blind or kind == 'mur' and lone
             if not cut and kind != 'rainure' and (split or _blind(r, runs, s)):
                 got = _cleared(r, runs, s.left - more + 0.004 * s.D, s)
                 blind = blind or not split

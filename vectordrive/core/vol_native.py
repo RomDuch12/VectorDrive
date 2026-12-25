@@ -113,6 +113,93 @@ def surface(P, T, order, r0: float, chunk: int):
     return None if got is None else (_reals(got[0]), _reals(got[1]).reshape(-1, 3))
 
 
+# --- reliefs (25/12 ; un moteur d'avant ne les a pas : None, le code Python) --------------
+
+def _carte(name: str, H, *args):
+    """La fonction `name` du moteur sur la carte H (ny, nx) et ses masques ; une carte de même taille, ou None."""
+    f = getattr(NATIVE, name, None)
+    if f is None or H.ndim != 2 or H.dtype not in (np.float64, np.bool_):
+        return None
+    H, *args = [np.ascontiguousarray(a, dtype=np.uint8 if a.dtype == np.bool_ else np.float64)
+                if isinstance(a, np.ndarray) else a for a in (H, *args)]
+    got = f(H, *args, *H.shape)
+    return None if got is None else _reals(got).reshape(H.shape)
+
+
+def edt(inside):
+    """`galbe._edt`."""
+    return _carte('vol_edt', inside)
+
+
+def border(H, known, todo):
+    """`relief_ops.border` dans la continuité : les cases `todo` remplies de proche en proche depuis `known`."""
+    return _carte('vol_border', H, known, todo)
+
+
+def fill_holes(H):
+    """`relief_ops.fill_holes`."""
+    return _carte('vol_fill', H)
+
+
+def mean(H, zone=None):
+    """Une passe de `galbe.smooth`."""
+    return _carte('vol_mean', H, zone)
+
+
+def inside(region, x0: float, y1: float, nx: int, ny: int, res: float):
+    """`galbe._inside` : la parité des bords traversés ; au ras d'un bord, la réponse de GEOS
+    (pas toujours la parité quand la région se croise : tout lui est alors laissé)."""
+    import shapely
+    f = getattr(NATIVE, 'vol_inside', None)
+    if f is None or region.geom_type not in ('Polygon', 'MultiPolygon') or not region.is_valid:
+        return None
+    xy, ring = shapely.get_coordinates(shapely.get_rings(shapely.get_parts(region)), return_index=True)
+    ends = np.append(np.flatnonzero(np.diff(ring)) + 1, len(ring))
+    got = f(_f(xy), _i(ends), float(x0), float(y1), float(res), nx, ny)
+    if got is None:
+        return None
+    m = np.frombuffer(got, dtype=np.uint8).reshape(ny, nx)
+    out = m == 1
+    j, i = np.nonzero(m == 2)
+    if len(j):
+        shapely.prepare(region)
+        out[j, i] = shapely.contains_xy(region, x0 + (i + 0.5) * res, y1 - (j + 0.5) * res)
+    return out
+
+
+def rays(H, x0: float, y1: float, res: float, xs, ys, ax: float, ay: float, steps: int):
+    """La longueur du chemin mesuré sur la carte H, de (ax, ay) à chaque point de la grille xs × ys."""
+    from . import progress
+    f = getattr(NATIVE, 'vol_rays', None)
+    if f is None or not ready() or H.dtype != np.float64:
+        return None
+    H, out, band = _f(H), np.empty((len(ys), len(xs))), max(1, 100_000 // max(1, len(xs)))
+    for j in range(0, len(ys), band):
+        progress.step(j, len(ys))
+        part = ys[j:j + band]
+        got = f(H, *H.shape, (float(x0), float(y1), float(res)), _f(xs), _f(part), (float(ax), float(ay)), steps)
+        if got is None:
+            return None
+        out[j:j + band] = _reals(got).reshape(len(part), len(xs))
+    return out
+
+
+def raised(P, k: int, offs: list):
+    """Le plus haut de P[k + dy, k + dx] − profil sous chaque case, `offs` : (dy, dx, profil) ; P bordée de k cases."""
+    from . import progress
+    from ..cam import usin_native as U
+    if not U.ready() or np.isnan(P).any():
+        return None
+    P, offs = _f(P), [(k + dy, k + dx, float(v)) for dy, dx, v in offs]
+    ny, nx = P.shape[0] - 2 * k, P.shape[1] - 2 * k
+    out, band = np.empty((ny, nx)), max(1, U.BAND // max(1, nx * len(offs)))
+    for j in range(0, ny, band):
+        progress.step(j, ny)
+        end = min(ny, j + band)
+        out[j:end] = np.frombuffer(U.NATIVE.usin_compensate(P, k, offs, j, end)).reshape(end - j, nx)
+    return out
+
+
 # --- STEP --------------------------------------------------------------------------------
 
 def step_entities(text: str, ref, enum, tick=None):

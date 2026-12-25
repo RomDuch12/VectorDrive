@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
 from ...core.document import Shape
+from ...core.progress import Cancelled
 from ..canvas import _leaves
 from ...i18n import tr
 
@@ -20,7 +21,7 @@ class SolidsFeaturesMixin:
         """`fn(volume)` appliqué à chaque volume choisi (barre de progression),
         résultats à leur place."""
         from ...core import solids as SO
-        from ..progress import Cancelled, run
+        from ..progress import run
         out = []
         try:
             for it, s in pairs:
@@ -220,8 +221,11 @@ class SolidsFeaturesMixin:
         it, s = pairs[0]
         z0 = None if p['top'] else float(p['z0'])
         try:
+            from ..progress import run
             for r in regions:
-                s = SO.presspull(s, r.path, float(p['height']), z0)
+                s = run(self, tr('Tirer / pousser'), SO.presspull, s, r.path, float(p['height']), z0)
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Opération impossible : {0}').format(ex), 6000)
             return []
@@ -386,7 +390,7 @@ class SolidsFeaturesMixin:
                        ('delete', bool, False, tr('Remplacer les traits par les tubes'))], params=params)
         if p is None:
             return []
-        from ..progress import Cancelled, run
+        from ..progress import run
         args = float(p['diameter']), float(p['wall']), None if p['on_plane'] else float(p['z'])
         jobs = [('tube', c, args, tr('Tube'), self.canvas.current_tool_index)
                 for it in lines for c in it.path.contours if c.segments]
@@ -890,14 +894,13 @@ class SolidsFeaturesMixin:
                     ('extrude_between', (sh.path, lo, hi, z0, p['taper']), sh.name or tr('Extrusion'))
                     for sh in shapes])
                 return [] if made is None else self._put_solids(made, shapes if p['delete'] else ())
-            out = []
-            for sh in shapes:
-                s = SO.extrude_between(sh.path, lo, hi, z0, p['taper'])
-                s.name = sh.name or tr('Extrusion')
-                out.append(s)
-            tool = out[0] if len(out) == 1 else SO.boolean('union', out)
-            mapping = [(it, [SO.boolean(p['operation'], [s] + ([tool] if p['operation'] != 'union' else out))])
-                       for it, s in targets]
+            from ..progress import run
+            sols = [s for _it, s in targets]
+            made = run(self, tr('Extrusion'), SO.apart, SO.extruded_onto, p['operation'], sols,
+                       [sh.path for sh in shapes], lo, hi, z0, p['taper'], solids=sols)
+            mapping = [(it, [s]) for (it, _s), s in zip(targets, made)]
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []
@@ -957,7 +960,11 @@ class SolidsFeaturesMixin:
             self.statusBar().showMessage(tr('Sélectionnez au moins deux volumes.'), 5000)
             return []
         try:
-            res = SO.boolean(op, [SO.of_item(it) for it in items])
+            from ..progress import run
+            sols = [SO.of_item(it) for it in items]
+            res = run(self, tr('Volumes 3D'), SO.apart, SO.boolean, op, sols, solids=sols)
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Opération impossible : {0}').format(ex), 6000)
             return []

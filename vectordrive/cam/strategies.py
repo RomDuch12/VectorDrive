@@ -621,6 +621,7 @@ def region_from_lines(lines: list, tol: float = 0.01):
     rings = []
     for pts, closed in lines:
         if closed and len(pts) >= 4:
+            progress.check()                             # des milliers de formes : Annuler arrête ce calcul
             poly = ring_polygon(pts, tol)
             if not poly.is_empty:
                 rings.append(poly)
@@ -2336,16 +2337,23 @@ def _ramp_lap(em: Emitter, spts: list, sabs: list, zf, z_from: float, z: float, 
     run = (z_from - z) / math.tan(math.radians(angle))
     turns = int((run + 1e-9) // L)
     rest = run - turns * L
-    for turn in range(turns):
+    ends = [b for _a, b in edges or ()]
+
+    def down(p, s, gone):
+        at = z_from + (z - z_from) * min(1.0, gone / run)
+        em.feed(p[0], p[1], max(at, zf(s)))
+        if at < zf(s) - 1e-9 and any(abs(s - b) <= 1e-9 for b in ends):     # derrière un pontet : plongée sur place,
+            em.plunge(at)                                # comme `_walk` (avant : jusqu'au sommet suivant, parfois à
+    for turn in range(turns):                            # pic, à l'avance de coupe)
         for p, s in zip(spts[1:], sabs[1:]):
-            em.feed(p[0], p[1], max(z_from + (z - z_from) * min(1.0, (turn * L + s) / run), zf(s)))
+            down(p, s, turn * L + s)
     sp, sa = spts, sabs
     k = 0
     if rest > 1e-9:
         sp, sa = _split_at(spts, [rest])
         k = next(i for i, s in enumerate(sa) if s >= rest - 1e-9)
         for p, s in zip(sp[1:k + 1], sa[1:k + 1]):
-            em.feed(p[0], p[1], max(z_from + (z - z_from) * min(1.0, (turns * L + s) / run), zf(s)))
+            down(p, s, turns * L + s)
         _walk(em, sp[k:], sa[k:], zf, z, edges)
     if clean:
         if turns:
@@ -3975,6 +3983,22 @@ def stay_down_length(op, tool, clear: float, z: float, ramp_angle: float | None 
     return max(float(tool.diameter or 0.0), hop)
 
 
+def _ramp_chain(em: Emitter, pts: list, closed: bool, z_from: float, z: float, angle: float) -> bool:
+    """Entrée en rampe le long de la chaîne même (sans hélice, ou sans la place d'une), puis la chaîne à la cote : une
+    spirale plongeait droit dans la matière pleine (25/12). False (rien d'émis) : un morceau ouvert si court que la
+    rampe ferait plus de 16 allers-retours, comme `ramp_floor`."""
+    spts = [p[:2] for p in pts]
+    sabs = _cum(spts)
+    if not closed and sabs[-1] * 32 < (z_from - z) / math.tan(math.radians(angle)):
+        return False
+    em.travel(*spts[0])
+    if closed:
+        _ramp_closed(em, spts, z_from, z, angle)
+    else:
+        _ramp_open(em, spts, sabs, z_from, z, angle)
+    return True
+
+
 def mill_chains(em: Emitter, chains: list, zs: list[float], inside, ramp_angle: float | None = None,
                 helix: float = 0.0, only=None, max_link=None, fin_from: int | None = None) -> None:
     """Anneaux (fermés) et spirales (ouvertes) usinés à chaque cote, liés au
@@ -4006,6 +4030,8 @@ def mill_chains(em: Emitter, chains: list, zs: list[float], inside, ramp_angle: 
             elif ramp_angle and helix > 0 and helix_entry(em, pts[0], zs[zi - 1] if zi else 0.0, z, helix,
                                                           ramp_angle, inside):
                 pass
+            elif ramp_angle and _ramp_chain(em, pts, closed, zs[zi - 1] if zi else 0.0, z, ramp_angle):
+                continue
             else:
                 em.travel(*pts[0][:2])
                 em.plunge(z)
@@ -4423,7 +4449,7 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
             groups = [g for g in groups if not (frames.covers(g[0]) and rim.covers(g[0]))]
         marks = [([(g[1][0][0][0], g[1][0][0][1], i)], False) for i, g in enumerate(groups)]
         picked = [groups[c[0][0][2]] for c in order_chains(marks, here)]
-        zs = levels(depth, op.step_down or tool.step_down)
+        zs = op_levels(op, tool)                          # « Profondeurs des passes » comprises (25/12)
         angle = ramp_angle_of(op) if op.ramp else None
         # MODE_MULTIPASSE de TE : Global, chaque passe sur tous les coins ; sinon, chaque coin jusqu'au fond
         visits = [(g, k) for k in range(len(zs)) for g in picked] if getattr(op, 'pass_order', 'poche') == 'global' else             [(g, k) for g in picked for k in range(len(zs))]
@@ -4434,7 +4460,7 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
             mill_rings(em, order[::-1], zs, allowed_here, only={k})
     else:
         order = [pts for s in reversed(shells) for pts in rings_of(s, region_right)]
-        mill_rings(em, order, levels(depth, op.step_down or tool.step_down), allowed.buffer(1e-6))
+        mill_rings(em, order, op_levels(op, tool), allowed.buffer(1e-6), ramp_angle_of(op) if op.ramp else None)
     left = area_outside(rest, centers.buffer(r))
     if left > 0.01:
         tp.warnings.append(f'reste matière : {left:.2f} mm² hors de portée de cet outil (coins à son rayon)')
@@ -5562,6 +5588,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     for zi, gi, g in _pass_plan(op, zs, groups):
         with progress.span(gi / len(groups), (gi + 1) / len(groups)):
             mill_chains(em, g, zs, inside, angle, helix, only=zi, max_link=max_link)
+    tell_ridges(tp, op, tool, em.moves, first.buffer(r, quad_segs=qs).intersection(rest), step, zs[-1], r, qs)
     left = area_outside(rest, first.buffer(max(r, rf), quad_segs=qs))
     if left > 0.01:
         tp.warnings.append(f'poche, seulement le reste : {left:.2f} mm² hors de portée de cet outil '
@@ -5569,6 +5596,21 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     swept = [shapely.LineString([p[:2] for p in c]) for _k, c, _closed in chains if len(c) >= 2]
     finish_walls(shapely.union_all(swept).buffer(rf, quad_segs=qs) if swept else None)
     return True
+
+
+def tell_ridges(tp, op, tool, moves, zone, step: float, z: float, r: float, qs: int) -> None:
+    """Dit les bandes que laissent des passes plus écartées que la largeur de l'outil (un pas réglé, puis un outil plus
+    fin), mesurées sur les mouvements : `zone`, ce que la poche devait vider, moins ce qu'ils ont ouvert."""
+    R = max(r, tool.radius_at(abs(op.depth)))
+    if step <= 2 * R + 1e-6 or zone.is_empty:
+        return
+    opened = opened_by(moves, z, R + 0.002, qs)
+    left = [p for p in _solid_parts(zone if opened is None else zone.difference(opened)) if p.area > 0.01]
+    if left:
+        q = max(left, key=lambda p: p.area).representative_point()
+        tp.warnings.append(f'poche : passes écartées de {step:g} mm, plus que la largeur de l\'outil ({2 * R:g} mm) — '
+                           f'{sum(p.area for p in left):.3g} mm² restent pleins entre elles (vers X {q.x:.2f} Y '
+                           f'{q.y:.2f}) : réduire la distance entre passes')
 
 
 def pocket_step(op, tool, r: float) -> float:
@@ -5631,6 +5673,8 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
             _sweep_te(doc, setup, op, tool, tp, em, here, reg, first, step, tol, qs)
         else:
             _sweep_pocket(op, tool, tp, em, here, reg, first, allowed, step, tol, qs)
+        if not getattr(op, 'sweep_texture', False):
+            tell_ridges(tp, op, tool, em.moves, first.buffer(r, quad_segs=qs), step, op_levels(op, tool)[-1], r, qs)
         return
     # anneaux concentriques, du bord vers le centre ; chacun décalé depuis
     # la région d'origine (décaler un décalage accumule les sommets)
@@ -5711,6 +5755,7 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
             with progress.span(gi / len(groups), (gi + 1) / len(groups)):
                 mill_rings(em, order, zs, allowed, ramp_angle_of(op) if op.ramp else None, inside=inside,
                            helix=float(getattr(op, 'ramp_helix', 0.0) or 0.0), only=zi, link_angle=link)
+    tell_ridges(tp, op, tool, em.moves, first.buffer(r, quad_segs=qs), step, zs[-1], r, qs)
     tp.cycles = [] if limited or not cycle_faithful(op, tool, 'poche') else shape_cycles(
         doc, op, 'poche', abs(op.depth), op.step_down or tool.step_down, int(round((tool.stepover or 0.4) * 100)),
         tool.diameter)
@@ -7240,6 +7285,10 @@ def old_paths(setup, toolpaths) -> set:
     known = {o.id for o in setup.operations}
     sharp = {o.id for o in setup.operations if o.kind in ('contour', 'laser_decoupe') and o.side != 'sur' and
              float(getattr(o, 'corner_round', 0.0) or 0.0) > 0}      # angles arrondis d'avant le 25/12 : à revoir
+    # un parcours vide pour une autre raison (aucun contour fermé, aucun outil…) l'est encore : le dire à recalculer
+    # faisait tout recalculer à chaque écriture, sans fin
+    sharp -= {tp.op_id for tp in toolpaths
+              if not tp.moves and not any('outil trop gros' in str(w) for w in tp.warnings)}
     cut = {o.id for o in setup.operations if getattr(o, 'restart_sig', '')}      # morceau d'une reprise, gardé sans le
     from .edit import rapid_into_cut                     # inversé avant le 24/12 : descente rapide dans la matière
     return {tp.op_id for tp in toolpaths if tp.op_id in known and (

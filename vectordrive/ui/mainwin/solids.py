@@ -10,6 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from ...core.document import Shape
+from ...core.progress import Cancelled
 from ..canvas import _leaves
 from ...i18n import tr
 
@@ -61,7 +62,7 @@ class SolidsMixin:
     def _made_solids(self, title: str, jobs: list) -> list | None:
         """Les formes de `SO.made_shapes`, calcul suivi (avancement, Annuler) ; None : annulé."""
         from ...core import solids as SO
-        from ..progress import Cancelled, run
+        from ..progress import run
         tool = self.canvas.current_tool_index
         try:
             return run(self, title, SO.made_shapes, [(*job, tool) for job in jobs])
@@ -133,7 +134,7 @@ class SolidsMixin:
                        ('margin', float, 1.0, tr('Fond autour (mm)'))], params=params)
         if p is None:
             return None
-        from ..progress import Cancelled, run
+        from ..progress import run
         try:
             H, x0, y1, res = run(self, tr('Volume en relief'), SO.heights, vols, float(p['resolution']),
                                  float(p['margin']))
@@ -146,6 +147,7 @@ class SolidsMixin:
     def relief_to_solid(self, params: dict | None = None) -> list:
         """Reliefs choisis → volumes (dessus aux hauteurs du relief, socle
         dessous) ; les reliefs restent."""
+        from ...core import progress
         from ...core import galbe as GB
         from ...core import solids as SO
         from ...core.document import Image
@@ -160,18 +162,26 @@ class SolidsMixin:
                        ('max_cells', int, 250_000, tr('Points du relief au plus (allège le volume)'))], params=params)
         if p is None:
             return []
-        out = []
-        for img in imgs:
+        from ..progress import run
+        tool = self.canvas.current_tool_index
+
+        def shape(img, name):
             got = GB.decode(img)
             if got is None:
-                continue
+                return None
             H, x0, y1, res = got
+            s = SO.from_heightmap(H, x0, y1, res, float(p['floor']), int(p['max_cells']), name)
+            progress.check()
+            return SO.make_shape(s, tool)
+        out = []
+        for img in imgs:
             try:
-                out.append(SO.from_heightmap(H, x0, y1, res, float(p['floor']), int(p['max_cells']),
-                                             img.name or tr('Relief')))
+                out.append(run(self, tr('Relief en volume'), shape, img, img.name or tr('Relief')))
+            except Cancelled:
+                return []
             except SO.SolidError as ex:
                 self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
-        return self._put_solids(out)
+        return self._put_solids([s for s in out if s is not None])
 
     def solid_import(self, path: str | None = None) -> list:
         """Un STL ajouté au dessin comme volume (maillage fermé exigé)."""
@@ -198,17 +208,30 @@ class SolidsMixin:
         from ...core import solids as SO
         return [(it, s) for it in self.canvas.selection if (s := SO.of_item(it)) is not None]
 
+    def _carried(self, solids: list) -> list:
+        """`SO.carried` de chaque volume, calcul suivi s'il y a de quoi attendre ; lève `Cancelled`."""
+        from ...core import solids as SO
+        if sum(len(s.tris) for s in solids) < 20_000:
+            return SO.carried_all(solids)
+        from ..progress import run
+        return run(self, tr('Volumes 3D'), SO.carried_all, solids)
+
     def _swap_solids(self, mapping: list, extra_items: list = ()) -> list:
         """Chaque forme de `mapping` [(forme, [volumes])] remplacée, à sa
         place, par ses volumes (aucun : supprimée) ; `extra_items` ajoutés au
         calque actif. Annulable ; rend les nouvelles formes."""
         from ...core import solids as SO
+        flat = [s for _it, sols in mapping for s in sols]
+        try:                                             # avant de toucher au dessin : annulé, rien n'a changé
+            made = iter(self._carried(flat))
+        except Cancelled:
+            return []
         self.push_undo()
         repl = {}
         for it, sols in mapping:
-            news = [SO.with_solid(it, sols[0])] if sols else []
+            news = [SO.with_solid(it, sols[0], next(made))] if sols else []
             for s in sols[1:]:
-                sh = SO.make_shape(s, it.tool)
+                sh = SO.make_shape(s, it.tool, next(made))
                 sh.name = it.name
                 news.append(sh)
             repl[id(it)] = news
@@ -678,7 +701,7 @@ class SolidsMixin:
                        ('delete', bool, True, tr('Remplacer les profils par les volumes'))], params=params)
         if p is None:
             return []
-        from ..progress import Cancelled, run
+        from ..progress import run
         jobs = [('balayage', path_item.path.contours[0],
                  (prof.path, float(p['z']), float(p['twist']), float(p['scale_end'])),
                  prof.name or tr('Balayage'), self.canvas.current_tool_index) for prof in profiles]

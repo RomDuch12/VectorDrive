@@ -279,6 +279,7 @@ KNOWN = {
     ('core/galbe.py', '_inside'): (1, NEW),
     ('core/intersect.py', '_Flat.poly'): (1, 'une recherche, un seul fil'),
     ('core/stepdraw.py', 'nesting'): (1, NEW),
+    ('core/vol_native.py', 'inside'): (1, 'la région de `galbe._inside`, son seul appelant : faite pour cet appel'),
     ('core/stock2d.py', 'StockArea.inside'): (1, 'brut gardé par la fenêtre de simulation : une copie'),
     ('core/sweep.py', '_inside.part'): (1, 'une copie par fil'),
     ('io/dxf.py', '_drop_fills.line'): (1, NEW),

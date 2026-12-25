@@ -95,6 +95,10 @@ def _edt(inside):
     """Distance (pixels) de chaque pixel intérieur au plus proche pixel
     extérieur (transformée exacte, séparable : colonnes puis lignes)."""
     import numpy as np
+    from . import progress, vol_native
+    got = vol_native.edt(inside)
+    if got is not None:
+        return got
     ny, nx = inside.shape
     big = float(nx + ny)
     g = np.where(inside, big, 0.0)
@@ -106,6 +110,7 @@ def _edt(inside):
     diff2 = (xs[:, None] - xs[None, :]) ** 2
     out = np.empty((ny, nx))
     for y in range(ny):
+        progress.step(y, ny)
         out[y] = np.min(g[y][None, :] ** 2 + diff2, axis=1)
     return np.sqrt(out)
 
@@ -120,9 +125,17 @@ def _grid(bounds, res: float):
 def _inside(region, x0, y1, nx, ny, res):
     import numpy as np
     import shapely
-    XX, YY = np.meshgrid(x0 + (np.arange(nx) + 0.5) * res, y1 - (np.arange(ny) + 0.5) * res)
+    from . import progress, vol_native
+    got = vol_native.inside(region, x0, y1, nx, ny, res)
+    if got is not None:
+        return got
+    xs, ys = x0 + (np.arange(nx) + 0.5) * res, y1 - (np.arange(ny) + 0.5) * res
     shapely.prepare(region)
-    return shapely.contains_xy(region, XX, YY)
+    out = np.zeros((ny, nx), bool)
+    for j in range(0, ny, 32):                            # par bandes : Annuler arrête aussi ce calcul
+        progress.step(j, ny)
+        out[j:j + 32] = shapely.contains_xy(region, *np.meshgrid(xs, ys[j:j + 32]))
+    return out
 
 
 def ridge_distance(d, max_iter: int = 4000):
@@ -288,12 +301,18 @@ def smooth(img, passes: int = 1, region=None):
     """Lissage (TypeArt) : moyenne 3 × 3 répétée `passes` fois, sur tout le
     galbe ou dans `region` ; nouvelle image."""
     import numpy as np
+    from . import progress, vol_native
     got = decode(img)
     if got is None:
         return None
     H, x0, y1, res = got
     zone = _inside(region, x0, y1, H.shape[1], H.shape[0], res) if region is not None else None
-    for _ in range(max(0, int(passes))):
+    for k in range(max(0, int(passes))):
+        progress.step(k, int(passes))
+        new = vol_native.mean(H, zone)
+        if new is not None:
+            H = new
+            continue
         P = np.pad(H, 1, mode='edge')
         S = sum(P[1 + dy:P.shape[0] - 1 + dy, 1 + dx:P.shape[1] - 1 + dx]
                 for dy in (-1, 0, 1) for dx in (-1, 0, 1)) / 9.0
