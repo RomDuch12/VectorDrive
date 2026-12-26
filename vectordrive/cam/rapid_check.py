@@ -711,7 +711,7 @@ def check_toolpaths(toolpaths, setup, doc=None, *, settings=None, heights=None, 
 
 
 def check_output(toolpaths=(), setup=None, doc=None, files=(), *, box=None, top=None, settings=None, heights=None,
-                 heights_by_op=None, rules=None, max_cells: int = MAX_CELLS) -> list:
+                 heights_by_op=None, rules=None, tools=None, max_cells: int = MAX_CELLS) -> list:
     """Les cas d'une sortie, sans jamais lever d'exception (Annuler excepté ; programme illisible : un cas
     « relecture », les parcours vérifiés à sa place ; parcours en défaut : un cas « erreur », rien de vérifié, ou
     « parcours », un avis, si le programme écrit, relu, n'avait rien à vérifier — pas s'il a été écarté faute de Z
@@ -719,7 +719,8 @@ def check_output(toolpaths=(), setup=None, doc=None, files=(), *, box=None, top=
     rapides du programme écrit `files` [(nom, texte)] relu s'il en a de vérifiables (ce qui va à la machine), sinon
     ceux des parcours — un même rapide n'est compté qu'une fois. `box`, `top` : brut dans le repère du programme
     (`top` None : celui des parcours) ; `heights` : Z de sécurité du programme (sinon ceux des opérations) ;
-    `heights_by_op` : ceux des parcours ; `rules` : correspondances des chemins (`cam.ncpaths`)."""
+    `heights_by_op` : ceux des parcours ; `rules` : correspondances des chemins (`cam.ncpaths`) ; `tools` : l'outil des
+    programmes qui n'en nomment aucun (`file_tools`)."""
     from ..core.progress import Cancelled
     from .postcheck import is_program
     out, checked, read = [], False, False
@@ -729,7 +730,7 @@ def check_output(toolpaths=(), setup=None, doc=None, files=(), *, box=None, top=
             if top is None:
                 top = material_of(doc, setup, list(toolpaths or ()))[1] if doc is not None else 0.0
             runs, issues, b, t = _program_runs(progs, setup, box=box, top=top, heights=heights, settings=settings,
-                                               rules=rules, toolpaths=toolpaths)
+                                               rules=rules, toolpaths=toolpaths, tools=tools)
             out += issues
             live = [r for r in runs if r.steps]
             if live and not all(is_flat(r, None, _top_of(b, t)) for r in live):
@@ -781,6 +782,53 @@ def _setup_tool(setup, ref: str = '', name: str = '', number: int = 0):
     return None
 
 
+def _plain(text: str, ascii_first: bool) -> str:
+    """`text` comme les posts l'écrivent dans un nom d'outil : lettres, chiffres et « _ », les accents ôtés ou non."""
+    if ascii_first:
+        import unicodedata
+        text = ''.join(c for c in unicodedata.normalize('NFKD', text) if ord(c) < 127)
+    return re.sub('[^A-Za-z0-9]+', '_', text).strip('_').lower()
+
+
+def _shape(tool) -> tuple:
+    return tool.kind, tool.diameter, tool.tip, tool.angle, repr(getattr(tool, 'profile', None))
+
+
+def _written_tool(setup, name: str):
+    """L'outil du réglage FAO dont le programme porte le nom écrit par les posts (numéro et nom, « 1_Fraise_a_graver »
+    ou « T1_Fraise_a_graver », suivi de « _2 » pour un second du même nom) ; None : aucun, ou plusieurs de formes
+    différentes. Sans référence, l'outil n'était pas reconnu (26/12) : la carte le prenait pour un fil de 0,2 mm, un
+    surfaçage n'y enlevait presque rien, et tout ce qui le suivait était bloqué à tort."""
+    want = re.sub('_+', '_', name).strip('_').lower()
+    if not want:
+        return None
+    names = [(t, {_plain(f'{pre}{t.number} {t.name}', first) for pre in ('', 'T') for first in (True, False)})
+             for t in getattr(setup, 'tools', None) or ()]
+    for w in (want, re.sub(r'_\d+$', '', want)):
+        found = [t for t, mine in names if w in mine]
+        if found:
+            return found[0] if len({_shape(t) for t in found}) == 1 else None
+    return None
+
+
+def file_tools(files, groups, setup) -> dict:
+    """{nom de fichier : outil} des programmes `files` [(nom, texte)] dont tous les parcours ont le même outil ;
+    `groups` : [(suffixe, parcours)] (`post.program_groups`). Pour les machines sans changeur, dont le programme ne dit
+    pas l'outil (26/12 : il y était pris pour un fil de 0,2 mm)."""
+    out = {}
+    for name, _text in files or ():
+        stem = pathlib.Path(str(name)).stem
+        best, mine = -1, None
+        for suffix, part in groups:                      # (la fiche peut ajouter son propre bout : « _1 », « b »)
+            if len(suffix) > best and (not suffix or re.search(rf'_{re.escape(suffix)}_?\w{{0,3}}$', stem, re.I)):
+                best, mine = len(suffix), part
+        used = {tp.tool_id for tp in mine or () if tp.moves}
+        tool = setup.tool(used.pop()) if len(used) == 1 else None
+        if tool is not None:
+            out[name] = tool
+    return out
+
+
 def check_program(files, setup=None, *, path=None, box=None, top: float = 0.0, heights=None, settings=None,
                   rules=None, max_cells: int = MAX_CELLS) -> list:
     """Les cas des rapides du programme écrit `files` [(nom, texte)], relu (ISO, Heidenhain, SimPL) ; `path` : le
@@ -794,7 +842,7 @@ def check_program(files, setup=None, *, path=None, box=None, top: float = 0.0, h
 
 
 def _program_runs(files, setup=None, *, path=None, box=None, top: float = 0.0, heights=None, settings=None,
-                  rules=None, toolpaths=()) -> tuple:
+                  rules=None, toolpaths=(), tools=None) -> tuple:
     """(suites, cas propres de la lecture, brut, haut du brut) du programme écrit `files` (voir `check_program`) ;
     programme écarté faute de Z : un avis « sans_z », sauf pour une sortie sans Z connue (`known_no_z` du réglage
     et des parcours `toolpaths`)."""
@@ -813,7 +861,8 @@ def _program_runs(files, setup=None, *, path=None, box=None, top: float = 0.0, h
             stock = stock or rd.stock
         else:
             known = known_no_z(setup, toolpaths) if known is None else known     # une fois (post : peut-être lu)
-            got = _nc_runs(text, name, setup, heights, cycles=not known)        # fil, laser : un cycle seul, pas un Z
+            got = _nc_runs(text, name, setup, heights, cycles=not known,        # fil, laser : un cycle seul, pas un Z
+                           tool=(tools or {}).get(name))
             if got is not None:
                 runs += got
             elif not known:                              # aucun Z, fraisage ou nature inconnue : écarté, mais dit
@@ -821,7 +870,8 @@ def _program_runs(files, setup=None, *, path=None, box=None, top: float = 0.0, h
                                                                      'rapides ne sont pas vérifiés.'))
     if box is None and stock is not None:
         box = stock if _covers(stock, runs) else None
-        top = stock[5] if box is not None else top
+        # l'en-tête donne la plaque : le brut réglé plus haut qu'elle reste (26/12 : sortie tournée, rapides muets)
+        top = max(stock[5], top) if box is not None and top > 0 else stock[5] if box is not None else top
     return runs, issues, box, top
 
 
@@ -864,12 +914,13 @@ def _covers(stock, runs) -> bool:
         max(ys) <= stock[4] + 1.0
 
 
-def _nc_runs(text: str, name: str, setup, heights: Heights, cycles: bool = True) -> list | None:
+def _nc_runs(text: str, name: str, setup, heights: Heights, cycles: bool = True, tool=None) -> list | None:
     """Suites d'un programme ISO ou Heidenhain (lignes : `tp.lines`), lu par `ncread.read_iso` / `read_heidenhain`,
     ou par le lecteur du plugin que `ncread.dialect` désigne, appelé directement (`fn(texte, nom)`) — jamais
     `ncread.read`, qui charge Mes outils, les bibliothèques et les alias à chaque appel. Outil laser, ISO ou
     Heidenhain sans Z (`has_z` : fil écrit en .nc, relu à Z 0, qui paraîtrait dans une surépaisseur) : None (dit
-    par l'appelant, cas « sans_z ») ; `cycles` : voir `has_z`."""
+    par l'appelant, cas « sans_z ») ; `cycles` : voir `has_z` ; `tool` : l'outil d'un programme qui n'en nomme aucun."""
+    alone = tool
     tp = _read_nc(text, name, cycles)
     if tp is None:
         return None
@@ -888,6 +939,8 @@ def _nc_runs(text: str, name: str, setup, heights: Heights, cycles: bool = True)
             continue
         info = infos.get(labels[k], {}) if labels[k] else {}
         tool = _setup_tool(setup, name=str(info.get('name', '')), number=int(info.get('number', 0) or 0))
+        if tool is None and not labels[k]:
+            tool = alone
         if getattr(tool, 'kind', '') in NO_Z_TOOLS:
             continue                                     # laser : sans Z réel
         tname = tool.name if tool is not None else labels[k]
@@ -1192,7 +1245,8 @@ class _SimplReader:
         if d is None:
             d = ctx['desc'].get(value if kind == 'name' else note, {})
         name = (d.get('Name') or note or value).strip()
-        tool = _setup_tool(self.setup, ref=ref or str(d.get('ArticleNr', '')), name=name) or _tool_of_desc(d, ctx['k'])
+        tool = _setup_tool(self.setup, ref=ref or str(d.get('ArticleNr', '')), name=name) \
+            or _tool_of_desc(d, ctx['k']) or _written_tool(self.setup, name)
         self.tool, self.tool_name = tool, (tool.name if tool is not None and tool.name else name)
         self.run = Run(ctx['name'], self.tool, self.tool_name, self.heights, [], continuous=False)
         self.runs.append(self.run)

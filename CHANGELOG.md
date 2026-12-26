@@ -9713,3 +9713,8 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Reprise d'un taraudage à la fraise après une casse : elle refait des filets entiers, depuis l'axe du trou. Reprendre au milieu d'un filet plongeait l'outil dans la paroi, et finir au milieu le remontait en rapide dans les filets.
 - Surfaçage au cône ou à la boule d'un brut plus haut que la plaque : les crêtes laissées entre les passes comptent. Les cycles de perçage, de taraudage et d'ébavurage de la commande Datron descendaient en rapide dedans, parfois sans avis. Rien ne change après une fraise droite.
 - Dessin enregistré : une reprise d'usinage sur une zone surfacée n'est plus recalculée à chaque écriture, et un surfaçage gardé dont les rapides passent trop bas est recalculé.
+### v1.360.0 — Vérification des rapides : les outils du programme écrit sont reconnus
+
+- Outil sans référence fabricant : le programme SimPL l'appelle par son nom, et la vérification ne le reconnaissait pas. Un surfaçage n'y comptait presque pas, et la poche ou le perçage d'après était signalé « dans la matière » à tort dans un brut plus haut que la plaque. À l'inverse, un outil large qui descendait contre le brut passait sans avis.
+- Machine sans changeur d'outil, un programme par parcours : même correction, l'outil est celui du parcours.
+- Sortie tournée ou en miroir avec un brut plus haut que la plaque : un rapide dans la surépaisseur est maintenant signalé. L'en-tête du programme ramenait le haut du brut à celui de la plaque.

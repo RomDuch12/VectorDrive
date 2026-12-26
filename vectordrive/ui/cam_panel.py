@@ -10241,7 +10241,7 @@ class CamPanel(QWidget):
         — un même rapide n'est compté qu'une fois. Calcul suivi (avancement, Annuler) ; les réglages sont lus ici,
         pas dans le calcul. Annuler (cas « annule ») ou une erreur (cas « erreur ») : rien n'est vérifié, la
         sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : sans plaque, haut du brut gardé."""
-        from ..cam import ncpaths
+        from ..cam import ncpaths, post
         from ..cam import rapid_check as RC
         from .progress import Cancelled, run
         s = self.setup()
@@ -10252,8 +10252,11 @@ class CamPanel(QWidget):
             ops = [o for o in s.operations if getattr(o, 'enabled', True)]
             heights = RC.safe_heights(None, st, ops=ops or None)
             rules = ncpaths.mappings()
+            mine = list(tps or self.toolpaths or ())
+            tools = RC.file_tools(files, post.program_groups(mine, s.program_group, self._plan_of_path,
+                                                             lot_of=self.lot_of()), s) if files else None
             box = self.rapid_box()
-            placed = RC.placed_stock(self.doc, s, list(tps or self.toolpaths or ()), self.program_origin())
+            placed = RC.placed_stock(self.doc, s, mine, self.program_origin())
             top = RC.material_of(self.doc, s, list(tps or ()))[1] if placed is None else placed.top
             if normal:                                   # tout est enroulé sur la même pièce ronde : c'est elle le brut
                 from ..cam.wrap import round_stock
@@ -10263,7 +10266,7 @@ class CamPanel(QWidget):
                 box, top = (box, top) if got is None else (got, got.top)
             return run(self.win, tr('Vérification des rapides'), RC.check_output, list(tps or ()), s,
                        self.doc if normal else None, list(files or ()), box=box, top=top, heights=heights,
-                       heights_by_op=by_op, rules=rules)
+                       heights_by_op=by_op, rules=rules, tools=tools)
         except Cancelled:
             return [RC.Issue('annule', detail='Vérification des rapides annulée : les rapides ne sont pas vérifiés.')]
         except Exception as ex:                          # noqa: BLE001 — dite ; bloque si F10 « bloquer »
