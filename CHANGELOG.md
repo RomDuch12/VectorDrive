@@ -9706,3 +9706,10 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Gamme écrite en un seul programme, étape à un niveau plus bas dans un brut plus haut que la plaque : les rapides restent au-dessus du brut.
 - Vérification des programmes ISO : un en-tête sans cote Z, ou un retour en cotes machine (« G53 Z0 »), n'est plus pris pour une descente à Z 0. Les avis à tort disparaissent, et une approche trop basse juste après est vue.
 - Les parcours d'un dessin enregistré avant cette version et concernés par le premier défaut sont recalculés avant l'écriture.
+### v1.359.0 — Vérification des rapides dans le brut réglé, reprise d'un taraudage
+
+- Vérification avant l'écriture : le brut réglé (marges, contour dessiné, brut 3D) est maintenant celui du contrôle, et non plus la seule plaque. Une descente rapide dans le brut à côté de la plaque passait sans avis ; à l'inverse, un brut plus petit que la plaque donnait des avis à tort.
+- Brut 3D autour d'une pièce choisie dans une opération, sans que le dessin vienne d'un fichier 3D : ce brut est pris en compte par la simulation et par les contrôles. Avant, il était ignoré sans rien dire.
+- Reprise d'un taraudage à la fraise après une casse : elle refait des filets entiers, depuis l'axe du trou. Reprendre au milieu d'un filet plongeait l'outil dans la paroi, et finir au milieu le remontait en rapide dans les filets.
+- Surfaçage au cône ou à la boule d'un brut plus haut que la plaque : les crêtes laissées entre les passes comptent. Les cycles de perçage, de taraudage et d'ébavurage de la commande Datron descendaient en rapide dedans, parfois sans avis. Rien ne change après une fraise droite.
+- Dessin enregistré : une reprise d'usinage sur une zone surfacée n'est plus recalculée à chaque écriture, et un surfaçage gardé dont les rapides passent trop bas est recalculé.

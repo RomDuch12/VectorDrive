@@ -198,13 +198,24 @@ def of_setup(setup) -> Stock3D:
     return from_dict(getattr(setup, 'stock3d', None))
 
 
+def _extent(model) -> tuple | None:
+    """(x0, y0, z0, x1, y1, z1) des triangles de `model` ; None : aucun. Gardée avec lui tant que c'est le même tableau
+    (jamais retouché sur place) : 0,15 s par million de triangles, à chaque vérification des rapides (25/12)."""
+    memo = getattr(model, '_extent', None)
+    if memo is None or memo[0] is not model.triangles:
+        t = np.asarray(model.triangles, dtype=np.float64).reshape(-1, 3)
+        memo = (model.triangles, (*t.min(axis=0), *t.max(axis=0)) if len(t) else None)
+        try:
+            model._extent = memo
+        except AttributeError:                           # (modèle sans place pour elle : refaite)
+            pass
+    return memo[1]
+
+
 def box_for(doc, setup, model) -> StockBox | None:
     """Brut du réglage FAO placé autour de `model` (la pièce posée)."""
     st = of_setup(setup)
     if not st.active() or model is None:
         return None
-    t = np.asarray(model.triangles, dtype=np.float64)
-    if not len(t):
-        return None
-    lo, hi = t.reshape(-1, 3).min(axis=0), t.reshape(-1, 3).max(axis=0)
-    return resolve(st, (lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]), getattr(doc, 'plate', None))
+    box = _extent(model)
+    return None if box is None else resolve(st, box, getattr(doc, 'plate', None))

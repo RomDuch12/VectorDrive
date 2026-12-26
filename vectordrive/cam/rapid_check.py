@@ -631,6 +631,29 @@ def material_of(doc, setup, toolpaths=()):
     return None, 0.0
 
 
+class PlacedStock:
+    """Un brut du dessin (`inside`, `top`) dans le repère du programme, dont le zéro est `origin`."""
+
+    def __init__(self, stock, origin=None):
+        self.stock, self.top = stock, max(0.0, float(getattr(stock, 'top', 0.0) or 0.0))
+        self.origin = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
+
+    def inside(self, x, y):
+        return self.stock.inside(x + self.origin[0], y + self.origin[1])
+
+
+def placed_stock(doc, setup, toolpaths=(), origin=None) -> PlacedStock | None:
+    """Le brut du réglage FAO (marges autour de la plaque, contour dessiné, brut d'une pièce 3D) dans le repère du
+    programme écrit ; None : aucun, la matière est la plaque. Avant le 25/12 le programme relu n'était jugé que contre
+    la plaque : un rapide dans le brut à côté d'elle passait sans un mot."""
+    from .simulate import stock_of
+    try:
+        stock = stock_of(doc, setup, toolpaths)
+    except Exception:                                    # noqa: BLE001 — brut illisible : la plaque (`material_of`)
+        return None
+    return None if stock is None else PlacedStock(stock, origin)
+
+
 def no_z(tp, op=None, tool=None) -> bool:
     """Parcours sans Z réel à vérifier : électroérosion à fil, laser (opération ou outil)."""
     from .wire_edm import is_wire

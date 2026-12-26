@@ -69,6 +69,31 @@ def choose(op, moves: list, start: int, end: int) -> None:
     op.restart_from, op.restart_to, op.restart_sig = int(start), int(end), signature(moves)
 
 
+def threads(op, moves: list, start: int, end: int) -> tuple:
+    """Taraudage à la fraise : du début du filet où l'on reprend à la fin de celui où l'on finit. La fraise à fileter
+    est plus large que sa tige : descendre droit au milieu d'un filet, ou en remonter en rapide, coupe la paroi du trou
+    (25/12). Ailleurs, les mouvements choisis : l'outil est déjà passé au-dessus d'eux."""
+    if op.kind != 'taraudage':
+        return start, end
+    while start > 0 and moves[start - 1].kind != 'rapid':
+        start -= 1
+    if moves[end - 1].kind != 'rapid':                   # (fini à une entrée, dans l'axe : la remontée est libre)
+        while end + 1 < len(moves) and moves[end + 1].kind != 'rapid':
+            end += 1
+    return start, end
+
+
+def mid_thread(op, tp) -> bool:
+    """Un taraudage gardé d'avant le 25/12 dont la reprise coupe un filet : à recalculer."""
+    span = current(op, full_moves(tp)) if op.kind == 'taraudage' and tp.uncut is not None else None
+    if span is None or not tp.moves:
+        return False
+    moves = listed(op, full_moves(tp))
+    first, last = (moves[i] for i in threads(op, moves, *span))
+    a, b = tp.moves[0], tp.moves[-1]
+    return max(abs(a.x - first.x), abs(a.y - first.y), abs(b.x - last.x), abs(b.y - last.y)) > 1e-6
+
+
 def forget(op) -> None:
     op.restart_from, op.restart_to, op.restart_sig = 0, 0, ''
 
@@ -116,6 +141,7 @@ def apply(op, tp) -> bool:
         return False
     start, end = span
     moves = listed(op, tp.moves)
+    start, end = threads(op, moves, start, end)
     up = raised(op, moves)                              # dégagements au-dessus de la matière relevée
     all_in = entries(moves, up)
     tp.uncut = (tp.moves, tp.cycles, tp.unfaced)

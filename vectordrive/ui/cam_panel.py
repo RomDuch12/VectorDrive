@@ -3765,6 +3765,8 @@ class CamPanel(QWidget):
                         t = tools.get(str(d.get('tool_id')))
                         faced = faced + [[z, d.get('depth') if z else 0, t is not None, (t or {}).get('kind'),
                                           d.get('setup_face') or '', d.get('body3d', -1), d.get('wrap') or '']]
+                        if (t or {}).get('kind') in ('boule', 'conique', 'foret', 'profil'):     # (ses crêtes)
+                            faced[-1] += [d.get('depth'), strategies._digest(t)]
         state = (strategies._doc_signature(doc), strategies._digest(rest), ops)
         if state[0] is None or state[1] is None or None in ops.values():
             return ('?', next(_UNIQUE))
@@ -10235,7 +10237,7 @@ class CamPanel(QWidget):
 
     def rapid_issues(self, tps, files=None) -> list:
         """Les rapides suspects (cam.rapid_check, demande du 02/12) : ceux du programme écrit `files` [(nom, texte)]
-        relu s'il en a de vérifiables (le brut : la plaque dans le repère du programme), sinon ceux des parcours `tps`
+        relu s'il en a de vérifiables (brut réglé, sinon plaque, au zéro du programme), sinon ceux des parcours `tps`
         — un même rapide n'est compté qu'une fois. Calcul suivi (avancement, Annuler) ; les réglages sont lus ici,
         pas dans le calcul. Annuler (cas « annule ») ou une erreur (cas « erreur ») : rien n'est vérifié, la
         sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : sans plaque, haut du brut gardé."""
@@ -10251,9 +10253,11 @@ class CamPanel(QWidget):
             heights = RC.safe_heights(None, st, ops=ops or None)
             rules = ncpaths.mappings()
             box = self.rapid_box()
-            top = RC.material_of(self.doc, s, list(tps or ()))[1]
+            placed = RC.placed_stock(self.doc, s, list(tps or self.toolpaths or ()), self.program_origin())
+            top = RC.material_of(self.doc, s, list(tps or ()))[1] if placed is None else placed.top
             if normal:                                   # tout est enroulé sur la même pièce ronde : c'est elle le brut
                 from ..cam.wrap import round_stock
+                box = placed or box
                 used = {tp.op_id for tp in tps or () if tp.moves}
                 got = round_stock([o for o in ops if o.id in used or not used], self.doc.plate, self.program_origin())
                 box, top = (box, top) if got is None else (got, got.top)

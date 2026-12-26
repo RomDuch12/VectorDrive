@@ -66,7 +66,8 @@ def stock_of(doc, setup, toolpaths=()):
     parcours de la prise du dessin ; None sans brut, sans pièce 3D, ou si
     un parcours est d'une autre prise (pièce retournée, corps seul : autre
     repère). Sans pièce 3D (ou sans son brut), le brut du dessin 2D (`core.stock2d`, réponse 20 du 14/11) : plaque ou
-    contour dessiné, marges, surépaisseur au-dessus de la plaque."""
+    contour dessiné, marges, surépaisseur au-dessus de la plaque. La pièce 3D : celle d'où vient le dessin, sinon celle
+    d'un fichier choisi dans une opération (25/12 : le brut autour d'elle n'était vu ni ici ni par les contrôles)."""
     from ..core import stock2d, stock3d
     if doc is None:
         return None
@@ -85,6 +86,12 @@ def stock_of(doc, setup, toolpaths=()):
         box = stock3d.box_for(doc, setup, mill3d.op_model(doc, Operation(kind='surface3d')))
         if box is not None:
             return box
+        used = [ops.get(tp.op_id) for tp in toolpaths] or [o for o in ops.values() if o.enabled]
+        for op in used:
+            if op is not None and op.kind.endswith('3d') and op.model_path and WS.op_setup(op, doc) == ('', -1):
+                box = stock3d.box_for(doc, setup, mill3d.op_model(doc, op))
+                if box is not None:
+                    return box
     if s2 and any(getattr(tp, 'stock', None) for tp in toolpaths):   # programme relu avec son brut : le sien
         return None
     return stock2d.box_for(doc, setup) if s2 else None

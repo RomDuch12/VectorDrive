@@ -1837,11 +1837,13 @@ LOW_NOTES = ('dégagement bas sur la zone surfacée', 'dégagement bas sur la zo
 
 
 def flat_floor(op, tool) -> bool:
-    """Le parcours de `op` laisse-t-il un fond plat, vidé partout où son outil est passé ? Un surfaçage : oui ; une
+    """Le parcours de `op` laisse-t-il un fond plat, vidé partout où son outil est passé ? Un surfaçage : oui, sans
+    crêtes ; une
     poche : à la fraise seulement (un cône ou une boule laissent un fond plus étroit que leur diamètre), et si elle
     vide tout (`clears_all` : ni texture, ni balayage sans tour du contour)."""
     if op.kind == 'surfacage':
-        return True
+        from .travel import crest
+        return tool is None or tool.kind == 'laser' or crest(tool) <= 0      # (25/12 : liaison basse dans ses crêtes)
     return op.kind == 'poche' and tool is not None and tool.kind == 'fraise' and clears_all(op, tool)
 
 
@@ -7328,14 +7330,15 @@ def _under_left(doc, setup, op, tp) -> bool:
     """Un parcours gardé d'avant le 25/12, calculé comme si le surfaçage d'avant avait mis le dessus à Z 0 alors qu'il
     laisse de la matière (`travel.faced_top`) : un cycle machine, ou un rapide sous ce reste là où rien n'est coupé."""
     from . import restart
-    top = 0.0 if op.kind == 'surfacage' or not any(
+    top = 0.0 if not any(
         o.kind == 'surfacage' and o.enabled for o in setup.operations) else stock_top(doc, setup, op)
     if top <= 0:
         return False
     if any(c.get('kind') != 'instruction' for c in (tp.cycles if tp.uncut is None else tp.uncut[1]) or ()):
         return True
     cut = set()
-    for m in tp.unfaced or restart.full_moves(tp):       # (sans les liaisons baissées sur une zone surfacée)
+    raw = tp.unfaced if tp.uncut is None else tp.uncut[2]        # (reprise : 25/12, sinon recalculé sans fin)
+    for m in raw or restart.full_moves(tp):              # sans les liaisons baissées sur une zone surfacée
         at = (round(m.x, 3), round(m.y, 3))
         if m.kind != 'rapid':
             cut.add(at)
@@ -7367,6 +7370,7 @@ def old_paths(setup, toolpaths, doc=None) -> set:
         tp.uncut is None and (OLD_PATH in tp.warnings or tp.op_id in cut and any(
             w.startswith(restart.NOTE + ' :') for w in tp.warnings)))} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths) if _old_moves(op, tool, restart.full_moves(tp)) or
+         restart.mid_thread(op, tp) or
          doc is not None and _under_left(doc, setup, op, tp)} | \
         {op.id for tp, op, tool in _kept_paths(setup, toolpaths, wrapped=True)
          if tool.kind != 'laser' and tp.moves and _old_wrapped(op, tool, restart.full_moves(tp))}

@@ -53,12 +53,26 @@ class Top(float):
         return self
 
 
+def crest(tool) -> float:
+    """Hauteur au plus des crêtes que cet outil laisse entre deux passes d'un surfaçage (mm) : 0 pour un outil plat ; à
+    la boule, au cône ou à l'outil de forme, son profil à mi-pas (le vrai pas, passes entières, est plus petit).
+    `inf` : les passes ne se touchent pas."""
+    import numpy as np
+    from .advanced import tool_profile
+    from .simulate import drill_cone
+    tool = drill_cone(tool)
+    if tool.kind not in ('boule', 'conique', 'profil'):
+        return 0.0
+    step = max(0.05, (tool.stepover or 0.4) * tool.diameter)     # (celui de `strategies._face_box`)
+    return float(tool_profile(tool, np.array([step / 2]))[0])
+
+
 def faced_top(setup, op, top: float, doc=None) -> float:
     """Le dessus de la matière quand `op` commence, d'un brut dont le haut est à `top` : descendu par les surfaçages
     actifs de toute son emprise (ni objet ni couleur choisis) placés avant elle. Sans Z de départ, un surfaçage part du
     haut du brut et finit à Z 0 ou dessous : 0. Avec, il finit à son Z de départ moins sa profondeur, parfois encore
-    au-dessus de Z 0 (25/12 : les cycles d'après descendaient en rapide dans ce reste). Sans outil, au laser ou dans une
-    autre prise de la pièce, il ne surface rien ici."""
+    au-dessus de Z 0 (25/12 : les cycles d'après descendaient en rapide dans ce reste). À la boule ou au cône, plus haut
+    de ses crêtes (`crest`). Sans outil, au laser ou dans une autre prise de la pièce, il ne surface rien ici."""
     from ..core import workspace as WS
     top = max(0.0, float(top))
     for o in getattr(setup, 'operations', None) or ():
@@ -71,7 +85,8 @@ def faced_top(setup, op, top: float, doc=None) -> float:
                 or WS.op_setup(o, doc) != ('', -1):
             continue
         z = float(getattr(o, 'z_start', 0.0) or 0.0)
-        left = z - abs(o.depth) if z else 0.0
+        rough = crest(tool)
+        left = z - abs(o.depth) + rough if z or rough else 0.0
         top = min(top, left if left > EPS else 0.0)
     return top
 

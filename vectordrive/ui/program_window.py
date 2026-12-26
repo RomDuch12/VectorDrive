@@ -1319,6 +1319,9 @@ class ProgramPanel(QWidget):
             cp = self.win.cam_panel
             h.update(json.dumps(cp.setup().to_dict(), sort_keys=True, default=str).encode('utf-8'))
             h.update(repr(cp.rapid_box()).encode('utf-8'))
+            if (getattr(cp.setup(), 'stock2d', None) or {}).get('kind') == 'contour':        # sa forme, dessinée
+                from ..core import stock2d
+                h.update(repr(stock2d.box_for(cp.doc, cp.setup())).encode('utf-8'))
             for k in ('fao/rapides_seuil', 'fao/z_degagement', 'fao/z_surface', 'fao/z_approche',
                       'fao/chemins_programmes'):
                 h.update(repr(self.win.settings.value(k)).encode('utf-8'))
