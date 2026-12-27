@@ -18,6 +18,7 @@ utilisé sous MIT) — `crates/doc/src/library.rs` (`standard_linetypes`),
 fermés."""
 from __future__ import annotations
 
+import bisect
 import math
 from dataclasses import dataclass, field
 
@@ -200,17 +201,15 @@ class _Walker:
         return self.segs[i].point(self.t_at(i, s - self.starts[i]))
 
     def _index(self, s: float) -> int:
-        i = 0
-        while i + 1 < len(self.segs) and self.starts[i + 1] <= s:
-            i += 1
-        return i
+        return bisect.bisect_right(self.starts, s, 1) - 1
 
     def piece(self, s0: float, s1: float) -> Contour | None:
         """Morceau ouvert du contour entre les abscisses s0 < s1."""
         from .trim import sub_segment
         out = []
-        for i, seg in enumerate(self.segs):
-            a, L = self.starts[i], self.lengths[i]
+        first = max(0, bisect.bisect_left(self.starts, s0) - 1)          # les autres segments sont hors du tiret
+        for i in range(first, bisect.bisect_left(self.starts, s1, first)):
+            seg, a, L = self.segs[i], self.starts[i], self.lengths[i]
             lo, hi = max(s0, a), min(s1, a + L)
             if hi - lo <= 1e-9 or L <= 1e-15:
                 continue

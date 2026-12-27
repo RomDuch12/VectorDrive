@@ -22,7 +22,7 @@ os.environ['VECTORDRIVE_NO_TYPEEDIT'] = '1'
 from PySide6.QtCore import QElapsedTimer, QEventLoop, QTimer  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from vectordrive.core import geom  # noqa: E402
+from vectordrive.core import geom, memory  # noqa: E402
 from vectordrive.core.document import Document, Layer, Shape  # noqa: E402
 
 app = QApplication.instance() or QApplication([])
@@ -311,7 +311,7 @@ class Damaged(Base):
         got = describe(w)[0]
         self.assertEqual(got[k][5], [])                                     # sans ses parcours
         self.assertEqual([t[:5] for t in got], [t[:5] for t in self.ref[0]])
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
     def test_unexpected_error_in_reading_thread(self):
         """Une erreur imprévue dans le fil de lecture : le dessin est dit introuvable, les autres reviennent, la reprise
@@ -479,7 +479,7 @@ class Measure(unittest.TestCase):
         self.assertTrue(w.start_session(copy(folder)))
         w.show()
         app.processEvents()
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
         frozen = gc.get_freeze_count()
         with Beat() as beat:
             n = w.restore_session()
@@ -487,7 +487,7 @@ class Measure(unittest.TestCase):
         self.assertEqual(n, 5)
         self.assertEqual([sum(1 for _ in t.doc.iter_leaves()) for t in w.docs], [12000 + k for k in range(5)])
         self.assertLess(max(beat.gaps), 1.5, BEFORE)                        # avant : 2 à 3 s d'un bloc
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
         self.assertGreater(gc.get_freeze_count(), frozen)
         gc.unfreeze()
         self.assertLess(gc.collect(), 10000)                                # aucun déchet gelé (la fenêtre qui a

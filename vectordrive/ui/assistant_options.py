@@ -765,6 +765,9 @@ def build(dlg, form, parent=None) -> None:
     head.setMinimumHeight(2 * head.fontMetrics().lineSpacing() + 8)
     table.verticalHeader().hide()
     table.setMinimumHeight(160)
+    from .fields import NumberCells
+    for c in (1, 2, 3):                                  # un prix illisible : refusé et dit, sa ligne gardée
+        table.setItemDelegateForColumn(c, NumberCells(table))
 
     def add_row(key: str = '', p=(0.0, 0.0, 0.0)) -> int:
         r = table.rowCount()

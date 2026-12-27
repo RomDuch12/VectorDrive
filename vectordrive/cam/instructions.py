@@ -321,6 +321,67 @@ def params_of(key: str, params: dict | None) -> dict:
     return out
 
 
+#: palpages réglés sur un coin, une arête, un contour : le côté touché, en X et en Y
+CORNER_SIDE = dict(zip(CORNERS, ((-1, -1), (1, -1), (-1, 1), (1, 1))))
+EDGE_SIDE = dict(zip(DIRECTIONS, ((1, 0), (-1, 0), (0, 1), (0, -1))))
+#: réglages par paires (selon X, selon Y) : ceux qui tournent avec leur sens, ceux qui ne font que s'échanger ;
+#: « mesure X : décalage Y » est le long de Y
+_TURNING = (('origin_x_shift', 'origin_y_shift'), ('z_measure_x_shift', 'z_measure_y_shift'),
+            ('y_measure_x_shift', 'x_measure_y_shift'))
+_SWAPPED = (('width_x', 'width_y'), ('stock_x', 'stock_y'))
+
+
+def turned_params(key: str, params: dict | None, turn) -> dict:
+    """Les réglages complets d'un palpage quand la plaque est tournée ou retournée : `turn(dx, dy)`, une direction de la
+    plaque, telle qu'elle est posée. Sa position n'est pas touchée."""
+    p = params_of(key, params)
+    for name, table in (('corner', CORNER_SIDE), ('origin', CORNER_SIDE), ('direction', EDGE_SIDE)):
+        side = table.get(p.get(name))
+        if side is not None:
+            now = tuple(round(v) for v in turn(*side))
+            p[name] = next(k for k, v in table.items() if v == now)
+    for kx, ky in _TURNING:
+        if kx in p:
+            p[kx], p[ky] = (float(v) + 0.0 for v in turn(p[kx], p[ky]))
+    if abs(turn(1.0, 0.0)[1]) > 0.5:                     # un quart de tour échange X et Y
+        for kx, ky in _SWAPPED:
+            if kx in p:
+                p[kx], p[ky] = p[ky], p[kx]
+        for name, values in (('axis', AXES), ('rotation_axis', ROTATION_AXES[1:])):
+            if p.get(name) in values:
+                p[name] = values[1 - values.index(p[name])]
+    return p
+
+
+def probe_seat(key: str, p: dict, origin=None) -> tuple | None:
+    """Ce que le palpage `key`, réglages complets `p`, suppose de la pièce : le côté touché, les cotes, et la place,
+    depuis le zéro du programme `origin`, de ce qui devient l'origine. Le même après avoir tourné ou déplacé la plaque :
+    le palpage est encore juste. None : rien n'en dépend (la surface seule)."""
+    if not key.startswith('palpage_') and key != 'mesure_orientation' or key in ('palpage_z', 'palpage_memorise'):
+        return None
+    ox, oy = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
+    if key == 'mesure_orientation':                      # l'angle seul, sauf si l'origine va sur le premier repère
+        return (_round(p['x1'] - ox), _round(p['y1'] - oy)) if p['set_origin'] else None
+    names = ('corner', 'origin', 'direction', 'axis', 'rotation_axis')
+    sides = tuple(p[k] for k in names if k in p)
+    sizes = tuple(_round(p[k]) for pair in (*_TURNING, *_SWAPPED) for k in pair if k in p)
+    x, y = _round(p['x'] - ox), _round(p['y'] - oy)
+    if key == 'palpage_arete':                           # une arête ne donne que la cote en travers d'elle
+        x, y = (x, None) if p['direction'] in DIRECTIONS[:2] else (None, y)
+    elif key == 'palpage_symetrie':
+        x, y = (x, None) if p['axis'] == AXES[0] else (None, y)
+    if p.get('result') == RESULTS[2] or p.get('rotation_only') and p.get('rotation_offset', 0.0) > 0:
+        x = y = None                                     # ne prend pas l'origine
+    return (*sides, *sizes, x, y)
+
+
+def same_seat(a: tuple | None, b: tuple | None, tol: float = 0.01) -> bool:
+    """Deux `probe_seat` égaux, à `tol` près : une cote arrondie au millième n'est pas un palpage déplacé."""
+    if a is None or b is None or len(a) != len(b):
+        return a is b
+    return all(abs(u - v) <= tol if isinstance(u, float) and isinstance(v, float) else u == v for u, v in zip(a, b))
+
+
 def _round(v: float) -> float:
     return round(float(v), 3) + 0.0
 

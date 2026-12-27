@@ -159,7 +159,7 @@ class SpeedFields(unittest.TestCase):
         le.selectAll()
         QTest.keyClicks(le, '750')
         self.assertEqual(feed.value(), 750.0)
-        with mock.patch('PySide6.QtWidgets.QInputDialog.getItem', return_value=('0', True)):
+        with mock.patch('vectordrive.ui.fields.ask_calc', return_value=('0', True)):
             F.calculate(le)
         self.assertEqual((feed.value(), feed.text()), (0.0, '750'))
         feed.interpretText()                                                  # (la perte du focus ne relit pas
@@ -378,20 +378,20 @@ class SpeedFields(unittest.TestCase):
         le = feed.lineEdit()
         proposed = []
 
-        def same(_parent, _title, _label, items, _cur, _editable):
+        def same(_parent, items, _at=None):
             proposed.append(items[0])
             return items[0], True
         before = self.calc_memory()
-        with mock.patch('PySide6.QtWidgets.QInputDialog.getItem', side_effect=same):
+        with mock.patch('vectordrive.ui.fields.ask_calc', side_effect=same):
             self.assertIsNone(F.calculate(le))
         self.assertEqual(proposed, ['750'])                                   # part de la valeur affichée
         self.assertEqual(feed.value(), 0.0)                                   # avant : 750 figé
         self.assertEqual(self.calc_memory(), before)                          # ni « ans » ni historique touchés
-        with mock.patch('PySide6.QtWidgets.QInputDialog.getItem', return_value=('750*2', True)):
+        with mock.patch('vectordrive.ui.fields.ask_calc', return_value=('750*2', True)):
             F.calculate(le)
         self.assertEqual(feed.value(), 1500.0)
         feed.setValue(0.0)
-        with mock.patch('PySide6.QtWidgets.QInputDialog.getItem', return_value=('750', False)):
+        with mock.patch('vectordrive.ui.fields.ask_calc', return_value=('750', False)):
             F.calculate(le)                                                   # annulé
         self.assertEqual(feed.value(), 0.0)
         dlg.apply()
@@ -414,11 +414,11 @@ class SpeedFields(unittest.TestCase):
         w.setSpecialValueText('libre')
         w.show()
         before = self.calc_memory()
-        with mock.patch('PySide6.QtWidgets.QInputDialog.getItem', side_effect=lambda *a: (a[3][0], True)):
+        with mock.patch('vectordrive.ui.fields.ask_calc', side_effect=lambda *a: (a[1][0], True)):
             self.assertIsNone(F.calculate(w.lineEdit()))
         self.assertEqual(w.value(), 0.0)
         self.assertEqual(self.calc_memory(), before)
-        with mock.patch('PySide6.QtWidgets.QInputDialog.getItem', return_value=('12*2', True)):
+        with mock.patch('vectordrive.ui.fields.ask_calc', return_value=('12*2', True)):
             self.assertEqual(F.calculate(w.lineEdit()), 24.0)
         self.assertEqual(w.value(), 24.0)
 

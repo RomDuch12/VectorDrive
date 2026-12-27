@@ -1904,6 +1904,11 @@ class FieldsDialog(QDialog):
             return False
         if w is not None:
             w.setStyleSheet('')
+        depths = self.widgets.get('pass_depths')
+        if depths is not None and depths.isVisibleTo(self):    # (caché — laser, instruction… : rien à y corriger)
+            from .fields import number_list, unread
+            if unread(number_list(depths)):              # « 0,3,0,2 » : des passes égales, sans un mot
+                return False
         self.accept()
         return True
 
@@ -10047,7 +10052,7 @@ class CamPanel(QWidget):
             QMessageBox.warning(self, tr('Parcellisation'), tr('Aucun programme écrit.') + '\n\n' +
                                 '\n'.join('• ' + w for w in probe.warnings[:20]))
             return
-        if not self.preflight(tps, probe.warnings):
+        if not self.preflight(tps, self.panel_notes(tps, dlg.panels, dlg.values()) + probe.warnings):
             return
         start = str(self.program_dir() / (title + probe.extension))
         path, _ = QFileDialog.getSaveFileName(self, tr('Programmes des panneaux'), start,
@@ -10057,6 +10062,19 @@ class CamPanel(QWidget):
         written = self.write_panels(key, tps, dlg.panels, dlg.values(), path, dlg.bounds())
         if written:
             self.win.settings.setValue('dossier/programmes', str(pathlib.Path(path).parent))
+
+    def panel_notes(self, tps, panels: list, values: dict) -> list:
+        """À dire avant d'écrire un programme par panneau : les palpages qu'il rendrait faux (bloquant), ce qui tombe
+        hors des panneaux."""
+        from ..cam import panels as PN
+        out = [self.outside_note()] if PN.cut_outside(tps, panels) else []
+        return out + PN.probe_warnings(panels, tps, getattr(self.setup(), 'output_orient', 'normal'),
+                                 values.get('origin', 'bottom_left'), self.program_origin() or (0.0, 0.0))
+
+    @staticmethod
+    def outside_note() -> str:
+        return tr('Une partie de l’usinage dépasse de la zone couverte par les panneaux : elle n’est pas écrite. Avec '
+                  'la zone « Ce qui est à usiner », les panneaux prennent tout.')
 
     def write_panels(self, key: str, tps, panels: list, values: dict, path: str, bounds, confirm=None,
                      work=None) -> list:
@@ -10072,6 +10090,8 @@ class CamPanel(QWidget):
         s = self.setup()
         out = pathlib.Path(path)
         overlap, where = float(values.get('overlap', 0.0)), values.get('origin', 'bottom_left')
+        how = getattr(s, 'output_orient', 'normal')
+        outside = PN.cut_outside(tps, panels)
         try:
             cut = run(self.win, tr('Parcellisation'), PN.split, tps, panels, overlap, s.tolerance,
                       {o.id for o in s.operations if o.kind == 'taraudage'})
@@ -10091,13 +10111,17 @@ class CamPanel(QWidget):
         src = self.win.path or self.doc.source_path
         title = pathlib.Path(src).stem if src else 'VectorDrive'
         written, warnings, names = [], [], {}
+        if outside:
+            warnings.append(self.outside_note())
         for p in panels:
             box = (p.x1, p.y1, stock[2], p.x2, p.y2, stock[5]) if stock else None
-            origin = p.origin(where)
+            # l'orientation de sortie : chaque panneau tourné sur lui-même (27/12 : elle était ignorée, sans un mot)
+            paths, origin, box = PN.turned(p, cut[p.rank], how, where, box, s,
+                                          self.program_origin() or (0.0, 0.0))
             stem = f'{out.stem}_P{p.rank:02d}'
-            res = work(tr('Préparation du programme'), lambda p=p, box=box, origin=origin, stem=stem: post.run(
-                key, cut[p.rank], s, title=f'{title} - {p.rank}/{len(panels)}', stem=stem, box_mm=box,
-                out_dir=str(out.parent), origin=origin, **post.attach_kw()))
+            res = work(tr('Préparation du programme'), lambda p=p, paths=paths, box=box, origin=origin, stem=stem:
+                       post.run(key, paths, s, title=f'{title} - {p.rank}/{len(panels)}', stem=stem, box_mm=box,
+                                out_dir=str(out.parent), origin=origin, **post.attach_kw()))
             if not res.files:
                 warnings.append(tr('Panneau {0} : aucun programme.').format(p.rank))
             for name, text in res.files:
@@ -10107,7 +10131,7 @@ class CamPanel(QWidget):
             written += post.write_attachments(res, out.parent)
             names[p.rank] = res.files[0][0] if res.files else stem
             try:
-                problems = run(self.win, tr('Contrôle du programme écrit'), postcheck.verify, res.files, cut[p.rank], s,
+                problems = run(self.win, tr('Contrôle du programme écrit'), postcheck.verify, res.files, paths, s,
                                origin) + res.warnings
             except Cancelled:
                 problems = res.warnings
@@ -10117,13 +10141,15 @@ class CamPanel(QWidget):
                                   'programmes par panneau'))
         when = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
         text = PN.report(panels, cut, s, bounds, out.stem, names=names, overlap=overlap, where=where, when=when,
-                         spec=TM.spec_from_settings(self.win.settings))
+                         spec=TM.spec_from_settings(self.win.settings), how=how)
         rep = out.with_name(out.stem + '_panneaux.txt')
         post.write_text(rep, text)
         written.append(rep)
         msg = tr('{0} panneau(x), {1} fichier(s) écrit(s).').format(len(panels), len(written))
         msg += '\n' + tr('Dossier : {0}').format(out.parent)
         msg += '\n' + tr('Rapport : {0}').format(rep.name)
+        if how in self.ORIENT_LABELS and how != 'normal':
+            msg += '\n' + tr('Orientation de sortie : {0}, panneau par panneau.').format(tr(self.ORIENT_LABELS[how]))
         msg += '\n\n' + tr('À simuler avant usinage (origine, outils, hauteurs, bridage).')
         if warnings:
             msg += '\n\n' + '\n'.join('• ' + w for w in warnings[:20])

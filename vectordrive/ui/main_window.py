@@ -349,6 +349,8 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self.settings = portable.settings()
         from . import fields
         fields.install_later()                           # champs de valeur : double-clic, virgule ou point
+        from . import resources
+        resources.collect_here()                         # jamais une fenêtre détruite d'un autre fil
         self.canvas = Canvas()
         self.canvas.undo_push = self.push_undo
         self.canvas.ops_guard = self._ops_guard

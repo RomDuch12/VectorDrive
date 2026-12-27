@@ -224,11 +224,16 @@ def check(doc: Document, *, gap: float = GAP, dust: float = DUST, duplicates: bo
 def fix_item(it: Item, code: str, *, gap: float = GAP, dust: float = DUST) -> Item | None:
     """Copie corrigée de l'objet pour `code` ('presque_ferme' : contour
     fermé sur son point de départ ; 'poussiere' : contour retiré). None si
-    l'objet ne contient plus rien."""
+    l'objet ne contient plus rien ; `it` lui-même s'il n'y a rien à corriger. Un objet verrouillé ou masqué (dans un
+    groupe aussi) reste tel quel."""
+    if it.locked or not it.visible:
+        return it
     if isinstance(it, Group):
         ch = [x for x in (fix_item(c, code, gap=gap, dust=dust) for c in it.children) if x is not None]
         if not ch:
             return None
+        if len(ch) == len(it.children) and all(x is y for x, y in zip(ch, it.children)):
+            return it
         g = copy.copy(it)
         g.children = ch
         return g
@@ -252,8 +257,9 @@ def fix_item(it: Item, code: str, *, gap: float = GAP, dust: float = DUST) -> It
         keep.append(c)
     if not keep:
         return None
+    if keep == it.path.contours:
+        return it
     s = copy.copy(it)
     s.path = Path(keep)
-    s.extra = {k: v for k, v in it.extra.items() if k not in ('vnd_obj', 'vnd_moved', 'vnd_shift')} \
-        if keep != it.path.contours else it.extra
+    s.extra = {k: v for k, v in it.extra.items() if k not in ('vnd_obj', 'vnd_moved', 'vnd_shift')}
     return s

@@ -365,6 +365,10 @@ def _integrate_speed(speed, pieces: int = 16) -> float:
 
 
 def _cubic_length(s: 'Cubic') -> float:
+    from . import texte_native
+    got = texte_native.length(*s.p0, *s.p1, *s.p2, *s.p3)          # (300 µs par courbe ici)
+    if got is not None:
+        return got
     (x0, y0), (x1, y1), (x2, y2), (x3, y3) = s.p0, s.p1, s.p2, s.p3
 
     def speed(t):
@@ -467,6 +471,10 @@ def _conic_length(s: 'Conic') -> float:
     arc = s.circle_params()
     if arc:
         return arc[1] * math.radians(abs(arc[3]))
+    from . import texte_native
+    got = texte_native.length(*s.p0, *s.p1, *s.p2, s.w)
+    if got is not None:
+        return got
     (x0, y0), (x1, y1), (x2, y2), w = s.p0, s.p1, s.p2, s.w
 
     def speed(t):

@@ -11468,5 +11468,16 @@
  "Attention : pièce trop mince pour ce lamage, la tête de la vis dépassera de {0:g} mm": "Warning: part too thin for this counterbore, the screw head will stand {0:g} mm proud",
  "Aucun objet à reprendre : ceux de ces points sont verrouillés.": "No object to rework: those at these points are locked.",
  "Rien à copier : le premier objet ne donne que la taille de la cellule. Sélectionnez aussi les objets à copier.": "Nothing to copy: the first object only gives the cell size. Also select the objects to copy.",
- "L’ordre est déjà celui-là : rien de changé.": "The order is already this one: nothing changed."
+ "L’ordre est déjà celui-là : rien de changé.": "The order is already this one: nothing changed.",
+ "Relit les textes de la sélection, sinon tous ceux qui se voient et ne sont pas verrouillés, avec le correcteur de Windows": "Checks the texts of the selection, otherwise all those that are visible and not locked, with the Windows spell checker",
+ "Rechercher et remplacer dans les textes (sélection, sinon ceux qui se voient et ne sont pas verrouillés)": "Find and replace in texts (selection, otherwise those that are visible and not locked)",
+ "Textes choisis (sinon tous ceux qui se voient) : guillemets « », apostrophe ’, points de suspension …, espaces insécables avant ; : ! ?": "Selected texts (otherwise all visible ones): quotation marks « », apostrophe ’, ellipsis …, no-break spaces before ; : ! ?",
+ "Changer la police des textes sélectionnés (sinon de ceux qui se voient et ne sont pas verrouillés)": "Change the font of the selected texts (otherwise of those that are visible and not locked)",
+ "Sur le calque « {0} » seulement (son onglet est choisi)": "On layer “{0}” only (its tab is selected)",
+ "Deux nombres, ici « {0} » : par exemple « 12,5 ; -3 »": "Two numbers, here “{0}”: for example “12,5 ; -3”",
+ "{0} est abîmé : le télécharger ou le copier à nouveau. Rien n’a été changé": "{0} is damaged: download or copy it again. Nothing was changed",
+ "{0} objet(s) laissé(s) tel(s) quel(s) : texte, ou objet verrouillé (à déverrouiller pour le corriger)": "{0} object(s) left as is: text, or locked object (unlock it to fix it)",
+ "« {0} » n’est pas un nombre : une espace entre deux valeurs, une virgule pour les décimales (« 0,6 0,5 »)": "“{0}” is not a number: a space between two values, a comma for decimals (“0,6 0,5”)",
+ "Une partie de l’usinage dépasse de la zone couverte par les panneaux : elle n’est pas écrite. Avec la zone « Ce qui est à usiner », les panneaux prennent tout.": "Part of the machining goes beyond the area covered by the panels: it is not written. With the area “What is to be machined”, the panels take everything.",
+ "Orientation de sortie : {0}, panneau par panneau.": "Output orientation: {0}, panel by panel."
 }

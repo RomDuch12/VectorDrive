@@ -173,14 +173,21 @@ class NestingMixin:
         from ...cam import inlay, model
         from ...core import marquetry as MQ
         doc = self.canvas.doc
-        female, male = MQ.forms(sel, spec)
+        title = tr('Marqueterie')
+        got = self._tracked(title, MQ.forms, sel, spec)
+        if got is None:                                  # annulé
+            return None
+        female, male = got
         if not female:
             QMessageBox.information(self, tr('Marqueterie'), tr('Aucun contour fermé dans la sélection.'))
             return None
         if spec.nest and male and doc.plate is not None:
             from ...core import nesting as N
-            res = N.nest(male, doc.plate, N.NestSpec(margin=float(self.settings.value('imbrication/marge', 3.0)),
-                                                     gap=float(self.settings.value('imbrication/ecart', 2.0))))
+            res = self._tracked(title, N.nest, male, doc.plate, N.NestSpec(
+                margin=float(self.settings.value('imbrication/marge', 3.0)),
+                gap=float(self.settings.value('imbrication/ecart', 2.0))))
+            if res is None:
+                return None
             male = res.items() + list(res.unplaced)
         setup = model.setup_of(doc)
         ops = inlay.operations(spec, female, male, setup, doc.plate.thickness if doc.plate else 0.0)
@@ -201,6 +208,7 @@ class NestingMixin:
     def nesting_dialog(self) -> None:
         from ...core import nesting as N
         from ..dialogs import ParamsDialog
+        from ..fields import number_list
         sel = list(self.canvas.selection)
         pl = self.canvas.doc.plate
         if not sel or pl is None:
@@ -232,6 +240,7 @@ class NestingMixin:
             'both_ways': tr('Optimiseur : essayer les deux directions'),
             'max_seconds': tr('Optimiseur : durée maximale (s)'),
             'min_gain': tr('Optimiseur : s’arrêter à ce gain de remplissage (%, 0 : faire tous les essais)')})
+        number_list(dlg.fields['angles'])
         if not dlg.exec():
             return
         spec = dlg.result_params()
@@ -503,7 +512,7 @@ class NestingMixin:
 
     def nest_report(self, path: str | None = None, params: dict | None = None, open_it: bool = True) -> str | None:
         """Le rapport d'imbrication en PDF. Rend son chemin."""
-        from ..nest_report import write_pdf
+        from ..nest_report import plane_rows, write_pdf
         title = tr('Rapport d’imbrication')
         doc = self.canvas.doc
         if not any(L.visible and L.items for L in doc.layers):
@@ -536,8 +545,12 @@ class NestingMixin:
             self._remember_dir('rapport', path)
         kept = doc.extra.get('imbrication') or {}
         name = os.path.basename(doc.source_path) if doc.source_path else tr('Dessin sans nom')
+        gap = float(kept.get('gap', 0.0))
+        rows = self._tracked(title, plane_rows, doc, gap)          # (3 000 objets : 10 s sans réponse)
+        if rows is None:                                 # annulé : aucun fichier
+            return None
         try:
-            write_pdf(path, doc, name, float(kept.get('gap', 0.0)), str(params.get('comment', '')), image)
+            write_pdf(path, doc, name, gap, str(params.get('comment', '')), image, rows)
         except OSError as ex:
             QMessageBox.warning(self, title, tr('Impossible d’écrire le rapport : {0}').format(ex))
             return None

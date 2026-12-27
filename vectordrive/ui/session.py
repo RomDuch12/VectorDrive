@@ -891,7 +891,6 @@ class Reopen:
         complète, 0,4 s pour 8 onglets de 20 000 objets, et aucun déchet gelé). Ce que le démarrage de la fenêtre a
         remis à la fin de la reprise (nouveautés, recherche de mise à jour : `later`) part ensuite. Rend le nombre
         d'onglets rendus."""
-        import gc
         import threading
         import time
         from PySide6.QtCore import QEventLoop, QThread, QTimer
@@ -950,8 +949,7 @@ class Reopen:
                 QTimer.singleShot(0, start)
         self.poll.timeout.connect(tick)
         win._reopening = self
-        collecting = gc.isenabled()
-        gc.disable()
+        collecting = memory.hold()
         try:
             QTimer.singleShot(0, start)
             loop.exec()
@@ -962,8 +960,7 @@ class Reopen:
             self.level = QThread.currentThread().loopLevel()   # lectures en attente (`_late`) : celui d'ici
             if segments[0] >= memory.LARGE:
                 memory.settle(segments[0])                 # collecte complète puis gel : aucun déchet gelé
-            if collecting:
-                gc.enable()
+            memory.resume(collecting)
         n = self.finish()
         for fn in self.later:                              # remis à la fin de la reprise
             QTimer.singleShot(0, fn)

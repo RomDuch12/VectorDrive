@@ -9820,3 +9820,55 @@ Les parcours déjà calculés ne changent qu’au prochain calcul.
 - Gravure laser remplie : plus de deux fois plus rapide sur un grand dessin de textes. Gravure 2,5D en ligne médiane : entre un cinquième et un tiers de temps en moins.
 - Lancement : la fenêtre s'affiche environ une demi-seconde plus tôt. Changer de thème est aussi plus rapide.
 - Aligner 20 000 objets : environ un quart de temps en moins.
+### v1.372.0 — VectorDrive ne se ferme plus tout seul après la fermeture d'une fenêtre
+
+- **Fermeture soudaine corrigée** : très rarement, VectorDrive se fermait d'un coup, sans message, un moment après la fermeture d'une fenêtre (devis, BAT, options…), quand la sauvegarde automatique, l'assistant ou un calcul travaillait en même temps.
+### v1.373.0 — Un calcul se tape directement dans un champ
+
+- **Calcul sans la touche =** : « 1/2 », « 25,4*2 », « 10-3 », « 3x4 », « 2cm » tapés dans un champ de nombre ouvrent la petite fenêtre de calcul, où la suite se tape ; Entrée pose le résultat. Avant, le signe se perdait et le reste s’ajoutait : « 1/2 » donnait 12.
+- **Fenêtre de calcul** : elle ne complète plus toute seule d’après les calculs précédents. Avant, « 1/2 » validé pouvait valoir 0,04, parce que « 1/25 » avait déjà été calculé. La liste des calculs précédents est toujours là. Dans une case de tableau (crans de la trochoïdale), le résultat arrive maintenant dans la case ; avant, il se perdait, et l’application pouvait se fermer.
+- **OK à la souris** : quand le nombre tapé n’est pas accepté (« 1200 » dans un champ limité à 1000), le premier clic sur OK s’arrête et le dit, comme la touche Entrée ; le second valide la valeur affichée.
+- **Listes de nombres** (profondeurs des passes, angles d’imbrication, largeurs de colonnes d’un tableau, hauteurs des lignes d’une plaque, hauteurs d’un volume) : « 0,6, 0,5 » et « 30 mm 50 mm » sont compris. Un mot qui ne se lit pas est montré, et la fenêtre reste ouverte. À vérifier dans les anciens dessins : une opération où « 0,5mm 0,3mm » était écrit se faisait en passes égales ; elle suivra ces profondeurs au prochain calcul.
+- **Avant d’écrire un programme** : une opération dont les « Profondeurs des passes » contiennent un mot illisible (« 0,3,0,2 ») est signalée, avec les fonds de passes réels.
+- **Vérifier le dessin** : « Corriger » ne touche plus un objet verrouillé ou masqué, et dit combien d’objets sont restés tels quels.
+- **Défaire et Refaire** : une commande qui n’a rien changé (transformer à 100 %, envoyer sur le même calque, rouvrir le tableau des outils sans rien y changer…) n’ajoute plus un pas de Défaire pour rien, et ne vide plus Refaire.
+- **Calque renommé** : ses parcours ne sont plus dits « à refaire ».
+- **Texte en colonnes** d’un dessin d’avant la 1.369.0 : une opération faite maintenant sur une seule colonne ne grave plus qu’elle, comme dans un dessin neuf. Une opération déjà faite sur ce texte garde toutes les colonnes : la refaire si elle n’en visait qu’une.
+- **Festons, zigzag, rugosité, torsion** : un contour plus petit que le pas (le point d’un « i ») ne disparaît plus et ne s’aplatit plus en un trait.
+- **Supprimer des contours** : une forme dont tout est retiré disparaît du dessin. Avant, elle restait, vide et invisible. Une opération faite aussi sur d’autres formes les garde, et la barre d’état la dit à vérifier.
+- **Superposés et Raccorder** : quand l’onglet d’un calque est choisi, la fenêtre dit qu’elle ne prend que ce calque.
+- **Mise à jour** : une archive portable abîmée est dite en français, et rien n’est changé. Si la bibliothèque d’outils de la nouvelle version est illisible, elle est mise de côté et les outils d’avant sont bien repris.
+### v1.374.0 — VectorDrive se ferme vraiment quand on le ferme
+
+- **Fermeture rapide** : après un calcul arrêté par « Annuler », VectorDrive pouvait rester en mémoire, sans fenêtre, pendant plusieurs minutes. Il se termine maintenant en une à deux secondes.
+- **Partage réseau muet** : un aperçu, une vignette ou une fiche en attente d'un serveur qui ne répond pas ne retient plus la fermeture.
+- **Dessin abîmé** : une coordonnée absurde (un nombre à plus de trois cents chiffres) ne ferme plus VectorDrive d'un coup au calcul d'une surface ou d'un décalage.
+- **Photos** : deux aperçus qui lisaient en même temps la première photo de la séance pouvaient fermer VectorDrive d'un coup. Corrigé.
+- **Annuler arrête bien plus tôt** : détourage, prismatique, fil, laser et trochoïdal continuaient en fond plus de 20 secondes sur un gros dessin (2 500 pièces) ; huit secondes au plus maintenant, souvent aucune.
+- **Surfaçage** : un objet perdu très loin du dessin est signalé, au lieu de remplir la mémoire du poste.
+### v1.375.0 — Programmes écrits : panneaux retournés et palpages d’une plaque tournée
+
+- Programmes par panneau : l’« Orientation de sortie » (miroir, quart de tour, demi-tour) y est maintenant appliquée. Elle était ignorée sans un mot : une plaque gravée par l’arrière sortait à l’endroit. Chaque panneau est tourné sur lui-même, son zéro garde sa place, et le rapport donne la taille et les déplacements de la plaque tournée. Un filet à droite reste à droite.
+- Palpages et orientation de sortie : le palpage d’un coin, d’une arête ou du contour de la plaque est refait au même coin de la plaque tournée. Le point de palpage tournait avec le dessin, mais pas le côté palpé : le palpeur pouvait descendre sur la plaque, et l’origine être prise à un autre coin.
+- Un palpage que l’orientation ou la coupe en panneaux rend faux bloque l’écriture, avec l’explication : le coin d’une poche dans une plaque retournée, ou le coin de la plaque palpé dans les programmes de tous les panneaux (dès le deuxième, le zéro allait au mauvais endroit). Un palpage déjà réglé pour la plaque tournée reste écrit tel quel.
+- Mesure d’orientation sur deux repères ronds : dans une plaque tournée d’un quart de tour, l’alignement des repères suit. L’angle trouvé était de 90° et tout le programme tournait d’autant.
+- Panneaux posés sur « La plaque » : ce qui dépasse des panneaux n’est écrit dans aucun programme. C’est maintenant dit avant l’écriture et dans le bilan.
+
+Sans orientation de sortie et sans panneaux, les programmes sont identiques.
+### v1.376.0 — La fenêtre répond pendant les commandes longues, guillochés et boucles plus rapides
+
+- **La fenêtre ne se fige plus** pendant une trentaine de commandes sur un gros dessin : Diviser (repères), Mesurer (repères), Festons et les autres déformations, Pointillés, LED, Tampon, Gribouillis, Marqueterie, Rapport d'imbrication, Surface, Propriétés de masse, texte dans une forme, export STL, Lissage 3D, Mur, Reste de matière, reliefs répétés… Celles qui durent montrent leur avancement et un bouton Annuler ; annulées, elles ne changent rien au dessin.
+- **Trous dans un volume** : 60 taraudages se font en 8 s au lieu de 43, 100 perçages en 0,4 s au lieu de 5, sans figer la fenêtre. Tiges filetées, ressorts et bossages posés sur beaucoup de repères ont aussi leur bouton Annuler.
+- **Retirer les boucles** d'un guilloché : jusqu'à plusieurs dizaines de fois plus vite, même tracé.
+- **Guilloché** : tracé définitif deux à trois fois plus vite.
+- **Diviser** (Pathfinder) sur des milliers de formes : moins de 20 secondes au lieu de plusieurs minutes.
+- **Reste de matière** : la souris et le zoom restent fluides sur des milliers de contours.
+- **Purger** : immédiat, le dessin n'est plus recopié.
+### v1.377.0 — Retouches après relecture
+
+- **« Profondeurs des passes »** : l'avis sur un nombre illisible n'est donné que pour les opérations qui lisent ce champ.
+- **Archive de mise à jour abîmée** : dite en français dans tous les cas.
+- **Fermeture des fenêtres** : le ramassage de la mémoire attend la fin d'un message ou d'un menu ouvert par un clic.
+### v1.378.0 — Aperçu du reste de matière : aucune touche perdue pendant le calcul
+
+- **Aperçu du reste de matière**, sur une grande plaque : une touche tapée pendant un calcul court attend sa fin, puis arrive dans le champ. « 0,25 » tapé lentement donne bien 0,25. Quand la fenêtre d'avancement est à l'écran, la saisie attend toujours qu'elle se ferme.

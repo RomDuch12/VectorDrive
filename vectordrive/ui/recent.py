@@ -237,9 +237,9 @@ class RecentPanel(QWidget):
             self._show_preview(preview_pixmap(p), p)
             return
         # aperçu calculé dans un fil : un gros dessin ne fige plus la liste des récents
-        from concurrent.futures import ThreadPoolExecutor
         if getattr(self, '_ppool', None) is None:
-            self._ppool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='apercu_recent')
+            from .symbols import reader
+            self._ppool = reader('apercu_recent')
             self._ptimer = QTimer(self)
             self._ptimer.setInterval(40)
             self._ptimer.timeout.connect(self._preview_ready)

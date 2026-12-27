@@ -17,7 +17,8 @@ lignes de saisie numériques) :
   entier ne devient pas 125 (la suite n'est pas prise), « 1200 » dans un champ
   qui s'arrête à 1000 ne devient pas 120, une valeur trop petite ne laisse pas
   la valeur d'avant sans rien dire : la limite est dite sous le champ, et
-  Entrée ou Tab montrent d'abord la valeur gardée, sans quitter le champ ;
+  Entrée, Tab ou un clic sur OK montrent d'abord la valeur gardée, sans
+  quitter le champ ;
 * un nombre collé est lu quel que soit son séparateur, avec ou sans son unité
   (« 12.5 », « 1 250,5 », « 12,5 mm », « 50 % ») ; autre chose est refusé, et
   dit ;
@@ -28,7 +29,11 @@ lignes de saisie numériques) :
 * la touche = ouvre un calcul (core.calc : « 25,4*3 », « (120-10)/7 »,
   « 50*tan(30) », unités « 1in », « 3/4" », « 1'6" », « 2cm ») dont le
   résultat remplace la valeur ; les calculs précédents y sont proposés et
-  « ans » vaut le dernier résultat, gardés d'une séance à l'autre.
+  « ans » vaut le dernier résultat, gardés d'une séance à l'autre ;
+* un calcul tapé sans la touche = l'ouvre de lui-même au premier signe, avec
+  ce qui est déjà tapé : « 1/2 » ne devient plus 12, ni « 2cm » 2 mm ;
+* une ligne qui attend plusieurs nombres (`number_list` : « 0,6 0,5 0,4 »)
+  dit celui qu'elle ne sait pas lire au lieu de l'oublier.
 
     from .fields import install
     install(app)          # une fois, au lancement
@@ -39,10 +44,11 @@ import re
 import sys
 import weakref
 
-from PySide6.QtCore import QEvent, QLocale, QObject, Qt, QTimer
-from PySide6.QtGui import QDoubleValidator, QIntValidator, QKeySequence, QValidator
+from PySide6.QtCore import QEvent, QEventLoop, QLocale, QObject, Qt, QTimer
+from PySide6.QtGui import QDoubleValidator, QIntValidator, QKeySequence, QValidator, QWindow
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication, QDateTimeEdit, QDialog,
-                               QDoubleSpinBox, QLineEdit, QMenu, QScrollArea, QSpinBox, QStyledItemDelegate)
+                               QAbstractItemView, QDialogButtonBox, QDoubleSpinBox, QLineEdit, QMenu, QPushButton,
+                               QScrollArea, QSpinBox, QStyledItemDelegate, QWidget)
 from shiboken6 import isValid
 
 
@@ -73,16 +79,22 @@ def decimal_point(w: QLineEdit) -> str:
 _POLISH, _FOCUS_IN = QEvent.Type.Polish, QEvent.Type.FocusIn
 _RELEASE, _DOUBLE, _KEY, _WHEEL = (QEvent.Type.MouseButtonRelease, QEvent.Type.MouseButtonDblClick,
                                    QEvent.Type.KeyPress, QEvent.Type.Wheel)
+_PRESS = QEvent.Type.MouseButtonPress
 _SHOW = QEvent.Type.Show
 #: les seuls événements regardés (le filtre voit passer tous ceux de l'application) ; pas la sortie d'un champ, que
 #: Qt envoie aussi pendant la destruction d'une fenêtre (chaque entrée réarme ou désarme le clic) ; l'ouverture d'une
 #: fenêtre de dialogue (son premier champ, sélectionné)
-_WATCHED = frozenset((_POLISH, _FOCUS_IN, _RELEASE, _DOUBLE, _KEY, _WHEEL, _SHOW))
+_WATCHED = frozenset((_POLISH, _FOCUS_IN, _PRESS, _RELEASE, _DOUBLE, _KEY, _WHEEL, _SHOW))
 _NO_BUTTONS = QAbstractSpinBox.ButtonSymbols.NoButtons
 #: les touches qui quittent un champ ou le valident ; celles d'un nombre ; les modificateurs d'une commande
 _ARROWS = frozenset((Qt.Key.Key_Up, Qt.Key.Key_Down))
 _LEAVE = _ARROWS | {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Backtab}
 _NUMBER_KEYS = frozenset('0123456789+-\u2212,.')
+#: les signes d'un calcul ; ceux qui continuent la valeur du champ quand elle est toute sélectionnée ; les lettres qui
+#: n'en sont un qu'après un chiffre tapé (« 3x4 », « 2cm », « 1in », « 3" »)
+_SIGNS = frozenset('+-\u2212*×/÷^(')
+_ON_VALUE = frozenset('*×/÷^')
+_AFTER_DIGIT = frozenset('xXcCdDiIfFpP"\'')
 _COMMAND = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
 _MODIFIERS = frozenset((Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_Meta,
                         Qt.Key.Key_CapsLock, Qt.Key.Key_NumLock))
@@ -327,6 +339,36 @@ def _typed(box, le, ch: str) -> bool:
     return True
 
 
+def _begins_calc(box, le, ch: str) -> tuple[str, int] | None:
+    """Le calcul que la touche `ch` commence dans ce champ, et la place du curseur dans ce calcul ; None : ce n'en est
+    pas un, ou le champ sait lire ce signe (« -5 », « +20% » en F2). Avant, le signe se perdait et la suite du nombre
+    s'ajoutait : « 1/2 » donnait 12, « 25,4*2 » 25,42, « 3x4 » 34."""
+    from ..core.calc import plain_number
+    letter = ch in _AFTER_DIGIT
+    if not letter and ch not in _SIGNS:
+        return None
+    was = _lost(le)
+    if was is not None:                                         # la suite d'un nombre que le champ n'a pas pris
+        return (was + ch, len(was) + 1) if was[-1:].isdigit() else None
+    text = le.text()
+    a = le.selectionStart() if le.hasSelectedText() else le.cursorPosition()
+    b = a + len(le.selectedText())
+    if letter and not (le.isModified() and text[max(0, a - 1):a].isdigit()
+                       and (ch in 'xX' or box.suffix().strip().lower() in ('', 'mm'))):
+        return None
+    if _state(le, text[:a] + ch + text[b:]) != QValidator.State.Invalid:
+        return None
+    head, tail = bare(box, text[:a]), bare(box, text[b:])
+    if not head:
+        if ch in _ON_VALUE and not tail:                        # « *2 » sur toute la valeur : son double
+            head = bare(box, text)
+            if plain_number(head) is None:
+                return None
+        elif ch != '(':
+            return None                                         # un signe seul en tête : « -5 » (`_typed`)
+    return head + ch + tail, len(head) + 1
+
+
 def _leaving(box, le) -> bool:
     """Entrée, Tab, ↑ ↓ : True quand le champ ne garderait pas ce qui a été tapé (à plus de 1 % près), valeur trop
     grande, trop petite, décimales d'un champ entier. La valeur qu'il garde y est alors montrée, sélectionnée, et dite ;
@@ -352,6 +394,61 @@ def _leaving(box, le) -> bool:
     tell(le, (why + '\n' if why else '') + tr('« {0} » n’est pas pris. Valeur gardée : {1} (Entrée la valide)')
          .format(typed, box.text()))
     return True
+
+
+#: propriété d'une ligne de saisie qui attend plusieurs nombres (`number_list`)
+_LIST = 'vd_liste_nombres'
+
+
+class NumberList(str):
+    """Le type d'un réglage qui est une liste de nombres (`MainWindow._ask`, `ParamsDialog`)."""
+
+
+def number_list(le: QLineEdit) -> QLineEdit:
+    """`le` attend plusieurs nombres (« 0,6 0,5 0,4 ») : Entrée et OK s'arrêtent sur celui qui ne se lit pas."""
+    le.setProperty(_LIST, True)
+    return le
+
+
+def unread(le) -> bool:
+    """Un morceau de cette ligne de nombres (`number_list`) n'en est pas un : dit sous elle, où revient le focus."""
+    from ..core.calc import numbers
+    from ..i18n import tr
+    if not isinstance(le, QLineEdit) or not le.property(_LIST) or not le.isEnabled():
+        return False
+    bad = numbers(le.text())[1]
+    if not bad:
+        return False
+    le.setFocus(Qt.FocusReason.OtherFocusReason)
+    at = le.text().find(bad[0])
+    if at >= 0:
+        le.setSelection(at, len(bad[0]))
+    tell(le, tr('« {0} » n’est pas un nombre : une espace entre deux valeurs, une virgule pour les décimales '
+                '(« 0,6 0,5 »)').format(bad[0]))
+    return True
+
+
+def _confirms(w) -> bool:
+    """Un bouton qui valide sa fenêtre : OK, Appliquer, Oui, ou le bouton d'office."""
+    if not isinstance(w, QPushButton) or not w.isEnabled():
+        return False
+    p, R = w.parentWidget(), QDialogButtonBox.ButtonRole
+    if isinstance(p, QDialogButtonBox):
+        return p.buttonRole(w) in (R.AcceptRole, R.YesRole, R.ApplyRole)
+    return w.isDefault()
+
+
+def _clicks_ok(ev) -> bool:
+    """Un clic va sur OK alors que le champ en cours de saisie n'a pas pris ce qui y est tapé (« 1200 », 1000 au plus :
+    120) : True, le clic ne valide pas ; la valeur gardée est montrée, et dite, comme avec Entrée. Le clic suivant la
+    valide."""
+    f = QApplication.focusWidget()
+    le = numeric_editor(f) if f is not None else None
+    box = _box(le) if le is not None and not le.isReadOnly() else None
+    if box is None or ev.button() != Qt.MouseButton.LeftButton:
+        return False
+    w = QApplication.widgetAt(ev.globalPosition().toPoint())
+    return w is not None and w.window() is box.window() and _confirms(w) and _leaving(box, le)
 
 
 def read_pasted(box, text: str, group: str = '') -> float | None:
@@ -516,6 +613,8 @@ class NumericInputFilter(QObject):
                 ev.accept()                                         # (Qt ne la propose plus aux parents)
                 return True
             return False
+        if t == _PRESS:                                             # vu par la fenêtre : avant que le bouton prenne le
+            return isinstance(obj, QWindow) and _clicks_ok(ev)      # focus, et que le champ se vide de sa frappe
         if t == _RELEASE:
             le = numeric_editor(obj)
             if le is not None:
@@ -552,6 +651,11 @@ class NumericInputFilter(QObject):
             if ev.key() == Qt.Key.Key_Equal or ev.text() == '=':
                 calculate(le)
                 return True
+            if box is not None and len(ev.text()) == 1 and not ev.modifiers() & _COMMAND:
+                begun = _begins_calc(box, le, ev.text())
+                if begun is not None:
+                    calculate(le, begun=begun)                      # « 1/ » : la suite se tape dans le calcul
+                    return True
             if box is not None and len(ev.text()) == 1 and ev.text() in _NUMBER_KEYS \
                     and not ev.modifiers() & _COMMAND and _typed(box, le, ev.text()):
                 return True                                     # hors des limites du champ : dit, rien ne change
@@ -582,9 +686,46 @@ def history(st) -> tuple[list[str], float | None]:
     return h, ans
 
 
-def calculate(le: QLineEdit, expr: str | None = None) -> float | None:
+def _calc_parent(le: QLineEdit) -> QWidget:
+    """La fenêtre dont dépend celle du calcul. Une cellule de tableau : son champ lui-même, sinon le tableau le ferme en
+    perdant le focus et le résultat n'arrive nulle part (le chiffre déjà tapé restait)."""
+    f = _field_of(le)
+    p = f.parentWidget()
+    return f if p is not None and isinstance(p.parentWidget(), QAbstractItemView) else le.window()
+
+
+def ask_calc(parent, items: list, at: int | None = None) -> tuple[str, bool]:
+    """Le calcul tapé dans une petite fenêtre, et si elle est validée : `items[0]` proposé (le curseur en `at` ; None :
+    tout sélectionné, la frappe le remplace), puis les calculs précédents. La liste ne complète rien d'elle-même :
+    « 1/2 » validé restait « 1/25 » quand un calcul précédent commençait ainsi."""
+    from PySide6.QtWidgets import QComboBox, QInputDialog
+    from ..i18n import tr
+    dlg = QInputDialog(parent)
+    dlg.setWindowTitle(tr('Calcul'))
+    dlg.setLabelText(tr('Calcul (+ − * / ^, parenthèses, sqrt, sin, cos, tan en degrés, pi) ; '
+                        'unités en mm : 2cm, 1in, 3/4", 1\'6", 10pt ; angles : 30°15\', '
+                        'N45°E ; ans : dernier résultat ; la liste garde les calculs précédents'))
+    dlg.setComboBoxItems(items)
+    dlg.setComboBoxEditable(True)
+    dlg.setTextValue(items[0])
+    combo = dlg.findChild(QComboBox)
+    if combo is not None and combo.lineEdit() is not None:
+        combo.setCompleter(None)
+        if at is not None:
+            dlg.setWindowModality(Qt.WindowModality.ApplicationModal)
+            dlg.show()                                              # le focus arrive, qui sélectionne tout ; les
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)       # touches attendent
+            combo.lineEdit().setCursorPosition(at)
+    ok = bool(dlg.exec())
+    text = dlg.textValue()
+    dlg.deleteLater()
+    return text, ok
+
+
+def calculate(le: QLineEdit, expr: str | None = None, begun: tuple[str, int] | None = None) -> float | None:
     """Calcul pour le champ de `le` : l'expression (demandée si absente :
-    la valeur actuelle proposée, puis les calculs précédents) ; le résultat
+    la valeur actuelle proposée, ou `begun`, le calcul commencé dans le champ
+    et la place du curseur ; puis les calculs précédents) ; le résultat
     devient la valeur du champ et le dernier résultat (« ans ») ; un calcul
     (pas un simple nombre) rejoint les calculs précédents."""
     from .. import portable
@@ -595,17 +736,13 @@ def calculate(le: QLineEdit, expr: str | None = None) -> float | None:
     st = portable.settings()
     hist, ans = history(st)
     if expr is None:
-        from PySide6.QtWidgets import QInputDialog
         cur = (bare(box, box.text()) if _box(le) is not None else le.text()).strip()
         special = box.specialValueText().strip() if box is not None else ''
         if special and box.text().strip() == special:
             cur = special                               # le texte spécial entier, sans rien y chercher
-        expr, ok = QInputDialog.getItem(le.window(), tr('Calcul'),
-                                        tr('Calcul (+ − * / ^, parenthèses, sqrt, sin, cos, tan en degrés, pi) ; '
-                                           'unités en mm : 2cm, 1in, 3/4", 1\'6", 10pt ; angles : 30°15\', '
-                                           'N45°E ; ans : dernier résultat ; la liste garde les calculs précédents'),
-                                        [cur] + [h for h in hist if h != cur], 0, True)
-        if not ok:
+        cur, at = begun or (cur, None)
+        expr, ok = ask_calc(_calc_parent(le), [cur] + [h for h in hist if h != cur], at)
+        if not ok or not isValid(le):
             return None
         if special and box.value() == box.minimum() and expr.strip() == cur == special:
             return None                                 # le texte spécial validé tel quel (valeur de l'outil d'un

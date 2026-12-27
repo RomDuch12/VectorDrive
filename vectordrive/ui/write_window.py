@@ -256,7 +256,7 @@ class Panels(Source):
     def prepare(self, win):
         from ..cam import post
         cam = self.cam
-        key, tps, panels, _values, _bounds, name = self.args
+        key, tps, panels, values, _bounds, name = self.args
         s, box, origin = cam.setup(), cam._stock_box(), cam.program_origin()
         probe = win.work(tr('Préparation du programme'), lambda: post.run(
             key, tps, s, title=name, stem='programme', box_mm=box, origin=origin))
@@ -266,7 +266,7 @@ class Panels(Source):
             return None
         win.step('controle')
         return Job(None, proposed(cam, str(cam.program_dir() / (name + probe.extension))), probe.extension,
-                   data=cam.preflight_data(tps, probe.warnings),
+                   data=cam.preflight_data(tps, cam.panel_notes(tps, panels, values) + probe.warnings),
                    notes=self.dates_notes() + [tr('Jusqu’à {0} programme(s) : le nom choisi, suivi de « _P01 », « _P02 »…, et un rapport.')
                           .format(len(panels))])
 

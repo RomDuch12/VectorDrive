@@ -138,13 +138,26 @@ class ShapesMixin:
         """LED (TypeEdit) : perçages des diodes pour chaque objet sélectionné
         (texte compris), un groupe « LED » par objet ; rend les groupes."""
         from ...core import leds as L
-        out = []
+        from ...core import progress as P
+        paths = []
         for it in self.canvas.selection:
             contours = []
             for x in _leaves([it]):
                 p = x.path if isinstance(x, Shape) else (x.outline if isinstance(x, Text) else None)
                 contours += list(p.contours) if p else []
-            pts = L.layout(geom.Path(contours), spec)
+            paths.append(geom.Path(contours))
+
+        def work() -> list:
+            got = []
+            for k, path in enumerate(paths):
+                P.step(k, len(paths))
+                got.append(L.layout(path, spec))
+            return got
+        found = self._tracked(tr('LED'), work)
+        if found is None:                                # annulé
+            return []
+        out = []
+        for pts in found:
             if pts:
                 out.append(Group(children=[Shape(path=L.circles(pts, spec.diameter), tool=self.canvas.current_tool_index,
                                                  name=tr('LED'))],
@@ -583,7 +596,7 @@ class ShapesMixin:
         self._ops_follow(before, made, lost=lost or True)
 
     def _ops_follow(self, before: list, made: dict, *, lost=False, kinds=None, check: bool = False,
-                    soft: bool = False) -> list:
+                    soft: bool = False, emptied=frozenset()) -> list:
         """`before` : `_ops_before` ; `made` : {identifiant d'un objet rendu : les `Leaf` qui y sont fondus}. Une
         opération suit l'objet rendu si elle visait tout ce qui y est fondu. Sinon elle garde ses anciens identifiants,
         n'usine rien de plus, et la barre d'état la nomme : ses contours sont à rechoisir. Sa liste n'est jamais vidée
@@ -591,8 +604,9 @@ class ShapesMixin:
         changée, rien d'autre de la FAO. `lost` : une opération dont un objet usiné a disparu sans successeur dans
         `made` est aussi à revoir (un ensemble : et celles qui usinaient ces identifiants, dont une part est perdue) ;
         `kinds` : seules ces natures peuvent suivre ; `check` : celles qui suivent sont à vérifier ; `soft` : objets
-        retirés exprès (Supprimer, gomme) : rien ne change dans les opérations, elles sont nommées. Rend les noms des
-        opérations à revoir."""
+        retirés exprès (Supprimer, gomme) : rien ne change dans les opérations, elles sont nommées ; `emptied` : objets
+        dont la commande a retiré tous les contours : l'opération garde ses autres objets, s'il lui en reste. Rend les
+        noms des opérations à revoir."""
         self._forget_lost()
         if not before:
             return []
@@ -618,6 +632,8 @@ class ShapesMixin:
                 left = ids_of(machined(d))
                 away = ids_of(cut) - left - self._hollow
                 away = away and away - self._ids_of(leaf.source for leaves in touched.values() for leaf in leaves)
+                if left or touched:
+                    away = away - emptied
                 gone = bool(away) or isinstance(lost, set) and not lost.isdisjoint(ids_of(cut))
             if not touched and not gone and not self._hollow:
                 continue

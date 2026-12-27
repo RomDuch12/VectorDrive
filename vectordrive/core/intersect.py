@@ -320,13 +320,16 @@ def _join(a: Contour, b: Contour) -> Contour:
 def remove_loops(c: Contour, limit: float = LOOP, max_steps: int = 500) -> Contour:
     """Le contour sans ses boucles plus courtes que `limit` (la plus petite
     d'abord, jusqu'à ce qu'il n'y en ait plus)."""
-    from .trim import piece, self_crossings
+    from . import progress
+    from .trim import LoopHunt, piece
+    hunt = LoopHunt()
     for _ in range(max_steps):
+        progress.check()
         if len(c.segments) < 3 or len(c.segments) > MAX_SEGMENTS:
             return c
         best = None
         f = _Flat(c)
-        for ga, gb in self_crossings(c):
+        for ga, gb in hunt.crossings(c):
             L = loop_length(c, ga, gb, f)
             if L <= limit and (best is None or L < best[0]):
                 best = (L, ga, gb)

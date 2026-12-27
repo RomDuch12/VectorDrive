@@ -625,6 +625,17 @@ _PROC_POOL = None
 _APP = None                                     # application Qt d'un processus de vignettes
 
 
+def reader(name: str):
+    """Un `workers.Reader` pour des aperçus, demandé par le fil de l'interface. PySide ne crée une classe et ses
+    énumérations qu'à leur premier emploi, et deux fils (vignettes, fiche) qui lisaient ensemble la première photo de
+    la séance les créaient à la fois : la mémoire s'abîmait et VectorDrive tombait, surtout pendant la bascule courte
+    d'un calcul ou de la sortie (27/12). Celles que l'interface n'emploie pas sont créées ici, avant tout fil."""
+    from PySide6.QtGui import QImageIOHandler, QImageReader
+    from ..core import workers
+    _ = QImageReader.ImageReaderError, QImageIOHandler.Transformation
+    return workers.Reader(name)
+
+
 def _timed_preview(path, size):
     """(vignette QImage, durée) — dans le fil des vignettes."""
     import time
@@ -1524,9 +1535,8 @@ class SymbolPanel(QWidget):
         if exact is not None and info is not None:
             return
         # grand aperçu et fiche dans un fil : un gros DXF (2 lectures de 3 s) ne fige plus la fenêtre
-        from concurrent.futures import ThreadPoolExecutor
         if getattr(self, '_dpool', None) is None:
-            self._dpool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='fiche')
+            self._dpool = reader('fiche')
             self._dtimer = QTimer(self)
             self._dtimer.setInterval(40)
             self._dtimer.timeout.connect(self._details_ready)
@@ -1972,9 +1982,8 @@ class SymbolPanel(QWidget):
                 t, t, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)))
 
     def _background_preview(self, it, f) -> None:
-        from concurrent.futures import ThreadPoolExecutor
         if getattr(self, '_pool', None) is None:
-            self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vignettes')
+            self._pool = reader('vignettes')
             self._jobs = []
             self._times: list = []
         size = self.list.thumb

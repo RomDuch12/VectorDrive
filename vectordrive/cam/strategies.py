@@ -8,7 +8,6 @@ aplaties à la tolérance du réglage FAO.
 from __future__ import annotations
 
 import math
-import re
 
 from ..core.document import Document, Group, Shape, Text
 from ..core.geom import Path
@@ -291,6 +290,7 @@ def buffer_checked(geom, d: float, quad_segs: int = 8, **kw):
     """`geom.buffer(d)` (d < 0 : vers l'intérieur) sans les anneaux faux que GEOS y laisse (`drop_splinters`) : pour tout décalage dont les
     anneaux deviennent un parcours. Relevé : la finition d'un détourage, le chanfrein d'arête et la découpe 3D gardaient l'anneau retourné
     d'une forme trop petite pour l'outil, et l'usinaient à 0,4 mm dans la paroi."""
+    progress.check()
     return drop_splinters(geom.buffer(d, quad_segs=quad_segs, **kw), geom, d, quad_segs)
 
 
@@ -1573,6 +1573,7 @@ class Emitter:
     def travel(self, x: float, y: float) -> None:
         """Rejoindre (x, y) au-dessus de la pièce : montée au dégagement,
         déplacement rapide, descente rapide à la hauteur d'approche."""
+        progress.check()                                 # Annuler : vu à chaque contour, quelle que soit l'opération
         if self.pos is not None and self.pos[2] < self.safe:
             self.moves.append(Move('rapid', self.pos[0], self.pos[1], self.safe))
         self.moves.append(Move('rapid', x, y, self.safe))
@@ -1989,16 +1990,20 @@ def levels(depth: float, step: float) -> list[float]:
 
 
 def parse_depths(text: str) -> list[float]:
-    """« 0,6 0,5 ; 0.4 » → [0.6, 0.5, 0.4] (valeurs positives)."""
-    out = []
-    for tok in re.split(r'[\s;/]+', (text or '').replace(',', '.').strip()):
-        try:
-            v = float(tok)
-        except ValueError:
-            continue
-        if v > 0:
-            out.append(v)
-    return out
+    """« 0,6 0,5 ; 0.4 », « 0,6, 0,5 », « 0,6 mm 0,5 mm » → les valeurs positives (`unread_depths` : les autres)."""
+    from ..core.calc import numbers
+    return [v for v in numbers(text)[0] if v > 0]
+
+
+def unread_depths(op: Operation) -> list[str]:
+    """Ce que « Profondeurs des passes » de l'opération contient et qu'aucune passe ne suit : « 0,3,0,2 », un signe
+    moins, 0. L'opération se fait alors sans, voire en passes égales."""
+    from ..core.calc import numbers
+    from .model import UNREAD_FIELDS
+    if 'pass_depths' in UNREAD_FIELDS.get(op.kind, ()):
+        return []
+    vals, bad = numbers(getattr(op, 'pass_depths', ''))
+    return bad + [f'{v:g}'.replace('.', ',') for v in vals if v <= 0]
 
 
 def op_levels(op: Operation, tool: CamTool) -> list[float]:
@@ -2536,6 +2541,7 @@ def cut_strokes(em: Emitter, rows: list, z: float) -> int:
     down = not abs(z - clear) < 1e-12                    # (`plunge`)
     own = {'fin': True} if em.fin else {}
     for segs in rows:
+        progress.check()
         n += len(segs)
         for (ax, ay), (bx, by) in segs:
             if pos is not None and pos[2] < safe:
@@ -3756,6 +3762,7 @@ def _nearest_first(polys, here=(0.0, 0.0)) -> list:
     rest, out, pos = list(polys), [], tuple(here[:2])
     rings = [p.exterior for p in rest]
     while rest:
+        progress.check()
         k = int(np.argmin(shapely.distance(np.asarray(rings, dtype=object), _shp_point(pos))))
         rings.pop(k)
         out.append(rest.pop(k))
@@ -6764,6 +6771,10 @@ def shape_cycles(doc, op, kind: str, depth: float, infeed: float, stepover: floa
     return out
 
 
+#: passes d'un surfaçage au plus ; au-delà (des mois d'usinage), un objet est perdu au loin
+FACE_MAX = 1_000_000
+
+
 def _facing(doc, setup, op, tool, tp, em, here) -> None:
     """Surfaçage : passes parallèles sur l'encombrement des objets choisis
     (sinon la plaque ; plusieurs cercles ou rectangles disjoints : chacun le
@@ -6796,6 +6807,11 @@ def _facing(doc, setup, op, tool, tp, em, here) -> None:
     # avant, une seule zone : l'encombrement
     shapes = facing_shapes(items) if op.items and not whole else []
     boxes = [s[0] for s in shapes] or [bb]
+    far = max(math.hypot(b[2] - b[0], b[3] - b[1]) for b in boxes)
+    if not far / face_step(tool) * len(op_levels(op, tool)) < FACE_MAX:    # toute la mémoire du poste y passait
+        tp.warnings.append(f'surfaçage : zone de {min(far / 1000, 1e9):.0f} m, trop grande pour cet outil — '
+                           'un objet est-il perdu loin du dessin ?')
+        return
     for box in boxes:
         _face_box(box, op, tool, em)
     from .travel import crest
@@ -7959,11 +7975,11 @@ class _Pickler(_pickle.Pickler):
 
 
 def _doc_signature(doc: Document) -> str | None:
-    """Empreinte de tout ce que lit le calcul : calques (nom, visibilité,
-    objets), plaque, table des outils, données du dessin (hors FAO)."""
+    """Empreinte de tout ce que lit le calcul : calques (visibilité, objets ; pas le nom : renommer ne périme rien),
+    plaque, table des outils, données du dessin (hors FAO)."""
     extra = {k: v for k, v in (doc.extra or {}).items() if k not in _EXTRA_SKIP} if isinstance(doc.extra, dict) else None
     from ..core import surface2d                         # surface posée : rattachements, contenu à suivre
-    return _digest(([(L.id, L.name, L.visible, surface2d.of_layer(L), L.items) for L in doc.layers
+    return _digest(([(L.id, L.visible, surface2d.of_layer(L), L.items) for L in doc.layers
                      if not (L.extra or {}).get(NOT_COMPUTED)],  # programme montré (`cam.fanuc_u01`) : pas lu
                     doc.plate, doc.tools, extra))
 

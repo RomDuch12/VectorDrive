@@ -171,9 +171,17 @@ def _fit_run(pts, tol, t0=None, t1=None) -> list:
 BULGE = 0.05
 
 
+#: les points d'une Bézier où l'on contrôle, et leurs quatre poids (`_bez`)
+_CHECKED = np.linspace(0.0, 1.0, 26)[1:-1]
+_CHECKED_BY = [(a, b, c, d) for a, b, c, d in zip(((1 - _CHECKED) ** 3).tolist(),
+                                                  (3 * ((1 - _CHECKED) ** 2) * _CHECKED).tolist(),
+                                                  (3 * (1 - _CHECKED) * (_CHECKED ** 2)).tolist(),
+                                                  (_CHECKED ** 3).tolist())]
+
+
 def _bulging(ctrl, P, limit: float):
     """Les côtés de la ligne P dont la Bézier s'éloigne, entre les points, de plus de `limit`."""
-    Q = _bez(ctrl, np.linspace(0.0, 1.0, 26)[1:-1])
+    Q = _bez(ctrl, _CHECKED)
     a, d = P[:-1], np.diff(P, axis=0)
     w = Q[:, None, :] - a[None, :, :]
     t = np.clip((w * d).sum(2) / np.maximum((d * d).sum(1), 1e-30), 0.0, 1.0)
@@ -186,6 +194,8 @@ def _held(P, segs: list, tol: float) -> list:
     """L'ajustement ne mesure l'écart qu'aux points : un long côté droit pouvait se bomber de plusieurs millimètres.
     Ces côtés-là restent droits, ce qui les sépare est ajusté de nouveau."""
     limit = max(2.0 * tol, BULGE)
+    if texte_native.holds(P, segs, _CHECKED_BY, limit):  # presque toujours : rien ne bombe
+        return segs
     out, a = [], 0
     for s in segs:
         near = np.nonzero(np.hypot(*(P[a + 1:] - s.end).T) < 1e-9)[0]

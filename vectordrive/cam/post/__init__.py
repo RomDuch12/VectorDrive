@@ -139,6 +139,19 @@ def unwritten(fn, toolpaths) -> list[str]:
     return out
 
 
+def moved_probes(toolpaths) -> list[str]:
+    """Les palpages réglés pour la plaque entière dans sa position initiale, que la pose du programme (orientation de
+    sortie, panneau) rend faux (`checked_probes`)."""
+    out = []
+    for tp in toolpaths:
+        if any(isinstance(cy, dict) and cy.get('moved') for cy in tp.cycles or ()):
+            out.append(f'BLOQUANT : « {tp.name or "palpage"} » : palpage réglé pour la plaque entière dans sa '
+                       'position initiale. Ici, elle est tournée ou coupée en panneaux : le palpeur toucherait un '
+                       'autre côté, ou le zéro irait ailleurs — remettre l\'orientation de sortie à « Position '
+                       'initiale », ou retirer ce palpage et prendre l\'origine à la main')
+    return out
+
+
 #: opérations sans profondeur demandée : celle de la pointe vient de la largeur du chanfrein (et du trou) et du cône
 OWN_DEPTH = frozenset({'chanfrein', 'chanfrein_bord'})
 
@@ -494,7 +507,87 @@ def _mapped_instruction(cy: dict, fn) -> dict:
                 p[kx], p[ky] = fn(float(p[kx]), float(p[ky]))
         except (TypeError, ValueError):
             pass
+    if ins.pick == 'two_circles':                        # un quart de tour : les repères alignés sur l'autre axe
+        zero, q = fn(0.0, 0.0), INS.params_of(cy['name'], p)
+        along = INS.AXES[0] if abs(q['x2'] - q['x1']) >= abs(q['y2'] - q['y1']) else INS.AXES[1]
+        if q['axis'] != along:                           # (sauf s'il est déjà réglé pour la plaque posée)
+            p['axis'] = INS.turned_params(cy['name'], p, lambda u, v: [a - b for a, b in zip(fn(u, v), zero)])['axis']
     return dict(cy, params=p)
+
+
+def _outline_probe(cy: dict, rect, size, origin, new_origin) -> dict | None:
+    """Palpage d'un coin, d'une arête ou du contour de la plaque `rect` elle-même : posée autrement (`size` :
+    largeur, hauteur), elle a le même coin à la même place du zéro du programme. None : ce n'est pas elle, ou le zéro
+    serait ailleurs."""
+    from .. import instructions as INS
+    name, (x0, y0, x1, y1), (w, h) = cy['name'], rect, size
+    p = INS.params_of(name, cy.get('params'))
+    W, H = x1 - x0, y1 - y0
+    quarter = abs(w - W) > 1e-6
+    if name == 'palpage_coin' and p['view'] == INS.VIEWS[0]:
+        sx, sy = INS.CORNER_SIDE[p['corner']]
+        if max(abs(p['x'] - (x1 if sx > 0 else x0)), abs(p['y'] - (y1 if sy > 0 else y0))) > 0.01:
+            return None
+        q = dict(p, x=x0 + (w if sx > 0 else 0.0), y=y0 + (h if sy > 0 else 0.0))
+    elif name == 'palpage_arete' and not (quarter and p['rotation_offset'] > 0):
+        sx, sy = INS.EDGE_SIDE[p['direction']]
+        gap = (x1 - p['x'] if sx > 0 else p['x'] - x0) if sx else (y1 - p['y'] if sy > 0 else p['y'] - y0)
+        if abs(gap - abs(p['z_edge_offset'])) > 0.01:
+            return None
+        u, v = (p['x'] - x0) / W * w, (p['y'] - y0) / H * h      # le long de l'arête : en proportion
+        q = dict(p, x=x0 + (u if not sx else w - gap if sx > 0 else gap),
+                 y=y0 + (v if not sy else h - gap if sy > 0 else gap))
+    elif name == 'palpage_rectangle' and p['probe_side'] == INS.VIEWS[0]:
+        sx, sy = INS.CORNER_SIDE.get(p['origin'], (0, 0))    # son centre, ou un coin
+        off = (p['width_x'] - W, p['width_y'] - H, p['x'] - x0 - W * (1 + sx) / 2, p['y'] - y0 - H * (1 + sy) / 2)
+        places = [p[k] for k in p if 'measure_' in k and k.endswith('_shift')] + [p['rotation_distance']]
+        if max(map(abs, off)) > 0.01 or quarter and any(places):     # (des points choisis pour l'autre sens)
+            return None
+        q = dict(p, x=x0 + w * (1 + sx) / 2, y=y0 + h * (1 + sy) / 2, width_x=w, width_y=h)
+        p = dict(p, width_x=w, width_y=h)                # le contour de la plaque posée : ses cotes à elle
+    else:
+        return None
+    same = INS.same_seat(INS.probe_seat(name, p, origin), INS.probe_seat(name, q, new_origin))
+    return dict(cy, params=q) if same else None
+
+
+def _set_as_posed(cy: dict, rect, size, origin) -> bool:
+    """Palpage déjà réglé pour la plaque posée (avant le 27/12, la seule façon d'en écrire un juste) : tel quel, il est
+    au coin, à l'arête ou au contour de la plaque posée en `size`, et il met l'origine au zéro du programme."""
+    from .. import instructions as INS
+    x0, y0 = rect[:2]
+    if _outline_probe(cy, (x0, y0, x0 + size[0], y0 + size[1]), size, origin, origin) is None:
+        return False
+    p = INS.params_of(cy['name'], cy.get('params'))
+    side, gap = INS.EDGE_SIDE.get(p.get('direction'), (0, 0)), abs(p.get('z_edge_offset', 0.0))
+    return all(at is None or abs(at + s * gap + p[k]) <= 0.01 for at, s, k in zip(
+        INS.probe_seat(cy['name'], p, origin)[-2:], side, ('origin_x_shift', 'origin_y_shift')))
+
+
+def checked_probes(before, origin, after, new_origin, how: str = 'normal', rect=None, size=None) -> list:
+    """Les parcours `after` (ceux de `before` posés autrement, zéro du programme `new_origin`), les palpages qui n'y
+    sont plus justes marqués `moved` : ils touchent un autre côté de la plaque tournée par `how`, ou prennent l'origine
+    ailleurs qu'au zéro du programme (27/12 : écrits tels quels, le palpeur descendait sur la pièce). `rect` : la plaque
+    entière, posée en `size` — un palpage de son coin ou de son arête s'y refait au même coin, sauf s'il est déjà réglé
+    pour elle (`_set_as_posed`) : écrit tel quel."""
+    import copy
+    from .. import instructions as INS
+    fn, out = ORIENTATIONS.get(how) or ORIENTATIONS['normal'], []
+
+    def seat(cy, zero, turn=None):
+        params = INS.params_of(cy['name'], cy.get('params'))
+        return INS.probe_seat(cy['name'], INS.turned_params(cy['name'], params, turn) if turn else params, zero)
+    for a, b in zip(before, after):
+        moved = [isinstance(x, dict) and x.get('kind') == 'instruction' and INS.describe(x.get('name', '')) is not None
+                 and not INS.same_seat(seat(x, origin), seat(y, new_origin, lambda u, v: fn(u, v, 0.0, 0.0)))
+                 and not (rect and _set_as_posed(y, rect, size, new_origin))
+                 for x, y in zip(a.cycles or (), b.cycles or ())]
+        if any(moved):
+            b = copy.copy(b)
+            b.cycles = [(rect and _outline_probe(x, rect, size, origin, new_origin) or dict(y, moved=True)) if m else y
+                        for x, y, m in zip(a.cycles, b.cycles, moved)]
+        out.append(b)
+    return out
 
 
 def _turned_cycle(cy: dict, how: str) -> dict:
@@ -559,11 +652,12 @@ def _kept_threads(moves, at):
     return out
 
 
-def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None) -> tuple:
+def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None, zero=None) -> tuple:
     """Les parcours quand la plaque `rect` (x0, y0, x1, y1) est orientée par `how` : elle garde son coin inférieur
     gauche, le zéro du programme garde sa place relative sur elle (centre, coin…). Rend (parcours, origine, boîte) ;
     les mêmes si l'orientation est normale, inconnue, ou s'il n'y a pas de plaque. `setup` : reconnaît les taraudages, dont le filet
-    garde sa main dans une plaque retournée."""
+    garde sa main dans une plaque retournée ; `zero` : le zéro pour lequel les palpages sont réglés, d'office
+    `origin`."""
     fn = ORIENTATIONS.get(how)
     if fn is None or how == 'normal' or rect is None:
         return list(toolpaths), origin, box_mm
@@ -608,7 +702,8 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None) ->
     ox, oy = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
     new_origin = (x0 + (ox - x0) / W * W2, y0 + (oy - y0) / H * H2)
     box = None if box_mm is None else (x0, y0, box_mm[2], x0 + W2, y0 + H2, box_mm[5])
-    return out, new_origin, box
+    plate = ((x0, y0, x1, y1), (W2, H2)) if zero is None else (None, None)         # (un panneau : pas toute la plaque)
+    return checked_probes(toolpaths, origin if zero is None else zero, out, new_origin, how, *plate), new_origin, box
 
 
 def _named(fn, name: str) -> bool:
@@ -752,7 +847,8 @@ def run(key: str, toolpaths, setup, *, title: str = '', machine=None, stem: str 
         res.files = [(stem + res.extension, res.text)]
     rounds = {o.id for o in setup.operations if is_round(o)}               # (profondeur : pas sur une pièce modelée,
     surfaces = {k: z_at for k, z_at in surfaces.items() if k in rounds}    # dont la carte est arrondie vers le bas)
-    res.warnings = unwritten(fn, toolpaths) + check(toolpaths, setup, surfaces) + skipped + res.warnings
+    res.warnings = moved_probes(toolpaths) + unwritten(fn, toolpaths) + \
+        check(toolpaths, setup, surfaces) + skipped + res.warnings
     if getattr(fn, 'wire_edm', False):                  # électroérosion : les bloquants en tête (les listes montrées
         res.warnings = sorted(res.warnings, key=lambda w: not str(w).startswith('BLOQUANT'))   # sont tronquées)
     return res

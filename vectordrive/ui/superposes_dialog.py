@@ -93,7 +93,8 @@ class SuperposesDialog(QDialog):
     """Le rapport : combien, où, les cas à vérifier ; OK (supprimer), Déplacer dans un nouveau calque, Annuler.
     `exec()` rend DELETE, MOVE ou 0 ; `keep_doubtful()` : laisser en place les cas à vérifier."""
 
-    def __init__(self, parent, info: dict, *, selection: bool = False, tol: float = 0.01, across: bool = False):
+    def __init__(self, parent, info: dict, *, selection: bool = False, tol: float = 0.01, across: bool = False,
+                 where: str = ''):
         super().__init__(parent)
         self.setWindowTitle(tr('Contours superposés'))
         lay = QVBoxLayout(self)
@@ -106,7 +107,8 @@ class SuperposesDialog(QDialog):
         head.setObjectName('superposes_total')
         lay.addWidget(head)
         self.setMaximumWidth(WIDTH)                      # les textes vont à la ligne (écran de 1366 px)
-        where = tr('Sur la sélection') if selection else tr('Sur tout le dessin (calques visibles et non verrouillés)')
+        where = where or (tr('Sur la sélection') if selection else
+                          tr('Sur tout le dessin (calques visibles et non verrouillés)'))
         lay.addWidget(_wrapped(tr('{0} ; tolérance {1} mm{2}.').format(
             where, f'{tol:g}', tr(', comparés aussi entre calques') if across else '')))
         rows = info['layers']

@@ -3,24 +3,55 @@ l'outil et de sa surépaisseur au curseur, et un bon à tirer en PDF."""
 from __future__ import annotations
 
 import datetime
+import math
 import pathlib
+import struct
 
-from PySide6.QtCore import QPointF, QRectF, Qt, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget)
+import numpy as np
+import shapely
+from PySide6.QtCore import QByteArray, QDataStream, QEvent, QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QImage, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+                               QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout, QWidget)
 
 from ..cam import model as M
 from ..cam import strategies as S
 from ..i18n import tr
-from . import path_report as PR
+from . import path_report as PR, progress
 
 REGION_COLOR = '#dfe6ee'
 REST_COLOR = '#e03131'
+#: au-delà (surfaces, points), le calcul est suivi (avancement, Annuler) et attend la fin de la saisie (ms) : un calcul
+#: suivi ne laisse passer ni touche ni souris, et refait à chaque chiffre il en mangeait (« 0,25 » donnait 0,2)
+BIG_PARTS, BIG_POINTS, REFRESH_MS = 100, 5_000, 500
+
+
+def _rows(rings) -> np.ndarray:
+    """Les points des anneaux, tels que `QPainterPath` les lit."""
+    xy, of = shapely.get_coordinates(rings, return_index=True)
+    rows = np.empty(len(xy), dtype=[('kind', '>i4'), ('x', '>f8'), ('y', '>f8')])
+    rows['kind'] = np.diff(of, prepend=-1) == 0          # 0 : départ d'un contour, 1 : droite jusqu'ici
+    rows['x'], rows['y'] = xy.T
+    return rows
+
+
+def _read_path(rows) -> QPainterPath | None:
+    """Le chemin de ces points, lu d'un bloc (des dizaines de milliers un à un : 7 s) ; None : point par point."""
+    if not len(rows):
+        return None
+    last = int(np.flatnonzero(rows['kind'] == 0)[-1])
+    path = QPainterPath()
+    ds = QDataStream(QByteArray(struct.pack('>i', len(rows)) + rows.tobytes() + struct.pack('>ii', last, 0)))
+    ds >> path
+    return path if ds.status() == QDataStream.Status.Ok and path.elementCount() == len(rows) else None
 
 
 def painter_path(shape) -> QPainterPath:
     """Une géométrie shapely (surfaces) en chemin, trous compris (pair-impair)."""
+    parts = shapely.get_parts(shape)
+    path = _read_path(_rows(shapely.get_rings(parts[shapely.get_type_id(parts) == shapely.GeometryType.POLYGON])))
+    if path is not None:
+        return path
     path = QPainterPath()
     path.setFillRule(Qt.FillRule.OddEvenFill)
     for poly in getattr(shape, 'geoms', [shape]):
@@ -33,6 +64,15 @@ def painter_path(shape) -> QPainterPath:
                 path.lineTo(p[0], p[1])
             path.closeSubpath()
     return path
+
+
+def polygon_paths(shape) -> list[QPainterPath]:
+    """Un chemin par surface : Qt remplit des milliers de contours d'un seul chemin trente fois plus lentement."""
+    parts = shapely.get_parts(shape)
+    parts = parts[(shapely.get_type_id(parts) == shapely.GeometryType.POLYGON) & ~shapely.is_empty(parts)]
+    ends = np.cumsum(shapely.get_num_coordinates(parts)).tolist()
+    rows = _rows(shapely.get_rings(parts))
+    return [_read_path(rows[a:b]) or painter_path(g) for a, b, g in zip([0, *ends], ends, parts)]
 
 
 def thick_only(rest, thickness: float):
@@ -51,6 +91,7 @@ class RestView(QWidget):
         super().__init__(parent)
         self.setMinimumSize(420, 320)
         self.setMouseTracking(True)
+        self._scene = None                               # (ce qu'elle montre, l'image) : sans le curseur
         self.region = QPainterPath()
         self.rest = QPainterPath()
         self.radius = 0.0                                # outil au niveau de la coupe
@@ -58,6 +99,22 @@ class RestView(QWidget):
         self.at = None                                   # le curseur, en mm
         self.zoom = 1.0
         self.centre = None
+
+    @property
+    def region(self) -> QPainterPath:
+        return self._region
+
+    @region.setter
+    def region(self, path: QPainterPath) -> None:
+        self._region, self.region_parts, self._scene = path, [path], None
+
+    @property
+    def rest(self) -> QPainterPath:
+        return self._rest
+
+    @rest.setter
+    def rest(self, path: QPainterPath) -> None:
+        self._rest, self.rest_parts, self._scene = path, [path], None
 
     def bounds(self) -> QRectF:
         return self.region.boundingRect()
@@ -112,18 +169,34 @@ class RestView(QWidget):
         p.translate(-c.x(), -c.y())
         p.setPen(QPen(QColor('#58677a'), 0))
         p.setBrush(QBrush(QColor(REGION_COLOR)))
-        p.drawPath(self.region)
+        for q in self.region_parts:
+            p.drawPath(q)
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(QColor(REST_COLOR)))
-        p.drawPath(self.rest)
-        if cursor and self.at is not None and self.radius > 0:
-            p.setBrush(Qt.BrushStyle.NoBrush)
-            at = QPointF(*self.at)
-            p.setPen(QPen(QColor('#1c7ed6'), 0))
-            p.drawEllipse(at, self.radius, self.radius)
-            if self.outer > self.radius:
-                p.setPen(QPen(QColor('#1c7ed6'), 0, Qt.PenStyle.DashLine))
-                p.drawEllipse(at, self.outer, self.outer)
+        for q in self.rest_parts:
+            p.drawPath(q)
+        p.restore()
+        if cursor:
+            self.draw_tool(p, rect)
+
+    def draw_tool(self, p: QPainter, rect: QRectF) -> None:
+        """L'outil au curseur, et sa surépaisseur."""
+        if self.at is None or self.radius <= 0 or self.region.isEmpty():
+            return
+        k, ox, oy, c = self.transform(rect)
+        p.save()
+        p.setClipRect(rect)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.translate(ox, oy)
+        p.scale(k, -k)
+        p.translate(-c.x(), -c.y())
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        at = QPointF(*self.at)
+        p.setPen(QPen(QColor('#1c7ed6'), 0))
+        p.drawEllipse(at, self.radius, self.radius)
+        if self.outer > self.radius:
+            p.setPen(QPen(QColor('#1c7ed6'), 0, Qt.PenStyle.DashLine))
+            p.drawEllipse(at, self.outer, self.outer)
         p.restore()
 
     def image(self, width: int = 1400) -> QImage:
@@ -140,8 +213,19 @@ class RestView(QWidget):
         return im
 
     def paintEvent(self, _ev) -> None:
+        dpr = self.devicePixelRatioF()
+        c = self.centre
+        what = (self.width(), self.height(), dpr, self.zoom, (c.x(), c.y()) if c is not None else None)
+        if self._scene is None or self._scene[0] != what:                # la souris ne redessine pas la région
+            img = QPixmap(max(1, math.ceil(self.width() * dpr)), max(1, math.ceil(self.height() * dpr)))
+            img.setDevicePixelRatio(dpr)
+            p = QPainter(img)
+            self.draw(p, QRectF(self.rect()), cursor=False)
+            p.end()
+            self._scene = what, img
         p = QPainter(self)
-        self.draw(p, QRectF(self.rect()))
+        p.drawPixmap(0, 0, self._scene[1])
+        self.draw_tool(p, QRectF(self.rect()))
         p.end()
 
     def mouseMoveEvent(self, ev) -> None:
@@ -179,6 +263,11 @@ class RestPreviewDialog(QDialog):
         self.started = datetime.datetime.now()
         self.rest = None
         self.radius = 0.0
+        self.big = shapely.get_num_geometries(region) > BIG_PARTS or shapely.get_num_coordinates(region) > BIG_POINTS
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(REFRESH_MS)
+        self._timer.timeout.connect(self._due)
         root = QHBoxLayout(self)
         left = QVBoxLayout()
         root.addLayout(left)
@@ -215,6 +304,7 @@ class RestPreviewDialog(QDialog):
         root.addLayout(right, 1)
         self.view = RestView()
         self.view.region = painter_path(region)
+        self.view.region_parts = polygon_paths(region)
         self.view.moved.connect(self._moved)
         right.addWidget(self.view, 1)
         row = QHBoxLayout()
@@ -237,10 +327,11 @@ class RestPreviewDialog(QDialog):
         right.addLayout(row)
         self.resize(1040, 640)
         self.kinds.currentIndexChanged.connect(lambda _i: self._fill_list())
-        self.tool_list.currentRowChanged.connect(lambda _r: self.refresh())
+        self.tool_list.currentRowChanged.connect(lambda _r: self.later())
         for s in (self.stock, self.depth, self.thin):
-            s.valueChanged.connect(lambda _v: self.refresh())
+            s.valueChanged.connect(lambda _v: self.later())
         self._fill_list(tool)
+        self.flush()
 
     def _fill_list(self, tool=None) -> None:
         was = tool if tool is not None else self.tool()
@@ -262,7 +353,7 @@ class RestPreviewDialog(QDialog):
         if self.tool_list.count():
             self.tool_list.setCurrentRow(row)
         self.tool_list.blockSignals(False)
-        self.refresh()
+        self.later()
 
     def tool(self):
         it = self.tool_list.currentItem()
@@ -270,8 +361,38 @@ class RestPreviewDialog(QDialog):
             return None
         return next((t for t in self.tools if t.id == it.data(Qt.ItemDataRole.UserRole)), None)
 
+    @property
+    def rest(self):
+        """Le reste pour les réglages du moment (shapely) ; None : pas d'outil, ou calcul annulé."""
+        self.flush()
+        return self._rest
+
+    @rest.setter
+    def rest(self, shape) -> None:
+        self._rest = shape
+
+    def later(self) -> None:
+        """Un réglage a changé : refait tout de suite, ou à la fin de la saisie si c'est long."""
+        if self.big:
+            self._timer.start()
+        else:
+            self.refresh()
+
+    def flush(self) -> None:
+        """Le calcul en attente, sans attendre."""
+        if self._timer.isActive():
+            self.refresh()
+
+    def _due(self) -> None:
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton \
+                or QApplication.activeModalWidget() not in (None, self):      # souris tenue : son relâchement ;
+            self._timer.start()                          # « 1/ » : ses touches, dans la fenêtre du calcul
+        else:
+            self.refresh()
+
     def refresh(self) -> None:
         """Le reste, pour l'outil et les réglages du moment."""
+        self._timer.stop()
         t = self.tool()
         if t is None:
             self.rest, self.radius = None, 0.0
@@ -281,9 +402,38 @@ class RestPreviewDialog(QDialog):
             self.lay_button.setEnabled(False)
             self.view.update()
             return
-        rest, r = S.rest_zones(self.region, t, self.depth.value(), self.stock.value())
-        self.rest, self.radius = thick_only(rest, self.thin.value()), r
-        self.view.rest = painter_path(self.rest)
+        from .progress import Cancelled, run
+        depth, stock, thin = self.depth.value(), self.stock.value(), self.thin.value()
+
+        def work() -> tuple:
+            rest, r = S.rest_zones(self.region, t, depth, stock)
+            rest = thick_only(rest, thin)
+            return rest, r, painter_path(rest), polygon_paths(rest)
+        typed, before = [], progress.KEEP[-1] if progress.KEEP else None
+
+        def keep(obj, ev):
+            """Une touche tapée ici pendant le calcul attend sa fin (« 0,25 » tapé lentement donnait 0,2)."""
+            if obj is not self.windowHandle() or ev.type() not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease):
+                return before(obj, ev) if before is not None else None
+            typed.append(ev.clone())
+            return True
+        progress.KEEP.append(keep)
+        try:                                             # (une plaque de milliers de formes : des dizaines de secondes)
+            self.rest, self.radius, self.view.rest, self.view.rest_parts = \
+                run(self, tr('Aperçu du reste de matière'), work) if self.big else work()
+        except Cancelled:                                # rien de l'outil d'avant ne reste à poser
+            self.rest, self.radius = None, 0.0
+            self.view.rest = QPainterPath()
+            self.view.radius = self.view.outer = 0.0
+            self.info.setText(tr('Calcul annulé'))
+            self.lay_button.setEnabled(False)
+            self.view.update()
+            return
+        finally:
+            progress.KEEP.remove(keep)
+            for ev in typed:
+                QApplication.postEvent(self.windowHandle(), ev)
+        r = self.radius
         self.view.outer = r
         self.view.radius = max(0.0, r - self.stock.value())
         area = self.rest.area
@@ -320,6 +470,7 @@ class RestPreviewDialog(QDialog):
 
     def print_report(self, path: str | None = None) -> str | None:
         """Écrit le bon à tirer et l'affiche si le chemin vient de la fenêtre. Rend le chemin."""
+        self.flush()
         asked = path is None
         if asked:
             start = str(pathlib.Path(self.source).with_suffix('')) + '_Reste.pdf' if self.source else ''

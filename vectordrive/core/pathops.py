@@ -58,6 +58,25 @@ class _Worker:
             done.set()
 
 
+#: au-delà (mm : mille kilomètres), une coordonnée vient d'un fichier abîmé, et le moteur s'y perd
+FAR = 1e9
+#: … sauf dans un dessin posé loin mais pas plus grand que `FAR` : un plan en coordonnées de carte (Lambert, UTM :
+#: des milliers de kilomètres), que le moteur calcule bien
+FAR_MAP = 1e11
+
+
+def _held(ops: list) -> list:
+    """Les opérations d'un tracé, une coordonnée démesurée ramenée à `FAR` (0 si ce n'est pas un nombre) : près de
+    1e308, une récursion sans fin du moteur fermait VectorDrive d'un coup (27/12) ; dès 1e15, il ne finissait pas."""
+    if all(-FAR < v < FAR for _code, at in ops for v in at):
+        return ops
+    if all(abs(v) < FAR_MAP for _code, at in ops for v in at):
+        x, y = ([v for _code, at in ops for v in at[k::2]] for k in (0, 1))
+        if max(x) - min(x) < FAR and max(y) - min(y) < FAR:
+            return ops
+    return [(code, [max(-FAR, min(FAR, v)) if v == v else 0.0 for v in at]) for code, at in ops]
+
+
 _worker: _Worker | None = None
 _worker_lock = threading.Lock()
 
@@ -70,6 +89,7 @@ def _call(name: str, *args):
     # délai proportionnel à la taille : les très gros dessins (130 000
     # segments : 34 s de décalage) ne doivent pas être coupés ; les vraies
     # boucles sans fin sont arrêtées à la source (linesweeper borné)
+    args = tuple(_held(a) if isinstance(a, list) else a for a in args)
     n = sum(len(a) for a in args if isinstance(a, list))
     delay = NATIVE_TIMEOUT + n * NATIVE_PER_OP
     with _worker_lock:

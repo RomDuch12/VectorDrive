@@ -256,9 +256,11 @@ class ActionsMixin:
         a('graduation', tr('Règle graduée'), self.new_graduation, None, 'dial',
           tip=tr('Règle graduée numérotée, avec vernier au choix'))
         a('spell_check', tr('Orthographe…'), lambda _=False: self.spell_check(), None, 'spell_check',
-          tip=tr('Relit les textes de la sélection, sinon de tout le dessin, avec le correcteur de Windows'))
+          tip=tr('Relit les textes de la sélection, sinon tous ceux qui se voient et ne sont pas verrouillés, avec le '
+                 'correcteur de Windows'))
         a('find_replace', tr('Rechercher / remplacer'), self.find_replace_dialog, None, 'find_replace',
-          tip=tr('Rechercher et remplacer dans les textes (sélection, sinon tout le dessin)'))
+          tip=tr('Rechercher et remplacer dans les textes (sélection, sinon ceux qui se voient et ne sont pas '
+                 'verrouillés)'))
         for k, label, tip in (('upper', tr('MAJUSCULES'), tr('Textes en majuscules')),
                               ('lower', tr('minuscules'), tr('Textes en minuscules')),
                               ('words', tr('Majuscule Aux Mots'), tr('Première lettre de chaque mot en majuscule'))):
@@ -296,7 +298,8 @@ class ActionsMixin:
           tip=tr('Réunir les textes choisis en un seul texte de plusieurs lignes, de haut en bas (textes d\'une '
                  'ligne d\'un plan importé) : police, hauteur et interligne gardés'))
         a('typographic', tr('Ponctuation typographique'), lambda _=False: self.text_typographic(), None, 'text',
-          tip=tr('Textes choisis (sinon tous) : guillemets « », apostrophe ’, points de suspension …, espaces '
+          tip=tr('Textes choisis (sinon tous ceux qui se voient) : guillemets « », apostrophe ’, points de suspension '
+                 '…, espaces '
                  'insécables avant ; : ! ?'))
         a('case_small', tr('Petites majuscules'), lambda _=False: self.toggle_text_style('small_caps'), None,
           'case_small',
@@ -983,7 +986,7 @@ class ActionsMixin:
         a('font_editor', tr('Éditeur de polices'), lambda _=False: self.font_editor(), None, 'replace_font',
           tip=tr('Dessiner une police, monotrait ou non, caractère par caractère, ou en modifier une : la sélection devient le caractère'))
         a('replace_font', tr('Changer la police'), self.replace_font_dialog, None, 'replace_font',
-          tip=tr('Changer la police des textes sélectionnés (ou de tous les textes)'))
+          tip=tr('Changer la police des textes sélectionnés (sinon de ceux qui se voient et ne sont pas verrouillés)'))
         a('text_columns', tr('En colonnes'), self.text_columns, None, 'text_columns',
           tip=tr('Répartir les lignes du texte sélectionné en colonnes côte à côte'))
         a('text_table', tr('Rangées et colonnes'), lambda _=False: self.text_table(), None, 'text_columns',

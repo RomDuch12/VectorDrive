@@ -71,8 +71,46 @@ def clear_all() -> None:
     simulate.clear_cache()
     strategies.clear_toolpath_cache()
     fonts.glyph.cache_clear()
-    import gc
-    gc.collect()
+    from ..core import memory
+    memory.collect()
+
+
+#: ce qui réveille l'interface pour ramasser (`collect_here`)
+_BELL: list = []
+
+
+def collect_here() -> None:
+    """Ramasse-miettes réservé au fil de l'interface (`memory.only_here`), et réveil de l'interface au repos : elle
+    n'exécute alors aucun Python, un calcul en fond laisserait ses déchets s'accumuler. Une fois par processus."""
+    from PySide6.QtCore import QCoreApplication, QEvent, QObject, QThread
+    from ..core import memory
+    if _BELL:                                            # déjà là : remis en marche s'il a été rendu à Python
+        memory.WAKE = _BELL[1]                           # (`memory.anywhere`) ou si une boucle a été quittée
+        memory.only_here()
+        return
+
+    class Bell(QObject):
+        def event(self, ev) -> bool:
+            memory.served(QThread.currentThread().loopLevel() > 1)
+            return True
+
+    app = QCoreApplication.instance()
+    bell = Bell()
+    _BELL.append(bell)
+
+    def ring() -> None:
+        try:
+            QCoreApplication.postEvent(bell, QEvent(QEvent.Type.User))
+        except RuntimeError:                             # l'application se ferme
+            pass
+
+    def quiet() -> None:
+        memory.WAKE = None
+    _BELL.append(ring)
+    memory.WAKE = ring
+    memory.only_here()
+    if app is not None:
+        app.aboutToQuit.connect(quiet)
 
 
 def _spawn_probe() -> int:

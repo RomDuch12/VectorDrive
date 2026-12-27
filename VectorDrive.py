@@ -1813,7 +1813,12 @@ def main(argv=None) -> int:
     if not (args.new_window or args.script or args.fichier or args.lots):    # l'accueil d'un plugin au premier
         from vectordrive.ui import welcome               # lancement (07/12), après la fenêtre et les dessins récupérés,
         welcome.schedule(w)                              # un seul ; avec un fichier ou des lots : au lancement suivant
-    return app.exec()
+    code = app.exec()
+    from vectordrive.core import workers
+    from vectordrive.ui import progress
+    workers.stop_reading(1.0)                            # la lecture d'un aperçu : finie avant que Qt se détruise
+    progress.leaving()                                   # un calcul encore en cours ne retient pas la sortie
+    return code
 
 
 if __name__ == '__main__':

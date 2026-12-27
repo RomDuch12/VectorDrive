@@ -459,8 +459,12 @@ class CamMixin:
     def rest_dialog(self, exec_dialog: bool = True):
         """La fenêtre de l'aperçu du reste de matière, pour les formes fermées choisies. Rend la fenêtre (None : rien de choisi)."""
         from ...cam import model as M
+        from ...core.progress import Cancelled
         from ..rest_preview_dialog import RestPreviewDialog
-        reg = self._typeart_region(list(self.canvas.selection))
+        try:
+            reg = self._region_followed(list(self.canvas.selection), tr('Aperçu du reste de matière'))
+        except Cancelled:
+            return None
         if reg is None:
             self.statusBar().showMessage(tr('Sélectionnez des formes fermées.'), 5000)
             return None

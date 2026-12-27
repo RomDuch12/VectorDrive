@@ -1370,6 +1370,7 @@ def prismatic_heights(reg, tool, te: bool = False) -> tuple[float, float]:
     for p in getattr(reg, 'geoms', [reg]):
         if p.geom_type != 'Polygon' or p.is_empty:
             continue
+        progress.check()
         radii.append(shapely.maximum_inscribed_circle(p, 0.01).length)
     if not radii:
         return 0.0, 0.0

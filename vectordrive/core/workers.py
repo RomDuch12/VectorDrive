@@ -14,12 +14,68 @@ import threading
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from concurrent.futures import ThreadPoolExecutor    # importé au premier calcul, pas au lancement
+    from concurrent.futures import Future, ThreadPoolExecutor    # importé au premier calcul, pas au lancement
 
 _COUNT = 0                      # 0 : automatique
 _POOL: ThreadPoolExecutor | None = None
 _POOL_SIZE = 0
 _LOCK = threading.Lock()
+
+
+class Reader:
+    """Un fil de lecture pour une fenêtre (aperçu, vignettes, fiche), créé à la première demande : `submit` rend un
+    `Future`, une demande à la fois, dans l'ordre. Même emploi qu'un `ThreadPoolExecutor(1)`, dont Python attend le
+    fil à la sortie : une lecture bloquée sur un partage muet gardait VectorDrive en mémoire, la fenêtre fermée
+    (27/12). Seulement pour ce qui peut être abandonné : une écriture reste dans un fil que la sortie attend."""
+
+    def __init__(self, name: str):
+        import queue
+        import weakref
+        self._name, self._jobs, self._started = name, queue.SimpleQueue(), False
+        weakref.finalize(self, self._jobs.put, None).atexit = False      # la fenêtre partie, le fil finit
+
+    def submit(self, fn, *args) -> Future:
+        from concurrent.futures import Future
+        fut = Future()
+        self._jobs.put((fut, fn, args))
+        if not self._started:
+            self._started = True
+            threading.Thread(target=_read, args=(self._jobs,), daemon=True, name=self._name).start()
+        return fut
+
+
+#: fils des `Reader` en service : [arrêt demandé, demande en cours ou None]
+_READING: dict = {}
+
+
+def _read(jobs) -> None:
+    """(Fil d'un `Reader`) les demandes à la suite ; aucune n'est retenue une fois faite."""
+    state = _READING[threading.get_ident()] = [False, None]
+    try:
+        while (job := jobs.get()) is not None:
+            state[1], fn, args = job
+            if state[0]:                                 # (la sortie : plus rien ne commence)
+                state[1].cancel()
+            if state[1].set_running_or_notify_cancel():
+                try:
+                    state[1].set_result(fn(*args))
+                except BaseException as ex:              # noqa: BLE001 — rendue à qui lit le résultat
+                    state[1].set_exception(ex)
+            state[1] = None
+            del job, fn, args
+    finally:
+        _READING.pop(threading.get_ident(), None)
+
+
+def stop_reading(seconds: float) -> None:
+    """La sortie : les `Reader` ne commencent plus rien, la lecture en cours a `seconds` pour finir (un partage muet
+    ne retient pas plus). En partant, PySide détruit les objets de Qt de tous les fils : celui qu'une lecture tenait
+    (`QBuffer` d'une photo) la faisait tomber, une fermeture sur douze pendant les premières photos (27/12)."""
+    from concurrent.futures import wait
+    states = list(_READING.values())
+    for state in states:
+        state[0] = True
+    wait([fut for state in states if (fut := state[1]) is not None], timeout=seconds)
 
 
 def auto_count() -> int:

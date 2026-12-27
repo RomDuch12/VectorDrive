@@ -207,15 +207,8 @@ def nest(items: list[Item], plate: Plate, spec: NestSpec) -> NestResult:
 
 def parse_angles(text: str) -> list[float]:
     """« 0;90;180 » : les angles, sans doublon, ramenés entre 0 et 360. Ce qui n'est pas un nombre est ignoré."""
-    out: list[float] = []
-    for part in str(text or '').replace(' ', ';').split(';'):
-        try:
-            a = float(part.replace(',', '.')) % 360.0
-        except ValueError:
-            continue
-        if a == a and a not in out:                      # NaN écarté
-            out.append(a)
-    return out
+    from .calc import numbers
+    return list(dict.fromkeys(v % 360.0 for v in numbers(text)[0]))
 
 
 def _islands(path) -> list:

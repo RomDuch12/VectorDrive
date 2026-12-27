@@ -422,7 +422,7 @@ class ReliefMixin:
             if p is not None and len(p.contours) == 1 and not p.contours[0].closed:
                 profile = it
                 break
-        reg = self._typeart_region([it for it in others if it is not profile])
+        reg = self._region_followed([it for it in others if it is not profile], title)
         if profile is None or reg is None:
             self.statusBar().showMessage(tr('Sélectionnez le texte ou l’objet, puis le profil (une courbe ouverte).'), 6000)
             return None
@@ -893,7 +893,7 @@ class ReliefMixin:
         onto, _markers, others = self._typeart_selection()
         sel = list(_leaves(self.canvas.selection))
         photo = next((it for it in sel if isinstance(it, Image) and 'galbe' not in it.extra), None)
-        zone = self._typeart_region([it for it in others if not isinstance(it, Image)])
+        zone = self._region_followed([it for it in others if not isinstance(it, Image)], tr('Texture'))
         if kind == 'photo' and photo is None:
             self.statusBar().showMessage(tr('Sélectionnez une image.'), 5000)
             return None
@@ -1007,7 +1007,8 @@ class ReliefMixin:
         from ...core import galbe as GB, relief_ops as R
         onto, markers, others = self._typeart_selection()
         closed = [it for it in others if (p := S.item_geometry(it)) is not None and any(c.closed for c in p.contours)]
-        curves = [c for it in others if it not in closed and (p := S.item_geometry(it)) is not None
+        is_closed = {id(it) for it in closed}
+        curves = [c for it in others if id(it) not in is_closed and (p := S.item_geometry(it)) is not None
                   for c in p.contours]
         if kind == 'curve' and not curves and len(closed) > 1:          # courbe fermée : la 2e forme fermée
             curves = [c for c in S.item_geometry(closed[1]).contours]

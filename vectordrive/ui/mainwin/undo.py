@@ -182,11 +182,9 @@ class UndoMixin:
 
         @contextlib.contextmanager
         def held():
-            before = getattr(self, '_undo_pushes', 0)
-            elsewhere = getattr(self, '_undo_pushes_elsewhere', 0)
-            redo, oldest = list(self._redo), (self._undo[0] if self._undo else None)
+            state = self.step_state()
             self.push_undo(label, **kw)
-            mark = self._undo[-1] if getattr(self, '_undo_pushes', 0) > before else None   # posé ici (pas imbriqué)
+            mark = self._undo[-1] if getattr(self, '_undo_pushes', 0) > state[0] else None   # posé ici (pas imbriqué)
             step = {'used': True}
             was, self._undo_held = getattr(self, '_undo_held', False), True
             try:
@@ -194,13 +192,45 @@ class UndoMixin:
             finally:
                 self._undo_held = was
                 if mark is not None and not step['used'] and self._undo and self._undo[-1] is mark:
-                    self._undo.pop()
-                    self._undo_pushes = before
-                    self._undo_pushes_elsewhere = elsewhere
-                    self._redo[:] = redo
-                    if oldest is not None and (not self._undo or self._undo[0] is not oldest):
-                        self._undo.insert(0, oldest)       # pile pleine : le plus ancien était sorti
+                    self._take_back(state)
         return held()
+
+    def step_state(self) -> tuple:
+        """Les piles avant une commande : (pas posés, posés ailleurs, pas à rétablir, le plus ancien, le dessin)."""
+        return (getattr(self, '_undo_pushes', 0), getattr(self, '_undo_pushes_elsewhere', 0), list(self._redo),
+                self._undo[0] if self._undo else None, self.canvas.doc)
+
+    def _take_back(self, state: tuple) -> None:
+        """Le dernier pas retiré ; les piles redeviennent celles de `state` (`step_state`, juste avant lui)."""
+        self._undo.pop()
+        self._undo_pushes, self._undo_pushes_elsewhere = state[:2]
+        self._redo[:] = state[2]
+        if state[3] is not None and (not self._undo or self._undo[0] is not state[3]):
+            self._undo.insert(0, state[3])               # pile pleine : le plus ancien était sorti
+
+    def drop_idle_step(self, state: tuple) -> bool:
+        """La commande qui vient de finir n'a posé qu'un pas depuis `state` et le dessin est resté le même (« 100 % »,
+        déjà centré, même réglage…) : le pas est retiré, Refaire garde les siens. Pour une commande faite d'un coup
+        seulement : une autre changerait encore le dessin, sans pas pour y revenir. Rend vrai s'il est retiré."""
+        if self.canvas.doc is not state[4] or not self._undo or getattr(self, '_undo_pushes', 0) != state[0] + 1 \
+                or getattr(self, '_undo_held', False) or not self._unchanged_since(self._undo[-1]):
+            return False
+        self._take_back(state)
+        self._history_changed()
+        return True
+
+    def _unchanged_since(self, snap: tuple) -> bool:
+        from ...core.document import unfold_step
+        d = self.canvas.doc
+        try:
+            unfold_step(snap)
+            kept = {k: v for k, v in snap[7].items() if k != PATHS}
+            return (not kept.pop(TURNED, None) and not kept.pop(OPS_ITEMS, None)
+                    and snap[1:4] == (d.plate, d.tools, d.active)
+                    and snap[4] == d.extra.get('guides', []) and snap[5] == d.extra.get('notes', [])
+                    and all(d.extra.get(k) == v for k, v in kept.items()) and snap[0] == d.layers)
+        except Exception:                                # valeur qui ne se compare pas (tableau d'un plugin…) : gardé
+            return False
 
     def _undo_label(self) -> str:
         """Nom d'un pas d'annulation : la commande lancée à l'instant, sinon

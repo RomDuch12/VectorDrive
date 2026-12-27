@@ -196,9 +196,14 @@ class Window(unittest.TestCase):
         raw = curvefit.group_nodes(HT.build([Shape(path=plate)], spec))
         self.assertLess(raw, curvefit.GROUP_MAX_NODES)                            # allégé s'il n'est pas annulé
         self.assertGreater(raw, 5 * curvefit.GROUP_BATCH_NODES)                   # plusieurs paquets : plusieurs secondes
-        progress.AUTO_CANCEL_AFTER_MS = 100
+        real = curvefit.group_paths
+
+        def lighten(*args, **kw):                        # annulé dès que l'allègement commence, pas à une heure fixe
+            progress.AUTO_CANCEL_AFTER_MS = 0
+            return real(*args, **kw)
         try:
-            g, lines = self.hatch_on(plate, spec)
+            with unittest.mock.patch.object(curvefit, 'group_paths', lighten):
+                g, lines = self.hatch_on(plate, spec)
         finally:
             progress.AUTO_CANCEL_AFTER_MS = None
         p0 = lines.path

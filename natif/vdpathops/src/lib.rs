@@ -42,6 +42,7 @@ mod troch;
 mod flux;
 mod dxf;
 mod scene;
+mod vrap;
 
 type Op = (u8, Vec<f64>);
 
@@ -213,5 +214,6 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     flux::register(m)?;
     dxf::register(m)?;
     scene::register(m)?;
+    vrap::register(m)?;
     Ok(())
 }

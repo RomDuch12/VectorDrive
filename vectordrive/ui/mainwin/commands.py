@@ -75,6 +75,7 @@ class CommandsMixin:
             QApplication.clipboard().dataChanged.connect(
                 lambda: self._fx_counts.__setitem__(1, self._fx_counts[1] + 1))
         before = self._effect_probe()
+        steps = self.step_state() if str(act.property('vd_key') or '') in self.AT_ONCE else None
         watch = _ShowWatch(self)
         app = QApplication.instance()
         app.installEventFilter(watch)
@@ -85,6 +86,8 @@ class CommandsMixin:
             self._fx_depth = 0
             app.removeEventFilter(watch)
             watch.deleteLater()
+        if steps is not None:
+            self.drop_idle_step(steps)
         if watch.shown:
             return
         try:
@@ -105,6 +108,18 @@ class CommandsMixin:
                                'align_plate_top', 'align_plate_bottom', 'center_plate', 'center_plate_h', 'center_plate_v',
                                'space_h', 'space_v', 'distribute_hc', 'distribute_vc', 'same_w', 'same_h', 'same_both',
                                'convert_curves', 'stroke', 'clip', 'mirror_h', 'mirror_v', 'rot90', 'rot-90'))
+
+    #: commandes faites d'un coup (une fenêtre de réglages au plus) qui posent leur pas de Défaire avant de savoir
+    #: si elles changent quelque chose : sans effet, il est retiré (`drop_idle_step`) et Refaire garde les siens.
+    #: Jamais une commande qui laisse une fenêtre ouverte ou un outil à la souris : le pas servirait encore.
+    AT_ONCE = frozenset(('transform_each', 'spacing_fixed', 'spacing_typo', 'spacing_prop', 'spacing_tight',
+                         'spacing_tight_kern', 'text_on_baseline', 'text_style_options', 'reverse', 'explode',
+                         'to_circles', 'to_arcs', 'convert_curves', 'close_contour', 'center_plate', 'center_plate_h',
+                         'center_plate_v', 'align_plate_left', 'align_plate_right', 'align_plate_top',
+                         'align_plate_bottom', 'align_left', 'align_right', 'align_top', 'align_bottom',
+                         'align_hcenter', 'align_vcenter', 'align_center', 'space_h', 'space_v', 'distribute_hc',
+                         'distribute_vc', 'same_w', 'same_h', 'same_both', 'group_reverse', 'bool_union',
+                         'bool_intersect', 'bool_difference', 'bool_xor'))
 
     @staticmethod
     def _shift_held() -> bool:

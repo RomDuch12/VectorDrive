@@ -1,7 +1,6 @@
 """Round « vreste » (24/12) : reste de matière, axe en V, perçage à la fraise, premier calcul de beaucoup d'opérations,
 balayage entre deux chemins, étirer et gestes sur un grand dessin, plus vite. Les résultats sont ceux du code d'avant, au
 bit près, avec le moteur natif et sans lui."""
-import gc
 import math
 import os
 import random
@@ -391,11 +390,11 @@ class GrandDessin(unittest.TestCase):
 
             def _tracked(self, _label, fn):
                 return fn()
-        self.assertTrue(gc.isenabled())
-        self.assertTrue(Win()._clip_data(gc.isenabled))
+        self.assertTrue(memory.collecting())
+        self.assertTrue(Win()._clip_data(memory.collecting))
         with mock.patch.object(ClipboardMixin, 'CLIP_THREAD_SEGMENTS', 1):
-            self.assertFalse(Win()._clip_data(gc.isenabled))
-        self.assertTrue(gc.isenabled())
+            self.assertFalse(Win()._clip_data(memory.collecting))
+        self.assertTrue(memory.collecting())
 
 
 if __name__ == '__main__':

@@ -467,6 +467,7 @@ class ParamsDialog(QDialog):
         from .fit import no_hscroll
         no_hscroll(self)                                 # pas de défilement horizontal à l'ouverture
         from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QSpinBox
+        from .fields import NumberList, number_list
         self.setWindowTitle(title)
         self.params = params
         form = QFormLayout(self)
@@ -494,9 +495,16 @@ class ParamsDialog(QDialog):
                 ed = _spin(v, -1e7, 1e7, suffix='', decimals=4)
             else:
                 ed = QLineEdit(str(v))
+                if getattr(getattr(type(params), '__dataclass_fields__', {}).get(name), 'type', None) is NumberList:
+                    number_list(ed)
             form.addRow(label, ed)
             self.fields[name] = ed
         _buttons(self, form)
+
+    def accept(self) -> None:
+        from .fields import unread
+        if not any(unread(ed) for ed in self.fields.values()):       # (un nombre illisible : dit, la fenêtre reste)
+            super().accept()
 
     def showEvent(self, ev) -> None:                     # noqa: N802 (API Qt)
         super().showEvent(ev)

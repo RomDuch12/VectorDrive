@@ -21,6 +21,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 import uuid
 import zipfile
@@ -732,9 +734,11 @@ class Forward(Base):
         first = QLockFile(str(self.new / P.ADOPT_LOCK))
         self.assertTrue(first.tryLock(0))
         self.addCleanup(first.unlock)
-        clock = [1000.0]
+        clock, real, me = [1000.0], time.monotonic, threading.get_ident()
 
         def monotonic():                                                    # temps simulé : 30 s par lecture
+            if threading.get_ident() != me:                                 # un autre fil (veilleur de core/memory)
+                return real()
             clock[0] += 30.0
             return clock[0]
         with mock.patch('time.monotonic', monotonic):

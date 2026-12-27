@@ -28,6 +28,7 @@ from types import SimpleNamespace
 
 from ..core.numpy_tard import np
 
+from ..core import progress
 from . import troch_native
 from .model import Move, Operation, Rate, op_feed, troch_auto
 
@@ -718,6 +719,7 @@ class Clearing:
         if flat:
             def radius(_x, _y): return s.loop
         for _guard in range(200000):
+            progress.check()                             # Annuler : vu à chaque boucle, le calcul s'arrête vraiment
             if L - done < 1e-9:
                 break
             ax, ay, ra = self.C[prev]

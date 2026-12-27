@@ -1,7 +1,6 @@
 """Round « rflux » (23/12) : PDF, AI, EPS, SVG et HPGL écrits et lus par le moteur natif, à l'octet et au bit près comme
 en Python. Les essais « natif » sont sautés si le moteur du poste date d'avant (repli Python, éprouvé quand même).
 ESSAIS_RFLUX=20 : vingt fois plus de cas tirés au sort."""
-import gc
 import math
 import os
 import pathlib
@@ -17,6 +16,7 @@ os.environ.setdefault('VECTORDRIVE_SETTINGS', os.path.join(tempfile.mkdtemp(), '
 import tests  # noqa: F401,E402
 
 from vectordrive.core import geom as G  # noqa: E402
+from vectordrive.core import memory  # noqa: E402
 from vectordrive.core.document import Document, Group, Shape  # noqa: E402
 from vectordrive.io import flux_native as FN, hpgl, pdf, postscript, svg  # noqa: E402
 
@@ -390,15 +390,15 @@ class Fichiers(unittest.TestCase):
         real = postscript._Reader.run
 
         def run(reader):
-            seen.append(gc.isenabled())
+            seen.append(memory.collecting())
             real(reader)
         with mock.patch.object(postscript._Reader, 'run', run):
             postscript.read_bytes(b'%!PS\n0 0 moveto 1 1 lineto stroke\n')
         self.assertEqual(seen, [False])
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
         with self.assertRaises(svg.SvgError):
             svg.read_data(b'pas du SVG')
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 if __name__ == '__main__':

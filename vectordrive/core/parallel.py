@@ -26,7 +26,7 @@ import numpy as np
 
 from . import decal_native, geom_native, progress
 from .geom import Conic, Contour, Cubic, Line, Path, arc_conics, dist
-from .trim import piece, segment_crossings, self_crossings, split_at
+from .trim import LoopHunt, piece, segment_crossings, self_crossings, split_at
 
 TOL = 1e-4
 
@@ -304,22 +304,14 @@ def remove_loops(contour: Contour, max_len: float = math.inf, by: str = 'longueu
     boucles ôtées, refermées (pour les séparer du contour au lieu de les
     supprimer)."""
     c = contour.close() if contour.closed else contour
+    hunt = LoopHunt()
     for _ in range(2000):
-        pairs = self_crossings(c)
+        progress.check()
+        pairs = hunt.crossings(c)
         if not pairs:
             break
         n = len(c.segments)
-        best = None
-        for ga, gb in pairs:
-            loop = piece(c, ga, gb)
-            L = _loop_size(loop, by)
-            if c.closed:
-                other = piece(c, gb, ga)
-                if _loop_size(other, by) < L:
-                    L, ga, gb = _loop_size(other, by), gb, ga
-            if best is None or L < best[0]:
-                best = (L, ga, gb)
-        L, ga, gb = best
+        L, ga, gb = hunt.smallest(c, pairs, by)
         if L > max_len:
             break
         if removed is not None:

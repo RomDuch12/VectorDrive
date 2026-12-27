@@ -263,7 +263,8 @@ class EffectsMixin:
             return
         for k, v in spec.to_dict().items():
             s.setValue(f'tampon/{k}', v)
-        g = self._minimal_group(SP.build(sel, spec, sel[0].tool), tr('Tampon'))
+        g = self._tracked(tr('Tampon'), SP.build, sel, spec, sel[0].tool)
+        g = self._minimal_group(g, tr('Tampon'))
         if g is not None:
             self._replace_selection([g], used=self._closed_leaves())
             self._stamp_report(sel, spec)
@@ -280,7 +281,10 @@ class EffectsMixin:
         spec = self._stamp_dialog(SP.StampSpec.from_dict(g.extra['stamp']))
         if spec is None:
             return
-        new = self._minimal_group(SP.rebuild(g, spec), tr('Tampon'))
+        new = self._tracked(tr('Tampon'), SP.rebuild, g, spec)
+        if new is None:                                  # annulé
+            return
+        new = self._minimal_group(new, tr('Tampon'))
         self.push_undo()
         out = self._replace_in_layers([g], {id(g): [new]})
         self.canvas.invalidate()

@@ -8,9 +8,14 @@ from __future__ import annotations
 from .document import Group, Shape, Text
 
 
+def empty_shape(it) -> bool:
+    """Une forme sans aucun segment : ni vue, ni gravée, ni choisie."""
+    return isinstance(it, Shape) and not any(c.segments for c in it.path.contours)
+
+
 def _empty(it) -> bool:
     if isinstance(it, Shape):
-        return not any(c.segments for c in it.path.contours)
+        return empty_shape(it)
     if isinstance(it, Text):
         return not it.text.strip()
     if isinstance(it, Group):
@@ -29,6 +34,33 @@ def _clean(items: list, counts: dict) -> list:
             continue
         out.append(it)
     return out
+
+
+def _left(items: list, counts: dict) -> int:
+    """Combien d'éléments `_clean` garderait, sans toucher au dessin."""
+    n = 0
+    for it in items:
+        if isinstance(it, Group):
+            gone = not _left(it.children, counts)
+        else:
+            gone = _empty(it)
+        if gone:
+            key = 'groupes' if isinstance(it, Group) else 'objets'
+            counts[key] = counts.get(key, 0) + 1
+        n += not gone
+    return n
+
+
+def count(doc) -> dict:
+    """Ce que `purge` retirerait, sans toucher au dessin."""
+    counts = {'objets': 0, 'groupes': 0, 'calques': 0}
+    active = getattr(doc, 'active_layer', None)
+    keep = 0
+    for L in doc.layers:
+        left = _left(L.items, counts)
+        keep += bool(left or L is active)
+    counts['calques'] = len(doc.layers) - (keep or bool(doc.layers))
+    return counts
 
 
 def purge(doc) -> dict:

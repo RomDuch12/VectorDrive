@@ -1453,6 +1453,10 @@ class ToolSet:
             elif isinstance(default, str):
                 allowed = self._cam_choices(k)
                 ok = isinstance(v, str) and (v in allowed if allowed is not None else len(v) <= 200)
+                if ok and k == 'pass_depths':
+                    from ..core.calc import numbers
+                    if numbers(v)[1]:
+                        ok, why = False, ': depths in mm separated by spaces ("0.6 0.5 0.4")'
                 if isinstance(v, str) and not ok and allowed is not None:
                     why = ' among: ' + ', '.join(repr(c) for c in allowed)
             else:

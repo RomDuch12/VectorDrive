@@ -53,6 +53,9 @@ class ContoursMixin:
             born.setdefault(id(it), []).append(new)
         if one is not None and used is None:
             used = set(born)
+        from ...core.purge import empty_shape
+        emptied = {it.id for it in one or () if born.get(id(it)) and all(empty_shape(new) for new in born[id(it)])}
+        new_items = [it for it in new_items if not empty_shape(it)]       # plus rien à graver : retirée, pas invisible
 
         def taken(leaf) -> bool:
             it = leaf.source
@@ -85,7 +88,7 @@ class ContoursMixin:
         if index is None or index > len(target.items):
             index = len(target.items)
         target.items[index:index] = new_items
-        self._ops_follow(before, made, lost=True, kinds=kinds, check=check)
+        self._ops_follow(before, made, lost=True, kinds=kinds, check=check, emptied=emptied)
         self.canvas.invalidate()
         self.canvas.select(new_items)
         self._on_doc_changed()
@@ -1283,9 +1286,13 @@ class ContoursMixin:
         """Formes sélectionnées en tirets (`core.linetypes`), à leur place ;
         `keep` : les traits d'origine restent. Annulable."""
         from ...core import linetypes as LT
+        shapes = self._selected_shapes()
+        dashed = self._each_path(tr('Pointillés'), lambda q: LT.dash_path(q, pattern, scale, fit, dot), shapes)
+        if dashed is None:                               # annulé
+            return []
         out, used = [], set()
-        for leaf, s in zip(self._selected_leaves(), self._selected_shapes()):
-            path = LT.dash_path(s.path, pattern, scale, fit, dot)
+        for leaf, s, done in zip(self._selected_leaves(), shapes, dashed):
+            path = done.path
             if not path.contours:
                 continue
             used.add(id(leaf))

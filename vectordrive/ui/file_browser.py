@@ -390,10 +390,8 @@ class FileBrowserPanel(SymbolPanel):
         self.size.setToolTip(tr('Taille (et résolution) des vignettes (Ctrl + molette sur la liste)'))
         self._quick_job = None
         if _QUICK is None:                               # lus dans un fil : la fenêtre s'ouvre tout de suite
-            from concurrent.futures import ThreadPoolExecutor
-            self._quick_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='acces_rapide')
-            self._quick_job = self._quick_pool.submit(quick_access)
-            self._quick_pool.shutdown(wait=False)
+            from ..core import workers
+            self._quick_job = workers.Reader('acces_rapide').submit(quick_access)
             self._quick_timer = QTimer(self)
             self._quick_timer.timeout.connect(self._quick_ready)
             self._quick_timer.start(100)

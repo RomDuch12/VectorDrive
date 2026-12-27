@@ -84,9 +84,14 @@ class _CurveDialog(QDialog):
     def later(self, *_a) -> None:
         self._timer.start()
 
-    def compute(self, fine: bool) -> Path:
-        """Le tracé ; `fine` : le définitif, ajusté en courbes. Sinon l'aperçu, en petits traits droits."""
+    def job(self, fine: bool) -> tuple:
+        """(fonction, arguments) du tracé ; `fine` : le définitif, ajusté en courbes. Sinon l'aperçu, en petits traits
+        droits."""
         raise NotImplementedError
+
+    def compute(self, fine: bool) -> Path:
+        fn, *args = self.job(fine)
+        return fn(*args)
 
     def refresh(self) -> None:
         self._timer.stop()
@@ -106,10 +111,16 @@ class _CurveDialog(QDialog):
         self.box.button(QDialogButtonBox.StandardButton.Ok).setEnabled(self.result is not None)
 
     def accept(self) -> None:
-        self.refresh()
+        if self._timer.isActive() or self.result is None:                # une saisie toute fraîche
+            self.refresh()
         if self.result is None:
             return
-        self.result = self.compute(True)
+        from .progress import Cancelled, run
+        fn, *args = self.job(True)                       # (des dizaines de traits à ajuster : des secondes)
+        try:
+            self.result = run(self, self.windowTitle(), fn, *args)
+        except Cancelled:                                # la fenêtre reste ouverte, sur son aperçu
+            return
         super().accept()
 
 
@@ -174,9 +185,10 @@ class EquationDialog(_CurveDialog):
         self.second_label.setVisible(kind == 'xy')
         self.later()
 
-    def compute(self, fine: bool) -> Path:
+    def job(self, fine: bool) -> tuple:
         v = self.values()
-        return EQ.equation_path(v['kind'], v['first'], v['second'], v['start'], v['end'], EQ.TOL if fine else PREVIEW_TOL, fine)
+        return (EQ.equation_path, v['kind'], v['first'], v['second'], v['start'], v['end'],
+                EQ.TOL if fine else PREVIEW_TOL, fine)
 
 
 class GuillocheDialog(_CurveDialog):
@@ -248,5 +260,5 @@ class GuillocheDialog(_CurveDialog):
     def values(self) -> dict:
         return asdict(self.spec())
 
-    def compute(self, fine: bool) -> Path:
-        return EQ.guilloche(self.spec(), EQ.TOL if fine else PREVIEW_TOL, fine)
+    def job(self, fine: bool) -> tuple:
+        return EQ.guilloche, self.spec(), EQ.TOL if fine else PREVIEW_TOL, fine

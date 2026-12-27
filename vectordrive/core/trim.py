@@ -13,11 +13,13 @@ exact (droites, Bézier, arcs rationnels).
 """
 from __future__ import annotations
 
+import itertools
 import math
+import random
 
 import numpy as np
 
-from .geom import Conic, Contour, Cubic, Line, Path
+from .geom import Conic, Contour, Cubic, Line, Path, batch_lengths
 
 EPS_T = 1e-9
 
@@ -306,6 +308,177 @@ def self_crossings(contour: Contour) -> list[tuple[float, float]]:
         out.append((float(ga), float(gb)))
     out.sort()
     return out
+
+
+class LoopHunt:
+    """La plus petite boucle d'un contour dont on ôte les boucles une à une (`parallel.remove_loops`) : même réponse que
+    `self_crossings` suivi de la mesure de chaque boucle, sans refaire à chaque tour ce qui n'a pas changé — un tour
+    ne change que deux segments, coupés à la boucle (27/12 : spirographe, un tour par croisement, des minutes)."""
+
+    def __init__(self):
+        # id(segment) → [segment, points, longueur, boîte, marque, longueur seul]
+        self.store: dict = {}
+        self.hits: list = []                             # [id a, arête a, id b, arête b, {sens : (ta, tb) ou None}]
+        self.edges = None                                # les arêtes des segments connus, bout à bout
+        self.known: dict = {}                            # mesure exacte d'une boucle déjà vue
+        self.rng = random.Random(27)                     # les marques : même somme, mêmes segments
+
+    def _add(self, segs: list) -> None:
+        """Les segments neufs, et leurs rencontres avec tous les autres."""
+        import shapely
+        new = [s for s in segs if id(s) not in self.store]
+        if not new:
+            return
+        for s, length in zip(new, batch_lengths(new)):
+            self.store[id(s)] = [s, _samples(s), length, s.bbox(), self.rng.getrandbits(80), None]
+        E0 = np.concatenate([self.store[id(s)][1][1][:-1] for s in new])
+        E1 = np.concatenate([self.store[id(s)][1][1][1:] for s in new])
+        own = [(id(s), e) for s in new for e in range(len(self.store[id(s)][1][0]) - 1)]
+        lines = shapely.linestrings(np.stack([E0, E1], 1))
+        tree = shapely.STRtree(lines)
+        k, j = tree.query(lines, predicate='intersects')
+        pairs = [(own[a], own[b]) for a, b in zip(j[j < k].tolist(), k[j < k].tolist())]
+        if self.edges is not None:
+            old_lines, old_own = self.edges
+            k, j = tree.query(old_lines, predicate='intersects')
+            pairs += [(own[a], old_own[b]) for a, b in zip(j.tolist(), k.tolist())]
+            old_own += own
+            self.edges = np.concatenate([old_lines, lines]), old_own
+        else:
+            self.edges = lines, own
+        self.hits += [[a, i, b, j, {}] for (a, i), (b, j) in pairs if a != b]
+
+    def _refine(self, a: int, i: int, b: int, j: int):
+        """(ta, tb) du croisement de l'arête i du segment a et de l'arête j du segment b, None s'il n'y en a pas."""
+        sa, (ta, P) = self.store[a][:2]
+        sb, (tb, Q) = self.store[b][:2]
+        (ax, ay), (a1x, a1y) = P[i].tolist(), P[i + 1].tolist()
+        (bx, by), (b1x, b1y) = Q[j].tolist(), Q[j + 1].tolist()
+        rx, ry, qx, qy = a1x - ax, a1y - ay, b1x - bx, b1y - by
+        wx, wy = bx - ax, by - ay
+        den = rx * qy - ry * qx
+        if not abs(den) > 1e-18:
+            return None
+        u = min(max((wx * qy - wy * qx) / den, 0.0), 1.0)
+        v = min(max((wx * ry - wy * rx) / den, 0.0), 1.0)
+        t0, t1, s0, s1 = float(ta[i]), float(ta[i + 1]), float(tb[j]), float(tb[j + 1])
+        return _refined(sa, sb, t0 + (t1 - t0) * u, s0 + (s1 - s0) * v)
+
+    def crossings(self, contour: Contour) -> list:
+        """`self_crossings(contour)`, qui répond lui-même si deux croisements se confondent ou si un segment est là
+        deux fois."""
+        from . import decal_native
+        segs = contour.segments
+        n = len(segs)
+        if n < 3 or decal_native.never_crosses(contour):
+            return []
+        rank = {id(s): k for k, s in enumerate(segs)}
+        if len(rank) != n:
+            return self_crossings(contour)
+        self._add(segs)
+        if len(self.edges[1]) > 4 * sum(len(self.store[k][1][0]) for k in rank) + 1000:
+            keep = np.array([o[0] in rank for o in self.edges[1]])
+            self.edges = self.edges[0][keep], [o for o in self.edges[1] if o[0] in rank]
+        self.hits = [h for h in self.hits if h[0] in rank and h[2] in rank]
+        found: dict = {}
+        closed = contour.closed
+        for a, i, b, j, memo in self.hits:
+            ka, kb = rank[a], rank[b]
+            if ka > kb:
+                a, i, b, j, ka, kb = b, j, a, i, kb, ka
+            if kb < ka + 2 or closed and ka == 0 and kb == n - 1:
+                continue
+            if a not in memo:
+                memo[a] = self._refine(a, i, b, j)
+            r = memo[a]
+            if r is None:
+                continue
+            ga, gb = ka + r[0], kb + r[1]
+            key = (round(ga, 7), round(gb, 7))
+            if key in found:
+                if found[key] != (float(ga), float(gb)):
+                    return self_crossings(contour)       # le premier trouvé par l'index l'emporte : à lui de le dire
+                continue
+            if gb - ga <= 1e-7 or (closed and ga < 1e-7 and gb > n - 1e-7):
+                continue
+            found[key] = (float(ga), float(gb))
+        return sorted(found.values())
+
+    def _bounds(self, segs: list, lo, hi, by: str) -> tuple:
+        """Au moins, au plus : taille de chaque boucle [lo, hi], puis du reste du contour. Les segments coupés à la
+        boucle comptent pour rien, puis en entier."""
+        n = len(segs)
+        i, j = np.minimum(lo.astype(int), n - 1), np.minimum(hi.astype(int), n - 1)
+        rows = [self.store[id(s)] for s in segs]
+        if by != 'encombrement':
+            size = np.array([r[2] for r in rows])
+            S = np.concatenate([[0.0], np.cumsum(size)])
+            slack = 1e-3 * (size[i] + size[j]) + 1e-9 * S[-1]
+            inner, outer = S[j] - S[i + 1] - slack, S[j + 1] - S[i] + slack
+            return inner, outer, S[-1] - outer, S[-1] - inner
+        box = np.array([r[3] for r in rows]) * (1.0, 1.0, -1.0, -1.0)          # tout en minimums
+        box = np.vstack([box, np.full(4, np.inf)])
+        head = np.vstack([np.full(4, np.inf), np.minimum.accumulate(box, axis=0)])        # avant le rang k
+        tail = np.minimum.accumulate(box[::-1], axis=0)[::-1]                             # depuis le rang k
+
+        def run(a, b):
+            return np.minimum.reduceat(box, np.stack([a, b], 1).ravel())[::2]
+
+        def diag(m, slack):
+            with np.errstate(invalid='ignore'):
+                d = np.hypot(-m[:, 2] - m[:, 0], -m[:, 3] - m[:, 1])
+            return np.where(np.isfinite(d), d, 0.0) + slack
+        e = 1e-7 * (1.0 + float(np.abs(box[:-1]).max()))
+        return (np.where(j > i + 1, diag(run(i + 1, np.maximum(j, i + 2)), -e), 0.0), diag(run(i, j + 1), e),
+                diag(np.minimum(head[i], tail[j + 1]), -e), diag(np.minimum(head[i + 1], tail[j]), e))
+
+    def _size(self, loop: Contour, by: str) -> float:
+        """`parallel._loop_size` d'un morceau : la longueur des segments restés entiers est déjà connue (deux façons de
+        l'intégrer, égales à un cheveu près : `Contour.length` prend l'une au-delà de 16 segments, l'autre en deçà)."""
+        if by == 'encombrement':
+            from .parallel import _loop_size
+            return _loop_size(loop, by)
+        known = [self.store.get(id(s)) for s in loop.segments]
+        if len(known) > 16:
+            cut = iter(batch_lengths([s for s, r in zip(loop.segments, known) if r is None]))
+            return sum(next(cut) if r is None else r[2] for r in known)
+        for r in known:
+            if r is not None and r[5] is None:
+                r[5] = r[0].length()
+        return sum(s.length() if r is None else r[5] for s, r in zip(loop.segments, known))
+
+    def smallest(self, contour: Contour, pairs: list, by: str) -> tuple:
+        """(taille, ga, gb) de la plus petite boucle (la première de cette taille). Seules sont mesurées celles qui
+        peuvent l'être."""
+        segs, closed = contour.segments, contour.closed
+        for s in segs:
+            if id(s) not in self.store:
+                self._add(segs)
+                break
+        ga, gb = np.array(pairs).T
+        lo, hi, rest_lo, rest_hi = self._bounds(segs, ga, gb, by)
+        if closed:
+            least, most = np.minimum(lo, rest_lo), np.minimum(hi, rest_hi)
+        else:
+            least, most = lo, hi
+        marks = [0] + list(itertools.accumulate(self.store[id(s)][4] for s in segs))
+        best = None
+        for k in np.nonzero(least <= most.min())[0].tolist():
+            a, b = pairs[k]
+            size = math.inf
+            if not (closed and rest_hi[k] < lo[k]):
+                i, j = int(math.floor(a + 1e-12)), int(math.floor(b + 1e-12))
+                key = (id(segs[i]), a - i, id(segs[j]) if j < len(segs) else 0, b - j, marks[j] - marks[i])
+                size = self.known.get(key)
+                if size is None:
+                    size = self.known[key] = self._size(piece(contour, a, b), by)
+            if closed and not rest_lo[k] > hi[k]:
+                rest = self._size(piece(contour, b, a), by)
+                if rest < size:
+                    size, a, b = rest, b, a
+            if best is None or size < best[0]:
+                best = (size, a, b)
+        return best
 
 
 def piece(contour: Contour, g0: float, g1: float) -> Contour:

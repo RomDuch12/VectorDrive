@@ -719,6 +719,7 @@ class SolidsMixin:
         l'ordre du choix, posés de bas en haut à `step` mm l'un de l'autre
         (ou aux hauteurs `heights` : « 0 ; 12 ; 30 »)."""
         from ...core import solids as SO
+        from ..fields import NumberList
         if not self._solids_ready():
             return []
         secs = [it for it in self.canvas.selection if isinstance(it, Shape) and not SO.is_solid(it)
@@ -728,29 +729,35 @@ class SolidsMixin:
             return []
         p = self._ask('solide_lissage', tr('Lissage 3D'),
                       [('step', float, 10.0, tr('Écart en hauteur entre deux sections (mm)')),
-                       ('heights', str, '', tr('Ou hauteurs des sections (mm, séparées par ;)')),
+                       ('heights', NumberList, '', tr('Ou hauteurs des sections (mm, séparées par ;)')),
                        ('smooth', bool, True, tr('Passage arrondi (sinon réglé)')),
                        ('delete', bool, True, tr('Remplacer les sections par le volume'))], params=params)
         if p is None:
             return []
         zs = [i * float(p['step']) for i in range(len(secs))]
-        txt = str(p.get('heights') or '').replace(',', '.').strip()
+        txt = str(p.get('heights') or '').strip()
         if txt:
-            try:
-                got = [float(v) for v in txt.replace(' ', '').split(';') if v]
-            except ValueError:
-                got = []
-            if len(got) != len(secs):
+            from ...core.calc import numbers
+            got, bad = numbers(txt)
+            if len(got) != len(secs) or bad:
                 self.statusBar().showMessage(tr('Il faut une hauteur par section ({0}).').format(len(secs)), 6000)
                 return []
             zs = got
-        try:
+        from ..progress import run
+        tool = self.canvas.current_tool_index
+
+        def work():
             s = SO.loft([next(c for c in it.path.contours if c.closed) for it in secs], zs, bool(p['smooth']))
+            s.name = tr('Lissage')
+            return SO.make_shape(s, tool)
+        try:                                             # (des centaines de sections : des secondes)
+            made = run(self, tr('Lissage 3D'), work)
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []
-        s.name = tr('Lissage')
-        return self._put_solids([s], secs if p['delete'] else ())
+        return self._put_solids([made], secs if p['delete'] else ())
 
     def solid_polysolid(self, params: dict | None = None) -> list:
         """Mur (POLYSOLID) le long de chaque trait choisi."""
@@ -771,13 +778,23 @@ class SolidsMixin:
                                            ('droite', tr('À droite'))]}, params=params)
         if p is None:
             return []
-        out = []
+        from ...core import progress as P
+        from ..progress import run
+        cs = [c for it in lines for c in it.path.contours]
+        tool = self.canvas.current_tool_index
+
+        def work() -> list:
+            out = []
+            for k, c in enumerate(cs):
+                P.step(k, len(cs), 'Objet {0} sur {1}')
+                s = SO.polysolid(c, float(p['width']), float(p['height']), p['justify'], float(p['z']))
+                s.name = tr('Mur')
+                out.append(SO.make_shape(s, tool))
+            return out
         try:
-            for it in lines:
-                for c in it.path.contours:
-                    s = SO.polysolid(c, float(p['width']), float(p['height']), p['justify'], float(p['z']))
-                    s.name = tr('Mur')
-                    out.append(s)
+            out = run(self, tr('Mur'), work)
+        except Cancelled:
+            return []
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []

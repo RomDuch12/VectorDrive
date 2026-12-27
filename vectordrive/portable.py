@@ -881,12 +881,15 @@ def launch_portable_update(archive, *, pid: int | None = None, target: pathlib.P
         with zipfile.ZipFile(archive) as z:
             z.extractall(src)                            # à part : le script et la copie n'iraient pas avec elle
         src = next(p for p in (src / 'VectorDrive', src) if (p / 'VectorDrive.exe').exists())
-    except (OSError, zipfile.BadZipFile, StopIteration) as ex:
+    except Exception as ex:                              # flux coupé, octet changé (zlib.error), nom illisible…
         import shutil
         from .i18n import tr
         shutil.rmtree(work, ignore_errors=True)
-        if isinstance(ex, OSError):
+        if isinstance(ex, OSError) and ex.errno != 22:                 # (22 : place ou nom de fichier abîmés)
             raise
+        if not isinstance(ex, StopIteration) and zipfile.is_zipfile(archive):
+            raise ValueError(tr('{0} est abîmé : le télécharger ou le copier à nouveau. Rien n’a été changé').format(
+                pathlib.Path(archive).name)) from None
         raise ValueError(tr('{0} n’est pas une archive portable de VectorDrive : rien n’a été changé').format(
             pathlib.Path(archive).name)) from None
     pid = pid or os.getpid()

@@ -65,6 +65,8 @@ def held(t) -> bool:
 
 class GcCase(unittest.TestCase):
     def setUp(self):
+        if memory.anywhere():                            # comptées comme Python les fait, sans le veilleur (vfil)
+            self.addCleanup(memory.only_here)
         self.before = gc.get_threshold()
         gc.set_threshold(*DEFAULT)
         self.addCleanup(gc.set_threshold, *self.before)
@@ -75,7 +77,7 @@ class GcCase(unittest.TestCase):
         state = getattr(memory, '_HELD', None)
         if state is not None and state[0]:                # un essai raté ne laisse rien aux suivants
             state[:] = [0, None]
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 class ComputeEntries(GcCase):
@@ -184,7 +186,7 @@ class Computing(GcCase):
             with memory.computing():
                 self.assertTrue(held(gc.get_threshold()))
             self.assertTrue(held(gc.get_threshold()))     # l'intérieur fini, l'extérieur encore en cours
-            self.assertTrue(gc.isenabled())
+            self.assertTrue(memory.collecting())
             self.assertEqual(gc.get_freeze_count(), frozen)
         self.assertEqual(gc.get_threshold(), DEFAULT)
         self.assertEqual(memory._HELD, [0, None])

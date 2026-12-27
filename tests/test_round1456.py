@@ -201,10 +201,10 @@ class Commands(unittest.TestCase):
 
     def test_dims_hold_the_collector(self):
         seen = []
-        with mock.patch.object(dims, 'build', side_effect=lambda d: seen.append(gc.isenabled())):
+        with mock.patch.object(dims, 'build', side_effect=lambda d: seen.append(memory.collecting())):
             dims.groups([None])
         self.assertEqual(seen, [False])
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 class Undo(unittest.TestCase):
@@ -329,7 +329,7 @@ class Undo(unittest.TestCase):
         with memory.bulk(1000):
             pass
         self.assertEqual(gc.get_freeze_count(), 0)
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 if __name__ == '__main__':

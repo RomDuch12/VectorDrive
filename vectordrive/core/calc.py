@@ -3,7 +3,7 @@ logiciels de DAO) : « 25.4*3/2 », « (120-2*5)/7 », « sqrt(2)*10 »,
 « 50*tan(30) » — opérations + − × ÷, puissance ** ou ^, modulo %,
 parenthèses, virgule ou point décimal ; fonctions sqrt, abs, round, min,
 max, sin, cos, tan (degrés), asin, acos, atan (en degrés), hypot ; pi ;
-ans, le dernier résultat s'il est donné. Les valeurs d'une fonction se
+ans, le dernier résultat s'il est donné ; « 3x4 » vaut 3×4. Les valeurs d'une fonction se
 séparent par « ; » ou par une virgule : « min(2;5) », « min(2, 5) »,
 « hypot(3,4) » ; « min(2,5;3) » compare 2,5 et 3.
 
@@ -52,7 +52,7 @@ def evaluate(text: str, ans: float | None = None) -> float:
     expr = text.strip().replace('×', '*').replace('÷', '/').replace('^', '**')
     if not expr:
         raise ValueError('expression vide')
-    expr = _units(_decimal_commas(_groups(expr), MANY))
+    expr = _TIMES.sub('*', _units(_TIMES.sub('*', _decimal_commas(_groups(expr), MANY))))
     expr = re.sub(r'(?<![\w.])0+(?=\d)', '', expr)           # « 05 » : 5 (Python refuse le zéro de tête)
     try:
         tree = ast.parse(expr, mode='eval')
@@ -96,6 +96,9 @@ def evaluate(text: str, ans: float | None = None) -> float:
         raise ValueError('résultat non fini')
     return v
 
+
+#: « 3x4 », « 2,5 x (1+2) » : le x entre deux valeurs multiplie (celui de « max( » n'en suit pas une)
+_TIMES = re.compile(r'(?<=[\d.)"\'°′″])\s*x\s*(?=[\d.(])', re.I)
 
 _BEARING = re.compile(r'([NS])\s*(\d+(?:[.,]\d*)?)\s*(?:[d°]\s*(?:(\d+(?:[.,]\d*)?)\s*[\'′]\s*)?'
                       r'(?:(\d+(?:[.,]\d*)?)\s*["″]\s*)?)?([EW])', re.I)
@@ -253,3 +256,23 @@ def plain_length(text: str, group: str = '') -> float | None:
         return plain_number(t, group)
     v = plain_number(m.group(1), group)
     return None if v is None else v * UNITS[m.group(2).lower().replace('″', '"').replace('′', "'")]
+
+
+_AFTER = re.compile(r'(?<=[\d.,])\s*(mm\b|°)', re.I)
+
+
+def numbers(text: str) -> tuple[list[float], list[str]]:
+    """Une liste de nombres tapée (« 0,6 0,5 ; 0.4 », « 0;90;180 », « 30 mm 50 mm », « 0,6, 0,5 ») : ses valeurs, et ses
+    morceaux qui n'en sont pas (« 0,3,0,2 » : quatre nombres ou deux ?). Entre deux valeurs : une espace, « ; », « / »,
+    ou une virgule suivie d'une espace."""
+    out, bad = [], []
+    for part in re.split(r'[\s;/]+', _AFTER.sub(' ', str(text or ''))):
+        part = part[:-1] if len(part) > 1 and part[-1] == ',' else part
+        if not part:
+            continue
+        v = plain_number(part)
+        if v is None:
+            bad.append(part)
+        else:
+            out.append(v)
+    return out, bad

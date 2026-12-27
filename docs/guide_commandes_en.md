@@ -1,4 +1,4 @@
-# Command guide — VectorDrive 1.371.0
+# Command guide — VectorDrive 1.378.0
 
 Generated from the ribbon (outils/guide.py): every row is a real command.
 
@@ -481,14 +481,14 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 | Variable text |  | Adds |Name| (variable, date or time) to the selected text, or a new variable text |
 | Variables |  | Variable table (one row per state), series, data import, displayed state |
 | Produce the states |  | One copy of the selection per row of the variable table, laid out on the plate; the originals are hidden |
-| Change font |  | Change the font of the selected texts (or of all texts) |
+| Change font |  | Change the font of the selected texts (otherwise of those that are visible and not locked) |
 | Add an SVG font… |  | A font in SVG format (free single-line fonts, Hershey for example) joins the font list |
 | Font editor |  | Draw a font, single-line or not, character by character, or change one: the selection becomes the character |
 | Text presets… |  | Text preset manager: create, change each setting, rename, duplicate, delete, import, export |
 | To curves |  | Convert texts to curves |
-| Spelling… |  | Checks the texts of the selection, otherwise of the whole drawing, with the Windows spell checker |
-| Find / replace |  | Find and replace in texts (selection, otherwise the whole drawing) |
-| Typographic punctuation |  | Chosen texts (otherwise all): French quotes « », apostrophe ’, ellipsis …, non-breaking spaces before ; : ! ? |
+| Spelling… |  | Checks the texts of the selection, otherwise all those that are visible and not locked, with the Windows spell checker |
+| Find / replace |  | Find and replace in texts (selection, otherwise those that are visible and not locked) |
+| Typographic punctuation |  | Selected texts (otherwise all visible ones): quotation marks « », apostrophe ’, ellipsis …, no-break spaces before ; : ! ? |
 | Merge texts |  | Merge the chosen texts into one multi-line text, top to bottom (single-line texts of an imported drawing): font, height and line spacing kept |
 
 ### Measure
@@ -1086,8 +1086,8 @@ Generated from the ribbon (outils/guide.py): every row is a real command.
 
 | Command | Shortcut | Purpose |
 |---|---|---|
-| Find / replace |  | Find and replace in texts (selection, otherwise the whole drawing) |
-| Change font |  | Change the font of the selected texts (or of all texts) |
+| Find / replace |  | Find and replace in texts (selection, otherwise those that are visible and not locked) |
+| Change font |  | Change the font of the selected texts (otherwise of those that are visible and not locked) |
 | Copy formatting |  | The formatting of the first selected text goes to the others (only one: to the texts clicked next) |
 
 ### Presets

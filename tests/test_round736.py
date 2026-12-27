@@ -63,7 +63,7 @@ class TestHistory(unittest.TestCase):
         self.assertEqual(fields.history(self.st())[0][0], '29+1')
 
     def test_dialog_offers_history(self):
-        from PySide6.QtWidgets import QInputDialog
+        from PySide6.QtWidgets import QComboBox, QInputDialog
         from vectordrive.ui import fields
         b = self.box(3)
         fields.calculate(b.lineEdit(), '2*3')
@@ -71,16 +71,19 @@ class TestHistory(unittest.TestCase):
         cur = b.text().strip()                                  # 2,5 tel que le champ l'affiche
         seen = {}
 
-        def get_item(parent, title, label, items, current, editable):
-            seen.update(items=list(items), editable=editable, label=label)
-            return 'ans*4', True
-        with mock.patch.object(QInputDialog, 'getItem', side_effect=get_item):
+        def run(dlg):
+            combo = dlg.findChild(QComboBox)
+            seen.update(items=[combo.itemText(i) for i in range(combo.count())], editable=combo.isEditable(),
+                        label=dlg.labelText())
+            dlg.setTextValue('ans*4')
+            return 1
+        with mock.patch.object(QInputDialog, 'exec', run):
             self.assertEqual(fields.calculate(b.lineEdit()), 10)
         self.assertEqual(seen['items'], [cur, '10/4', '2*3'])    # la valeur du champ, puis les calculs
         self.assertTrue(seen['editable'])
         self.assertIn('ans', seen['label'])
         self.assertEqual(b.value(), 10)
-        with mock.patch.object(QInputDialog, 'getItem', return_value=('', False)):
+        with mock.patch.object(QInputDialog, 'exec', lambda dlg: 0):
             self.assertIsNone(fields.calculate(b.lineEdit()))
 
 

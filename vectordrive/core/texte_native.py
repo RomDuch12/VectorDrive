@@ -19,6 +19,9 @@ API = 1
 #: le moteur natif, ou None : tout en Python (les essais le remplacent par None pour comparer)
 NATIVE = _mod if getattr(_mod, 'TEXTE_API', 0) == API and not FORCE_PYTHON else None
 
+#: version des mesures faites courbe par courbe (`length`, `holds`), 0 si le moteur date d'avant elles
+_VRAP = getattr(_mod, 'VRAP_API', 0)
+
 _SAME: dict = {}                                         # sonde → ce moteur donne-t-il les nombres du code Python ?
 
 
@@ -88,6 +91,40 @@ def curve_lengths(curves: list, nodes, weights) -> list | None:
     if NATIVE is None or not _same('lengths', _probe_lengths):
         return None
     return _lengths(curves, nodes, weights)
+
+
+def _probe_length() -> bool:
+    """Des cubiques et des coniques de toutes tailles : les longueurs de `Cubic.length` et `Conic.length` ? (≈ 20 ms)"""
+    k = np.arange(1.0, 33.0)
+    C = np.column_stack([np.sin(k * (j + 2.39)) * 10.0 ** (k % 7 - 3) for j in range(8)]).tolist()
+    # poids ≥ 1 : jamais un arc de cercle
+    K = [(*c[:6], 1.0 + abs(c[6]) * (i % 3)) for i, c in enumerate(C)]
+    want = [geom.Cubic(c[:2], c[2:4], c[4:6], c[6:]).length() for c in map(tuple, C)]            # (la sonde tourne : en
+    want += [geom.Conic(c[:2], c[2:4], c[4:6], c[6]).length() for c in K]                        # Python)
+    return [NATIVE.curve_length(c) for c in C + K] == want
+
+
+def length(*numbers) -> float | None:
+    """La longueur d'une cubique (ses huit nombres) ou d'une conique qui n'est pas un arc de cercle (six et son poids) ;
+    None : en Python."""
+    if _VRAP != 1 or NATIVE is None or not _same('length', _probe_length):
+        return None
+    try:
+        return NATIVE.curve_length(numbers)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def holds(P, segs: list, basis: list, limit: float) -> bool:
+    """`fitcurve._held` garde-t-il `segs` tels quels ? Faux aussi quand c'est au code Python de le dire."""
+    if _VRAP != 1 or NATIVE is None:
+        return False
+    try:
+        return NATIVE.fit_holds(np.ascontiguousarray(P, float), [s.end for s in segs],
+                                [(*s.p0, *s.p1, *s.p2, *s.p3) if isinstance(s, geom.Cubic) else None for s in segs],
+                                basis, limit)
+    except (TypeError, ValueError, BufferError):
+        return False
 
 
 def nest_mask(grid) -> object | None:

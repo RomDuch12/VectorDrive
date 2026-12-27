@@ -144,13 +144,13 @@ class TestHachures(unittest.TestCase):
         old = geom.batch_lengths
 
         def spy(segs):
-            seen.append(gc.isenabled())
+            seen.append(memory.collecting())
             return old(segs)
         with mock.patch.object(geom, 'batch_lengths', spy):
             hatch.build_from(geom.Path([geom.rect(0, 0, 30, 20)]), hatch.HatchSpec(spacing=0.5))
         self.assertTrue(seen)
         self.assertNotIn(True, seen)
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 class TestImbrication(unittest.TestCase):
@@ -243,7 +243,7 @@ class TestCrenage(unittest.TestCase):
         seen, old = [], TX.outline_for
 
         def spy(t, *a, **k):
-            seen.append(gc.isenabled())
+            seen.append(memory.collecting())
             return old(t, *a, **k)
         with mock.patch.object(TX, 'outline_for', spy):
             self.assertEqual(TX.ensure_outlines(d), 3)
@@ -322,7 +322,7 @@ class TestBarreDeTexte(unittest.TestCase):
         seen, old = [], TX.outline_for
 
         def spy(t):
-            seen.append(gc.isenabled())
+            seen.append(memory.collecting())
             return old(t)
         with mock.patch.object(TX, 'outline_for', spy):
             TextFormat._lay_out(texts)

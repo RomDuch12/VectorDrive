@@ -92,6 +92,8 @@ class Suivre(unittest.TestCase):
 
 class Memoire(unittest.TestCase):
     def setUp(self):
+        if memory.anywhere():                            # pas de collecte du veilleur parmi celles comptées (vfil)
+            self.addCleanup(memory.only_here)
         self.addCleanup(gc.unfreeze)
 
     def calls(self, **kw):
@@ -110,7 +112,7 @@ class Memoire(unittest.TestCase):
                 with memory.bulk():
                     pass
         self.assertEqual(f.call_count, 2)                # avant, et après : l'un des deux peut avoir fait des cycles
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 class Etirer(unittest.TestCase):

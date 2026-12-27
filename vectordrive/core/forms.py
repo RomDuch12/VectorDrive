@@ -300,20 +300,21 @@ class Marker:
         x, y, s = self.cx, self.cy, abs(self.size)
         h = s / 2
         line = lambda a, b: geom.polyline([a, b])         # noqa: E731
-        plus = [line((x - h, y), (x + h, y)), line((x, y - h), (x, y + h))]
         k = h * 0.7071
-        cross = [line((x - k, y - k), (x + k, y + k)), line((x - k, y + k), (x + k, y - k))]
-        look = int(self.look) % 10
-        cs = {0: plus, 1: cross,
-              2: plus + [geom.circle((x, y), s * 0.3)],
-              3: [geom.circle((x, y), h)],
-              4: [geom.circle((x, y), h), geom.circle((x, y), s * 0.06)],
-              5: [geom.rect(x - h, y - h, s, s)],
-              6: [geom.polyline([(x + h, y), (x, y + h), (x - h, y), (x, y - h)], closed=True)],
-              7: plus + [geom.rect(x - h * 0.6, y - h * 0.6, s * 0.6, s * 0.6)],
-              8: plus + [geom.circle((x, y), h * 0.45), geom.circle((x, y), h * 0.85)],
-              9: [geom.polygon((x, y), h, 3, 90.0)]}[look]
-        return _rotated(Path(cs), self.angle, (x, y))
+
+        def plus() -> list:
+            return [line((x - h, y), (x + h, y)), line((x, y - h), (x, y + h))]
+        looks = {0: plus,                                # (un seul est fait : des milliers de repères d'un coup)
+                 1: lambda: [line((x - k, y - k), (x + k, y + k)), line((x - k, y + k), (x + k, y - k))],
+                 2: lambda: plus() + [geom.circle((x, y), s * 0.3)],
+                 3: lambda: [geom.circle((x, y), h)],
+                 4: lambda: [geom.circle((x, y), h), geom.circle((x, y), s * 0.06)],
+                 5: lambda: [geom.rect(x - h, y - h, s, s)],
+                 6: lambda: [geom.polyline([(x + h, y), (x, y + h), (x - h, y), (x, y - h)], closed=True)],
+                 7: lambda: plus() + [geom.rect(x - h * 0.6, y - h * 0.6, s * 0.6, s * 0.6)],
+                 8: lambda: plus() + [geom.circle((x, y), h * 0.45), geom.circle((x, y), h * 0.85)],
+                 9: lambda: [geom.polygon((x, y), h, 3, 90.0)]}
+        return _rotated(Path(looks[int(self.look) % 10]()), self.angle, (x, y))
 
 
 @dataclass

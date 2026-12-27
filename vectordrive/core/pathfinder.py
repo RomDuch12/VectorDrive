@@ -16,6 +16,8 @@ Les fonctions prennent [(Path, outil)] (du bas vers le haut) et rendent
 """
 from __future__ import annotations
 
+import numpy as np
+
 from .geom import Path
 from .pathops import _from_shapely, _to_shapely
 
@@ -45,19 +47,13 @@ def _faces(items) -> list:
     regs = _regions(items)
     lines = shapely.union_all([shapely.boundary(g) for g, _t in regs if not g.is_empty])
     faces = shapely.get_parts(shapely.polygonize(shapely.get_parts(lines)))
-    out = []
-    for f in faces:
-        if f.area < 1e-9:
-            continue
-        pt = f.representative_point()
-        owner = None
-        for g, t in reversed(regs):                         # la plus haute d'abord
-            if g.contains(pt):
-                owner = t
-                break
-        if owner is not None:
-            out.append((f, owner))
-    return out
+    faces = faces[shapely.area(faces) >= 1e-9]
+    # la plus haute des formes qui la couvrent : l'index ne propose que les voisines (chaque pièce essayée contre toutes
+    # les formes coûtait le carré : 3 300 formes, plus d'une minute)
+    k, j = shapely.STRtree([g for g, _t in regs]).query(shapely.point_on_surface(faces), predicate='within')
+    top = np.full(len(faces), -1)
+    np.maximum.at(top, k, j)
+    return [(f, regs[i][1]) for f, i in zip(faces, top.tolist()) if i >= 0]
 
 
 def divide(items) -> list[tuple[Path, int]]:

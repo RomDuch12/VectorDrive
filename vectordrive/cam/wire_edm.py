@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import math
 
+from ..core import progress
+
 KIND = 'fil_edm'
 LABEL = 'Électroérosion à fil (contours, fil incliné, chutes)'
 #: distance entre guides prise quand elle n'est pas donnée : l'épaisseur plus ceci (mm)
@@ -1175,6 +1177,7 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
     taper_side = 'gauche' if angle > 0 else 'droite' if angle < 0 else ''
     amax, amax_at = 0.0, None
     for c in cuts:
+        progress.check()
         geo, closed, wire = c['geo'], c['closed'], c['wire']
         sgn = -1.0 if wire == 'droite' else 1.0
         npass = len(ds) if closed else 1

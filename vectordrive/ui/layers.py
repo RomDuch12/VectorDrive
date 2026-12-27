@@ -620,12 +620,14 @@ class LayersPanel(QWidget):
         sel = self.win.canvas.selection
         if L is None or not sel:
             return
+        steps = self.win.step_state()
         self.win.push_undo()
         ids = {id(s) for s in sel}
         for M in self.doc.layers:
             M.items = [it for it in M.items if id(it) not in ids]
         L.items.extend(sel)
         _set_tool(sel, L.tool)
+        self.win.drop_idle_step(steps)                   # (il y était déjà, en dernier, de cette couleur)
         self.win.canvas.invalidate()
         self.win._on_doc_changed()
 
@@ -661,7 +663,7 @@ class LayersPanel(QWidget):
 
     def edit_tools(self) -> None:
         dlg = ToolsDialog(self.doc.tools, self)
-        if dlg.exec():
+        if dlg.exec() and dlg.tools() != self.doc.tools:
             self.win.push_undo()
             self.doc.tools = dlg.tools()
             self.win.canvas.invalidate()

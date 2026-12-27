@@ -41,6 +41,7 @@ class CadMixin:
                        ('remove', bool, False, tr('Retirer ce réglage'))], params=params)
         if p is None:
             return None
+        steps = self.step_state()
         self.push_undo()
         marks = list(leaf.extra.get('lead_xy') or [])    # liste neuve : le pas d'annulation garde l'ancienne
         if p['remove']:
@@ -57,6 +58,7 @@ class CadMixin:
             leaf.extra['lead_xy'] = marks
         else:
             leaf.extra.pop('lead_xy', None)
+        self.drop_idle_step(steps)                       # (les mêmes valeurs qu'avant)
         self.canvas.documentChanged.emit()
         return mark
 
@@ -94,7 +96,9 @@ class CadMixin:
               'pucker': lambda q: D.pucker_bloat(q, float(p['amount']) / 100.0),
               'twist': lambda q: D.twist(q, float(p['angle'])),
               'scallop': lambda q: D.scallop(q, float(p['step']), float(p['bulge']), bool(p['inward']))}[kind]
-        new = [Shape(path=fn(s.path), tool=s.tool) for s in shapes]
+        new = self._each_path(title, fn, shapes)
+        if new is None:                                  # annulé
+            return []
         self._replace_selection(new, one=self._selected_leaves())
         if kind == 'scallop' and float(p['step']) > 0:
             wide = max(D.scallop_step(s.path, float(p['step'])) for s in shapes)
@@ -108,13 +112,17 @@ class CadMixin:
         en un fichier STL ; rend le nombre de triangles écrits."""
         import numpy as np
         from ...core import galbe as GB
+        from ...core import progress
         from ...core.document import Image
         from ...io import stl_write as STL
         from ...core import solids as SO
         onto_all = [it for it in _leaves(self.canvas.selection) if isinstance(it, Image) and 'galbe' in it.extra]
         vols = [s for it in _leaves(self.canvas.selection) if (s := SO.of_item(it)) is not None]
         _o, _m, others = self._typeart_selection()
-        reg = self._typeart_region([it for it in others if not SO.is_solid(it)])
+        try:
+            reg = self._region_followed([it for it in others if not SO.is_solid(it)], tr('Exporter en STL'))
+        except progress.Cancelled:
+            return 0
         if not onto_all and reg is None and not vols:
             self.statusBar().showMessage(tr('Sélectionnez des reliefs, des volumes ou des formes fermées.'), 5000)
             return 0
@@ -131,23 +139,28 @@ class CadMixin:
             if not path:
                 return 0
             self._remember_dir('stl', path)
-        parts = []
-        for img in onto_all:
-            got = GB.decode(img)
-            if got is None:
-                continue
-            H, x0, y1, res = got
-            stride = max(1, int(np.ceil(np.sqrt(H.size / max(1000, int(p['max_cells']))))))
-            parts.append(STL.heightmap_mesh(H, x0, y1, res, float(p['base']), stride))
-        if reg is not None:
-            parts.append(STL.extrude_mesh(reg, float(p['height'])))
-        parts += [s.triangles() for s in vols if not s.is_empty()]   # volumes : tels quels
-        if not parts:
-            return 0
+
+        def mesh() -> int:
+            parts = []
+            for img in onto_all:
+                progress.check()
+                got = GB.decode(img)
+                if got is None:
+                    continue
+                H, x0, y1, res = got
+                stride = max(1, int(np.ceil(np.sqrt(H.size / max(1000, int(p['max_cells']))))))
+                parts.append(STL.heightmap_mesh(H, x0, y1, res, float(p['base']), stride))
+            if reg is not None:
+                parts.append(STL.extrude_mesh(reg, float(p['height'])))
+            parts.extend(s.triangles() for s in vols if not s.is_empty())   # volumes : tels quels
+            progress.check()                             # au-delà, le fichier s'écrit d'une traite
+            return STL.write_stl(path, np.concatenate(parts)) if parts else 0
         try:
-            n = STL.write_stl(path, np.concatenate(parts))
+            n = self._tracked(tr('Exporter en STL'), mesh)
         except OSError as ex:
             QMessageBox.warning(self, tr('Exporter en STL'), str(ex))
+            return 0
+        if not n:                                        # annulé, ou rien à écrire
             return 0
         self.statusBar().showMessage(tr('STL écrit : {0} ({1} triangles)').format(path, n), 8000)
         return n
@@ -169,7 +182,10 @@ class CadMixin:
         if p is None:
             return None
         spec = SB.ScribbleSpec(**{k: p[k] for k in ('angle', 'spacing', 'overshoot', 'variation', 'seed')})
-        out = [Shape(path=r, tool=s.tool) for s in shapes if (r := SB.scribble(s.path, spec)).contours]
+        out = self._each_path(tr('Gribouillis'), lambda q: SB.scribble(q, spec), shapes)
+        if out is None:                                  # annulé
+            return None
+        out = [s for s in out if s.path.contours]
         if not out:
             self.statusBar().showMessage(tr('Aucune forme fermée à remplir.'), 4000)
             return None
@@ -180,7 +196,7 @@ class CadMixin:
     def cad_points(self, kind: str, params: dict | None = None):
         """Diviser (n parts) / Mesurer (tous les d mm) : des marqueurs le long
         des courbes choisies, groupés ; rend le groupe."""
-        from ...core import cadtools as C, forms as F
+        from ...core import cadtools as C, forms as F, progress
         from ...core.document import Group
         cs = self._selected_contours()
         if not cs:
@@ -201,16 +217,27 @@ class CadMixin:
                                          .format(f'{want:,.0f}'.replace(',', '\u202f'),
                                                  f'{C.MAX_MARKS:,}'.replace(',', '\u202f')), 10000)
             return None
-        pts = []
-        for c in cs:
-            pts += C.divide(c, int(p['count'])) if kind == 'divide' else C.measure(c, float(p['step']),
-                                                                                  bool(p['from_end']))
-        if not pts:
+        title = tr('Diviser') if kind == 'divide' else tr('Mesurer')
+
+        def work() -> list:
+            pts = []
+            for k, c in enumerate(cs):
+                progress.step(k / 2, len(cs))
+                pts += C.divide(c, int(p['count'])) if kind == 'divide' else C.measure(c, float(p['step']),
+                                                                                      bool(p['from_end']))
+            marks = []
+            for k, (x, y, a) in enumerate(pts):
+                progress.step((len(pts) + k) / 2, len(pts))
+                marks.append(F.make(F.Marker(cx=x, cy=y, look=int(p['look']) % 10, size=float(p['size']),
+                                             angle=a if p.get('orient') else 0.0), tool))
+            return marks
+        tool = self.canvas.current_tool_index
+        marks = self._tracked(title, work)
+        if marks is None:                                # annulé
+            return None
+        if not marks:
             self.statusBar().showMessage(tr('Courbe trop courte pour ce pas.'), 5000)
             return None
-        tool = self.canvas.current_tool_index
-        marks = [F.make(F.Marker(cx=x, cy=y, look=int(p['look']) % 10, size=float(p['size']),
-                                 angle=a if p.get('orient') else 0.0), tool) for x, y, a in pts]
         g = Group(children=marks, name=tr('Division') if kind == 'divide' else tr('Mesure'))
         self._add_items([g])
         self.statusBar().showMessage(tr('{0} repère(s) posé(s)').format(len(marks)), 5000)
@@ -337,7 +364,9 @@ class CadMixin:
         if not cs:
             self.statusBar().showMessage(tr('Sélectionnez des formes fermées.'), 4000)
             return None
-        m = C.mass_properties(P(cs))
+        m = self._tracked(tr('Propriétés de masse'), C.mass_properties, P(cs))
+        if m is None:                                    # annulé
+            return None
         if show:
             if 'centroid' in m:
                 ox, oy = self.canvas.origin

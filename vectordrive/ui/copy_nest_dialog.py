@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
 
 from ..core import nesting as N
 from ..core.document import Text
+from .fields import number_list, unread
 from ..i18n import tr
 
 MAX_COUNT = 5000
@@ -66,7 +67,7 @@ class CopyNestDialog(QDialog):
         self.shape = QCheckBox()
         self.shape.setChecked(spec.shape)
         self.angle = self._number(spec.angle_step, 1.0, 360.0)
-        self.angles = QLineEdit(spec.angles)
+        self.angles = number_list(QLineEdit(spec.angles))
         self.holes = QCheckBox()
         self.holes.setChecked(spec.in_holes)
         self.mirror = QCheckBox()
@@ -127,6 +128,10 @@ class CopyNestDialog(QDialog):
         sp.setRange(lo, hi)
         sp.setValue(value)
         return sp
+
+    def accept(self) -> None:
+        if not unread(self.angles):                      # (un angle illisible : dit, la fenêtre reste)
+            super().accept()
 
     def _sync(self, *_a) -> None:
         same = self.same.isChecked()

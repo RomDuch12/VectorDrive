@@ -306,10 +306,8 @@ class DimsMixin:
 
     def purge(self) -> dict:
         """Purger (core.purge), annulable ; rend les nombres retirés."""
-        import copy
         from ...core import purge as PG
-        probe = copy.deepcopy(self.canvas.doc)
-        counts = PG.purge(probe)
+        counts = PG.count(self.canvas.doc)               # (un dessin entier recopié pour compter : 2 s à 3 000 objets)
         if not any(counts.values()):
             self.statusBar().showMessage(tr('Rien à purger.'), 5000)
             return counts

@@ -66,8 +66,10 @@ def _table(rows: list[tuple[str, str]]) -> str:
     return f'<table cellspacing="0" cellpadding="3" border="1" width="100%">{cells}</table>'
 
 
-def build_html(doc, name: str, gap: float, comment: str = '', image: bool = False, drawings: bool = True) -> str:
-    """Le rapport : la page des réglages, puis les plans ; les images sont des ressources `plan<n>` et `image`."""
+def build_html(doc, name: str, gap: float, comment: str = '', image: bool = False, drawings: bool = True,
+               rows: list | None = None) -> str:
+    """Le rapport : la page des réglages, puis les plans ; les images sont des ressources `plan<n>` et `image`. `rows` :
+    les chiffres des plans, déjà calculés."""
     parts = [f"<h2>{html.escape(tr('Rapport d’imbrication'))}</h2>", f'<p>{html.escape(name)}</p>',
              f"<h3>{html.escape(tr('Paramètres d’imbrication'))}</h3>"]
     settings = _settings_rows(doc.extra.get('imbrication') or {})
@@ -77,7 +79,7 @@ def build_html(doc, name: str, gap: float, comment: str = '', image: bool = Fals
         parts.append(f"<h3>{html.escape(tr('Commentaires'))}</h3><p>{text}</p>")
     if image:
         parts.append('<p><img src="image" width="500"></p>')
-    for i, row in enumerate(plane_rows(doc, gap)):
+    for i, row in enumerate(plane_rows(doc, gap) if rows is None else rows):
         parts.append(f'<div style="page-break-before: always"><h3>{html.escape(tr("Plan : {0}").format(row.name))}</h3></div>')
         parts.append(_table(_plane_rows_text(row)))
         if drawings:
@@ -125,8 +127,9 @@ def plane_image(doc, layer) -> QImage:
     return img
 
 
-def write_pdf(path, doc, name: str, gap: float, comment: str = '', image_path: str = '') -> None:
-    """Écrit le PDF. OSError si le fichier n'est pas accessible (ouvert dans un lecteur, par exemple)."""
+def write_pdf(path, doc, name: str, gap: float, comment: str = '', image_path: str = '',
+              rows: list | None = None) -> None:
+    """Écrit le PDF (`rows` : comme `build_html`). OSError si le fichier n'est pas accessible (ouvert ailleurs)."""
     with open(path, 'ab'):                               # QPdfWriter n'en dit rien et laisse un PDF vide
         pass
     writer = QPdfWriter(str(pathlib.Path(path)))
@@ -141,6 +144,6 @@ def write_pdf(path, doc, name: str, gap: float, comment: str = '', image_path: s
         td.addResource(QTextDocument.ResourceType.ImageResource.value, QUrl(f'plan{i}'), plane_image(doc, layer))
     if not picture.isNull():
         td.addResource(QTextDocument.ResourceType.ImageResource.value, QUrl('image'), picture)
-    td.setHtml(build_html(doc, name, gap, comment, image=not picture.isNull()))
+    td.setHtml(build_html(doc, name, gap, comment, image=not picture.isNull(), rows=rows))
     td.setPageSize(QRectF(0, 0, writer.width(), writer.height()).size())
     td.print_(writer)

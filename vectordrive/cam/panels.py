@@ -12,6 +12,8 @@ panneaux. La composition est couverte d'une grille de panneaux ; chaque panneau 
   Un taraudage à la fraise n'est jamais coupé : le filet entier va au panneau de l'axe de son trou, comme son cycle.
 - **Liaisons** : refaites par le haut, en rapide, à la hauteur la plus haute du parcours d'origine : la liaison basse
   d'un parcours sur zone surfacée peut ne plus être au-dessus de la bonne zone.
+- **Orientation de sortie** : chaque panneau est une plaque, tournée ou retournée sur elle-même (`turned`) ; son zéro
+  garde sa place sur la plaque tournée (`zero_of`), et les déplacements du rapport sont ceux de la plaque tournée.
 - **Rapport** : à côté des programmes, en clair, l'origine et la taille de chaque panneau, le déplacement de la plaque
   depuis le panneau précédent, les parcours et leur temps.
 """
@@ -377,10 +379,55 @@ def renumbered(panels: list[Panel]) -> list[Panel]:
     return [Panel(k, p.col, p.row, p.x1, p.y1, p.x2, p.y2, p.right, p.top) for k, p in enumerate(panels, 1)]
 
 
-def plate_move(prev: Panel, p: Panel, where: str = 'bottom_left') -> tuple[float, float]:
-    """Déplacement de la plaque depuis le panneau précédent, pour amener ce panneau au même zéro machine."""
-    a, b = prev.origin(where), p.origin(where)
-    return a[0] - b[0], a[1] - b[1]
+def _turn(how: str):
+    from .post import ORIENTATIONS
+    return ORIENTATIONS.get(how) or ORIENTATIONS['normal']
+
+
+def turned(p: Panel, toolpaths, how: str, where: str = 'bottom_left', box_mm=None, setup=None, zero=None) -> tuple:
+    """Le programme d'un panneau dans l'orientation de sortie `how` (`post.oriented`) : le panneau est la plaque,
+    tournée ou retournée sur elle-même. Rend (parcours, zéro du programme, brut). `zero` : le zéro du
+    programme de la plaque entière, pour lequel les palpages sont réglés (d'office celui du panneau)."""
+    from .post import checked_probes, oriented
+    here = p.origin(where)
+    zero = here if zero is None else zero
+    paths, origin, box = oriented(toolpaths, how, (p.x1, p.y1, p.x2, p.y2), here, box_mm, setup, zero)
+    if how in _TURNS:
+        return paths, origin, box
+    return checked_probes(toolpaths, zero, paths, origin), origin, box
+
+
+def cut_outside(toolpaths, panels: list[Panel], tol: float = 0.01) -> bool:
+    """Quelque chose est usiné hors de ce que couvrent ensemble les panneaux : la découpe le perd."""
+    box = path_bounds(toolpaths)
+    return bool(box and panels) and (
+        box[0] < min(p.x1 for p in panels) - tol or box[1] < min(p.y1 for p in panels) - tol or
+        box[2] > max(p.x2 for p in panels) + tol or box[3] > max(p.y2 for p in panels) + tol)
+
+
+def probe_warnings(panels: list[Panel], toolpaths, how: str, where: str = 'bottom_left', zero=None) -> list[str]:
+    """Avant d'écrire : les palpages qu'un des panneaux rendrait faux (`post.moved_probes`), dits une fois."""
+    from .post import moved_probes
+    probes = [tp for tp in toolpaths if not _is_real(tp)]
+    return list(dict.fromkeys(w for p in panels for w in moved_probes(turned(p, probes, how, where, zero=zero)[0])))
+
+
+def zero_of(p: Panel, where: str = 'bottom_left', how: str = 'normal') -> tuple[float, float]:
+    """Le point du dessin posé au zéro du programme : le coin (ou le centre) `where` du panneau tourné par `how`."""
+    fn, w, h = _turn(how), p.width, p.height
+    size = max(fn(0, 0, w, h)[0], fn(w, h, w, h)[0]), max(fn(0, 0, w, h)[1], fn(w, h, w, h)[1])
+    zero = {'center': (size[0] / 2, size[1] / 2), 'top_left': (0.0, size[1])}.get(where, (0.0, 0.0))
+    u, v = min(((a * w, b * h) for a in (0.0, 0.5, 1.0) for b in (0.0, 0.5, 1.0)),
+               key=lambda q: math.dist(fn(*q, w, h), zero))
+    return p.x1 + u, p.y1 + v
+
+
+def plate_move(prev: Panel, p: Panel, where: str = 'bottom_left', how: str = 'normal') -> tuple[float, float]:
+    """Déplacement de la plaque depuis le panneau précédent, pour amener ce panneau au même zéro machine ; `how` : la
+    plaque tournée sur la machine."""
+    a, b = zero_of(prev, where, how), zero_of(p, where, how)
+    dx, dy = _turn(how)(a[0] - b[0], a[1] - b[1], 0.0, 0.0)
+    return dx + 0.0, dy + 0.0
 
 
 def _v(x: float) -> str:
@@ -392,9 +439,17 @@ def _duration(seconds: float) -> str:
     return f'{s // 3600} h {s // 60 % 60:02d} min {s % 60:02d} s' if s >= 3600 else f'{s // 60} min {s % 60:02d} s'
 
 
+#: l'orientation de sortie, en clair (ASCII) dans le rapport
+_TURNS = {'miroir_y': 'miroir par rapport a l\'axe Y', 'miroir_x': 'miroir par rapport a l\'axe X',
+          'r180': 'rotation de 180 degres', 'r90h': 'rotation de 90 degres en sens horaire',
+          'r90a': 'rotation de 90 degres en sens anti-horaire',
+          'miroir_r90a': 'miroir (axe Y), puis rotation de 90 degres en sens anti-horaire',
+          'miroir_r90h': 'miroir (axe Y), puis rotation de 90 degres en sens horaire'}
+
+
 def report(panels: list[Panel], paths: dict, setup, bounds, stem: str, *, names: dict | None = None, overlap: float = 0.0,
-           where: str = 'bottom_left', when: str = '', spec=None) -> str:
-    """Le rapport des panneaux, en clair (ASCII), écrit à côté des programmes."""
+           where: str = 'bottom_left', when: str = '', spec=None, how: str = 'normal') -> str:
+    """Le rapport des panneaux, en clair (ASCII), écrit à côté des programmes. `how` : l'orientation de sortie."""
     from . import timing as TM
     n = len(panels)
     labels = {'bottom_left': 'coin bas gauche', 'top_left': 'coin haut gauche', 'center': 'centre'}
@@ -407,18 +462,22 @@ def report(panels: list[Panel], paths: dict, setup, bounds, stem: str, *, names:
              'Longue plaque : meme zero machine pour tous les panneaux ; entre deux panneaux, la plaque se deplace de la '
              'valeur indiquee.',
              'Plaques separees : chaque plaque se pose a son zero, sans deplacement.',
-             'A chaque coupure l\'outil descend droit, a l\'avance de plongee : a simuler avant usinage.', '']
+             'A chaque coupure l\'outil descend droit, a l\'avance de plongee : a simuler avant usinage.']
+    if how in _TURNS:
+        lines += [f'Orientation de sortie : {_TURNS[how]}. Chaque plaque se pose ainsi sur la machine, zero au point',
+                  'indique ; les deplacements sont ceux de la plaque posee ainsi.']
+    lines.append('')
     total = 0.0
     previous = None
     for p in panels:
         name = (names or {}).get(p.rank, f'{stem}_P{p.rank:02d}')
-        ox, oy = p.origin(where)
+        ox, oy = zero_of(p, where, how)
         lines.append(f'Panneau {p.rank}/{n}  (rangee {p.row}, colonne {p.col}) - programme {name}')
         lines.append(f'  Taille : {_v(p.width)} x {_v(p.height)} mm')
         lines.append(f'  Couvre le dessin de X {_v(p.x1)} a {_v(p.x2)} et de Y {_v(p.y1)} a {_v(p.y2)}')
         lines.append(f'  Zero du programme : point X {_v(ox)} / Y {_v(oy)} du dessin')
         if previous is not None:
-            dx, dy = plate_move(previous, p, where)
+            dx, dy = plate_move(previous, p, where, how)
             lines.append(f'  Deplacement de la plaque depuis le panneau {previous.rank} : X {_v(dx)} / Y {_v(dy)} mm')
         seconds = 0.0
         for tp in paths.get(p.rank, []):

@@ -22,15 +22,16 @@ import random
 from .geom import Conic, Contour, Cubic, Line, Path, Point, bulge_segment
 
 
-def _resample(c: Contour, step: float) -> list[Point]:
+def _resample(c: Contour, step: float, least: int = 4) -> list[Point]:
     """Points régulièrement espacés (≈ `step`) le long du contour, extrémités
-    comprises (fermé : sans répéter le départ)."""
+    comprises (fermé : sans répéter le départ, et `least` au moins — deux points aplatissaient en un trait le
+    point d'un « i » plus court que le pas)."""
     P = c.flatten(min(step / 8, 0.01))
     seg = [math.dist(a, b) for a, b in zip(P, P[1:])]
     L = sum(seg)
     if L <= 1e-12:
         return P[:1]
-    n = max(2, int(round(L / max(step, 1e-6))))
+    n = max(least if c.closed else 2, int(round(L / max(step, 1e-6))))
     targets = [L * k / n for k in range(n if c.closed else n + 1)]
     out, acc, i = [], 0.0, 0
     for t in targets:
@@ -218,7 +219,8 @@ def scallop(path: Path, step: float, bulge: float = 0.5, inward: bool = False) -
     mm, bombés vers l'extérieur (vers l'intérieur : `inward` ; contour ouvert :
     à droite du sens de parcours). `bulge` = tan(¼ de l'angle de l'arc) :
     0,5 comme le nuage de révision des DAO (arcs de 106°), 1 en demi-cercles.
-    Les festons se rejoignent aux coins ; le sens des contours est gardé."""
+    Les festons se rejoignent aux coins ; le sens des contours est gardé. Un contour sans longueur (tous ses points au
+    même endroit) reste tel quel."""
     if not (step > 0) or not math.isfinite(step):
         return path
     bulge = max(0.05, min(1.0, abs(float(bulge))))
@@ -228,14 +230,16 @@ def scallop(path: Path, step: float, bulge: float = 0.5, inward: bool = False) -
             continue
         tol = min(step / 50, 0.001)
         runs, looped = _runs(c, tol)
-        if not runs:
-            continue
         length = sum(math.dist(a, b) for P in runs for a, b in zip(P, P[1:]))
+        if length <= 1e-9:
+            out.append(c)
+            continue
         st = max(step, length / MAX_ARCS)
         pts = [p for P in runs for p in _along(P, st)]
         if not c.closed:
             pts.append(runs[-1][-1])
         if len(pts) < 2:
+            out.append(c)                                # (un seul feston n'en ferait pas le tour)
             continue
         side = 1.0
         if c.closed:
@@ -243,7 +247,7 @@ def scallop(path: Path, step: float, bulge: float = 0.5, inward: bool = False) -
         b = bulge * side * (-1.0 if inward else 1.0)
         pairs = list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if c.closed else [])
         segs = [s for p, q in pairs if math.dist(p, q) > 1e-9 for s in bulge_segment(p, q, b)]
-        out.append(Contour(segs, c.closed))
+        out.append(Contour(segs, c.closed) if segs else c)
     return Path(out)
 
 
@@ -254,7 +258,7 @@ def twist(path: Path, angle: float, step: float = 0.5) -> Path:
     out = []
     pts_all = []
     for c in path.contours:
-        pts_all.append(_resample(c, step) if c.segments else [])
+        pts_all.append(_resample(c, step, 12) if c.segments else [])
     R = max((math.hypot(p[0] - cx, p[1] - cy) for pts in pts_all for p in pts), default=0.0)
     if R <= 1e-12:
         return path

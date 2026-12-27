@@ -205,6 +205,29 @@ def _drop_unknown(d: dict, key: str = 'items') -> int:
     return len(items) - len(known) + sum(_drop_unknown(i, 'children') for i in known if i['kind'] == 'group')
 
 
+def _part_twins(doc: Document) -> None:
+    """Un texte mis en colonnes avant le 26/12 donnait son identifiant à toutes ses colonnes : l'opération faite ensuite
+    sur l'une d'elles gravait les autres. Chacune reçoit le sien, le même à chaque relecture ; la première garde
+    l'ancien.
+    Une opération déjà faite sur cet identifiant garde toutes les colonnes : elle ne grave ni plus ni moins qu'avant."""
+    import hashlib
+    seen: set = set()
+    twins: dict = {}
+    for t in doc.iter_leaves():
+        if not isinstance(t, Text):
+            continue
+        old = t.id
+        if old in seen:
+            t.id = hashlib.md5(f'{old}/{len(twins.setdefault(old, []))}'.encode()).hexdigest()
+            twins[old].append(t.id)
+        seen.add(t.id)
+    fao = doc.extra.get('fao') if twins else None
+    for op in (fao.get('operations') if isinstance(fao, dict) else None) or ():
+        items = op.get('items') if isinstance(op, dict) else None
+        if isinstance(items, list) and any(i in twins for i in items if isinstance(i, str)):
+            op['items'] = [k for i in items for k in [i, *(twins.get(i, ()) if isinstance(i, str) else ())]]
+
+
 def from_dict(d: dict, paths=None) -> Document:
     """`paths` : les tracés, sortis du JSON (`fich_native.vdz_split`)."""
     if not isinstance(d, dict) or d.get('format') != 'VectorDrive':
@@ -228,6 +251,7 @@ def from_dict(d: dict, paths=None) -> Document:
             doc.layers[-1].tool = next((it.tool for it in doc.layers[-1].items), 0)
     doc.active = d.get('active', '')
     doc.extra = d['extra'] if isinstance(d.get('extra'), dict) else {}
+    _part_twins(doc)
     if newer:                                            # ouvert quand même, et dit ; jamais réécrit à sa place
         from ..i18n import tr
         doc.extra[NEWER] = newer

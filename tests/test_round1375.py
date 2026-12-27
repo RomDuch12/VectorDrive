@@ -3,7 +3,6 @@ Windows propose de tuer ou d'attendre ») : grands dessins. Déplacer 20 000 for
 Ctrl+A et le tracé d'un gros parcours laissent l'interface vivante (un minuteur de 50 ms n'attend jamais plus d'un
 instant), avec les mêmes résultats qu'avant ; la bascule de thème redessine les icônes juste après ; points minimaux
 d'une union sur plusieurs processus, le même tracé."""
-import gc
 import math
 import os
 import random
@@ -217,13 +216,13 @@ class Same(unittest.TestCase):
 
     def test_bulk_restores_the_collector(self):
         self.assertTrue(hasattr(memory, 'bulk'), 'avant : trois collectes complètes pendant Déplacer 20 000 formes')
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
         with memory.bulk():
-            self.assertFalse(gc.isenabled())
+            self.assertFalse(memory.collecting())
             with memory.bulk():
-                self.assertFalse(gc.isenabled())
-            self.assertFalse(gc.isenabled())
-        self.assertTrue(gc.isenabled())
+                self.assertFalse(memory.collecting())
+            self.assertFalse(memory.collecting())
+        self.assertTrue(memory.collecting())
         go, out = threading.Event(), threading.Event()
 
         def other():
@@ -235,21 +234,21 @@ class Same(unittest.TestCase):
         go.wait(5)
         with memory.bulk():
             pass
-        self.assertFalse(gc.isenabled())                 # l'autre fil y est encore
+        self.assertFalse(memory.collecting())                 # l'autre fil y est encore
         out.set()
         th.join(5)
-        self.assertTrue(gc.isenabled())
-        gc.disable()
+        self.assertTrue(memory.collecting())
+        memory.hold()
         try:
             with memory.bulk():
                 pass
-            self.assertFalse(gc.isenabled())             # coupé avant : coupé après
+            self.assertFalse(memory.collecting())             # coupé avant : coupé après
         finally:
-            gc.enable()
+            memory.resume()
         with self.assertRaises(ValueError):
             with memory.bulk():
                 raise ValueError
-        self.assertTrue(gc.isenabled())
+        self.assertTrue(memory.collecting())
 
 
 class Window(unittest.TestCase):

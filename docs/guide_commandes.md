@@ -1,4 +1,4 @@
-# Guide des commandes — VectorDrive 1.371.0
+# Guide des commandes — VectorDrive 1.378.0
 
 Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande réelle.
 
@@ -481,14 +481,14 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 | Texte variable |  | Ajoute |Nom| (variable, date ou heure) au texte sélectionné, ou un nouveau texte variable |
 | Variables |  | Tableau des variables (une ligne par état), séries, import de données, état affiché |
 | Produire les états |  | Un exemplaire de la sélection par ligne du tableau des variables, rangé sur la plaque ; les originaux sont masqués |
-| Changer la police |  | Changer la police des textes sélectionnés (ou de tous les textes) |
+| Changer la police |  | Changer la police des textes sélectionnés (sinon de ceux qui se voient et ne sont pas verrouillés) |
 | Ajouter une police SVG… |  | Une police au format SVG (les polices monotrait libres, Hershey par exemple) rejoint la liste des polices |
 | Éditeur de polices |  | Dessiner une police, monotrait ou non, caractère par caractère, ou en modifier une : la sélection devient le caractère |
 | Préréglages de texte… |  | Gestionnaire des préréglages de texte : créer, modifier chaque réglage, renommer, dupliquer, supprimer, importer, exporter |
 | En courbes |  | Transformer les textes en courbes |
-| Orthographe… |  | Relit les textes de la sélection, sinon de tout le dessin, avec le correcteur de Windows |
-| Rechercher / remplacer |  | Rechercher et remplacer dans les textes (sélection, sinon tout le dessin) |
-| Ponctuation typographique |  | Textes choisis (sinon tous) : guillemets « », apostrophe ’, points de suspension …, espaces insécables avant ; : ! ? |
+| Orthographe… |  | Relit les textes de la sélection, sinon tous ceux qui se voient et ne sont pas verrouillés, avec le correcteur de Windows |
+| Rechercher / remplacer |  | Rechercher et remplacer dans les textes (sélection, sinon ceux qui se voient et ne sont pas verrouillés) |
+| Ponctuation typographique |  | Textes choisis (sinon tous ceux qui se voient) : guillemets « », apostrophe ’, points de suspension …, espaces insécables avant ; : ! ? |
 | Réunir les textes |  | Réunir les textes choisis en un seul texte de plusieurs lignes, de haut en bas (textes d'une ligne d'un plan importé) : police, hauteur et interligne gardés |
 
 ### Mesure
@@ -1086,8 +1086,8 @@ Généré depuis le ruban (outils/guide.py) : chaque ligne est une commande rée
 
 | Commande | Raccourci | Rôle |
 |---|---|---|
-| Rechercher / remplacer |  | Rechercher et remplacer dans les textes (sélection, sinon tout le dessin) |
-| Changer la police |  | Changer la police des textes sélectionnés (ou de tous les textes) |
+| Rechercher / remplacer |  | Rechercher et remplacer dans les textes (sélection, sinon ceux qui se voient et ne sont pas verrouillés) |
+| Changer la police |  | Changer la police des textes sélectionnés (sinon de ceux qui se voient et ne sont pas verrouillés) |
 | Reproduire la mise en forme |  | La mise en forme du premier texte sélectionné va aux autres (un seul : aux textes cliqués ensuite) |
 
 ### Préréglages

@@ -93,11 +93,20 @@ class CheckDialog(QDialog):
             self.win.dedupe_report(whole=True)           # le rapport, comme « Superposés » (demande du 17/12)
         else:
             w = self.win
-            new = {id(it): [x for x in [CK.fix_item(it, i.code, gap=i.params[0], dust=i.params[1])] if x is not None]
-                   for it in i.items}
-            w.push_undo()
-            out = w._replace_in_layers(list(i.items), new)
-            w.canvas.invalidate()
-            w.canvas.select(out)
-            w._on_doc_changed()
+            free = {id(it) for L in w.canvas.doc.layers if L.visible and not L.locked for it in L.items}
+            new = {}
+            for it in i.items:                           # (retirés du dessin depuis, verrouillés : laissés)
+                r = CK.fix_item(it, i.code, gap=i.params[0], dust=i.params[1]) if id(it) in free else it
+                if r is not it:
+                    new[id(it)] = [] if r is None else [r]
+            left = len(i.items) - len(new)
+            if new:
+                w.push_undo()
+                out = w._replace_in_layers([it for it in i.items if id(it) in new], new)
+                w.canvas.invalidate()
+                w.canvas.select(out)
+                w._on_doc_changed()
+            if left:
+                w.statusBar().showMessage(tr('{0} objet(s) laissé(s) tel(s) quel(s) : texte, ou objet verrouillé (à '
+                                             'déverrouiller pour le corriger)').format(left), 8000)
         self.refresh()

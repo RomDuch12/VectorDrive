@@ -420,9 +420,10 @@ class EditingMixin:
     def selection_area(self) -> tuple[int, float]:
         """(nombre de contours fermés, surface en mm²) de la sélection ; les
         trous sont déduits à l'intérieur de chaque objet (pair-impair)."""
-        from ...core import pathops
+        from ...core import pathops, progress
         n, total = 0, 0.0
         for leaf in _leaves(self.canvas.selection):
+            progress.check()
             p = item_path(leaf)
             if not p:
                 continue
@@ -433,7 +434,10 @@ class EditingMixin:
         return n, total
 
     def show_area(self) -> None:
-        n, total = self.selection_area()
+        got = self._tracked(tr('Surface'), self.selection_area)
+        if got is None:                                  # annulé
+            return
+        n, total = got
         if not n:
             QMessageBox.information(self, tr('Surface'), tr('Sélectionnez au moins un contour fermé.'))
             return

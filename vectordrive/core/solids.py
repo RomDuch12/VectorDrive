@@ -1110,12 +1110,13 @@ def _ring_mesh(rings: list, closed_path: bool):
     side = np.empty((n * 2 * k, 3), dtype=np.int64)      # deux triangles par côté, anneau après anneau
     j = np.arange(k)
     j1 = (j + 1) % k
-    for i in range(n):
+    for i in range(0, n, 4096):                          # (des milliers d'anneaux d'un coup)
         progress.check()
-        a0, b0 = i * k, ((i + 1) % m) * k
-        part = side[2 * k * i:2 * k * (i + 1)]
-        part[0::2, 0], part[0::2, 1], part[0::2, 2] = a0 + j, b0 + j, b0 + j1
-        part[1::2, 0], part[1::2, 1], part[1::2, 2] = a0 + j, b0 + j1, a0 + j1
+        a = np.arange(i, min(n, i + 4096))[:, None]
+        a0, b0 = a * k, (a + 1) % m * k
+        part = side[2 * k * i:2 * k * (i + len(a))].reshape(len(a), 2 * k, 3)
+        part[:, 0::2, 0], part[:, 0::2, 1], part[:, 0::2, 2] = a0 + j, b0 + j, b0 + j1
+        part[:, 1::2, 0], part[:, 1::2, 1], part[:, 1::2, 2] = a0 + j, b0 + j1, a0 + j1
     tris = [side]
     if not closed_path:
         # bouchons : leurs arêtes en sens inverse de celles du tube (j → j+1 au départ,
@@ -1446,12 +1447,12 @@ def _helix(section, cx: float, cy: float, z0: float, pitch: float, turns: float,
     n = max(2, int(math.ceil(turns * per_turn)))
     sgn = -1.0 if left else 1.0
     a0 = math.radians(start)
-    rings = []
-    for i in range(n + 1):
-        t = turns * i / n
-        a = a0 + sgn * 2.0 * math.pi * t
-        rings.append(np.column_stack([cx + sec[:, 0] * math.cos(a), cy + sec[:, 0] * math.sin(a),
-                                      z0 + sec[:, 1] + pitch * t]))
+    ts = [turns * i / n for i in range(n + 1)]
+    angles = [a0 + sgn * 2.0 * math.pi * t for t in ts]
+    rings = np.empty((n + 1, len(sec), 3))               # (cos et sin de `math` : au bit près ceux d'avant)
+    rings[:, :, 0] = cx + sec[:, 0] * np.array([math.cos(a) for a in angles])[:, None]
+    rings[:, :, 1] = cy + sec[:, 0] * np.array([math.sin(a) for a in angles])[:, None]
+    rings[:, :, 2] = z0 + sec[:, 1] + pitch * np.array(ts)[:, None]
     V, T = _ring_mesh(rings, False)
     return _closed_solid(V, T, name)
 
@@ -1543,10 +1544,17 @@ def tapped_hole(s: Solid, cx: float, cy: float, designation: str = 'M8', depth: 
     moins le pas, filet ISO modélisé sur `depth` (débouchant : sur tout le
     volume). Un trou borgne est percé 2 pas plus bas que le filet et fini en
     pointe à 118°."""
-    d, p = parse_metric(designation)
     _x0, _y0, zb, _x1, _y1, zt = s.bounds()
-    if top is not None:
-        zt = float(top)
+    out = boolean('subtract', [s] + _tap_tools(zb, zt if top is None else float(top), cx, cy, designation, depth,
+                                               through, left))
+    out.name, out.color = s.name, s.color
+    return out
+
+
+def _tap_tools(zb: float, zt: float, cx: float, cy: float, designation: str, depth: float, through: bool,
+               left: bool) -> list:
+    """Ce qu'un taraudage retire d'un volume qui va de `zb` à `zt` : le perçage, sa pointe, le filet."""
+    d, p = parse_metric(designation)
     rd = (d - p) / 2
     if through:
         if zt - zb <= 1e-9:
@@ -1561,9 +1569,49 @@ def tapped_hole(s: Solid, cx: float, cy: float, designation: str = 'M8', depth: 
         tools = [cylinder(cx, cy, zt - dd, rd, dd + 1.0),
                  cone(cx, cy, zt - dd, rd, -rd / math.tan(math.radians(59.0))),
                  _thread_groove(cx, cy, d, p, zt - depth, zt, rd, True, left, (False, True))]
-    out = boolean('subtract', [s] + tools)
-    out.name, out.color = s.name, s.color
+    return tools
+
+
+def _all_cut(s: Solid, jobs: list, tools, one) -> Solid:
+    """`s` = one(s, *job) pour chaque travail, en une seule soustraction : chacune relisait et récrivait tout le volume
+    (60 taraudages : 40 s au lieu de 4). `tools(zb, zt, *job)` : les volumes retirés. Le dessus ou le dessous parti en
+    route (l'outil suivant en partait) : un par un. Avancement, Annuler."""
+    from . import progress
+    if len(jobs) < 2:
+        return one(s, *jobs[0]) if jobs else s
+    M = _m()
+    *_, zb, _x1, _y1, zt = s.bounds()
+    cut = []
+    for k, job in enumerate(jobs):
+        progress.step(k, len(jobs), 'Objet {0} sur {1}')
+        one_cut = M.Manifold.batch_boolean(tools(zb, zt, *job), M.OpType.Add)
+        one_cut.num_tri()                                # calculé ici : Manifold attend, et ferait tout d'une traite
+        cut.append(one_cut)
+    progress.check()
+    man = M.Manifold.batch_boolean([s.manifold(), *cut], M.OpType.Subtract)
+    if 2 * abs(man.volume()) <= 1e-4 * man.surface_area():
+        raise SolidError('volume vide')
+    out = _solid(man, s.name)
+    out.color = s.color
+    *_, lo, _x1, _y1, hi = out.bounds()
+    if abs(lo - zb) + abs(hi - zt) > 1e-6 * (1.0 + abs(zb) + abs(zt)):
+        for k, job in enumerate(jobs):
+            progress.step(k, len(jobs), 'Objet {0} sur {1}')
+            s = one(s, *job)
+        return s
     return out
+
+
+def tapped_holes(s: Solid, jobs: list) -> Solid:
+    """`tapped_hole(s, cx, cy, designation, depth, through, None, left)` pour chaque travail
+    (cx, cy, désignation, profondeur, débouchant, à gauche)."""
+    return _all_cut(s, jobs, lambda zb, zt, *job: [t.manifold() for t in _tap_tools(zb, zt, *job)],
+                    lambda s, x, y, des, depth, through, left: tapped_hole(s, x, y, des, depth, through, None, left))
+
+
+def holes(s: Solid, jobs: list) -> Solid:
+    """`hole(s, *job)` pour chaque travail."""
+    return _all_cut(s, jobs, lambda zb, zt, *job: [_hole_tool(zb, zt, *job)], hole)
 
 
 # --- perçages, tube, volume englobant (d'après SolidCraft) ------------------------------
@@ -1590,12 +1638,20 @@ def hole(s: Solid, cx: float, cy: float, diameter: float, depth: float | None = 
     diamètre) ou fraisé (fraisure de `cs_diameter` à `cs_angle` degrés ;
     0 : 2 × le diamètre). `depth` None : débouchant ; un trou borgne peut
     finir en pointe de foret de `tip_angle` degrés (`point`)."""
+    _x0, _y0, zb, _x1, _y1, zt = s.bounds()
+    out = _solid(s.manifold() - _hole_tool(zb, zt if top is None else float(top), cx, cy, diameter, depth, kind, point,
+                                           tip_angle, cb_diameter, cb_depth, cs_diameter, cs_angle), s.name)
+    out.color = s.color
+    return out
+
+
+def _hole_tool(zb: float, zt: float, cx: float, cy: float, diameter: float, depth: float | None = None,
+               kind: str = 'simple', point: bool = False, tip_angle: float = 118.0, cb_diameter: float = 0.0,
+               cb_depth: float = 0.0, cs_diameter: float = 0.0, cs_angle: float = 90.0):
+    """Ce qu'un perçage retire d'un volume qui va de `zb` à `zt` (Manifold)."""
     r = float(diameter) / 2
     if not r > 1e-6:
         raise SolidError('diamètre du perçage nul')
-    _x0, _y0, zb, _x1, _y1, zt = s.bounds()
-    if top is not None:
-        zt = float(top)
     m = max(0.1, 0.01 * (zt - zb))                       # le profil dépasse du dessus
     tip = 0.0
     if depth is None:
@@ -1626,9 +1682,7 @@ def hole(s: Solid, cx: float, cy: float, diameter: float, depth: float | None = 
     else:
         prof += [(r, m)]
     prof += [(r, b), (0.0, b - tip)]
-    out = _solid(s.manifold() - _revolved(prof, cx, cy, zt), s.name)
-    out.color = s.color
-    return out
+    return _revolved(prof, cx, cy, zt)
 
 
 def pipe(path_contour, diameter: float, wall: float = 0.0, z: float | None = None, tol: float = 0.05) -> Solid:

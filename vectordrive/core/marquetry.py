@@ -74,9 +74,10 @@ def _mirror(path: Path) -> Path:
 def forms(items: list, spec: MarquetrySpec) -> tuple[list[Shape], list[Shape]]:
     """(femelles, mâles) : une forme de chaque par objet de la sélection
     qui a des contours fermés."""
-    from . import pathops
+    from . import pathops, progress
     female, male = [], []
-    for it in items:
+    for k, it in enumerate(items):
+        progress.step(k, len(items), 'Objet {0} sur {1}')
         contours = _geometry(it)
         if not contours:
             continue

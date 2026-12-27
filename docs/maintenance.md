@@ -136,6 +136,8 @@ Les chemins sont donnés dans `vectordrive/`, sauf ceux de `natif/` et `outils/`
 - Un module ajouté au paquet entre dans la carte ci-dessous : `python outils/essais_cibles.py --carte` la régénère
   (la chaîne d'intégration le fait après chaque round) ; un essai vérifie que chaque module du paquet y figure et
   qu'elle ne nomme aucun module disparu.
+- Jamais `gc.collect()`, `gc.enable()` ni `gc.disable()` : `memory.collect`, `resume` et `hold` (`core/memory.py`). Une
+  fenêtre ramassée par un autre fil que celui de l'interface fermait VectorDrive d'un coup ; un essai le vérifie.
 
 ## Paquets décrits en bloc
 

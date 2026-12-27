@@ -37,11 +37,8 @@ def rows_of(content: str) -> list[list[str]]:
 
 
 def column_widths(spec: TableSpec, ncols: int) -> list[float]:
-    try:
-        ws = [float(v) for v in spec.widths.replace(',', '.').split()]
-    except ValueError:
-        ws = []
-    ws = [w for w in ws if w > 0]
+    from .calc import numbers
+    ws = [w for w in numbers(spec.widths)[0] if w > 0]
     if len(ws) >= ncols:
         return ws[:ncols]
     rest = max(0.0, spec.width - sum(ws)) / max(1, ncols - len(ws)) if ws else spec.width / max(1, ncols)

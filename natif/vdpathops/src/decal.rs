@@ -382,7 +382,7 @@ fn bases(n: usize) -> &'static [Row] {
 }
 
 /// Somme de Python (3.12 et suivants : compensée)
-fn py_sum(v: impl Iterator<Item = f64>) -> f64 {
+pub(crate) fn py_sum(v: impl Iterator<Item = f64>) -> f64 {
     let (mut s, mut c) = (0.0f64, 0.0f64);
     for x in v {
         let t = s + x;

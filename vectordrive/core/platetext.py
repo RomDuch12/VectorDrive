@@ -36,10 +36,8 @@ def layout(plate, spec: PlateTextSpec) -> list[tuple[float, float, float, float]
     x0, y0, x1, y1 = plate.usable() if hasattr(plate, 'usable') else (
         plate.x, plate.y, plate.x + plate.width, plate.y + plate.height)
     H, Wd = y1 - y0, x1 - x0
-    try:
-        w = [float(v) for v in spec.weights.replace(',', '.').split()][:n]
-    except ValueError:
-        w = []
+    from .calc import numbers
+    w = numbers(spec.weights)[0][:n]
     w = (w + [1.0] * n)[:n] if w else [1.0] * n
     total_caps = max(0.0, min(100.0, spec.volume)) / 100.0 * H
     caps = [total_caps * k / sum(w) for k in w]

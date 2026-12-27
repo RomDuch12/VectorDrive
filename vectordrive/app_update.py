@@ -561,7 +561,8 @@ def install(zip_path, versions_dir, *, version: str | None = None, edition: str 
         _write_json(stage / MARK, mark)
         P.check()                                        # dernier moment pour renoncer
         _rename(stage, dest)
-    except (zipfile.BadZipFile, zlib.error, EOFError) as ex:     # archive abîmée (copie tronquée, CRC, flux coupé)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as ex:     # archive abîmée (copie tronquée, CRC,
+        #                                                  flux coupé, « chiffrée », compression inconnue)
         _discard(stage, root)
         if _norm(kept) != _norm(src):
             kept.unlink(missing_ok=True)                 # copie abîmée : à refaire la prochaine fois
@@ -1412,7 +1413,8 @@ def merge_tools(old_app, new_app) -> tuple[bool, list, list]:
     try:
         if not src.is_file() or _is_link(src) or not dst.is_file() or filecmp.cmp(src, dst, shallow=False):
             return False, [], []
-        theirs, mine = toollib.load(src), toollib.load(dst)
+        theirs = toollib.load(src)
+        mine, aside = toollib.load_or_aside(dst)         # vide ou abîmé ici : mis de côté, ceux d'avant reviennent
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as ex:
         return False, [], [f'{src} : {tr("Mes outils non fusionnés")} ({ex})']
     ids = {t.id for t in mine}
@@ -1425,10 +1427,10 @@ def merge_tools(old_app, new_app) -> tuple[bool, list, list]:
             added.append(t)
     folders = toollib.load_folders(dst)
     extra = [f for f in toollib.load_folders(src) if f not in folders]
-    if not added and not extra:
+    if not added and not extra and not aside:
         return True, [], []
     try:
-        bk = _backup(dst)
+        bk = pathlib.Path(aside) if aside else _backup(dst)
         toollib.save(mine + added, dst, folders + extra)
     except OSError as ex:
         return False, [], [f'{dst} : {ex.strerror or ex}']

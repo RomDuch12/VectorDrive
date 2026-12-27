@@ -225,8 +225,7 @@ class PlateMixin:
             dlg.setWindowTitle(tr('Supprimer les superposés'))
             form = QFormLayout(dlg)
             sel = self.canvas.selection
-            form.addRow(QLabel(tr('Sur la sélection.') if sel
-                               else tr('Sur tout le dessin (calques visibles et non verrouillés).')))
+            form.addRow(QLabel(self.scope_text(bool(sel)) + '.'))
             w_tol = _spin(tol, 0.0001, 10)
             form.addRow(tr('Tolérance'), w_tol)
             w_across = _CB(tr('Comparer aussi entre calques (un même dessin sur deux outils est souvent voulu)'))
@@ -241,6 +240,16 @@ class PlateMixin:
             self.settings.setValue('nettoyage/tolerance', tol)
             self.settings.setValue('nettoyage/entre_calques', across)
         self.dedupe_report(tol, across=across)
+
+    def scope_text(self, selection: bool, whole: bool = False) -> str:
+        """Sur quoi porte un nettoyage : la sélection, le seul calque montré (son onglet est choisi ; `whole` : tous
+        quand même) ou tout le dessin."""
+        solo = next((L for L in self.canvas.doc.layers if L.id == self.canvas.solo_layer), None)
+        if selection:
+            return tr('Sur la sélection')
+        if solo is not None and not whole:
+            return tr('Sur le calque « {0} » seulement (son onglet est choisi)').format(solo.name)
+        return tr('Sur tout le dessin (calques visibles et non verrouillés)')
 
     def dedupe_report(self, tol: float = 0.01, *, across: bool = False, choice: str | None = None,
                       keep_doubtful: bool = False, whole: bool = False) -> int:
@@ -278,7 +287,7 @@ class PlateMixin:
             self.canvas.set_overlay(SD.OVERLAY_KEY, SD.Highlight(doc, every))
             try:
                 dlg = SD.SuperposesDialog(self, SD.summary(every, layer_of), selection=bool(sel), tol=tol,
-                                          across=across)
+                                          across=across, where=self.scope_text(bool(sel), whole))
                 from ..fit import release
                 release(dlg)                                     # fermée : détruite, pas gardée
                 self.last_superposes_dialog = dlg
@@ -340,8 +349,7 @@ class PlateMixin:
             release(dlg)                                     # fermée : détruite, pas gardée
             dlg.setWindowTitle(tr('Raccorder'))
             form = QFormLayout(dlg)
-            form.addRow(QLabel(tr('Sur la sélection.') if self.canvas.selection
-                               else tr('Sur tout le dessin (calques visibles et non verrouillés).')))
+            form.addRow(QLabel(self.scope_text(bool(self.canvas.selection)) + '.'))
             w_tol = _spin(tol, 0.0001, 10)
             w_link = _spin(link, 0.0, 1000)
             w_apart = _QCheckBox(tr('Séparément : fermer chaque contour sur lui-même, sans le relier aux autres'))
@@ -485,11 +493,12 @@ class PlateMixin:
         haut-gauche de la plaque (marges comprises), sinon en (0, 0)."""
         from ...core import table as TB
         from ...core import text as TX
+        from ..fields import NumberList
         from ...core.document import Group, Text
         from ...core.geom import Affine
         p = self._ask('table', tr('Tableau'),
                       [('content', str, 'Désignation;Valeur\\nTension;230 V', tr('Contenu (une ligne par rangée, « ; » entre cellules, \\n : rangée suivante)')),
-                       ('widths', str, '', tr('Largeurs des colonnes (mm, ex. « 30 50 » ; vide : égales)')),
+                       ('widths', NumberList, '', tr('Largeurs des colonnes (mm, ex. « 30 50 » ; vide : égales)')),
                        ('width', float, 80.0, tr('Largeur totale (colonnes égales) (mm)')),
                        ('row_height', float, 8.0, tr('Hauteur des rangées (mm)')),
                        ('text_height', float, 3.5, tr('Hauteur du texte (mm)')),
@@ -527,6 +536,7 @@ class PlateMixin:
         répartis sur la plaque, à remplacer par le vrai texte."""
         from ...core import platetext as PT
         from ...core.document import Text
+        from ..fields import NumberList
         from ...core.geom import Affine
         pl = self.canvas.doc.plate
         if pl is None:
@@ -537,7 +547,7 @@ class PlateMixin:
                        ('margin_factor', float, 1.0, tr('Marges du haut et du bas (× interligne)')),
                        ('offset', float, 0.0, tr('Décalage des marges (%) : le texte remonte')),
                        ('h_margin', float, 6.0, tr('Marges gauche et droite (% de la largeur)')),
-                       ('weights', str, '', tr('Hauteurs relatives des lignes (ex. « 2 1 1 », vide : égales)')),
+                       ('weights', NumberList, '', tr('Hauteurs relatives des lignes (ex. « 2 1 1 », vide : égales)')),
                        ('font', str, 'Arial', tr('Police'))], params=params)
         if p is None:
             return []

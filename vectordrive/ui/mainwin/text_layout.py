@@ -752,13 +752,18 @@ class TextLayoutMixin:
             return None
         spec = self._flow_spec({'size': size, 'fit': False, 'line_spacing': 1.2, 'margin': 1.0, 'align': 'center',
                                 'middle': True, **params})
+
+        def work() -> tuple:
+            free = TF.carve(region, obstacles, float(params.get('gap', 2.0))) if obstacles else region
+            return TF.build(text, font, free, spec, tool=target.tool)
         try:
-            if obstacles:
-                region = TF.carve(region, obstacles, float(params.get('gap', 2.0)))
-            g, got = TF.build(text, font, region, spec, tool=target.tool)
+            done = self._tracked(title, work)
         except ValueError:
             self._flow_refused()
             return None
+        if done is None:                                 # annulé
+            return None
+        g, got = done
         if g is None:
             self._flow_refused(got)
             return None

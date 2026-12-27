@@ -25,7 +25,7 @@ import shapely  # noqa: E402
 from PySide6.QtCore import QLocale, QSettings, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDoubleSpinBox, QGroupBox,  # noqa: E402
-                               QInputDialog, QLineEdit, QMessageBox, QSpinBox, QToolTip, QVBoxLayout)
+                               QLineEdit, QMessageBox, QSpinBox, QToolTip, QVBoxLayout)
 
 app = QApplication.instance() or QApplication([])
 
@@ -240,7 +240,7 @@ class Champs(unittest.TestCase):
         for suffix in ('', ' mm', ' %', ' €', '°', ' mm/min'):
             for cls in (QSpinBox, QDoubleSpinBox):
                 b = self.box(cls, val=40, suffix=suffix)
-                with mock.patch.object(QInputDialog, 'getItem', lambda *a, **k: (a[3][0], True)):
+                with mock.patch.object(fields, 'ask_calc', lambda *a, **k: (a[1][0], True)):
                     fields.calculate(b.lineEdit())
                 self.assertEqual((b.value(), self.said), (40, []), suffix)
                 fields.calculate(b.lineEdit(), f'50{suffix}')
@@ -262,7 +262,7 @@ class Champs(unittest.TestCase):
     def test_special_text_is_not_a_number(self):
         """« libre » (0) proposé et validé : rien de figé."""
         b = self.box(QDoubleSpinBox, val=0, suffix=' mm', special='libre 3 mm')
-        with mock.patch.object(QInputDialog, 'getItem', lambda *a, **k: (a[3][0], True)):
+        with mock.patch.object(fields, 'ask_calc', lambda *a, **k: (a[1][0], True)):
             self.assertIsNone(fields.calculate(b.lineEdit()))
         self.assertEqual((b.value(), b.text()), (0, 'libre 3 mm'))
 

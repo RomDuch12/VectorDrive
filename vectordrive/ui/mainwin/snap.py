@@ -330,14 +330,17 @@ class SnapMixin:
     def _ask_offset(self):
         """Décalage (X, Y) depuis le point de base ; None : abandon."""
         from PySide6.QtWidgets import QInputDialog
-        text, ok = QInputDialog.getText(self, tr('Depuis un point'), tr('Décalage X ; Y (mm)'), text='0 ; 0')
-        if not ok:
-            return None
-        try:
-            parts = [float(v.strip().replace(',', '.')) for v in text.replace(';', ' ').split()]
-        except ValueError:
-            return None
-        return (parts[0], parts[1]) if len(parts) == 2 else None
+        from ...core.calc import numbers
+        label, text = tr('Décalage X ; Y (mm)'), '0 ; 0'
+        while True:
+            text, ok = QInputDialog.getText(self, tr('Depuis un point'), label, text=text)
+            if not ok:
+                return None
+            parts, bad = numbers(text)
+            if len(parts) == 2 and not bad:
+                return parts[0], parts[1]
+            label = tr('Décalage X ; Y (mm)') + '\n' + tr('Deux nombres, ici « {0} » : par exemple « 12,5 ; -3 »'
+                                                          ).format(text.strip())   # redemandé, ce qui est tapé gardé
 
     def _snap_polar(self, on: bool) -> None:
         """Repérage polaire (Maj+F12) ; l'activer allume aussi l'accrochage."""

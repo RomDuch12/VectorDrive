@@ -59,6 +59,13 @@ def _fast_switch(on: bool) -> None:
             sys.setswitchinterval(old)
 
 
+def leaving() -> None:
+    """La boucle de l'application est finie : bascule courte jusqu'à la fin du processus, jamais rendue. Qt y détruit
+    ses milliers d'objets en reprenant le GIL à chacun ; un calcul abandonné (Annuler) encore en cours le lui cédait
+    au bout de 15 ms chaque fois, et VectorDrive restait en mémoire, sans fenêtre, jusqu'à des minutes (27/12)."""
+    _fast_switch(True)
+
+
 @contextlib.contextmanager
 def responsive():
     """Dans un fil de fond qui n'est pas un calcul suivi (récupération automatique, session) : `with responsive():`

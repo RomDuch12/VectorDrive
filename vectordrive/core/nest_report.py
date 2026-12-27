@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from . import pathops
+from . import pathops, progress
 from .hatch import closed_path
 from .remnant import _footprint
 
@@ -54,7 +54,8 @@ def plane_rows(doc, gap: float = 0.0) -> list[PlaneRow]:
             continue
         matter = 0.0
         parts = []
-        for it in layer.items:
+        for k, it in enumerate(layer.items):
+            progress.step(k, len(layer.items), 'Objet {0} sur {1}')
             closed = closed_path([it])
             if closed.contours:
                 matter += abs(pathops.area(pathops.normalize(closed)))

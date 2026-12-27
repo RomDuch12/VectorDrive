@@ -7,6 +7,7 @@ from __future__ import annotations
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox
 
+from ...core import progress
 from ...core.document import Shape
 from ...core.progress import Cancelled
 from ..canvas import _leaves
@@ -32,6 +33,18 @@ class SolidsFeaturesMixin:
             self.statusBar().showMessage(tr('Opération impossible : {0}').format(ex), 6000)
             return []
         return self._swap_solids(out)
+
+    def _solid_run(self, title: str, work, *args, error: str = 'Volume impossible : {0}'):
+        """`work(*args)`, calcul suivi (avancement, Annuler) ; None : annulé, ou impossible (dit en bas)."""
+        from ...core import solids as SO
+        from ..progress import run
+        try:
+            return run(self, title, work, *args)
+        except Cancelled:
+            return None
+        except (SO.SolidError, KeyError) as ex:
+            self.statusBar().showMessage(tr(error).format(ex), 6000)
+            return None
 
     def solid_shell(self, params: dict | None = None) -> list:
         from ...core import solids as SO
@@ -272,17 +285,18 @@ class SolidsFeaturesMixin:
         if p is None:
             return []
         pos = {'dedans': -1, 'dehors': 1}.get(p['position'], 0)
-        out = []
-        try:
-            for x, y, dia in self._solid_spots():
+        tool = self.canvas.current_tool_index
+
+        def coils(spots):
+            out = []
+            for k, (x, y, dia) in enumerate(spots):
+                progress.step(k, len(spots), 'Objet {0} sur {1}')
                 s = SO.coil(x, y, float(p['z0']), dia or float(p['diameter']), float(p['pitch']), float(p['turns']),
                             float(p['size']), p['section'] == 'carree', pos, float(p['start']), bool(p['left']))
                 s.name = tr('Ressort')
-                out.append(s)
-        except SO.SolidError as ex:
-            self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
-            return []
-        return self._put_solids(out)
+                out.append(SO.make_shape(s, tool))
+            return out
+        return self._put_solids(self._solid_run(tr('Ressort'), coils, self._solid_spots()) or [])
 
     def solid_thread(self, params: dict | None = None) -> list:
         """Filetage ISO modélisé (d'après SolidCraft) : tige filetée sur les
@@ -322,21 +336,26 @@ class SolidsFeaturesMixin:
                                                'donnez-la (M8…)'))
                     des = SO.format_metric(*m)
                 jobs.append((x, y, des))
-            if internal:
-                it, s = pairs[0]
-                for x, y, des in jobs:
-                    s = SO.tapped_hole(s, x, y, des, float(p['length']), bool(p['through']), left=bool(p['left']))
-                return self._swap_solids([(it, [s])])
-            out = []
-            for x, y, des in jobs:
-                s = SO.threaded_rod(x, y, float(p['z0']), float(p['length']), des, bool(p['left']),
-                                    bool(p['chamfer']))
-                s.name = tr('Tige filetée') + ' ' + des
-                out.append(s)
         except SO.SolidError as ex:
             self.statusBar().showMessage(tr('Volume impossible : {0}').format(ex), 6000)
             return []
-        return self._put_solids(out)
+        tool = self.canvas.current_tool_index
+        if internal:
+            it, s = pairs[0]
+            s = self._solid_run(tr('Filetage'), SO.tapped_holes, s, [
+                (*job, float(p['length']), bool(p['through']), bool(p['left'])) for job in jobs])
+            return self._swap_solids([(it, [s])]) if s is not None else []
+
+        def rods():
+            out = []
+            for k, (x, y, des) in enumerate(jobs):
+                progress.step(k, len(jobs), 'Objet {0} sur {1}')
+                s = SO.threaded_rod(x, y, float(p['z0']), float(p['length']), des, bool(p['left']),
+                                    bool(p['chamfer']))
+                s.name = tr('Tige filetée') + ' ' + des
+                out.append(SO.make_shape(s, tool))
+            return out
+        return self._put_solids(self._solid_run(tr('Filetage'), rods) or [])
 
     def solid_hole(self, params: dict | None = None) -> list:
         """Perçages 3D (d'après SolidCraft) dans le volume choisi, sur les
@@ -362,15 +381,12 @@ class SolidsFeaturesMixin:
         if p is None:
             return []
         it, s = pairs[0]
-        try:
-            for x, y, dia in self._solid_spots():
-                s = SO.hole(s, x, y, dia or float(p['diameter']), None if p['through'] else float(p['depth']),
-                            p['kind'], bool(p['point']), float(p['tip_angle']), float(p['cb_diameter']),
-                            float(p['cb_depth']), float(p['cs_diameter']), float(p['cs_angle']))
-        except SO.SolidError as ex:
-            self.statusBar().showMessage(tr('Opération impossible : {0}').format(ex), 6000)
-            return []
-        return self._swap_solids([(it, [s])])
+        s = self._solid_run(tr('Perçage 3D'), SO.holes, s, [
+            (x, y, dia or float(p['diameter']), None if p['through'] else float(p['depth']), p['kind'],
+             bool(p['point']), float(p['tip_angle']), float(p['cb_diameter']), float(p['cb_depth']),
+             float(p['cs_diameter']), float(p['cs_angle'])) for x, y, dia in self._solid_spots()],
+            error='Opération impossible : {0}')
+        return self._swap_solids([(it, [s])]) if s is not None else []
 
     def solid_pipe(self, params: dict | None = None) -> list:
         """Tube (PIPE, d'après SolidCraft) le long de chaque trait choisi."""
@@ -476,15 +492,17 @@ class SolidsFeaturesMixin:
         if p is None:
             return []
         it, s = pairs[0]
-        try:
-            for x, y, dia in self._solid_spots():
+        spots = self._solid_spots()
+
+        def bosses(s):
+            for k, (x, y, dia) in enumerate(spots):
+                progress.step(k, len(spots), 'Objet {0} sur {1}')
                 s = SO.boss(s, x, y, dia or float(p['diameter']), float(p['height']), float(p['hole_diameter']),
                             float(p['hole_depth']), float(p['draft']), int(p['ribs']), float(p['rib_thickness']),
                             float(p['rib_length']), float(p['rib_offset']))
-        except SO.SolidError as ex:
-            self.statusBar().showMessage(tr('Opération impossible : {0}').format(ex), 6000)
-            return []
-        return self._swap_solids([(it, [s])])
+            return s
+        s = self._solid_run(tr('Bossage'), bosses, s, error='Opération impossible : {0}')
+        return self._swap_solids([(it, [s])]) if s is not None else []
 
     def solid_lip(self, params: dict | None = None) -> list:
         """Lèvre ou rainure (LIP, GROOVE, d'après SolidCraft) le long du bord

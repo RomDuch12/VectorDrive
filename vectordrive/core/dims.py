@@ -728,6 +728,7 @@ def quick(points, bbox, style: DimStyle | None = None, mode: str = 'chaine', gap
     gauche, à `gap` d'elle — en chaîne (d'un point au suivant) ou depuis une
     ligne de base (tout depuis le premier, lignes décalées de `step` ; 0 :
     2,2 × la hauteur du texte). Rend les cotes."""
+    import numpy as np
     style = style or DimStyle()
     x0, y0, x1, y1 = bbox
     out = []
@@ -735,7 +736,8 @@ def quick(points, bbox, style: DimStyle | None = None, mode: str = 'chaine', gap
         vals = sorted({round(p[0] if axis == 'x' else p[1], 6) for p in points})
         if len(vals) < 2:
             continue
-        ref = [min(points, key=lambda p, v=v: abs((p[0] if axis == 'x' else p[1]) - v)) for v in vals]
+        at = np.array([p[0] if axis == 'x' else p[1] for p in points], float)
+        ref = [points[int(np.abs(at - v).argmin())] for v in vals]        # le premier des plus proches
         step = step if step > 1e-9 else 2.2 * style.text_height
         for k in range(1, len(ref)):
             a = ref[0] if mode == 'base' else ref[k - 1]

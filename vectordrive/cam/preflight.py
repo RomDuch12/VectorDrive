@@ -443,6 +443,29 @@ def unread_steps(setup, toolpaths) -> list:
     return out
 
 
+#: les stratégies qui descendent par « Profondeurs des passes » (`strategies.op_levels`) ; les autres ne la lisent pas
+PASS_KINDS = ('gravure', 'contour', 'poche', 'reste', 'surfacage', 'decoupe3d', 'fer_dorer')
+
+
+def unread_passes(setup, toolpaths) -> list:
+    """Opérations de ces parcours dont « Profondeurs des passes » contient autre chose que des profondeurs
+    (« 0,3,0,2 ») : un texte chacune ; les passes sont faites sans."""
+    from .strategies import op_levels, unread_depths
+    have = {tp.op_id for tp in toolpaths}
+    out = []
+    for o in setup.operations:
+        if o.id not in have or o.kind not in PASS_KINDS or not str(getattr(o, 'pass_depths', '') or '').strip():
+            continue
+        bad, tool = unread_depths(o), next((t for t in setup.tools if t.id == o.tool_id), None)
+        if not bad or tool is None or tool.kind == 'laser':
+            continue
+        zs = ' ; '.join(_mm(-z) for z in op_levels(o, tool)[:6])
+        out.append(f'« {o.name or o.kind} » : dans « Profondeurs des passes » (« {o.pass_depths.strip()} »), '
+                   f'« {bad[0]} » n’est pas une profondeur. Fonds des passes sans elle : {zs} mm. Écrire une espace '
+                   'entre deux profondeurs (« 0,3 0,2 ») puis recalculer.')
+    return out
+
+
 def lost_ops(doc, setup) -> list:
     """Les opérations actives dont plus aucun objet choisi n'est dans le dessin : supprimés, ou remplacés par d'autres
     (éclatés, dégroupés, combinés… : les nouveaux n'ont plus leur identifiant). Leur calcul ne donne rien."""
@@ -763,6 +786,8 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
     for text in missing_holes(doc, setup, live):                   # descente droite sans trou percé avant
         add((ATTENTION, text))
     for text in unread_steps(setup, toolpaths):                    # gravure : passe en Z réglée au mauvais endroit
+        add((ATTENTION, text))
+    for text in unread_passes(setup, toolpaths):                   # une profondeur de passe illisible
         add((ATTENTION, text))
     for note in surface_notes(doc, setup):                         # surface sans sa pose, disparue
         add(note)
