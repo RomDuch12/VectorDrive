@@ -9872,3 +9872,7 @@ Sans orientation de sortie et sans panneaux, les programmes sont identiques.
 ### v1.378.0 — Aperçu du reste de matière : aucune touche perdue pendant le calcul
 
 - **Aperçu du reste de matière**, sur une grande plaque : une touche tapée pendant un calcul court attend sa fin, puis arrive dans le champ. « 0,25 » tapé lentement donne bien 0,25. Quand la fenêtre d'avancement est à l'écran, la saisie attend toujours qu'elle se ferme.
+### v1.379.0 — Panneaux tournés : une seule rangée de trous, et les rapides dans la matière
+
+- **Panneaux et « Orientation de sortie »** : quand tout l'usinage d'un panneau tient sur une seule rangée de trous ou un seul trait droit, le programme est maintenant tourné ou retourné comme les autres. Depuis la 1.375.0, le rapport annonçait la plaque tournée alors que le programme ne l'était pas : **ces programmes-là sont à refaire**.
+- **Panneaux tournés d'un quart de tour** : la vérification avant l'écriture signale de nouveau tous les rapides dans la matière. Sur une plaque plus longue que large, une partie passait sans un mot.

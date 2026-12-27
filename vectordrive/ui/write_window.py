@@ -266,7 +266,7 @@ class Panels(Source):
             return None
         win.step('controle')
         return Job(None, proposed(cam, str(cam.program_dir() / (name + probe.extension))), probe.extension,
-                   data=cam.preflight_data(tps, cam.panel_notes(tps, panels, values) + probe.warnings),
+                   data=cam.preflight_data(tps, cam.panel_notes(tps, panels, values) + probe.warnings, drawn=True),
                    notes=self.dates_notes() + [tr('Jusqu’à {0} programme(s) : le nom choisi, suivi de « _P01 », « _P02 »…, et un rapport.')
                           .format(len(panels))])
 

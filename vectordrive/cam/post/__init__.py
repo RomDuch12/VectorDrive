@@ -652,12 +652,13 @@ def _kept_threads(moves, at):
     return out
 
 
-def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None, zero=None) -> tuple:
+def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None, zero=None, share=None) -> tuple:
     """Les parcours quand la plaque `rect` (x0, y0, x1, y1) est orientée par `how` : elle garde son coin inférieur
     gauche, le zéro du programme garde sa place relative sur elle (centre, coin…). Rend (parcours, origine, boîte) ;
     les mêmes si l'orientation est normale, inconnue, ou s'il n'y a pas de plaque. `setup` : reconnaît les taraudages, dont le filet
     garde sa main dans une plaque retournée ; `zero` : le zéro pour lequel les palpages sont réglés, d'office
-    `origin`."""
+    `origin` ; `share` : la place du zéro sur la plaque, en parts de sa largeur et de sa hauteur, à donner pour un
+    panneau sans largeur ou sans hauteur (une rangée de trous, un trait droit) où `origin` ne la dit pas."""
     fn = ORIENTATIONS.get(how)
     if fn is None or how == 'normal' or rect is None:
         return list(toolpaths), origin, box_mm
@@ -665,7 +666,7 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None, ze
     from ..model import Move, keep_pass
     x0, y0, x1, y1 = [float(v) for v in rect]
     W, H = x1 - x0, y1 - y0
-    if W <= 0 or H <= 0:
+    if (W <= 0 or H <= 0) and share is None:
         return list(toolpaths), origin, box_mm
     W2, H2 = (H, W) if how in QUARTERS else (W, H)
     swap = {'arc_cw': 'arc_ccw', 'arc_ccw': 'arc_cw'} if how in MIRRORS else {}
@@ -700,7 +701,10 @@ def oriented(toolpaths, how: str, rect, origin=None, box_mm=None, setup=None, ze
         c.turned = True                                  # (la pièce ronde de ses réglages n'est plus sous lui)
         out.append(c)
     ox, oy = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
-    new_origin = (x0 + (ox - x0) / W * W2, y0 + (oy - y0) / H * H2)
+    if share is None:
+        new_origin = (x0 + (ox - x0) / W * W2, y0 + (oy - y0) / H * H2)
+    else:
+        new_origin = (x0 + share[0] * W2, y0 + share[1] * H2)
     box = None if box_mm is None else (x0, y0, box_mm[2], x0 + W2, y0 + H2, box_mm[5])
     plate = ((x0, y0, x1, y1), (W2, H2)) if zero is None else (None, None)         # (un panneau : pas toute la plaque)
     return checked_probes(toolpaths, origin if zero is None else zero, out, new_origin, how, *plate), new_origin, box

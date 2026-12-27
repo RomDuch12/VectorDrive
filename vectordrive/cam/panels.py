@@ -391,7 +391,11 @@ def turned(p: Panel, toolpaths, how: str, where: str = 'bottom_left', box_mm=Non
     from .post import checked_probes, oriented
     here = p.origin(where)
     zero = here if zero is None else zero
-    paths, origin, box = oriented(toolpaths, how, (p.x1, p.y1, p.x2, p.y2), here, box_mm, setup, zero)
+    # une seule rangée de trous, un seul trait droit : panneau sans largeur ou sans hauteur, tourné quand même (27/12 :
+    # il était écrit tel quel, et le rapport le disait tourné)
+    flat = p.width <= EPS or p.height <= EPS
+    share = {'center': (0.5, 0.5), 'top_left': (0.0, 1.0)}.get(where, (0.0, 0.0)) if flat else None
+    paths, origin, box = oriented(toolpaths, how, (p.x1, p.y1, p.x2, p.y2), here, box_mm, setup, zero, share)
     if how in _TURNS:
         return paths, origin, box
     return checked_probes(toolpaths, zero, paths, origin), origin, box

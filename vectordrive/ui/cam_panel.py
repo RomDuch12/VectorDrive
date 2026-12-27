@@ -10052,7 +10052,7 @@ class CamPanel(QWidget):
             QMessageBox.warning(self, tr('Parcellisation'), tr('Aucun programme écrit.') + '\n\n' +
                                 '\n'.join('• ' + w for w in probe.warnings[:20]))
             return
-        if not self.preflight(tps, self.panel_notes(tps, dlg.panels, dlg.values()) + probe.warnings):
+        if not self.preflight(tps, self.panel_notes(tps, dlg.panels, dlg.values()) + probe.warnings, drawn=True):
             return
         start = str(self.program_dir() / (title + probe.extension))
         path, _ = QFileDialog.getSaveFileName(self, tr('Programmes des panneaux'), start,
@@ -10206,14 +10206,14 @@ class CamPanel(QWidget):
     def preflight_enabled(self) -> bool:
         return self.win.settings.value('fao/verifier', 'true') in (True, 'true')
 
-    def preflight(self, tps, warnings=(), *, exec_dialog: bool = True, files=None) -> bool:
+    def preflight(self, tps, warnings=(), *, exec_dialog: bool = True, files=None, drawn: bool = False) -> bool:
         """Vérification avant l'écriture (cam.preflight), si elle est active :
         rend False si l'opérateur renonce. Coupée, un arrêt qui manque entre
         deux prises est quand même signalé (la machine enchaînerait sans que la
         pièce soit retournée). Les rapides des parcours et du programme écrit
         `files` (relu) sont vérifiés (cam.rapid_check) ; le réglage F10 « bloquer
         la sortie » refuse l'écriture s'il en trouve, vérification coupée ou non."""
-        got = self.preflight_data(tps, warnings, files)
+        got = self.preflight_data(tps, warnings, files, drawn)
         if got.kind == 'annulee':
             return False
         if got.kind == 'rapides':
@@ -10235,10 +10235,11 @@ class CamPanel(QWidget):
             self.win.settings.setValue('fao/verifier', False)
         return ok
 
-    def preflight_data(self, tps, warnings=(), files=None):
+    def preflight_data(self, tps, warnings=(), files=None, drawn: bool = False):
         """Ce que trouve la vérification avant l'écriture, sans rien montrer : `kind` — 'rapport' (`report`), et,
         vérification coupée, 'rapides' (sortie bloquée : `texts`), 'securite' (programme faux : `texts`) ou '' (rien à
-        dire) ; 'annulee' — ; `missing` : des arrêts manquent entre deux prises (`add_stops`)."""
+        dire) ; 'annulee' — ; `missing` : des arrêts manquent entre deux prises (`add_stops`). `drawn` :
+        `rapid_issues`."""
         import types
         from ..cam import post
         from ..cam import preflight as PF
@@ -10249,7 +10250,7 @@ class CamPanel(QWidget):
             and bool(PF.add_stops(self.doc, model.CamSetup.from_dict(s.to_dict()), tps))     # il en ajouterait
         mode = RC.block_mode(self.win.settings)
         if not self.preflight_enabled():
-            locked = RC.locking(self.rapid_issues(tps, files), mode) if mode != 'non' else []
+            locked = RC.locking(self.rapid_issues(tps, files, drawn), mode) if mode != 'non' else []
             if locked:
                 out.kind, out.texts = 'rapides', locked
                 return out
@@ -10258,7 +10259,7 @@ class CamPanel(QWidget):
                 out.kind, out.texts = 'securite', problems
             return out
         from ..cam import timing as TM
-        rapids = self.rapid_issues(tps, files)
+        rapids = self.rapid_issues(tps, files, drawn)
         from .progress import Cancelled, run
         args = (self.doc, s, list(tps))                  # (15/12 : dans le fil de calcul ; annulée : rien d'écrit)
         kw = dict(post_warnings=warnings, timing_spec=TM.spec_from_settings(self.win.settings),
@@ -10278,19 +10279,21 @@ class CamPanel(QWidget):
         out.kind, out.report = 'rapport', rep
         return out
 
-    def rapid_issues(self, tps, files=None) -> list:
+    def rapid_issues(self, tps, files=None, drawn: bool = False) -> list:
         """Les rapides suspects (cam.rapid_check, demande du 02/12) : ceux du programme écrit `files` [(nom, texte)]
         relu s'il en a de vérifiables (brut réglé, sinon plaque, au zéro du programme), sinon ceux des parcours `tps`
         — un même rapide n'est compté qu'une fois. Calcul suivi (avancement, Annuler) ; les réglages sont lus ici,
         pas dans le calcul. Annuler (cas « annule ») ou une erreur (cas « erreur ») : rien n'est vérifié, la
-        sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : le brut (plaque, pièce ronde) tourné avec."""
+        sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : le brut (plaque, pièce ronde) tourné avec ;
+        `drawn` : ces parcours sont encore ceux du dessin (panneaux, tournés un à un à l'écriture), le brut aussi —
+        27/12 : jugés contre le brut tourné, leurs rapides dans la matière passaient sans un mot."""
         from ..cam import ncpaths, post
         from ..cam import rapid_check as RC
         from .progress import Cancelled, run
         s = self.setup()
         st = self.win.settings
         how, plate = getattr(s, 'output_orient', 'normal'), self._stock_box()
-        normal = how not in post.ORIENTATIONS or how == 'normal' or plate is None or \
+        normal = drawn or how not in post.ORIENTATIONS or how == 'normal' or plate is None or \
             plate[3] <= plate[0] or plate[4] <= plate[1]                          # (sans plaque, rien n'est tourné)
         try:
             by_op = {o.id: RC.safe_heights(o, st) for o in s.operations}
