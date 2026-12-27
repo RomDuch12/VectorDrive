@@ -391,7 +391,7 @@ class ContoursMixin:
 
     def mark_open_contours(self, items: list | None = None) -> int:
         """Ctrl sur Détection des intersections (TypeEdit) : un repère à chaque bout de chaque contour ouvert ; rend leur nombre."""
-        items = list(self.canvas.selection) or [it for L in self.canvas.doc.layers if L.visible
+        items = list(self.canvas.selection) or [it for L in self.canvas.doc.layers if self.canvas.layer_shown(L)
                                                  for it in L.items if it.visible] if items is None else items
         found = [c for leaf in _leaves(items) if (p := item_path(leaf)) for c in p.contours if not c.closed and c.segments]
         self.canvas.cross_marks = [(x, y, 'self') for c in found for x, y in (c.start, c.end)]
@@ -410,7 +410,7 @@ class ContoursMixin:
         from ...core import intersect as I
         from ..intersections_dialog import IntersectionsDialog
         from ..progress import Cancelled, run
-        items = list(self.canvas.selection) or [it for L in self.canvas.doc.layers if L.visible
+        items = list(self.canvas.selection) or [it for L in self.canvas.doc.layers if self.canvas.layer_shown(L)
                                                  for it in L.items if it.visible]
         if not items:
             self.statusBar().showMessage(tr('Rien à examiner'), 4000)
@@ -446,12 +446,17 @@ class ContoursMixin:
         kinds = {'loops': ('self',), 'union': ('objets',), 'outer': ('objets', 'contours'),
                  'dedupe': ('doublon',)}.get(method, ('self', 'contours', 'objets'))
         targets = []
-        for c in rep.crossings:                            # les objets que la méthode concerne
-            if c.kind in kinds:
+        spared, shut = False, {id(it) for L in self.canvas.doc.layers for it in L.items if L.locked or it.locked}
+        for c in rep.crossings:                            # les objets que la méthode concerne, sauf verrouillés
+            if c.kind in kinds and {id(c.a), id(c.b)} & shut:
+                spared = True
+            elif c.kind in kinds:
                 for it in (c.a, c.b):
                     if isinstance(it, (Shape, Group, Text)) and all(it is not t for t in targets):
                         targets.append(it)
         if not targets:
+            if spared:
+                self.statusBar().showMessage(tr('Aucun objet à reprendre : ceux de ces points sont verrouillés.'), 6000)
             return rep.count()
         self.canvas.select(targets)
         shapes = self._selected_shapes()
@@ -1178,7 +1183,8 @@ class ContoursMixin:
         if doc.plate is not None:
             pl = doc.plate
             box = (pl.x, pl.y, pl.x + pl.width, pl.y + pl.height)
-            targets = sel or [it for L in doc.layers if L.visible and not L.locked for it in L.items]
+            targets = sel or [it for L in doc.layers if self.canvas.layer_shown(L) and not L.locked
+                              for it in L.items if it.visible and not it.locked]
         else:
             QMessageBox.information(self, tr('Rogner'), tr('Il faut une plaque, ou un cadre fermé sélectionné en dernier.'))
             return

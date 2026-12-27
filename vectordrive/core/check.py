@@ -177,11 +177,18 @@ def check(doc: Document, *, gap: float = GAP, dust: float = DUST, duplicates: bo
                 continue
             items = [it for it in L.items if it.visible]
             out, n = dedupe(items)
-            if n:
-                for a, b in zip(items, out):
-                    if a is not b:
-                        _add(found, 'doublon', a, 0)
-                found['doublon'][1][0] += n
+            if not n:
+                continue
+            free = [] if L.locked else [it for it in items if not it.locked]     # ce que « Superposés » corrige
+            res, k = (out, n) if len(free) == len(items) else dedupe(free)
+            both = [a for a, b in zip(free, res) if a is not b]
+            mine = {id(a) for a in both}
+            rest = [a for a, b in zip(items, out) if a is not b and id(a) not in mine] or both
+            for code, tops, m in (('doublon', both, k), ('doublon_verrou', rest, n - k)):
+                if m > 0:
+                    for a in tops:
+                        _add(found, code, a, 0)
+                    found[code][1][0] += m
     hidden = sum(1 for L in doc.layers for it in L.items if not L.visible or not it.visible)
     empty = [L for L in doc.layers if not L.items]
 
@@ -194,6 +201,8 @@ def check(doc: Document, *, gap: float = GAP, dust: float = DUST, duplicates: bo
         'presque_ferme': ('attention', tr('Contour presque fermé (écart ≤ {1} mm) : à fermer ({0})'), True),
         'poussiere': ('attention', tr('Contour minuscule (moins de {2} mm) ({0})'), True),
         'doublon': ('attention', tr('Contour superposé à un autre : gravé deux fois ({0})'), True),
+        'doublon_verrou': ('attention', tr('Contour superposé à un objet verrouillé : gravé deux fois, à déverrouiller '
+                                           'pour le corriger ({0})'), False),
         'trop_petit': ('attention', tr('Contour fermé plus petit que la largeur de son outil ({0})'), False),
         'boucle': ('attention', tr('Contour qui se recoupe en petite boucle : trait gravé deux fois ({0})'), True),
         'image': ('info', tr('Image : ignorée par les exports machine SimPl et CLJOB ({0})'), False),

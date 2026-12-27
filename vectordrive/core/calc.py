@@ -3,7 +3,9 @@ logiciels de DAO) : « 25.4*3/2 », « (120-2*5)/7 », « sqrt(2)*10 »,
 « 50*tan(30) » — opérations + − × ÷, puissance ** ou ^, modulo %,
 parenthèses, virgule ou point décimal ; fonctions sqrt, abs, round, min,
 max, sin, cos, tan (degrés), asin, acos, atan (en degrés), hypot ; pi ;
-ans, le dernier résultat s'il est donné.
+ans, le dernier résultat s'il est donné. Les valeurs d'une fonction se
+séparent par « ; » ou par une virgule : « min(2;5) », « min(2, 5) »,
+« hypot(3,4) » ; « min(2,5;3) » compare 2,5 et 3.
 
 Unités (le résultat est en mm) : un nombre suivi de mm, cm, dm, m, in ou ",
 ft ou ', pt — « 1in », « 2,5cm », « 10pt » ; fractions et pieds-pouces comme
@@ -26,6 +28,8 @@ import math
 import operator
 import re
 
+from ..i18n import tr
+
 _BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
         ast.Pow: operator.pow, ast.Mod: operator.mod, ast.FloorDiv: operator.floordiv}
 _UN = {ast.UAdd: operator.pos, ast.USub: operator.neg}
@@ -33,7 +37,10 @@ _FUN = {'sqrt': math.sqrt, 'abs': abs, 'round': round, 'min': min, 'max': max, '
         'sin': lambda d: math.sin(math.radians(d)), 'cos': lambda d: math.cos(math.radians(d)),
         'tan': lambda d: math.tan(math.radians(d)), 'asin': lambda v: math.degrees(math.asin(v)),
         'acos': lambda v: math.degrees(math.acos(v)), 'atan': lambda v: math.degrees(math.atan(v))}
+_FUN['round'] = lambda v, n=0.0: round(v, int(n))
 _CONST = {'pi': math.pi}
+#: fonctions qui n'ont de sens qu'avec plusieurs valeurs : une virgule seule y sépare (« hypot(3,4) »)
+MANY = frozenset(('min', 'max', 'hypot'))
 
 
 def evaluate(text: str, ans: float | None = None) -> float:
@@ -45,7 +52,8 @@ def evaluate(text: str, ans: float | None = None) -> float:
     expr = text.strip().replace('×', '*').replace('÷', '/').replace('^', '**')
     if not expr:
         raise ValueError('expression vide')
-    expr = _units(_decimal_commas(expr))
+    expr = _units(_decimal_commas(_groups(expr), MANY))
+    expr = re.sub(r'(?<![\w.])0+(?=\d)', '', expr)           # « 05 » : 5 (Python refuse le zéro de tête)
     try:
         tree = ast.parse(expr, mode='eval')
     except SyntaxError as ex:
@@ -70,12 +78,20 @@ def evaluate(text: str, ans: float | None = None) -> float:
                 raise ValueError('pas encore de dernier résultat (ans)')
             return float(ans)
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in _FUN and not n.keywords:
-            return float(_FUN[n.func.id](*[ev(a) for a in n.args]))
-        raise ValueError(f'élément refusé dans le calcul : {ast.dump(n)[:40]}')
+            args = [ev(a) for a in n.args]
+            try:
+                return float(_FUN[n.func.id](*args))
+            except (TypeError, ValueError) as ex:          # pas le bon nombre de valeurs ; sqrt(-1), asin(2)
+                raise ValueError(tr('calcul impossible : {0}').format(ast.unparse(n))) from ex
+        raise ValueError(tr('élément refusé dans le calcul : {0}').format(ast.unparse(n)[:40]))
     try:
         v = ev(tree)
-    except (ZeroDivisionError, OverflowError, TypeError) as ex:
-        raise ValueError(str(ex)) from ex
+    except ZeroDivisionError as ex:
+        raise ValueError(tr('division par zéro')) from ex
+    except OverflowError as ex:
+        raise ValueError(tr('résultat trop grand')) from ex
+    except TypeError as ex:                                # racine d'un nombre négatif écrite en puissance
+        raise ValueError(tr('calcul impossible : {0}').format(text)) from ex
     if math.isnan(v) or math.isinf(v):
         raise ValueError('résultat non fini')
     return v
@@ -153,13 +169,87 @@ def _units(expr: str) -> str:
     return ''.join(out)
 
 
-def _decimal_commas(expr: str) -> str:
+#: espaces qui séparent les milliers (espace, insécable, fine insécable, fine)
+_SPACES = ' \u00a0\u202f\u2009'
+_GROUPS = re.compile(rf'(?<![\w.,])(\d{{1,3}})((?:[{_SPACES}]\d{{3}})+)(?![\d/])')
+
+
+def _groups(expr: str) -> str:
+    """« 1 250,5 » : l'espace des milliers retirée (« 6 1/2in », nombre et fraction, reste)."""
+    return _GROUPS.sub(lambda m: m.group(1) + re.sub(rf'[{_SPACES}]', '', m.group(2)), expr)
+
+
+def _decimal_commas(expr: str, many=frozenset()) -> str:
     """Virgule décimale (« 2,5 ») changée en point ; une virgule entre deux
-    arguments de fonction (« min(2, 5) », suivie d'une espace) reste."""
-    out = []
+    arguments de fonction (« min(2, 5) », suivie d'une espace) reste. « ; »
+    sépare aussi les valeurs d'une fonction. Dans une fonction de `many`
+    (« hypot(3,4) »), une seule virgule entre deux chiffres sépare ses deux
+    valeurs quand rien d'autre ne les sépare ; plusieurs (« min(1,2,3) ») :
+    illisible, 1,2 et 3 ou 1 et 2 et 3."""
+    out = list(expr)
+    stack = []                                    # une fonction ouverte : [nom, virgules entre chiffres, séparée ?]
     for i, ch in enumerate(expr):
-        if ch == ',' and 0 < i < len(expr) - 1 and expr[i - 1].isdigit() and expr[i + 1].isdigit():
-            out.append('.')
-        else:
-            out.append(ch)
+        if ch == '(':
+            m = re.search(r'([A-Za-z_]\w*)\s*$', expr[:i])
+            stack.append([m.group(1) if m else '', [], False])
+        elif ch == ')' and stack:
+            name, commas, split = stack.pop()
+            if name in many and commas and not split:
+                if len(commas) > 1:
+                    raise ValueError(tr('{0} : valeurs à séparer par « ; »').format(name))
+                out[commas[0]] = ','
+        elif ch == ';' and stack and stack[-1][0]:
+            out[i] = ','
+            stack[-1][2] = True
+        elif ch == ',':
+            if 0 < i < len(expr) - 1 and expr[i - 1].isdigit() and expr[i + 1].isdigit():
+                out[i] = '.'
+                if stack:
+                    stack[-1][1].append(i)
+            elif stack:
+                stack[-1][2] = True
     return ''.join(out)
+
+
+_PLAIN = re.compile(r'([+-]?)\s*((?:\d[\d.,]*|[.,]\d+))(e[+-]?\d{1,3})?', re.I)
+
+
+def plain_number(text: str, group: str = '') -> float | None:
+    """Le nombre écrit seul dans `text`, comme on le tape ou le copie d'ailleurs : « 12,5 », « 12.5 », « 1 250,5 »,
+    « 1.250,50 », « 1,250.50 », « −3 », « ,5 ». Une virgule ou un point seul est décimal, sauf si c'est le séparateur
+    des milliers `group` de la langue suivi de trois chiffres (« 1,250 » sur un poste anglais). None : autre chose
+    qu'un nombre, ou deux lectures possibles."""
+    t = _groups(str(text).strip().replace('\u2212', '-'))
+    m = _PLAIN.fullmatch(t)
+    if m is None:
+        return None
+    sign, body, power = m.groups()
+    commas, points = body.count(','), body.count('.')
+    if commas and points:                                  # le dernier est décimal, l'autre sépare les milliers
+        dec = max(body.rfind(','), body.rfind('.'))
+        whole, frac = body[:dec], body[dec + 1:]
+        if len(set(re.findall(r'[.,]', whole))) != 1 or body[dec] in whole:
+            return None
+        if not re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+', whole):
+            return None
+        body = re.sub(r'[.,]', '', whole) + '.' + frac
+    elif commas + points > 1 or (group and group in body and re.fullmatch(r'[1-9]\d{0,2}[.,]\d{3}', body)):
+        if not re.fullmatch(r'[1-9]\d{0,2}(?:[.,]\d{3})+', body):
+            return None
+        body = re.sub(r'[.,]', '', body)
+    v = float(sign + body.replace(',', '.') + (power or ''))
+    return v if math.isfinite(v) else None
+
+
+_WITH_UNIT = re.compile(r'(.*?[\d.,])\s*(mm|cm|dm|m|in|ft|pt|"|\'|″|′)', re.I)
+
+
+def plain_length(text: str, group: str = '') -> float | None:
+    """Une longueur écrite seule, en mm : un nombre (`plain_number`), suivi ou non de son unité (« 12,5 mm »,
+    « 2 cm », « 1in », « 0,5" »). None : autre chose."""
+    t = str(text).strip()
+    m = _WITH_UNIT.fullmatch(t)
+    if m is None:
+        return plain_number(t, group)
+    v = plain_number(m.group(1), group)
+    return None if v is None else v * UNITS[m.group(2).lower().replace('″', '"').replace('′', "'")]

@@ -5,7 +5,7 @@ erreurs à la fin ; code de sortie 1 au moindre échec. Les fichiers
 temporaires des essais vont dans un dossier à part, supprimé à la fin
 (sinon des milliers de dossiers s'accumulaient dans le Temp de Windows).
 
-    python outils/tests_paralleles.py [--processus N]
+    python outils/tests_paralleles.py [--processus N]   (sinon la variable VD_ESSAIS_PROCESSUS, sinon 4)
     python outils/tests_paralleles.py --morceau K N     (un morceau : usage interne)
 """
 from __future__ import annotations
@@ -25,6 +25,14 @@ def modules() -> list[str]:
     return sorted(f'tests.{p.stem}' for p in (ROOT / 'tests').glob('test_*.py'))
 
 
+def processes(args, environ=os.environ) -> int:
+    """Nombre de morceaux : l'option, sinon la variable d'environnement, sinon 4."""
+    if args[:1] == ['--processus']:
+        return max(1, int(args[1]))
+    text = environ.get('VD_ESSAIS_PROCESSUS', '').strip()
+    return max(1, int(text)) if text.isdigit() else 4
+
+
 def run_piece(k: int, n: int) -> int:
     """Les modules k, k + n, k + 2n… dans ce processus."""
     sys.path.insert(0, str(ROOT))
@@ -41,9 +49,7 @@ def main(argv=None) -> int:
         return run_piece(int(args[1]), int(args[2]))
     if hasattr(sys.stdout, 'reconfigure'):            # console cp1252 : un échec cité ne plante plus
         sys.stdout.reconfigure(errors='replace')
-    n = 4
-    if args[:1] == ['--processus']:
-        n = max(1, int(args[1]))
+    n = processes(args)
     import shutil
     scratch = tempfile.mkdtemp(prefix='vd_essais_')     # Temp des essais, supprimé à la fin
     env = dict(os.environ, QT_QPA_PLATFORM='offscreen', PYTHONDONTWRITEBYTECODE='1',

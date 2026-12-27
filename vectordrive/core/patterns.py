@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import math
 
+from . import progress
 from .geom import Contour, Line, Path
 
 SYMMETRIES = (('translation', 'Translation'), ('miroir_h', 'Miroir gauche-droite'), ('miroir_v', 'Miroir haut-bas'),
@@ -77,6 +78,7 @@ def tile(region, motif: list, cell: tuple[float, float], symmetry: str = 'transl
         raise ValueError('case trop petite pour cette surface')
     lines = []
     for j in range(ny):
+        progress.step(j, ny)
         shift = (w / 2 if symmetry == 'quinconce' and j % 2 else 0.0) - w
         for i in range(nx):
             ox, oy = x0 + shift + i * w, y0 + j * h

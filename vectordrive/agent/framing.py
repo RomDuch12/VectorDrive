@@ -87,6 +87,14 @@ _NUM = r'\d+(?:[.,]\d+)?'
 _CONSTRAINT = re.compile(rf'{_NUM}\s*[x×]\s*{_NUM}(?:\s*(?:mm|cm))?|{_NUM}\s*(?:mm|cm|m\b|°|%|degr\w*|pt\b)',
                          re.IGNORECASE)
 _USER = re.compile(r'<user>\n(.*?)\n</user>', re.DOTALL)
+#: le début d'une de nos balises, dans un texte qui n'est pas de nous
+_TAG = re.compile(r'<(?=\s*/?\s*(?:request|drawing|limits|user|memory|earlier_conversation)\b)', re.IGNORECASE)
+
+
+def inert(text) -> str:
+    """Un texte venu d'un dessin, d'un fichier ou de la mémoire, sans aucune de nos balises (« < » y devient « ‹ ») : il
+    ne ferme pas son cadre et ne se fait jamais passer pour les mots de l'utilisateur (26/12)."""
+    return _TAG.sub('‹', str(text or ''))
 
 
 def plain(text: str) -> str:
@@ -165,7 +173,8 @@ def doc_summary(win, max_chars: int = 1500) -> str:
     for L in doc.layers[:MAX_LAYERS]:
         flags = ''.join((' [active]' if L is active else '', ' [hidden]' if not L.visible else '',
                          ' [locked]' if L.locked else ''))
-        layers.append(f'"{L.name}" {len(L.items)}{flags}')
+        name = ' '.join(str(L.name).splitlines())        # sur une ligne, sinon tel quel (les outils le comparent)
+        layers.append(f'"{name}" {len(L.items)}{flags}')
     if len(doc.layers) > MAX_LAYERS:
         layers.append(f'… {len(doc.layers) - MAX_LAYERS} more')
     lines = [f'objects: {total}' + (f' ({kinds})' if kinds else '') + f'; layers ({len(doc.layers)}): '
@@ -243,7 +252,7 @@ def compose(text: str, analysis: dict, summary: str, limits: str = '') -> str:
         lines.append('values given: ' + ', '.join(a['constraints']))
     lines += [f'expected result: {expected}', '</request>']
     if summary:
-        lines += ['<drawing>', summary, '</drawing>']
+        lines += ['<drawing>', inert(summary), '</drawing>']
     if limits:
         lines += ['<limits>', limits, '</limits>']
     lines += ['<user>', str(text or ''), '</user>', 'Reply in the language of the words in <user>.']

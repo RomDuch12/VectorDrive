@@ -18,7 +18,7 @@ use pyo3::buffer::PyBuffer;
 use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 
-use crate::gil;
+use crate::{balai, gil};
 
 /// Version des fonctions d'empreinte (lue par `cam/stamp_native.py` : un moteur plus ancien n'est pas employé).
 pub const STAMP_API: i32 = 1;
@@ -126,9 +126,9 @@ fn np_int(x: f64) -> i64 {
 #[pyclass(frozen, module = "vdpathops")]
 pub struct StampTool {
     kind: u8,
-    rlim: f64,
-    hi2: f64,
-    lo2: f64,
+    pub(crate) rlim: f64,
+    pub(crate) hi2: f64,
+    pub(crate) lo2: f64,
     p1: f64,
     p2: f64,
     hs: Vec<f64>,
@@ -186,6 +186,16 @@ impl StampTool {
 }
 
 impl StampTool {
+    /// (demi-pointe, tan du demi-angle) d'un cône, (∞, 1) d'une fraise droite : cote max(0, d − p1) / p2 ; None : un
+    /// autre profil (`balai`).
+    pub(crate) fn wedge(&self) -> Option<(f64, f64)> {
+        match self.kind {
+            0 if self.rlim > 0.0 && self.rlim.is_finite() => Some((f64::INFINITY, 1.0)),
+            2 if self.approx && self.rlim > 0.0 && self.p1 >= 0.0 => Some((self.p1, self.p2)),
+            _ => None,
+        }
+    }
+
     #[inline(always)]
     fn at(&self, d: f64) -> f64 {
         if !(d <= self.rlim) {
@@ -487,6 +497,74 @@ fn run<T: Px>(g: &Grid<T>, s: &Seg, tool: &StampTool, x0: f64, y0: f64, res: f64
     m
 }
 
+/// La cote de l'outil (`run`) au-dessus du point (x, y), pour le segment de départ `a` et d'écart `v`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn exact(a: [f64; 3], v: [f64; 3], l2: f64, along: bool, t0: f64, x: f64, y: f64, tool: &StampTool) -> f64 {
+    let t = if along { np_clip01(((x - a[0]) * v[0] + (y - a[1]) * v[1]) / l2) } else { t0 };
+    let (px, py) = (x - (a[0] + t * v[0]), y - (a[1] + t * v[1]));
+    a[2] + t * v[2] + tool.at_xy(px, py, px * px + py * py)
+}
+
+/// Le segment prêt pour `balai`, et sa tuile ; None : `run`. `most` : marge du tri au plus (mm).
+fn quick<'a>(g: &Grid<f32>, s: &Seg, tool: &'a StampTool, tx: f64, ty: f64, res: f64, mode: u8, most: f64)
+    -> Option<(balai::Quick<'a>, balai::Tile)> {
+    if g.cs != 1 || !tx.is_finite() || !ty.is_finite() {
+        return None;
+    }
+    let t0 = if mode != SURFACE && s.bz < s.az { 1.0 } else { 0.0 };
+    let q = balai::Quick::new([s.ax, s.ay, s.az], [s.bx, s.by, s.bz], s.r, res, tool, t0, most)?;
+    Some((q, balai::Tile { p: g.p, rs: g.rs, x0: tx, y0: ty }))
+}
+
+/// Marge du tri de `balai` au plus : pour creuser (au-delà, trop de cellules à refaire), pour une question à `lim`.
+const CUT_MARGIN: f64 = 0.02;
+const ASK_MARGIN: f64 = 0.25;
+
+/// Le rayon autour du segment où l'outil peut toucher la carte ; `low` : aucune cellule n'est au-dessus de 0 (la pointe
+/// à la cote z, le flanc du cône y remonte à la distance p1 − z · p2).
+fn touch(s: &Seg, tool: &StampTool, res: f64, low: bool) -> f64 {
+    let rr = tool.rlim * (1.0 + 1e-9) + 2.0 * res + 1e-9;
+    match tool.wedge() {
+        Some((p1, p2)) if low && p1.is_finite() => rr.min(p1 + (-s.az.min(s.bz)).max(0.0) * p2 + 2.0 * res + 1e-9),
+        _ => rr,
+    }
+}
+
+/// `band` pour toutes les lignes d'une fenêtre. Un segment plus court que l'outil : l'encombrement du segment élargi de
+/// l'outil à cette ligne (un peu plus large que `band`, sans son calcul), le même pour toutes les lignes.
+fn columns(s: &Seg, rr: f64, x0: f64, res: f64, w: [i64; 4]) -> impl Fn(f64) -> Option<(i64, i64)> + '_ {
+    let (left, right) = (s.ax.min(s.bx), s.ax.max(s.bx));
+    let (low, high) = (s.ay.min(s.by), s.ay.max(s.by));
+    let short = right - left + high - low <= rr;
+    move |y| {
+        if !short {
+            return band(s, rr, y, x0, res, w[0], w[1]);
+        }
+        let dy = (low - y).max(y - high).max(0.0);
+        if dy > rr {
+            return None;
+        }
+        let half = (rr * rr - dy * dy).sqrt();
+        let c0 = ((left - half - x0) / res) as i64 - 1;
+        let c1 = ((right + half - x0) / res) as i64 + 2;
+        if c1 < w[0] || c0 > w[1] { None } else { Some((c0.max(w[0]), c1.min(w[1]))) }
+    }
+}
+
+/// `run` pour creuser une tuile `f32`, par paquets de cellules quand c'est possible.
+#[allow(clippy::too_many_arguments)]
+fn cut32(g: &Grid<f32>, s: &Seg, tool: &StampTool, tx: f64, ty: f64, res: f64, mode: u8, w: [i64; 4], low: bool) {
+    match quick(g, s, tool, tx, ty, res, mode, CUT_MARGIN) {
+        Some((q, t)) => {
+            let rr = touch(s, tool, res, low);
+            unsafe { balai::cut(&q, &t, w, &columns(s, rr, tx, res, w)) }
+        }
+        None => {
+            run(g, s, tool, tx, ty, res, mode, w, Op::Cut);
+        }
+    }
+}
+
 fn seg_of(v: &[f64]) -> Seg {
     Seg { ax: v[0], ay: v[1], az: v[2], bx: v[3], by: v[4], bz: v[5], r: v[6] }
 }
@@ -670,6 +748,32 @@ pub struct TileMap {
     y0: f64,
     res: f64,
     side: f64,
+    /// aucune cellule au-dessus de 0 à la création (elles ne font que descendre)
+    low: bool,
+}
+
+/// `simulate.cut_radius_of` : le rayon où l'outil touche encore la matière, selon la profondeur.
+#[pyclass(frozen, module = "vdpathops")]
+pub struct StampReach {
+    steps: Vec<f64>,
+    radii: Vec<f64>,
+    r: f64,
+}
+
+#[pymethods]
+impl StampReach {
+    #[new]
+    fn new(steps: Vec<f64>, radii: Vec<f64>, r: f64) -> PyResult<Self> {
+        if steps.len() != radii.len() {
+            return Err(PyValueError::new_err("rayons de coupe : autant de rayons que de profondeurs"));
+        }
+        Ok(StampReach { steps, radii, r })
+    }
+
+    /// Le rayon à la profondeur `depth` (essais).
+    fn at(&self, depth: f64) -> f64 {
+        self.radii.get(searchsorted_left(&self.steps, depth)).copied().unwrap_or(self.r)
+    }
 }
 
 /// Les tuiles (i, j) que recouvre la fenêtre du segment (`_Tiles.parts`) : (tuiles présentes, une manque-t-elle ?).
@@ -734,8 +838,12 @@ impl TileMap {
                 let got = match tile(m) {
                     TileRef::F64(g) => window(s, tx, ty, res, g.nx, g.ny, SEGMENT)
                         .map(|w| w.map(|w| run(&g, s, tool, tx, ty, res, SEGMENT, w, Op::Cut))),
-                    TileRef::F32(g) => window(s, tx, ty, res, g.nx, g.ny, SEGMENT)
-                        .map(|w| w.map(|w| run(&g, s, tool, tx, ty, res, SEGMENT, w, Op::Cut))),
+                    TileRef::F32(g) => window(s, tx, ty, res, g.nx, g.ny, SEGMENT).map(|w| {
+                        w.map(|w| {
+                            cut32(&g, s, tool, tx, ty, res, SEGMENT, w, self.low);
+                            0.0
+                        })
+                    }),
                 };
                 if let Err(e) = got {
                     first.lock().unwrap().get_or_insert(e);
@@ -772,6 +880,125 @@ impl TileMap {
             Buf::F64(b) => f(&|n| TileRef::F64(grid_of(b, Some(n)))),
             Buf::F32(b) => f(&|n| TileRef::F32(grid_of(b, Some(n)))),
         }
+    }
+}
+
+impl TileMap {
+    /// Le segment enlève-t-il plus de `lim` (≥ 0) ? Les tuiles absentes ne comptent pas.
+    fn beyond(&self, s: &Seg, parts: &[(usize, f64, f64)], tool: &StampTool, lim: f64) -> Result<bool, IntErr> {
+        if s.az >= 0.0 && s.bz >= 0.0 {
+            return Ok(false);
+        }
+        let rr = touch(s, tool, self.res, self.low);
+        self.with_tiles(|tile| {
+            for &(n, tx, ty) in parts {
+                let tr = tile(n);
+                if let TileRef::F32(g) = &tr {
+                    if let Some((q, t)) = quick(g, s, tool, tx, ty, self.res, SURFACE, lim * ASK_MARGIN) {
+                        if let Some(w) = window(s, tx, ty, self.res, g.nx, g.ny, SURFACE)? {
+                            if unsafe {
+                                balai::hits(&q, &t, w, lim, &columns(s, rr, tx, self.res, w))
+                            } {
+                                return Ok(true);
+                            }
+                        }
+                        continue;
+                    }
+                }
+                if matches!(surface_on(&tr, s, tool, tx, ty, self.res, Op::Gain)?, Some(m) if m > lim) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+    }
+
+    /// `linkprev._steep_gain` > `lim` : le morceau à plat à sa cote basse, puis tronçon par tronçon (`dz` de montée au
+    /// plus), là seulement où le morceau à plat enlève de la matière — un tronçon n'en enlève jamais plus que lui.
+    fn beyond_steps(&self, s: &Seg, dz: f64, reach: &StampReach, tool: &StampTool, lim: f64) -> Result<bool, IntErr> {
+        let n = ((s.bz - s.az).abs() / dz - 1e-9).ceil();
+        if !(n > 1.0) {
+            return Ok(false);
+        }
+        let z = py_min(s.az, s.bz);
+        let flat = Seg { az: z, bz: z, r: reach.at(-z), ..*s };
+        let (parts, _) = self.parts(&flat)?;
+        if !self.beyond(&flat, &parts, tool, lim)? {
+            return Ok(false);
+        }
+        let boxes = self.where_beyond(&flat, &parts, tool, lim)?;
+        let n = n as i64;
+        let at = |i: i64| {
+            let f = |a: f64, b: f64| a + (b - a) * (i as f64) / (n as f64);
+            [f(s.ax, s.bx), f(s.ay, s.by), f(s.az, s.bz)]
+        };
+        let mut p = at(0);
+        for i in 1..=n {
+            let q = at(i);
+            let r = reach.at(-py_min(p[2], q[2]));
+            let step = Seg { ax: p[0], ay: p[1], az: p[2], bx: q[0], by: q[1], bz: q[2], r };
+            let got = match &boxes {
+                None => self.beyond(&step, &self.parts(&step)?.0, tool, lim)?,
+                Some(b) => self.beyond_in(&step, b, tool, lim)?,
+            };
+            if got {
+                return Ok(true);
+            }
+            p = q;
+        }
+        Ok(false)
+    }
+
+    /// Pour chaque tuile, le rectangle hors duquel le segment n'enlève pas plus de `lim` ; None : pas de tri possible.
+    #[allow(clippy::type_complexity)]
+    fn where_beyond(&self, s: &Seg, parts: &[(usize, f64, f64)], tool: &StampTool, lim: f64)
+        -> Result<Option<Vec<(usize, f64, f64, [i64; 4])>>, IntErr> {
+        let rr = touch(s, tool, self.res, self.low);
+        self.with_tiles(|tile| {
+            let mut out = Vec::new();
+            for &(n, tx, ty) in parts {
+                let TileRef::F32(g) = tile(n) else { return Ok(None) };
+                let Some((q, t)) = quick(&g, s, tool, tx, ty, self.res, SURFACE, lim * ASK_MARGIN) else {
+                    return Ok(None);
+                };
+                if let Some(w) = window(s, tx, ty, self.res, g.nx, g.ny, SURFACE)? {
+                    if let Some(b) = unsafe { balai::spread(&q, &t, w, lim, &columns(s, rr, tx, self.res, w)) } {
+                        out.push((n, tx, ty, b));
+                    }
+                }
+            }
+            Ok(Some(out))
+        })
+    }
+
+    /// `beyond`, dans ces rectangles seulement.
+    fn beyond_in(&self, s: &Seg, boxes: &[(usize, f64, f64, [i64; 4])], tool: &StampTool, lim: f64)
+        -> Result<bool, IntErr> {
+        if s.az >= 0.0 && s.bz >= 0.0 {
+            return Ok(false);
+        }
+        let rr = touch(s, tool, self.res, self.low);
+        self.with_tiles(|tile| {
+            for &(n, tx, ty, b) in boxes {
+                let tr = tile(n);
+                let TileRef::F32(g) = &tr else { continue };
+                let Some(w) = window(s, tx, ty, self.res, g.nx, g.ny, SURFACE)? else { continue };
+                let w = [w[0].max(b[0]), w[1].min(b[1]), w[2].max(b[2]), w[3].min(b[3])];
+                if w[0] > w[1] || w[2] > w[3] {
+                    continue;
+                }
+                let got = match quick(g, s, tool, tx, ty, self.res, SURFACE, lim * ASK_MARGIN) {
+                    Some((q, t)) => unsafe {
+                        balai::hits(&q, &t, w, lim, &columns(s, rr, tx, self.res, w))
+                    },
+                    None => run(g, s, tool, tx, ty, self.res, SURFACE, w, Op::Gain) > lim,
+                };
+                if got {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
     }
 }
 
@@ -812,8 +1039,15 @@ impl TileMap {
         for &(i, j) in &keys {
             bounds = [bounds[0].min(i), bounds[1].max(i), bounds[2].min(j), bounds[3].max(j)];
         }
+        let low = match &buf {
+            Buf::F32(b) if b.is_c_contiguous() => {
+                let cells = unsafe { std::slice::from_raw_parts(b.buf_ptr() as *const f32, b.item_count()) };
+                cells.iter().all(|&h| h <= 0.0)
+            }
+            _ => false,
+        };
         let keys = keys.into_iter().enumerate().map(|(n, k)| (k, n)).collect();
-        Ok(TileMap { buf, keys, bounds, x0, y0, res, side })
+        Ok(TileMap { buf, keys, bounds, x0, y0, res, side, low })
     }
 
     /// Les segments (K, 7) imprimés dans les tuiles qu'ils recouvrent, l'un après l'autre (`_Tiles.stamp` →
@@ -854,6 +1088,33 @@ impl TileMap {
         Ok((best, missing))
     }
 
+    /// `gain(…)[0] > lim` (`lim` ≥ 0), sans la mesurer : arrêt à la première cellule qui dépasse. Une tuile absente
+    /// compte comme de la matière (`_gain_on`).
+    #[allow(clippy::too_many_arguments)]
+    fn over(&self, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, r: f64, tool: &Bound<'_, StampTool>, lim: f64)
+        -> PyResult<bool> {
+        let s = Seg { ax, ay, az, bx, by, bz, r };
+        let (parts, missing) = self.parts(&s).map_err(IntErr::to_py)?;
+        if missing {
+            return Ok(true);
+        }
+        self.beyond(&s, &parts, tool.get(), lim).map_err(IntErr::to_py)
+    }
+
+    /// Le morceau a → b est-il gardé (`linkprev.remaining_only`) ? Il enlève plus de `lim`, ou, s'il monte ou descend
+    /// (`steep`), un de ses tronçons d'au plus `dz` de montée (`_steep_gain`).
+    #[allow(clippy::too_many_arguments)]
+    fn keeps(&self, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, r: f64, steep: bool, dz: f64,
+             reach: &Bound<'_, StampReach>, tool: &Bound<'_, StampTool>, lim: f64) -> PyResult<bool> {
+        let s = Seg { ax, ay, az, bx, by, bz, r };
+        let t = tool.get();
+        let (parts, _) = self.parts(&s).map_err(IntErr::to_py)?;
+        if self.beyond(&s, &parts, t, lim).map_err(IntErr::to_py)? {
+            return Ok(true);
+        }
+        Ok(steep && self.beyond_steps(&s, dz, reach.get(), t, lim).map_err(IntErr::to_py)?)
+    }
+
     /// La carte suit l'outil : le morceau a → b creusé dans ses tuiles (`np.minimum` des surfaces de `_surface`).
     #[allow(clippy::too_many_arguments)]
     fn apply(&self, ax: f64, ay: f64, az: f64, bx: f64, by: f64, bz: f64, r: f64, tool: &Bound<'_, StampTool>)
@@ -864,7 +1125,16 @@ impl TileMap {
         let res = self.res;
         self.with_tiles(|tile| -> Result<(), IntErr> {
             for (n, tx, ty) in parts {
-                surface_on(&tile(n), &s, t, tx, ty, res, Op::Cut)?;
+                match tile(n) {
+                    TileRef::F32(g) if s.az < 0.0 || s.bz < 0.0 => {
+                        if let Some(w) = window(&s, tx, ty, res, g.nx, g.ny, SURFACE)? {
+                            cut32(&g, &s, t, tx, ty, res, SURFACE, w, self.low);
+                        }
+                    }
+                    tr => {
+                        surface_on(&tr, &s, t, tx, ty, res, Op::Cut)?;
+                    }
+                }
             }
             Ok(())
         })
@@ -875,6 +1145,7 @@ impl TileMap {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("STAMP_API", STAMP_API)?;
     m.add_class::<StampTool>()?;
+    m.add_class::<StampReach>()?;
     m.add_class::<TileMap>()?;
     m.add_function(wrap_pyfunction!(stamp_segment, m)?)?;
     m.add_function(wrap_pyfunction!(stamp_many, m)?)?;

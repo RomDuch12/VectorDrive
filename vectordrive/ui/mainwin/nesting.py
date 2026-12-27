@@ -82,9 +82,13 @@ class NestingMixin:
         if not res.planes:
             QMessageBox.information(self, title, tr('Aucun exemplaire ne tient sur la plaque.'))
             return res
-        self.push_undo(title)
         home = doc.layer_of(items[0]) or doc.active_layer
         homes = [doc.layer_of(it) or home for it in (items[1:] if spec.ignore_first else items)]     # de chaque objet
+        if not homes:                                    # le premier seul, qui n'est pas copié (26/12 : erreur, muette)
+            QMessageBox.information(self, title, tr('Rien à copier : le premier objet ne donne que la taille de la '
+                                                    'cellule. Sélectionnez aussi les objets à copier.'))
+            return None
+        self.push_undo(title)
         if not spec.keep_original:
             old = items[1:] if spec.ignore_first else items
             gone, follow = {id(it) for it in old}, self._ops_guard(old)
@@ -384,7 +388,7 @@ class NestingMixin:
         if not res.placed:
             QMessageBox.information(self, title, tr('Aucun objet ne tient dans ce contour.'))
             return res
-        self.push_undo(title)
+        self.push_undo(title, keys=('imbrication',))
         doc = self.canvas.doc
         placed = self._replace_in_layers([it for it, _m in res.placed], {id(it): [it.transformed(m)] for it, m in res.placed})
         remember(doc, spec, res)
@@ -564,7 +568,7 @@ class NestingMixin:
         if not res.placed:
             QMessageBox.information(self, tr('Imbriquer'), tr('Aucun objet ne tient sur la plaque.'))
             return res
-        self.push_undo()
+        self.push_undo(keys=('imbrication',))            # (ce que dit le rapport revient aussi : 26/12)
         for it in sel:
             if names and id(it) in names:
                 it.name = names[id(it)]

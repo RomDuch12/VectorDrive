@@ -208,6 +208,8 @@ class PlateDialog(QDialog):
         if not self.adjust.isChecked() or self.old is None or self.old.width <= 0 or self.old.height <= 0:
             return None
         new = self.plate()
+        if new.width <= 0 or new.height <= 0:            # une cote à 0 écrasait tout le dessin en un point (26/12)
+            return None
         sx, sy = new.width / self.old.width, new.height / self.old.height
         if self.keep_ratio.isChecked():
             sx = sy = min(sx, sy)

@@ -130,7 +130,7 @@ class EditingMixin:
         else:
             keys = {(type(it).__name__, size(it)) for it in sel}
             match = lambda it: (type(it).__name__, size(it)) in keys
-        out = [it for L in self.canvas.doc.layers if L.visible and not L.locked
+        out = [it for L in self.canvas.doc.layers if self.canvas.layer_shown(L) and not L.locked
                for it in L.items if it.visible and match(it)]
         self.canvas.select(out)
         self.statusBar().showMessage(tr('{0} objet(s) sélectionné(s)').format(len(out)), 4000)

@@ -253,8 +253,9 @@ fn rails(ra: &[f64], rb: &[f64], xs: &[f64], ys: &[f64], s1: &Section, s2: &Sect
                     if !(q >= 0.0) {
                         continue;
                     }
-                    let w = q.sqrt();
-                    [(-k1 - w) / (2.0 * k2), (-k1 + w) / (2.0 * k2)]
+                    // deux nombres de même signe ajoutés, puis l'autre racine par le produit : rien ne s'annule
+                    let s = -0.5 * (k1 + q.sqrt().copysign(k1));
+                    [s / k2, k0 / s]
                 };
                 let cell = (j - j0) * nx + ix;
                 for v in roots {

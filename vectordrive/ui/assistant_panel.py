@@ -1225,6 +1225,11 @@ class AssistantPanel(QWidget):
         fenêtre."""
         from PySide6.QtWidgets import QDialog, QDialogButtonBox
         from ..agent import tools as AT
+        try:
+            now = AT.read_memory()
+        except OSError as ex:                          # tenue par un autre programme : montrée vide, « Enregistrer »
+            self.status.setText(tr('Mémoire illisible pour l’instant : {0}').format(ex))     # l'effacerait (26/12)
+            return None
         d = QDialog(self)
         from .fit import release
         release(d)                                     # fermée : détruite, pas gardée
@@ -1234,7 +1239,7 @@ class AssistantPanel(QWidget):
                         'demandez) ; donnée au début de chaque nouvelle discussion.'))
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
-        d.edit = QPlainTextEdit(AT.memory_text())
+        d.edit = QPlainTextEdit(now)
         lay.addWidget(d.edit, 1)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(d.accept)

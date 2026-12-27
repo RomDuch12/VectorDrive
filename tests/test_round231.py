@@ -67,6 +67,7 @@ class TestNumericFields(unittest.TestCase):
             sb.close()
 
     def test_integer_box_ignores_decimal_point(self):
+        """« 4.2 » : 4 (42 avant le 26/12, dix fois trop)."""
         sb = QSpinBox()
         sb.setRange(0, 100)
         sb.show()
@@ -75,7 +76,7 @@ class TestNumericFields(unittest.TestCase):
         for k, txt in ((Qt.Key.Key_4, '4'), (Qt.Key.Key_Period, '.'), (Qt.Key.Key_2, '2')):
             key(le, k, txt)
         sb.interpretText()
-        self.assertEqual(sb.value(), 42)
+        self.assertEqual(sb.value(), 4)
         sb.close()
 
     def test_plain_line_edit_with_validator(self):

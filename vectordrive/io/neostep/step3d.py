@@ -2053,12 +2053,16 @@ def dans_la_matiere(triangles, points) -> np.ndarray:
     return sortie
 
 
-def orienter_faces(modele: "Modele3D") -> None:
+def orienter_faces(modele: "Modele3D", groupes: "List | None" = None) -> None:
     """Le côté matière de chaque plan et de chaque cylindre, mesuré:
     un point posé à un pas de la face, côté normale (plan) ou loin de
     l'axe (cylindre), est-il dans la pièce? La normale d'un plan
     regarde alors HORS de la matière; un cylindre est `creux` (un trou)
-    quand la matière l'entoure."""
+    quand la matière l'entoure. `groupes`: pour chaque face, une clé du
+    solide fermé qui la porte (None: inconnu). La matière est alors celle
+    de ce solide seul: sondée dans tout l'assemblage, une plaque posée
+    sur une autre voyait son dessous retourné, une goupille ajustée
+    passait pour un trou (26/12)."""
     T = modele.triangles
     if not len(T):
         return
@@ -2090,7 +2094,15 @@ def orienter_faces(modele: "Modele3D") -> None:
             quoi.append(info['index'])
     if not sondes:
         return
-    dedans = dans_la_matiere(T, np.array(sondes))
+    points = np.array(sondes)
+    cles = [groupes[i] if groupes else None for i in quoi]
+    dedans = np.zeros(len(points), dtype=bool)
+    for cle in dict.fromkeys(cles):
+        siennes = np.array([c == cle for c in cles])
+        maille = T
+        if cle is not None:
+            maille = T[np.isin(modele.face_de, [i for i, g in enumerate(groupes) if g == cle])]
+        dedans[siennes] = dans_la_matiere(maille, points[siennes])
     votes = {}
     for i, d in zip(quoi, dedans):
         votes.setdefault(i, []).append(bool(d))
@@ -2170,7 +2182,7 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
         tolerance_mm = min(0.05, max(0.002, diag / 1500.0))
     m = _Mailleur(mod, tolerance_mm)
 
-    tris, couls, ids, coques_maillees = [], [], [], []
+    tris, couls, ids, coques_maillees, solides = [], [], [], [], []
     aretes_vues = set()
     sortie.n_faces = len(toutes)
     couleur_solide = {}
@@ -2205,6 +2217,9 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
         sortie.n_faces_maillees += 1
         tris.append(tri)
         coques_maillees.append(coque_par_face[i])
+        coque = coque_par_face[i]                       # la place d'origine : redressée, chaque face a la sienne
+        fermee = coque and (coque[2] or mod.type_de(coque[0]) == 'CLOSED_SHELL')     # solide, ou surfaces fermées
+        solides.append((corps_par_face[i], coque[1]) if fermee and corps_par_face[i] >= 0 else None)
         c = m.couleur_de.get(f) or couleur_solide.get(id(T)) or _ALU
         couls.append(np.tile(np.array(c, dtype=float), (len(tri), 1)))
         try:
@@ -2233,7 +2248,7 @@ def lire_modele(chemin_ou_texte, *, tolerance_mm: float = None,
         sortie.triangles, sortie.couleurs, sortie.face_de = _sans_plats(
             np.vstack(tris), np.vstack(couls), np.concatenate(ids))
         try:
-            orienter_faces(sortie)
+            orienter_faces(sortie, solides)
         except Exception:
             pass
     sortie.notes += mod.notes

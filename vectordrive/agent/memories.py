@@ -81,6 +81,8 @@ def _compose(title: str, description: str, body: str) -> str:
 def _read(path) -> str:
     """Le texte d'un fichier de mémoire : UTF-8 (avec ou sans BOM), sinon le codage de Windows (édité à la main)."""
     raw = pathlib.Path(path).read_bytes()
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff'):        # « UTF-16 » du Bloc-notes (26/12) : jamais de l'UTF-8
+        return raw.decode('utf-16', errors='replace')
     try:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError:

@@ -6,6 +6,7 @@
 //!   segments ; une grille de cases dit seulement lesquels ne peuvent pas être plus près ;
 //! - `usin_inside` : la parité des bords croisés, ligne par ligne ; un point trop près d'un bord pour que l'arrondi
 //!   soit sans effet est rendu « à demander » (2) : shapely répond pour lui ;
+//! - `usin_inside_at` : de même, pour des points quelconques ;
 //! - `usin_compensate` : `max(T, P − profil)` décalage après décalage, dans l'ordre du code Python.
 
 use pyo3::buffer::PyBuffer;
@@ -26,11 +27,11 @@ const PAR_MIN: usize = 20_000;
 /// Fils au plus : le reste du poste garde la main.
 const MAX_THREADS: usize = 8;
 
-fn floats(py: Python<'_>, o: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+pub(crate) fn floats(py: Python<'_>, o: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     PyBuffer::<f64>::get(o)?.to_vec(py)
 }
 
-fn sane(v: &[f64]) -> bool {
+pub(crate) fn sane(v: &[f64]) -> bool {
     v.iter().all(|x| x.abs() <= LIMIT)
 }
 
@@ -42,7 +43,7 @@ fn threads(work: usize) -> usize {
 }
 
 /// `out` (des lignes de `width` valeurs) rempli par `f(ligne, valeurs)`, partagé entre les fils.
-fn fill<T: Send, F: Fn(usize, &mut [T]) + Sync>(out: &mut [T], width: usize, work: usize, f: F) {
+pub(crate) fn fill<T: Send, F: Fn(usize, &mut [T]) + Sync>(out: &mut [T], width: usize, work: usize, f: F) {
     if out.is_empty() || width == 0 {
         return;
     }
@@ -60,13 +61,13 @@ fn fill<T: Send, F: Fn(usize, &mut [T]) + Sync>(out: &mut [T], width: usize, wor
     });
 }
 
-fn raw(v: &[f64]) -> Vec<u8> {
+pub(crate) fn raw(v: &[f64]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_ne_bytes()).collect()
 }
 
 // --- distance aux parois ---------------------------------------------------------------------------------------------
 
-type Seg = [f64; 4];
+pub(crate) type Seg = [f64; 4];
 
 #[inline]
 fn point_dist(px: f64, py: f64, x: f64, y: f64) -> f64 {
@@ -95,8 +96,8 @@ fn segment_dist(px: f64, py: f64, s: &Seg) -> f64 {
 }
 
 /// Les segments de chaque case ; `start` : où commence chacune dans `items`.
-struct Grid<'a> {
-    segs: &'a [Seg],
+pub(crate) struct Grid {
+    segs: Vec<Seg>,
     x0: f64,
     y0: f64,
     c: f64,
@@ -106,10 +107,10 @@ struct Grid<'a> {
     items: Vec<u32>,
 }
 
-impl<'a> Grid<'a> {
-    fn new(segs: &'a [Seg]) -> Option<Self> {
+impl Grid {
+    pub(crate) fn new(segs: Vec<Seg>) -> Option<Self> {
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for s in segs {
+        for s in &segs {
             x0 = x0.min(s[0].min(s[2]));
             x1 = x1.max(s[0].max(s[2]));
             y0 = y0.min(s[1].min(s[3]));
@@ -122,10 +123,11 @@ impl<'a> Grid<'a> {
         if (nx as f64) * (ny as f64) > 4.0 * MAX_CELLS {
             return None;
         }
-        let mut g = Grid { segs, x0, y0, c, nx, ny, start: vec![0; (nx * ny) as usize + 1], items: Vec::new() };
+        let start = vec![0; (nx * ny) as usize + 1];
+        let mut g = Grid { segs: Vec::new(), x0, y0, c, nx, ny, start, items: Vec::new() };
         let mut count = vec![0u32; (nx * ny) as usize];
         let mut total = 0usize;
-        for s in segs {
+        for s in &segs {
             g.cover(s, |k| {
                 count[k] += 1;
                 total += 1;
@@ -146,6 +148,7 @@ impl<'a> Grid<'a> {
             });
         }
         g.items = items;
+        g.segs = segs;
         Some(g)
     }
 
@@ -189,7 +192,7 @@ impl<'a> Grid<'a> {
     }
 
     /// La plus petite distance : les cases par anneaux autour du point, tant qu'une autre peut être plus près.
-    fn near(&self, x: f64, y: f64) -> f64 {
+    pub(crate) fn near(&self, x: f64, y: f64) -> f64 {
         let (ci, cj) = (self.cell(x, self.x0, self.nx), self.cell(y, self.y0, self.ny));
         let mut best = f64::INFINITY;
         let mut k = 0i64;
@@ -239,7 +242,7 @@ fn usin_near<'py>(py: Python<'py>, points: &Bound<'py, PyAny>, segs: &Bound<'py,
     }
     let segs: Vec<Seg> = s.chunks_exact(4).map(|q| [q[0], q[1], q[2], q[3]]).collect();
     let got = gil::run(py, p.len() / 2 + segs.len() > 4096, || {
-        let g = Grid::new(&segs)?;
+        let g = Grid::new(segs)?;
         let mut out = vec![0.0f64; p.len() / 2];
         let n = out.len();
         fill(&mut out, 1, n, |k, v| v[0] = g.near(p[2 * k], p[2 * k + 1]));
@@ -320,6 +323,110 @@ fn usin_inside<'py>(py: Python<'py>, xy: &Bound<'py, PyAny>, ends: Vec<usize>, x
     Ok(Some(PyBytes::new(py, &out)))
 }
 
+/// Une région et ses côtés rangés par cases, pour y chercher beaucoup de points.
+struct Zone {
+    grid: Grid,
+    /// Les abscisses des côtés que croise la ligne médiane de chaque rangée de cases, croissantes.
+    cross: Vec<Vec<f64>>,
+    /// Son cadre, un peu élargi : x0, y0, x1, y1.
+    frame: [f64; 4],
+    eps: f64,
+}
+
+impl Zone {
+    fn new(segs: Vec<Seg>) -> Option<Self> {
+        let mut f = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for s in &segs {
+            f = [f[0].min(s[0].min(s[2])), f[1].min(s[1].min(s[3])),
+                 f[2].max(s[0].max(s[2])), f[3].max(s[1].max(s[3]))];
+        }
+        let eps = 1e-11 * f.iter().fold(1.0f64, |m, x| m.max(x.abs()));
+        let grid = Grid::new(segs)?;
+        if eps * 4.0 > grid.c * 1e-3 {                   // (la marge des cases, `Grid::cover`)
+            return None;
+        }
+        let mut cross: Vec<Vec<f64>> = vec![Vec::new(); grid.ny as usize];
+        for &[ax, ay, bx, by] in &grid.segs {
+            for j in grid.cell(ay.min(by), grid.y0, grid.ny)..=grid.cell(ay.max(by), grid.y0, grid.ny) {
+                let y = grid.y0 + (j as f64 + 0.5) * grid.c;
+                if (ay > y) != (by > y) {
+                    cross[j as usize].push(ax + (y - ay) / (by - ay) * (bx - ax));
+                }
+            }
+        }
+        cross.iter_mut().for_each(|c| c.sort_by(f64::total_cmp));
+        Some(Zone { grid, cross, frame: [f[0] - eps, f[1] - eps, f[2] + eps, f[3] + eps], eps })
+    }
+
+    /// 1 : dans la région ; 0 : dehors ; 2 : trop près d'un bord. La parité des côtés croisés à gauche sur la ligne
+    /// médiane de la rangée, puis de là jusqu'au point, tout droit, dans sa case.
+    fn at(&self, x: f64, y: f64) -> u8 {
+        let (g, eps, f) = (&self.grid, self.eps, &self.frame);
+        if !(x >= f[0] && x <= f[2] && y >= f[1] && y <= f[3]) {
+            return 0;                                    // (un point à l'infini, ou qui n'en est pas un, aussi)
+        }
+        let (i, j) = (g.cell(x, g.x0, g.nx), g.cell(y, g.y0, g.ny));
+        let cross = &self.cross[j as usize];
+        let n = cross.partition_point(|&q| q < x - eps);
+        if cross.get(n).is_some_and(|&q| q <= x + eps) {
+            return 2;
+        }
+        let mid = g.y0 + (j as f64 + 0.5) * g.c;
+        let mut odd = n % 2 == 1;
+        let k = (j * g.nx + i) as usize;
+        for &s in &g.items[g.start[k] as usize..g.start[k + 1] as usize] {
+            let [ax, ay, bx, by] = g.segs[s as usize];
+            if x < ax.min(bx) - eps || x > ax.max(bx) + eps {
+                continue;
+            }
+            let (dx, dy) = (bx - ax, by - ay);
+            if y >= ay.min(by) - eps && y <= ay.max(by) + eps
+                && (dx * (y - ay) - dy * (x - ax)).abs() <= eps * (dx.abs() + dy.abs()) {
+                return 2;
+            }
+            if (ax > x) != (bx > x) {
+                let at = ay + (x - ax) / dx * dy;
+                if (at - y).abs() <= eps || (at - mid).abs() <= eps {
+                    return 2;
+                }
+                odd ^= (at > y) != (at > mid);
+            }
+        }
+        odd as u8
+    }
+}
+
+/// Pour chaque point (n, 2) : 1 dans la région, 0 dehors, 2 à demander à shapely (trop près d'un bord). `xy`, `ends` :
+/// les anneaux, comme `usin_inside`. Octets (n) ; None : au code Python.
+#[pyfunction]
+fn usin_inside_at<'py>(py: Python<'py>, xy: &Bound<'py, PyAny>, ends: Vec<usize>, points: &Bound<'py, PyAny>)
+    -> PyResult<Option<Bound<'py, PyBytes>>> {
+    let (v, p) = (floats(py, xy)?, floats(py, points)?);
+    if v.len() % 2 != 0 || p.len() % 2 != 0 || !sane(&v) {
+        return Ok(None);
+    }
+    let mut segs: Vec<Seg> = Vec::with_capacity(v.len() / 2);
+    let mut from = 0;
+    for &to in &ends {
+        if to < from || 2 * to > v.len() {
+            return Err(PyValueError::new_err("anneaux : points et rangs ne vont pas ensemble"));
+        }
+        segs.extend((from + 1..to).map(|k| [v[2 * k - 2], v[2 * k - 1], v[2 * k], v[2 * k + 1]]));
+        from = to;
+    }
+    if segs.is_empty() {
+        return Ok(None);
+    }
+    let got = gil::run(py, p.len() / 2 + segs.len() > 4096, || {
+        let zone = Zone::new(segs)?;
+        let mut out = vec![0u8; p.len() / 2];
+        let n = out.len();
+        fill(&mut out, 1, n, |k, o| o[0] = zone.at(p[2 * k], p[2 * k + 1]));
+        Some(out)
+    });
+    Ok(got.map(|b| PyBytes::new(py, &b)))
+}
+
 // --- compensation d'un outil sur une carte ---------------------------------------------------------------------------
 
 /// Les lignes `j0` à `j1` de `advanced.compensate` : `p`, la carte (de largeur `wide`) bordée de `k` cases ; `offs` :
@@ -357,6 +464,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("USIN_API", USIN_API)?;
     m.add_function(wrap_pyfunction!(usin_near, m)?)?;
     m.add_function(wrap_pyfunction!(usin_inside, m)?)?;
+    m.add_function(wrap_pyfunction!(usin_inside_at, m)?)?;
     m.add_function(wrap_pyfunction!(usin_compensate, m)?)?;
     Ok(())
 }

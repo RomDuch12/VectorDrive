@@ -52,6 +52,7 @@ import json
 import math
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -1425,7 +1426,8 @@ class ShapeIndex:
                         seen.add(k)
                         rec = known.get(k)
                         if (rec is not None and rec.get('size') == st.st_size and rec.get('mtime') == st.st_mtime
-                                and rec.get('p') == digest and not outdated(rec)):   # (03/12 : descripteurs neufs)
+                                and rec.get('p') == digest and not outdated(rec)     # (03/12 : descripteurs neufs)
+                                and not _AWAY.match(str(rec.get('error') or ''))):   # (26/12 : tenu ce jour-là)
                             stats['gardes'] += 1
                         else:
                             todo.append((k, path, st))
@@ -1455,6 +1457,10 @@ class ShapeIndex:
                         stats['illisibles'] += 1
                         continue
                     except Exception as ex:              # noqa: BLE001 — illisible : retenu, relu s'il change
+                        if _is_away(ex):                 # tenu par un autre programme, partage coupé (26/12) : pas
+                            progress.check()             # abîmé — aucune fiche, relu à la mise à jour suivante
+                            stats['illisibles'] += 1
+                            continue
                         name = ex.args[0] if isinstance(ex, ReadFailed) else type(ex).__name__   # (du processus)
                         rec.update({'sig': None, 'error': f'{name} : {str(ex)[:160]}'})
                         stats['illisibles'] += 1
@@ -1722,6 +1728,19 @@ def _start_reader(plugins: bool) -> None:
     lower_priority()
     from . import workers
     workers._start_process(plugins)
+
+
+#: une fiche « illisible » d'avant le 26/12 dont l'erreur est celle du système (« PermissionError : [Errno 13] … »),
+#: pas celle du contenu : le fichier est relu
+_AWAY = re.compile(r'\w+ : \[(?:Errno|WinError) ')
+
+
+def _is_away(ex) -> bool:
+    """Le fichier ne s'est pas ouvert (erreur numérotée du système), rien n'est su de son contenu ; un lecteur qui
+    refuse un contenu ne lève pas d'erreur numérotée (image abîmée : OSError sans numéro)."""
+    if isinstance(ex, ReadFailed):                       # du processus de lecture : (nom, message)
+        return _AWAY.match(f'{ex.args[0]} : {ex}') is not None
+    return isinstance(ex, OSError) and ex.errno is not None
 
 
 class ReadFailed(Exception):

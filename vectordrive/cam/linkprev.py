@@ -67,7 +67,15 @@ def _shifted(tp, dz: float):
         return new
     out = copy.copy(tp)
     out.moves = [up(m) for m in tp.moves]
+    if hasattr(tp, 'posed'):                             # (`strategies.planned_before`)
+        out.posed = _shifted(tp.posed, dz)
     return out
+
+
+def readable(toolpaths) -> list:
+    """Les parcours d'avant, ceux qui ne se remettent pas à plat (`blind`, `strategies.planned_before`) tels qu'ils sont
+    posés : c'est là seulement que se lit le fond qu'ils ont fait (`advanced._linked_floor`, `_PrismRest`)."""
+    return [tp.posed if getattr(tp, 'blind', False) else tp for tp in toolpaths]
 
 
 def cutting(toolpaths) -> list:
@@ -461,6 +469,15 @@ def _gain_on(H, a, b, tool, r: float, x0: float, y0: float, res: float) -> float
     return _gain(_surface(H, a, b, tool, r, x0, y0, res))
 
 
+def _over(H, a, b, tool, r: float, x0: float, y0: float, res: float, lim: float) -> bool:
+    """`_gain_on(…) > lim` : le moteur natif s'arrête à la première cellule qui dépasse, sans mesurer."""
+    if isinstance(H, _Tiles):
+        nat = H.native()
+        if nat is not None and hasattr(nat, 'over'):
+            return nat.over(a[0], a[1], a[2], b[0], b[1], b[2], r, H.native_tool(tool), lim)
+    return _gain_on(H, a, b, tool, r, x0, y0, res) > lim
+
+
 def _grid(pieces, tool, res: float):
     import numpy as np
     deepest = -min(min(a[2], b[2]) for a, b, _k in pieces)
@@ -545,8 +562,10 @@ def remaining_only(tp, previous, setup, op):
     last, joined = -2, None                                  # le dernier morceau gardé ; le mouvement qui en réunit
     n = 0
     total = len(pieces)
+    nr = _NS.reach_of(reach) if nat is not None else None    # (None : moteur d'avant `keeps`)
     if nat is not None:                                      # moteur natif : le même tri, au bit près
         gain, apply = nat.gain, nat.apply
+        keeps = nat.keeps if nr is not None else None
 
         def by_steps(p, q, rp):
             return gain(*p, *q, rp, nt)[0]
@@ -563,7 +582,10 @@ def remaining_only(tp, previous, setup, op):
                 progress.step(k, total, 'Lier au parcours précédent : morceau {0} sur {1}' if nat is not None
                               else SLOW_TEXT)
             a, b, rc = (row[0], row[1], row[2]), (row[3], row[4], row[5]), rcs[j]
-            if nat is not None:
+            if nr is not None:                               # (les deux questions ci-dessous, d'un coup)
+                if not keeps(*row, rc, steeps[j], DZ_STEP, nr, nt, TOL_Z):
+                    continue
+            elif nat is not None:
                 if gain(*row, rc, nt)[0] <= TOL_Z and \
                         (not steeps[j] or _steep_gain(a, b, reach, by_steps) <= TOL_Z):
                     continue
@@ -715,8 +737,8 @@ def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach, goal=None, retra
         zl = max(pos[2], a[2])
         p1, p2 = (pos[0], pos[1], zl), (a[0], a[1], zl)
         rc = reach(-zl)
-        if _gain_on(H, p1, p2, tool, rc, x0, y0, res) <= TOL_Z and \
-                (goal is None or _gain_on(goal, p1, p2, tool, rc, x0, y0, res) <= LINK_TOL):
+        if not _over(H, p1, p2, tool, rc, x0, y0, res, TOL_Z) and \
+                (goal is None or not _over(goal, p1, p2, tool, rc, x0, y0, res, LINK_TOL)):
             if zl > pos[2] + 1e-9:
                 moves.append(Move('feed', *p1))              # remontée : sûre
             moves.append(Move('feed', *p2))
@@ -745,11 +767,14 @@ def _swath(run: list, r: float, quad_segs: int) -> list:
     return [LineString(ab).buffer(r, quad_segs=quad_segs) for ab in zip(run, run[1:])]
 
 
-def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8):
+def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8, shifts=(), posed=()):
     """Surface (XY) que les parcours d'avant ont creusée jusqu'à la cote `z`
     ou plus bas (fraises : rayon de l'outil ; cônes : rayon à cette hauteur
-    au-dessus de la pointe) ; None : rien. `quad_segs` : segments par quart de cercle des empreintes."""
+    au-dessus de la pointe) ; None : rien. `quad_segs` : segments par quart de cercle des empreintes. `shifts`, `posed`
+    (`strategies.other_views`) : seulement ce qui est creusé aussi sous chacune des autres copies, et par les parcours
+    `posed`."""
     from shapely import union_all
+    from shapely.affinity import translate
     from shapely.geometry import MultiPoint
     parts = []
     for tp in cutting(previous):
@@ -783,14 +808,23 @@ def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8):
             parts += [g for run in runs for g in _swath(run, r, quad_segs)]
         for r, pts in dots.items():
             parts.append(MultiPoint(pts).buffer(r, quad_segs=quad_segs))
-    return union_all(parts) if parts else None
+    if not parts:
+        return None
+    out = whole = union_all(parts)
+    for dx, dy in shifts:
+        out = out.intersection(translate(whole, -dx, -dy))
+    if posed:
+        seen = cleared(posed, setup, z, tol, quad_segs, shifts)
+        return None if seen is None else out.intersection(seen)
+    return out
 
 
-def uncleared(reg, previous, setup, z: float, tol: float):
-    """La région `reg` sans ce que les parcours d'avant ont creusé jusqu'à `z` ; None : pas de parcours avant."""
+def uncleared(reg, previous, setup, z: float, tol: float, shifts=(), posed=()):
+    """La région `reg` sans ce que les parcours d'avant ont creusé jusqu'à `z` ; None : pas de parcours avant. `shifts`,
+    `posed` : voir `cleared`."""
     if not cutting(previous or []):
         return None
-    done = cleared(previous, setup, z, tol)
+    done = cleared(previous, setup, z, tol, shifts=shifts, posed=posed)
     if done is None or done.is_empty:
         return reg
     return reg.difference(done.buffer(-1e-4)).buffer(-1e-3).buffer(1e-3)

@@ -360,7 +360,8 @@ def _iter_leaves(it):
 
 
 def write(items, path, *, live_texts: bool = False, tools: dict | None = None) -> None:
-    pathlib.Path(path).write_bytes(build(items, live_texts=live_texts, tools=tools))
+    from .registry import write_whole                    # d'un coup (26/12) : un disque plein ne coupe pas le symbole
+    write_whole(path, build(items, live_texts=live_texts, tools=tools))     # qu'il remplace
 
 
 def write_document(doc, path) -> None:
@@ -405,10 +406,14 @@ def _tree_texts(root) -> list[str]:
     return out
 
 
-def file_texts(path: str) -> list[str]:
-    """Textes TypeEdit d'un fichier VND ou SMB ([] s'il ne se lit pas) — dans un processus de calcul."""
+def file_texts(path: str) -> list[str] | None:
+    """Textes TypeEdit d'un fichier VND ou SMB ([] s'il est abîmé ; None s'il ne s'ouvre pas maintenant : tenu par un
+    autre programme, partage coupé) — dans un processus de calcul."""
     try:
         data = pathlib.Path(path).read_bytes()
+    except OSError:
+        return None
+    try:
         return vnd_texts_of(data) if path.lower().endswith('.vnd') else texts_of(data)
     except Exception:                                    # noqa: BLE001 — fichier abîmé : sans texte
         return []
@@ -430,6 +435,8 @@ class TextIndex:
             self.data = json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             self.data = {}
+        if not isinstance(self.data, dict):
+            self.data = {}
         self.dirty = False
 
     def texts(self, f: pathlib.Path) -> list[str]:
@@ -442,11 +449,9 @@ class TextIndex:
         stamp = [round(st.st_mtime, 3), st.st_size]
         if e and e[0] == stamp:
             return e[1]
-        try:
-            data = f.read_bytes()
-            t = vnd_texts_of(data) if f.suffix.lower() == '.vnd' else texts_of(data)
-        except Exception:
-            t = []
+        t = file_texts(str(f))
+        if t is None:                                    # tenu : relu la fois suivante, jamais noté « sans texte »
+            return []
         self.data[key] = [stamp, t]
         self.dirty = True
         return t
@@ -472,6 +477,8 @@ class TextIndex:
         from ..core import workers
         got = workers.adaptive_map(file_texts, [(str(f),) for f in todo], text='Textes du fichier {0} sur {1}')
         for f, t in zip(todo, got):
+            if t is None:
+                continue
             try:
                 self.data[str(f)] = [_stamp(f), t]
             except OSError:

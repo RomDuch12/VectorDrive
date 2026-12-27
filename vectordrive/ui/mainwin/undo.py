@@ -355,6 +355,8 @@ class UndoMixin:
                 cam.stock_changed()                      # brut remis : les déplacements gris le suivent (2D, 3D)
             if snap[7].get(TURNED):
                 self.cam_panel.turn_back(snap[7][TURNED])
+            if 'origine' in snap[7]:                     # règles, position, panneau Dimensions : comptées d'elle
+                self.canvas.originChanged.emit()
         self.canvas.selection = []
         self.canvas.invalidate()
         self._on_selection()

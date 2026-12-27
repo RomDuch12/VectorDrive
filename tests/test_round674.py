@@ -272,6 +272,7 @@ class TestReviewDrawing(unittest.TestCase):
     def test_depot_filter_not_saved(self):
         from vectordrive.ui.file_browser import FILTER_KEY
         w = self.w
+        self.addCleanup(w.settings.remove, FILTER_KEY)
         w.settings.setValue(FILTER_KEY, 2)                                # DXF retenu
         before = w._last_dir('ouvrir')
         dlg = w.step_depot(exec_dialog=False)

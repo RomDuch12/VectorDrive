@@ -16,6 +16,7 @@ onglet_fichier, retenu dans .vdz si dépenses >0 ») : ce que coûtent les deman
 from __future__ import annotations
 
 import json
+import math
 
 #: clé de `doc.extra` : les dépenses du dessin
 KEY = 'ia_credits'
@@ -89,7 +90,7 @@ def normal(usage: dict) -> dict:
     def n(k):
         try:
             return max(0, int(usage.get(k) or 0))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return 0
     return {k: n(k) for k in ('in', 'out', 'cache', 'write')}
 
@@ -114,11 +115,12 @@ def _clean(d) -> dict:
         for k in FIELDS:
             try:
                 out[k] = max(0, int(d.get(k) or 0))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):     # OverflowError : « Infinity », que json accepte
                 pass
         try:
-            out['cout'] = max(0.0, float(d.get('cout') or 0.0))
-        except (TypeError, ValueError):
+            c = float(d.get('cout') or 0.0)
+            out['cout'] = c if 0.0 <= c < math.inf else 0.0
+        except (TypeError, ValueError, OverflowError):
             pass
     return out
 

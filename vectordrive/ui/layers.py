@@ -682,6 +682,8 @@ class ToolsDialog(QDialog):
         self.table.setHorizontalHeaderLabels(['N°', tr('Nom'), tr('Couleur'), tr('Largeur (mm)')])
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.table.cellDoubleClicked.connect(self._pick)
+        from .fields import NumberCells
+        self.table.setItemDelegateForColumn(3, NumberCells(self.table))
         lay.addWidget(self.table)
         for t in tools:
             self._add(t)

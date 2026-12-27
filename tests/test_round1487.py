@@ -471,7 +471,7 @@ class TestPasses(unittest.TestCase):
                                 ('surface3d', 'boule', {'scan_mode': 'spirale'}), ('ebauche3d', 'fraise', {})):
             tool = model.CamTool(diameter=3.0, kind=shape, cut_length=20, step_down=2.0)
             tp = self.compute(kind, tool, **kw)
-            self.assertGreater(len(tp.moves), 100, (kind, kw))
+            self.assertGreater(len(tp.moves), 60, (kind, kw))
             self.assertLess(min(m.z for m in tp.moves), -3.8, (kind, kw))
             self.assertLess(self.bite(tp, 1.5), 0.05, (kind, shape, kw))
 

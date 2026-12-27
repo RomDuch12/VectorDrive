@@ -239,6 +239,8 @@ class RibbonEditor(QDialog):
         tabs = QGridLayout()                                 # sur plusieurs lignes : la fenêtre tient dans l'écran
         self.tab_checks: dict[str, QCheckBox] = {}
         hid = set(hidden(win.settings))
+        #: onglets masqués absents aujourd'hui (plugin pas chargé) : gardés masqués pour son retour
+        self.absent = [t for t in hidden(win.settings) if t not in self.builtin and t != tr('FAO')]
         for t in self.builtin:
             c = QCheckBox(t.replace('&', ''))
             c.setChecked(t not in hid)
@@ -323,13 +325,25 @@ class RibbonEditor(QDialog):
         self._fill_tabs(min(self.cur, len(self.tabs) - 1))
 
     # --- listes ---------------------------------------------------------------------------------
+    def keyPressEvent(self, ev) -> None:                          # noqa: N802 — API Qt
+        """Entrée dans le filtre : la première commande trouvée est choisie, prête pour « Ajouter → » (avant : la
+        fenêtre se fermait et validait le ruban)."""
+        if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.focusWidget() is self.filter:
+            ev.accept()
+            if self.commands.currentRow() < 0 and self.commands.count():
+                self.commands.setCurrentRow(0)
+            return
+        super().keyPressEvent(ev)
+
     def _fill_commands(self) -> None:
-        q = self.filter.text().strip().lower()
+        """Les commandes dont le nom, l'aide ou la clé contient le texte (sans casse ni accents)."""
+        from .template_picker import search_fold
+        q = search_fold(self.filter.text()).strip()
         self.commands.clear()
         for key, act in sorted(self.win.A.items(), key=lambda kv: kv[1].text().replace('&', '').lower()):
             label = act.text().replace('&', '')
             tip = act.toolTip() or ''
-            if q and q not in label.lower() and q not in tip.lower() and q not in key:
+            if q and not any(q in search_fold(x) for x in (label, tip, key)):
                 continue
             it = QListWidgetItem(act.icon(), label)
             it.setToolTip(tip)
@@ -464,11 +478,13 @@ class RibbonEditor(QDialog):
                 return None
         data = {'vectordrive_ruban': 1, 'onglets': self.result_tabs(), 'masques': self.hidden_tabs()}
         import pathlib
-        p = pathlib.Path(path)
-        tmp = p.with_suffix(p.suffix + '.tmp')
-        tmp.write_bytes(json.dumps(data, ensure_ascii=False, indent=1).encode('utf-8'))
-        tmp.replace(p)
-        return str(p)
+        from ..io.registry import write_whole_text
+        try:
+            write_whole_text(path, json.dumps(data, ensure_ascii=False, indent=1))
+        except OSError as ex:                            # dossier disparu, partage coupé, lecture seule : dit
+            QMessageBox.warning(self, tr('Exporter le ruban'), str(ex))
+            return None
+        return str(pathlib.Path(path))
 
     def import_file(self, path: str | None = None) -> int:
         """Onglets d'un fichier exporté à la place de ceux de la fenêtre (validé
@@ -491,6 +507,7 @@ class RibbonEditor(QDialog):
         if isinstance(data.get('masques'), list):
             for t, c in self.tab_checks.items():
                 c.setChecked(t not in data['masques'])
+            self.absent = [t for t in map(str, data['masques']) if t and t not in self.tab_checks and t != tr('FAO')]
         self._fill_tabs(0)
         return len(tabs)
 
@@ -514,7 +531,7 @@ class RibbonEditor(QDialog):
         return out
 
     def hidden_tabs(self) -> list[str]:
-        return [t for t, c in self.tab_checks.items() if not c.isChecked()]
+        return [t for t, c in self.tab_checks.items() if not c.isChecked()] + self.absent
 
     def accept(self) -> None:
         save_all(self.win.settings, self.result_tabs())

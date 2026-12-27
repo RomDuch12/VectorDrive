@@ -243,19 +243,36 @@ def axis_path(a: Point, b: Point, dashed: bool = False, scale: float = 0.25) -> 
 
 
 # --- propriétés de masse ----------------------------------------------------------------------------
+def _even_odd(points):
+    """La surface d'un contour selon la règle pair-impair ; s'il se croise (un huit, une étoile d'un seul trait), ses
+    morceaux entourés un nombre impair de fois."""
+    import shapely
+    from shapely.geometry import LinearRing, Polygon
+    poly = Polygon(points)
+    if poly.is_valid:
+        return poly
+    P = [(float(x), float(y)) for x, y in points]
+    sides = [(a, b) for a, b in zip(P, P[1:] + P[:1]) if a != b]
+
+    def inside(x, y):
+        return sum((y0 > y) != (y1 > y) and x < x0 + (y - y0) * (x1 - x0) / (y1 - y0)
+                   for (x0, y0), (x1, y1) in sides) % 2 == 1
+    faces = shapely.get_parts(shapely.polygonize([shapely.unary_union(LinearRing(points))]))
+    return shapely.unary_union([f for f in faces if inside(*f.representative_point().coords[0])])
+
+
 def mass_properties(path: Path, tol: float = 0.005) -> dict:
     """Aire, périmètre, centre de gravité, moments d'inertie (au centre de
     gravité, axes x et y, polaire) et rayons de giration ; les trous (sens
     opposé, règle pair-impair) sont retranchés."""
     import shapely
-    from shapely.geometry import Polygon
     polys = []
     per = 0.0
     for c in path.contours:
         P = _polyline(c, tol)
         per += sum(dist(a, b) for a, b in zip(P, P[1:]))
         if c.closed and len(P) >= 3:
-            polys.append(Polygon(P))
+            polys.append(_even_odd(P))
     if not polys:
         return {'area': 0.0, 'perimeter': per}
     level = polys                                    # pair-impair : trous retranchés ; deux à deux en arbre (le

@@ -139,6 +139,7 @@ class FacedZones(unittest.TestCase):
         first = S.compute_all(doc, setup)
         want = snap(first)
         self.assertTrue(any('dégagement bas' in w for tp in first for w in tp.warnings))
+        S.faced_clear()                                  # (sinon les liaisons déjà abaissées ne demandent plus rien)
         w = Watch()
         got = []
         with mock.patch.object(shapely, 'dwithin', w.wrap(shapely.dwithin)), \
@@ -243,6 +244,7 @@ KNOWN = {
     ('cam/advanced.py', '_vcarve'): (1, NEW),
     ('cam/advanced.py', '_shut_rings'): (1, NEW),
     ('cam/advanced.py', '_medial_axis'): (1, 'une partie par fil (`finish._axis_chains`)'),
+    ('cam/advanced.py', '_medial_axes'): (1, 'les formes d’un même appel, dans le fil qui les demande'),
     ('cam/advanced.py', 'narrow_axis'): (1, NEW),
     ('cam/advanced.py', '_emboss_inside'): (1, NEW),
     ('cam/finish.py', '_axis_chains'): (1, NEW),

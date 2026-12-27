@@ -25,7 +25,7 @@ défaire quand ses objets quittent le calque ou qu'il disparaît (`detach`,
 n'usinent jamais ceux d'une surface (`layer_filter`)."""
 from __future__ import annotations
 
-import numpy as np
+from .numpy_tard import np
 
 #: clé du calque d'une surface posée
 KEY = 'surface2d'
@@ -374,8 +374,11 @@ def attach(doc, op, layer) -> bool:
         if not float(getattr(op, 'z_start', 0.0) or 0.0):
             op.z_start = z
             op.safe_z = round(float(op.safe_z) - z, 4)    # le dégagement reste au-dessus du haut de la pièce
+            raised = True
+        else:                                          # cote déjà donnée : dégagement relevé seulement si l'opération
+            raised = rec['face'] is not None and float(op.safe_z) + z > 1e-9    # avait sa prise (version d'avant)
         if abs(float(op.z_start) - z) < 1e-9:
-            rec['z'], rec['safe_z'], rec['dz'] = z, float(op.safe_z), -z
+            rec['z'], rec['safe_z'], rec['dz'] = z, float(op.safe_z), -z if raised else 0.0
     op.surface2d = rec
     return True
 
@@ -394,7 +397,9 @@ def detach(op) -> bool:
         op.z_start = 0.0
         sz = rec.get('safe_z')
         if sz is not None and abs(float(op.safe_z) - float(sz)) < 1e-9:
-            op.safe_z = round(float(op.safe_z) - float(rec.get('dz') or 0.0), 4)
+            low = round(float(op.safe_z) - float(rec.get('dz') or 0.0), 4)
+            if low > 1e-9:                             # (dessin d'avant : relèvement noté à tort) sinon laissé haut
+                op.safe_z = low
     op.surface2d = {}
     return True
 

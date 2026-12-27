@@ -173,6 +173,43 @@ def earlier_ops(setup, op) -> list:
     return chain[:next((k for k, c in enumerate(chain) if c.id == op.id), 0)]
 
 
+def tool_before(ops, k: int, get=getattr):
+    """Le rang de l'opération de l'outil d'avant (`ref_tool_id`) d'un cône de gamme `ops[k]`, dont `cone_step` lit la
+    profondeur et ce qu'elle laisse : la plus proche avant lui qui a cet outil et les mêmes objets, sinon un objet en
+    commun, sinon celle juste avant lui si elle a cet outil. None : aucune (gamme uniforme). Jamais une opération
+    d'ailleurs qui a le même outil : le cône d'un logo croyait la fraise passée comme sur l'autre, et laissait de la
+    matière au fond (26/12) ; ni un détourage des mêmes objets avec la même fraise : il n'a pas vidé le fond. `get` :
+    la lecture d'un champ (`ops` : des opérations, ou leurs dictionnaires)."""
+    ref = get(ops[k], 'ref_tool_id', '')
+    if not ref:
+        return None
+
+    def same(a, b) -> bool:                              # objets nommés des deux côtés : un en commun ; sinon les
+        for f in ('items', 'sources'):                   # couleurs d'outil ; l'un nommé, l'autre non : peut-être
+            x, y = set(get(a, f, None) or ()), set(get(b, f, None) or ())
+            if x and y:
+                return bool(x & y)
+            if x or y:
+                return True
+        return True
+
+    def twin(a, b) -> bool:                              # tout groupé par outil : la sienne a exactement ses objets
+        return all(set(get(a, f, None) or ()) == set(get(b, f, None) or ()) for f in ('items', 'sources'))
+    before = [i for i in range(k - 1, -1, -1) if get(ops[i], 'tool_id', '') == ref
+              and get(ops[i], 'kind', '') in ('poche', 'reste', 'vcarve')]
+    near = min((i for i in before if same(ops[i], ops[k])), key=lambda i: (not twin(ops[i], ops[k]), -i), default=None)
+    return near if near is not None or k - 1 not in before else k - 1    # (un groupe, puis son contenu : à la suite)
+
+
+def before_state(ops, k: int, get=getattr):
+    """Ce qu'un cône de gamme `ops[k]` lit de l'opération de l'outil d'avant (`tool_before`), pour dire son parcours à
+    refaire quand elle change ; None : rien (ni cône de gamme, ni outil d'avant)."""
+    if get(ops[k], 'kind', '') != 'vcarve' or (get(ops[k], 'gamme_rule', 0) or 0) < 885:
+        return None
+    i = tool_before(ops, k, get)
+    return None if i is None else [float(get(ops[i], f, 0.0) or 0.0) for f in ('depth', 'stock', 'vcarve_offset')]
+
+
 def chain_toolpaths(doc, setup, op) -> list:
     """Gravure en relief, dans une gamme : les parcours des opérations actives passées avant `op` — ceux que
     `compute_all` ou le panneau ont déjà calculés (`strategies._CHAIN`), sinon calculés ici à la suite (chacune avec
@@ -339,7 +376,10 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
     prev = setup.tool(op.ref_tool_id) if op.ref_tool_id else None
     prev_is_cone = prev is not None and is_cone(prev)
     # l'opération de l'outil d'avant : sa profondeur et ce qu'elle a laissé. À défaut, celles d'une gamme uniforme
-    known = next((o for o in setup.operations[::-1] if prev is not None and o.tool_id == prev.id and o.id != op.id), None)
+    ops = list(setup.operations)
+    k = next((i for i, o in enumerate(ops) if o.id == op.id), None)
+    at = tool_before(ops, k) if k is not None and prev is not None else None
+    known = ops[at] if at is not None else None
     prev_depth = abs(known.depth) if known is not None and known.depth else depth
     prev_r = 0.0 if prev is None else prev.tip / 2 if prev_is_cone else prev.diameter / 2 if cmax is None else \
         S.cut_radius(known, prev) if known is not None else prev.radius_at(prev_depth)   # (relief : son rayon de
@@ -409,9 +449,10 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
         done = done_at(z)
         if done is not None and not prev_is_cone:
             # relevé dans TE13, cône profond à plusieurs passes : à une passe haute, la bande entre le contour et la paroi de la fraise n'est pas vidée,
-            # les passes suivantes l'enlèvent. Restent les angles
+            # les passes suivantes l'enlèvent. Restent les angles (la dernière n'en a pas : une fraise qui a laissé
+            # plus que prévu, sa surépaisseur montée à la main, et l'anneau restait plein, sans un mot : 26/12)
             arm = prev_stock - (off + rt)
-            if arm > 0:
+            if arm > 0 and z > cotes[-1] + 1e-9:
                 done = done.buffer(arm, quad_segs=qs)
         todo = inner if done is None or inner.is_empty else _overlay('difference', inner, done)
         todo = todo.buffer(-0.005).buffer(0.005)

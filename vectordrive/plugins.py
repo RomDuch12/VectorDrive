@@ -769,8 +769,8 @@ def _off_for_load() -> set[str]:
     vaut, partout, qu'au prochain démarrage."""
     pid, _sep, names = os.environ.get(ENV_OFF_SEEN, '').partition('|')
     try:
-        import multiprocessing
-        parent = multiprocessing.parent_process()
+        mp = sys.modules.get('multiprocessing')         # un processus de calcul l'a toujours chargé
+        parent = mp.parent_process() if mp is not None else None
     except Exception:                               # pragma: no cover
         parent = None
     if parent is not None and pid == str(parent.pid):

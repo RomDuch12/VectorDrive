@@ -26,7 +26,7 @@ import unicodedata
 from functools import lru_cache
 from types import SimpleNamespace
 
-import numpy as np
+from ..core.numpy_tard import np
 
 from . import troch_native
 from .model import Move, Operation, Rate, op_feed, troch_auto
@@ -77,9 +77,11 @@ THIN_TOOL, PUSH_THIN = 2.0, 75
 
 
 # --- géométrie d'une boucle ----------------------------------------------------------------
-# la moitié montante d'une boucle : l'engagement y est le plus grand
-_PHI = np.linspace(-math.pi, 0.0, 361)
-_COS, _SIN = np.cos(_PHI), -np.sin(_PHI)
+@lru_cache(maxsize=None)
+def half_loop() -> tuple:
+    """La moitié montante d'une boucle (cosinus et sinus de ses points) : l'engagement y est le plus grand."""
+    phi = np.linspace(-math.pi, 0.0, 361)
+    return np.cos(phi), -np.sin(phi)
 
 
 def engagement(ra: float, v: float, r: float, R: float) -> float:
@@ -89,10 +91,11 @@ def engagement(ra: float, v: float, r: float, R: float) -> float:
     lui vient d'être coupé par la boucle elle-même."""
     if v + r <= ra + 1e-12:
         return 0.0
-    x, y = v + r * _COS, r * _SIN
+    cos, sin = half_loop()
+    x, y = v + r * cos, r * sin
     d = np.maximum(np.hypot(x, y), 1e-12)
     t = np.where(d > ra, np.arccos(np.clip(((ra + R) ** 2 - d * d - R * R) / (2 * d * R), -1.0, 1.0)), 0.0)
-    lean = np.arcsin(np.clip(v * _SIN / d, -1.0, 1.0))   # entre « loin de la boucle d'avant » et « loin de la mienne »
+    lean = np.arcsin(np.clip(v * sin / d, -1.0, 1.0))    # entre « loin de la boucle d'avant » et « loin de la mienne »
     return math.degrees(float(np.minimum(2 * t, t + lean).max()))
 
 
@@ -586,14 +589,14 @@ class Clearing:
             i = self.add(x, y, max(r, 0.0), prev)
             self.at = i if d > q[2] + EPS else self.at
             return i
-        N, ang = troch_native.RING, troch_native.RING_ANG
+        N, (ang, cos, sin) = troch_native.RING, troch_native.ring()
         for own in (False, True):                        # secours : partir de la boucle d'avant seule
             case, n, i0, i1 = self.free_run(x, y, r, prev if own else None)
             if case == 0:
                 return self.add(x, y, r, prev)
             if case == 1:
                 continue
-            S = (x + r * troch_native.RING_COS[i0], y + r * troch_native.RING_SIN[i0])
+            S = (x + r * cos[i0], y + r * sin[i0])
             sweep = (N - n + 1) * 2 * math.pi / N if n > 1 else 2 * math.pi
             home = self.holder(S)
             if not own and self.pos is not None and not self.free_line(self.pos, S) and \
@@ -616,7 +619,8 @@ class Clearing:
         if got is not None:
             return got
         N = troch_native.RING
-        P = np.column_stack([x + r * troch_native.RING_COS, y + r * troch_native.RING_SIN])
+        _ang, cos, sin = troch_native.ring()
+        P = np.column_stack([x + r * cos, y + r * sin])
         if own is None:
             free = self.gap(P) <= EPS
             if free.all():

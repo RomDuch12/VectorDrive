@@ -9,6 +9,7 @@ panneaux. La composition est couverte d'une grille de panneaux ; chaque panneau 
 - **Parcours** : chaque mouvement d'usinage est coupé au bord du panneau, Z suivant la pente. Sans chevauchement, ce qui
   est posé exactement sur une frontière n'appartient qu'à un panneau : rien n'est usiné deux fois. Un arc entièrement
   dans le panneau reste un arc ; coupé, il est aplati. À chaque coupure l'outil descend droit, à l'avance de plongée.
+  Un taraudage à la fraise n'est jamais coupé : le filet entier va au panneau de l'axe de son trou, comme son cycle.
 - **Liaisons** : refaites par le haut, en rapide, à la hauteur la plus haute du parcours d'origine : la liaison basse
   d'un parcours sur zone surfacée peut ne plus être au-dessus de la bonne zone.
 - **Rapport** : à côté des programmes, en clair, l'origine et la taille de chaque panneau, le déplacement de la plaque
@@ -19,9 +20,9 @@ from __future__ import annotations
 import copy
 import math
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from .model import Move, arc_points
+from .model import Move, arc_points, arc_sweep
 
 EPS = 1e-6
 #: premier panneau et sens : bas gauche ou haut gauche, par rangées ou par colonnes
@@ -110,15 +111,25 @@ def plan(bounds, width: float, height: float, overlap: float = 0.0, order: str =
     return out
 
 
+def _arc_extremes(prev, m: Move) -> list:
+    """Les points de l'arc `prev` → `m` les plus à gauche, à droite, en bas et en haut du cercle, ceux qu'il passe."""
+    r, a0, sweep = arc_sweep(prev, m)
+    low, high = sorted((a0, a0 + sweep))
+    quarter = math.pi / 2
+    return [(m.cx + r * math.cos(k * quarter), m.cy + r * math.sin(k * quarter))
+            for k in range(math.ceil(low / quarter), math.floor(high / quarter) + 1)]
+
+
 def path_bounds(toolpaths) -> tuple[float, float, float, float] | None:
-    """Cadre de ce qui est usiné : les mouvements hors rapides, cycles de trous compris."""
+    """Cadre de ce qui est usiné : les mouvements hors rapides, cycles de trous compris. Les arcs en entier : lus par
+    leurs cordes, un cadre plus étroit de quelques centièmes coupait chaque boucle d'un trochoïdal qui le touche."""
     xs, ys = [], []
     for tp in toolpaths:
         prev = None
         for m in tp.moves:
             if m.kind != 'rapid' and prev is not None:
-                pts = arc_points(prev, m, 0.05) if m.is_arc else [(m.x, m.y, m.z)]
-                for p in [prev, *pts]:
+                pts = _arc_extremes(prev, m) if m.is_arc else []
+                for p in (prev, *pts, (m.x, m.y)):
                     xs.append(p[0])
                     ys.append(p[1])
             prev = (m.x, m.y, m.z)
@@ -260,18 +271,45 @@ def _straddles(c, p: Panel) -> bool:
     return touches and (x1 < p.x1 - EPS or x2 > p.x2 + EPS or y1 < p.y1 - EPS or y2 > p.y2 + EPS)
 
 
-def cut_path(tp, p: Panel, shared: bool = True, tol: float = 0.01):
+def _whole_threads(tp, p: Panel, shared: bool) -> list | None:
+    """Les filets d'un taraudage dont l'axe est dans le panneau, chacun en entier : [mouvements…] ; None : un filet ne
+    se reconnaît pas (coupé au bord, comme les autres parcours). Coupé en deux, la fraise descendait droit au milieu du
+    filet, engagée dans la paroi (26/12)."""
+    from .post import _helix_center
+    parts, prev = [], None
+    for m in tp.moves:                                   # un trou par traversée rapide
+        if prev is None or m.kind == 'rapid' and math.hypot(m.x - prev.x, m.y - prev.y) > EPS:
+            parts.append([])
+        parts[-1].append(m)
+        prev = m
+    kept = []
+    for part in parts:
+        if all(m.kind == 'rapid' for m in part):
+            continue
+        axis = _helix_center(part)
+        if axis is None or part[0].kind != 'rapid':
+            return None
+        if _inside(axis, p) and not (shared and _neighbour_owns(axis, axis, p)):
+            kept.append(part)
+    return kept
+
+
+def cut_path(tp, p: Panel, shared: bool = True, tol: float = 0.01, thread: bool = False):
     """Copie du parcours réduite au panneau, None si rien n'y tombe. Les trous en cycle suivent les mouvements :
     un post-processeur écrit l'un ou l'autre. Une forme à cheval sur le bord : ses mouvements coupés, sans cycle (il
-    usinerait la forme entière, hors du panneau)."""
-    found = chains(tp.moves, p, shared, tol) if tp.moves else []
+    usinerait la forme entière, hors du panneau). `thread` : un taraudage, ses filets restent entiers."""
+    whole = _whole_threads(tp, p, shared) if thread and tp.moves else None
+    found = whole if whole is not None else chains(tp.moves, p, shared, tol) if tp.moves else []
     cycles = [c for c in tp.cycles or [] if not _is_real_cycle(c) or _keeps_cycle(c, p, shared)]
     if tp.moves and any(_is_real_cycle(c) and _straddles(c, p) for c in tp.cycles or []):
         cycles = [c for c in cycles if not _is_real_cycle(c)]
     if not found and not any(_is_real_cycle(c) for c in cycles):
         return None
     c = copy.copy(tp)
-    c.moves = relinked(found, safe_height(tp)) if found else []
+    safe = safe_height(tp) if found else 0.0
+    c.moves = relinked(found, safe) if whole is None else \
+        [q for part in whole for q in (replace(part[0], z=safe), *part[1:], *(
+            [Move('rapid', part[-1].x, part[-1].y, safe)] if part[-1].z < safe - EPS else ()))]
     c.cycles = cycles
     c.uid = uuid.uuid4().hex[:12]
     c.unfaced = None
@@ -285,9 +323,9 @@ def _is_real(tp) -> bool:
     return bool(tp.moves) or any(_is_real_cycle(c) for c in tp.cycles or [])
 
 
-def split(toolpaths, panels: list[Panel], overlap: float = 0.0, tol: float = 0.01) -> dict[int, list]:
+def split(toolpaths, panels: list[Panel], overlap: float = 0.0, tol: float = 0.01, threads=()) -> dict[int, list]:
     """{rang : parcours du panneau} ; liste vide pour un panneau où rien ne tombe. Ce qui n'usine rien (arrêts, consignes)
-    reste à sa place dans chaque programme."""
+    reste à sa place dans chaque programme. `threads` : les opérations de taraudage (identifiants)."""
     shared = overlap <= EPS
     out = {}
     for p in panels:
@@ -296,7 +334,7 @@ def split(toolpaths, panels: list[Panel], overlap: float = 0.0, tol: float = 0.0
             if not _is_real(tp):
                 got.append(tp)
                 continue
-            c = cut_path(tp, p, shared, tol)
+            c = cut_path(tp, p, shared, tol, tp.op_id in threads)
             if c is not None:
                 got.append(c)
                 any_cut = True

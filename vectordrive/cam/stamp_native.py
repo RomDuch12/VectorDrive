@@ -47,6 +47,12 @@ def tool_of(tool):
     return nt
 
 
+def reach_of(reach):
+    """`simulate.cut_radius_of` pour le moteur natif (`TileMap.keeps`), ou None : moteur d'avant ces questions."""
+    table = getattr(reach, 'table', None)
+    return NATIVE.StampReach(*table) if table and hasattr(NATIVE, 'StampReach') else None
+
+
 def _make(tool, kind: str, r: float):
     """Les cotes du profil, calculées comme dans `tool_profile` (mêmes opérations Python)."""
     if kind == 'boule':

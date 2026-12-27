@@ -28,6 +28,11 @@ KEYS = tuple(k for k, _ in COLUMNS)
 SHOWN = ('name', 'diameter', 'cut_length', 'vendor', 'ref')
 #: colonnes de vitesse : le libellé, et l'unité de leur titre en très petit dessous (`UnitHeader`)
 UNIT_KEYS = ('spindle', 'feed', 'finish_feed', 'plunge', 'ramp_feed')
+#: largeur d'office des colonnes étroites, en chiffres (avant : 100 px chacune ; à 150 %, le nom n'avait plus de place)
+DIGITS = {'diameter': 6, 'number': 5, 'cut_length': 6, 'stickout': 6, 'flutes': 4, 'angle': 6, 'spindle': 7, 'feed': 7,
+          'finish_feed': 7, 'plunge': 7, 'ramp_feed': 7, 'step_down': 6, 'stepover': 6, 'vendor': 11, 'ref': 11}
+#: la colonne du nom, étirée, ne passe pas sous cette largeur (en chiffres) : la liste défile plutôt
+NAME_DIGITS = 28
 #: taille de l'unité sous le libellé : part de la police de l'en-tête, et plancher (points)
 UNIT_SCALE, UNIT_MIN_PT = 0.68, 5.5
 
@@ -53,6 +58,29 @@ class UnitHeader(QHeaderView):
         super().__init__(Qt.Orientation.Horizontal, parent)
         self.units = set(units)
         self._unit_fonts = None                     # (police de l'en-tête, police de l'unité, sa mesure)
+        #: largeur au moins de la première colonne, qui prend la place libre (0 : sans plancher) — voir `install`
+        self.name_min = 0
+        self._fitting = False
+        self.sectionResized.connect(lambda *_a: self.fit_name())
+
+    def fit_name(self) -> None:
+        """La première colonne prend la place que les autres laissent ; quand il n'en reste pas `name_min`, elle garde
+        cette largeur et la liste défile (avant : écrasée à quelques lettres, les outils n'avaient plus de nom). Réglée
+        ici, pas par le mode « étiré » de Qt : passer de l'un à l'autre abîme la disposition retenue."""
+        if not self.name_min or self._fitting or not self.count():
+            return
+        self._fitting = True
+        try:
+            others = sum(self.sectionSize(c) for c in range(1, self.count()) if not self.isSectionHidden(c))
+            if self.sectionResizeMode(0) != QHeaderView.ResizeMode.Fixed:
+                self.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+            self.resizeSection(0, max(self.name_min, self.viewport().width() - others))
+        finally:
+            self._fitting = False
+
+    def resizeEvent(self, ev) -> None:                              # noqa: N802 — API Qt
+        super().resizeEvent(ev)
+        self.fit_name()
 
     def _unit(self) -> tuple:
         """(police de l'unité, sa QFontMetrics), gardées tant que la police de l'en-tête ne change pas."""
@@ -241,9 +269,25 @@ def install(tree, settings=None, key: str = '', shown=SHOWN) -> None:
         if not ok or h.count() != len(COLUMNS):
             h.restoreState(default)
         h.setSectionHidden(0, False)
+    if all(h.sectionSize(c) == h.defaultSectionSize() for c in range(1, len(KEYS)) if not h.isSectionHidden(c)):
+        natural_widths(h)                                # jamais réglées à la main : à leur contenu
+    h.name_min = h.fontMetrics().horizontalAdvance('0' * NAME_DIGITS)
+    h.fit_name()
     if settings is not None and key:
         h.sectionMoved.connect(lambda *_a: remember(tree, settings, key))
         h.sectionResized.connect(lambda *_a: remember(tree, settings, key))
+
+
+def natural_widths(h) -> None:
+    """Chaque colonne étroite à la largeur de son titre ou de ses valeurs (`DIGITS`)."""
+    fm = h.fontMetrics()
+    for c, k in enumerate(KEYS):
+        if k in DIGITS:
+            hidden = h.isSectionHidden(c)                # (une colonne cachée retient aussi la sienne)
+            w = max(h.sectionSizeFromContents(c).width() + 14, fm.horizontalAdvance('0' * DIGITS[k]) + 12)
+            h.setSectionHidden(c, False)
+            h.resizeSection(c, w)
+            h.setSectionHidden(c, hidden)
 
 
 def remember(tree, settings, key: str) -> None:

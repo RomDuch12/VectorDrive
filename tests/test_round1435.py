@@ -366,8 +366,8 @@ class Leaving(Base):
         ticks, state = [], []
 
         def slow(*_a, **_k):
-            for i in range(400):
-                P.step(i, 400)
+            for i in range(4000):
+                P.step(i, 4000)
                 time.sleep(0.01)
             raise AssertionError('pas annulé')
         beat = QTimer()
@@ -375,7 +375,12 @@ class Leaving(Base):
         beat.start(20)
         x = self.window(prepare=False)
 
+        limit = time.monotonic() + 20
+
         def stop():
+            if x.bars['controle'].value() <= 0 and time.monotonic() < limit:    # pas encore affiché : poste chargé
+                QTimer.singleShot(20, stop)
+                return
             state.append((x.bars['controle'].value() > 0, x.go.isEnabled(), x.cancel.isEnabled(),
                           x.lets(x.cancel, QEvent(QEvent.Type.MouseButtonPress)),
                           x.lets(x.go, QEvent(QEvent.Type.MouseButtonPress))))
@@ -396,15 +401,22 @@ class Leaving(Base):
         x = self.window()
         x.edit.setText(str(self.dir / 'p.nc'))
         from vectordrive.cam import post
-        real, seen = post.write_text, []
+        import threading
+        real, seen, begun, asked = post.write_text, [], threading.Event(), threading.Event()
+        limit = time.monotonic() + 20
 
-        def slow(path, *a, **k):
-            time.sleep(0.3)
+        def slow(path, *a, **k):                                         # l'écriture dure jusqu'à la demande d'arrêt
+            begun.set()
+            asked.wait(20)
             return real(path, *a, **k)
 
         def press():
+            if not begun.is_set() and time.monotonic() < limit:          # le programme se calcule encore
+                QTimer.singleShot(20, press)
+                return
             seen.append(x.cancel.isEnabled())
             x.reject()
+            asked.set()
         QTimer.singleShot(150, press)
         with mock.patch.object(post, 'write_text', slow):
             x.write()

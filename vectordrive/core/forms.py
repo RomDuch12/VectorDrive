@@ -219,6 +219,7 @@ class Arrow:
         hl = min(hl, L / (2 if self.double else 1))
         sw = min(max(abs(self.shaft_width), 0.01), hw) / 2
         k = min(max(self.notch, 0.0), 0.9) * hl if self.style == 'standard' else 0.0
+        k = min(k, 0.95 * hl * (1 - 2 * sw / hw))       # au-delà, la queue sortirait de la pointe : contour croisé
         x0 = {'depart': 0.0, 'centre': -L / 2, 'pointe': -L}.get(self.anchor, 0.0)
         x1 = x0 + L
         if self.style == 'filaire':
@@ -234,6 +235,9 @@ class Arrow:
             else:
                 pts += [(x0, sw), (x0, -sw)]
             pts += [(x1 - hl + k, -sw), (x1 - hl, -hw / 2)]
+            if self.double and k < 1e-9 and 2 * hl > L - 1e-9:
+                # deux pointes sans queue : un losange, sans trait aller et retour au milieu
+                pts = [(x1, 0.0), (x1 - hl, hw / 2), (x0, 0.0), (x1 - hl, -hw / 2)]
             p = Path([geom.polyline(pts, closed=True)])
         return p.transformed(_place(self.x, self.y, self.angle))
 
@@ -491,6 +495,41 @@ def signature(path: Path) -> list:
     return [sum(len(c.segments) for c in path.contours), *[round(v, 4) for v in bb]]
 
 
+def _run(path: Path) -> float:
+    """Longueur de la ligne des points et des poignées, et leurs distances au coin de la boîte : elle change quand un
+    nœud bouge sans changer la boîte (le coin d'un rectangle rentré, le creux d'une étoile, un nœud d'un anneau : là, la
+    longueur seule ne bougeait presque pas)."""
+    x0, y0 = (path.bbox() or (0.0, 0.0))[:2]
+    hypot, total = math.hypot, 0.0
+    for c in path.contours:
+        for s in c.segments:
+            q = s.controls()
+            px, py = q[0]
+            for x, y in q:
+                total += hypot(x - px, y - py) + hypot(x - x0, y - y0)
+                px, py = x, y
+    return total
+
+
+def _stamp(d: dict, path: Path) -> dict:
+    """Les paramètres `d`, avec l'empreinte du tracé qu'ils décrivent."""
+    d['sig'] = signature(path)
+    d['run'] = round(_run(path), 4)
+    return d
+
+
+def describes(d: dict, path: Path) -> bool:
+    """Les paramètres gardés `d` décrivent-ils encore ce tracé ? (`run` manque dans les dessins d'avant.)"""
+    sig, now = list(d.get('sig') or []), signature(path)
+    try:
+        if len(sig) != len(now) or sig[0] != now[0] or any(abs(a - b) > 1.5e-4 for a, b in zip(sig[1:], now[1:])):
+            return False
+        run = d.get('run')
+        return run is None or abs(float(run) - _run(path)) <= 1e-3
+    except (TypeError, ValueError):
+        return False
+
+
 def to_dict(spec) -> dict:
     return asdict(spec)
 
@@ -509,7 +548,7 @@ def from_dict(d: dict):
 def attach(shape, spec) -> None:
     """Tracé recalculé d'après `spec`, paramètres gardés sur l'objet."""
     shape.path = spec.build()
-    shape.extra = {**shape.extra, KEY: {**to_dict(spec), 'sig': signature(shape.path)}}
+    shape.extra = {**shape.extra, KEY: _stamp(to_dict(spec), shape.path)}
 
 
 def make(spec, tool: int = 0):
@@ -524,7 +563,7 @@ def spec_of(shape):
     d = getattr(shape, 'extra', {}).get(KEY)
     if not isinstance(d, dict) or getattr(shape, 'path', None) is None:
         return None
-    if list(d.get('sig') or []) != signature(shape.path):
+    if not describes(d, shape.path):
         return None                                   # retouchée : une courbe ordinaire
     return from_dict(d)
 
@@ -557,6 +596,8 @@ def transformed(d: dict, m, new_path: Path) -> dict | None:
             spec.x, spec.y = m.apply((spec.x, spec.y))
         if hasattr(spec, 'angle'):                       # (le cercle n'en a pas)
             spec.angle = (rot - spec.angle) if mirror else (spec.angle + rot)
+            if mirror and isinstance(spec, Marker) and int(spec.look) % 10 == 9:
+                spec.angle += 180.0                      # le triangle : son axe est debout, pas couché
             spec.angle = (spec.angle + 180.0) % 360.0 - 180.0
         for name in ('width', 'height', 'diameter', 'radius', 'size', 'rounding', 'r_out', 'r_in', 'length', 'module', 'bore',
                      'head_length',
@@ -569,9 +610,7 @@ def transformed(d: dict, m, new_path: Path) -> dict | None:
             spec.clockwise = not spec.clockwise
         if isinstance(spec, Sector) and mirror:
             spec.start, spec.sweep = -spec.start, -spec.sweep
-    out = to_dict(spec)
-    out['sig'] = signature(new_path)
-    return out
+    return _stamp(to_dict(spec), new_path)
 
 
 # --- géométrie --------------------------------------------------------------------------------------

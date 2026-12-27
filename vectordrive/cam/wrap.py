@@ -294,13 +294,20 @@ class PartStock:
         return self.heights(x, y) > -1e8
 
 
+def _round_key(op) -> tuple:
+    """La pièce ronde d'une opération ; le second rayon et la longueur d'un cône ne comptent pas pour un cylindre (ils
+    restent dans l'opération quand on change d'enroulement)."""
+    w = Wrap.of(op)
+    return (w.mode, w.radius, w.origin) + ((w.radius2, w.length) if w.cone else ())
+
+
 def round_stock(ops, plate=None, origin=None):
     """Le brut d'opérations toutes enroulées sur la même pièce ronde, ou projetées sur la même pièce modelée ; None
     sinon."""
     ops = [o for o in ops if o is not None and getattr(o, 'kind', '') != 'instruction']
     if not ops or any(surface_of(o) is None for o in ops):
         return None
-    if len({repr(Wrap.of(o)) if is_round(o) else repr(_part_key(o)) for o in ops}) > 1:
+    if len({_round_key(o) if is_round(o) else _part_key(o) for o in ops}) > 1:
         return None
     op = max(ops, key=lambda o: float(getattr(o, 'z_start', 0.0) or 0.0))
     return RoundStock(op, plate, origin) if is_round(op) else PartStock(op, origin)
@@ -484,6 +491,54 @@ def apply(moves: list[Move], wrap: Wrap, safe_z: float, tol: float = 0.01, tool=
         out.append(mapped(m.kind, m.x, m.y, m.z, high, m.fin))
         prev = (m.x, m.y, m.z, high)
     return out, warnings
+
+
+def side_bite(moves: list, wrap: Wrap, safe_z: float, r: float, edges, least: float = 0.1) -> float:
+    """Ce que la fraise de rayon `r`, restée verticale, coupe de côté au-delà du trait enroulé (mm, au pire ; 0 sous
+    `least`). `moves` et le trait (`edges()` : ses côtés, N × 2 points) à plat. Vus de dessus, le trait et le centre de
+    l'outil se rapprochent là où la pièce est en pente, l'outil ne rétrécit pas. Compté seulement où son bout touche la
+    pièce : du côté qui descend, celui d'une poche peu profonde passe au-dessus. Un décalage voulu à plat n'est pas
+    compté."""
+    import numpy as np
+    import shapely
+
+    def laid(q):
+        u, s = (q[:, 0], q[:, 1]) if wrap.mode.endswith('_y') else (q[:, 1], q[:, 0])
+        R = wrap.radius_at(s)
+        return wrap.origin + R * np.sin(wrap.angle(u)), s, R * np.cos(wrap.angle(u)) - wrap.radius
+    M = np.array([(m.x, m.y, m.z, m.kind != 'rapid' and m.z < safe_z - 1e-9) for m in moves], dtype=float)
+    on = M[1:, 3] > 0
+    a, b = M[:-1, :3][on], M[1:, :3][on]
+    P = np.concatenate([a + f * (b - a) for f in (0.02, 0.5, 0.98)])     # (dans un angle, deux côtés aussi près)
+    u, s = (P[:, 0], P[:, 1]) if wrap.mode.endswith('_y') else (P[:, 1], P[:, 0])
+    t = np.minimum(np.abs(wrap.angle(u)) + r / wrap.radius, math.pi / 2)
+    lean = abs(wrap.radius2 - wrap.radius) / wrap.length if wrap.cone else 0.0
+    most = r * (1 - wrap.radius_at(s) / wrap.radius * np.cos(t) + lean * np.sin(t))     # jamais plus, à cet endroit
+    order = np.argsort(-most, kind='stable')
+    order = order[most[order] > least]
+    if not len(order) or not len(sides := edges()):
+        return 0.0
+    tree, worst = shapely.STRtree(shapely.linestrings(sides)), least
+    for k in range(0, len(order), 4096):                 # du plus en pente au plus plat
+        now = order[k:k + 4096]
+        if most[now[0]] <= worst:
+            break
+        q = P[now]
+        near = tree.nearest(shapely.points(q[:, :2]))
+        a, v = sides[near, 0], sides[near, 1] - sides[near, 0]
+        at = np.clip(((q[:, :2] - a) * v).sum(1) / np.maximum((v * v).sum(1), 1e-18), 0.0, 1.0)
+        line = a + v * at[:, None]
+        (u0, s0, z0), (u1, s1) = laid(q), laid(line)[:2]
+        low = np.hypot(u1 - u0, s1 - s0)                 # de l'outil au trait, vus de dessus
+        far = np.minimum(r, np.hypot(*(q[:, :2] - line).T))      # le bord de l'outil
+        for f in np.linspace(1.0, 0.0, 16, endpoint=False):
+            d = low + f * (far - low)
+            e = d / np.maximum(low, 1e-9)
+            R, x = wrap.radius_at(s0 + e * (s1 - s0)), u0 + e * (u1 - u0) - wrap.origin
+            z = np.sqrt(np.maximum(R * R - x * x, 0.0)) - wrap.radius
+            hit = (low > 1e-6) & (np.abs(x) < R) & (z > z0 + q[:, 2] + 0.01)
+            worst = max(worst, float((d - low)[hit].max(initial=0.0)))
+    return worst if worst > least else 0.0
 
 
 class SurfaceMap:

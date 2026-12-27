@@ -786,7 +786,10 @@ def dialog_class():
                 super().reject()
 
         def keyPressEvent(self, ev) -> None:              # noqa: N802 (API Qt)
-            if self.embedded and ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.focusWidget() is self.filter:
+                ev.accept()                              # Entrée dans le filtre : la première commande montrée est
+                self.select_first()                      # choisie (avant : la fenêtre se fermait par OK)
+            elif self.embedded and ev.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
                 ev.accept()                              # Entrée dans la page : pas d'OK de toutes les options
             elif self.embedded:
                 QWidget.keyPressEvent(self, ev)          # Échap : à la fenêtre des options
@@ -865,8 +868,23 @@ def dialog_class():
             self.refresh()
 
         def _row_key(self):
+            """La commande choisie ; None, et c'est dit : aucune, ou cachée par le filtre, la vue ou la touche cherchée
+            (jamais un raccourci changé sur une ligne qu'on ne voit pas)."""
             r = self.table.currentRow()
-            return self.table.item(r, 0).data(Qt.ItemDataRole.UserRole) if r >= 0 else None
+            if r < 0 or self.table.isRowHidden(r):
+                self.info.setText(tr('Choisissez d’abord une commande dans la liste'))
+                return None
+            return self.table.item(r, 0).data(Qt.ItemDataRole.UserRole)
+
+        def select_first(self) -> bool:
+            """La première commande montrée, choisie (celle déjà choisie le reste si elle se voit)."""
+            r = self.table.currentRow()
+            if r < 0 or self.table.isRowHidden(r):
+                r = next((i for i in range(self.table.rowCount()) if not self.table.isRowHidden(i)), -1)
+            if r < 0:
+                return False
+            self.table.selectRow(r)
+            return True
 
         def select_key(self, key: str) -> bool:
             for r in range(self.table.rowCount()):

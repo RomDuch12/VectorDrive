@@ -56,14 +56,15 @@ class Top(float):
 def crest(tool) -> float:
     """Hauteur au plus des crêtes que cet outil laisse entre deux passes d'un surfaçage (mm) : 0 pour un outil plat ; à
     la boule, au cône ou à l'outil de forme, son profil à mi-pas (le vrai pas, passes entières, est plus petit).
-    `inf` : les passes ne se touchent pas."""
+    `inf` : les passes ne se touchent pas, il reste des bandes de brut."""
     import numpy as np
     from .advanced import tool_profile
     from .simulate import drill_cone
+    from .strategies import face_step
+    step = face_step(tool)                               # (d'un foret, le sien : son cône d'image n'en a pas)
     tool = drill_cone(tool)
     if tool.kind not in ('boule', 'conique', 'profil'):
-        return 0.0
-    step = max(0.05, (tool.stepover or 0.4) * tool.diameter)     # (celui de `strategies._face_box`)
+        return 0.0 if step <= tool.diameter + 1e-6 else math.inf
     return float(tool_profile(tool, np.array([step / 2]))[0])
 
 

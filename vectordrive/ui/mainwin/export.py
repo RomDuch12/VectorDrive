@@ -219,6 +219,7 @@ class ExportMixin:
         if comp is not None:
             msg += tr(' (+ {0} : {1})').format(comp.name, ', '.join(why))
         elif not path.lower().endswith('.vdz'):
+            msg += ''.join(' — ' + w for w in why)       # un compagnon périmé, resté à côté
             from ...cam.fixture import is_plate_layer, is_program_layer
             if any(is_plate_layer(L) for L in doc.layers):   # compagnon désactivé (Options) : gardée nulle part
                 msg += ' — ' + tr('plaque de reprise non enregistrée : seul un VDZ, ou le compagnon, la garde')

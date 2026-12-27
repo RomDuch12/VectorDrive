@@ -14,6 +14,7 @@ de VectorDrive (un autre logiciel sur le port) n'est jamais recopiée : le pont 
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -28,6 +29,8 @@ OFFLINE = ('VectorDrive is not running, or its local MCP server is off. Ask the 
            'tick "Start the local MCP server with VectorDrive" in Options (F10) > General > Assistant (MCP server).')
 LATE = ('VectorDrive did not answer in time. The change may or may not have been made: read the drawing '
         '(list_objects) before trying again.')
+CUT = ('The connection to VectorDrive was cut before its answer (closed, or restarted?). The change may or may not '
+       'have been made: once VectorDrive is open again, read the drawing (list_objects) before trying again.')
 OTHER_SETTINGS = ('VectorDrive refused the token: this bridge and the running VectorDrive do not use the same '
                   'settings (two installations, or a portable copy and an installed one?). Ask the user to copy the '
                   'Claude Desktop entry again from the VectorDrive that is running.')
@@ -68,6 +71,19 @@ class NotOurs(Exception):
 
 def _timed_out(ex: BaseException) -> bool:
     return isinstance(ex, TimeoutError) or isinstance(getattr(ex, 'reason', None), TimeoutError)
+
+
+def _cut(ex: BaseException, line: str) -> bool:
+    """La connexion s'est coupée après l'envoi d'un appel d'outil (urllib rend ces erreurs telles quelles ; avant
+    l'envoi, dans une `URLError`) : il a pu être fait — jamais dit « VectorDrive n'est pas lancé » (26/12)."""
+    if not isinstance(ex, (ConnectionResetError, ConnectionAbortedError, http.client.IncompleteRead)):
+        return False
+    try:
+        message = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    return any(isinstance(m, dict) and m.get('method') == 'tools/call'
+               for m in (message if isinstance(message, list) else [message]))
 
 
 class Bridge:
@@ -126,6 +142,8 @@ class Bridge:
         except Exception as ex:                          # noqa: BLE001 — absent, arrêté, autre logiciel, coupé
             if _timed_out(ex):
                 return self._errors(line, INTERNAL_ERROR, LATE)
+            if _cut(ex, line):
+                return self._errors(line, INTERNAL_ERROR, CUT)
             try:
                 return self.offline.handle_text(line)
             except Exception:                            # noqa: BLE001 — le pont ne s'arrête pas pour un message

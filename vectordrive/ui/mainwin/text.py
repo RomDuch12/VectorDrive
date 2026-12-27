@@ -17,8 +17,9 @@ class TextMixin:
     et remplacer."""
 
     def _texts(self) -> list:
+        """Les textes choisis, sinon tous ceux qui se voient et ne sont pas verrouillés (`free_items`)."""
         return [t for t in _leaves(self.canvas.selection) if isinstance(t, Text)] or \
-            [t for t in self.canvas.doc.iter_leaves() if isinstance(t, Text)]
+            [t for t in _leaves(self.free_items()) if isinstance(t, Text)]
 
     def variables_dialog(self, exec_dialog: bool = True):
         """Variables (TypeEdit : Saisie de variables) ; validé : tableau gardé
@@ -587,8 +588,9 @@ class TextMixin:
     #: au-delà, les textes sont remis en page dans un fil, avec Annuler
     RETEXT_THREAD = 200
 
-    def _retext(self, changes: list) -> bool:
-        """Applique [(texte, nouvelle chaîne)] : remis en page à la même place. Faux si c'est annulé (rien n'a changé)."""
+    def _retext(self, changes: list, marks: list = ()) -> bool:
+        """Applique [(texte, nouvelle chaîne)] : remis en page à la même place. Faux si c'est annulé (rien n'a changé).
+        `marks` : [(texte, sa casse initiale)], notées avec, donc rendues par Défaire (26/12 : elles restaient)."""
         from ...core import memory, progress
         from ...core import text as TX
         from ...core.document import drop_source_object, struct_copy
@@ -626,6 +628,8 @@ class TextMixin:
             for (t, _s), c in zip(changes, done):
                 t.__dict__.update(c.__dict__)            # (le même objet, avec son nouveau texte)
             self.canvas.keep_entries(ready)
+        for t, src in marks:
+            t.extra['case_source'] = src
         self.canvas.invalidate()
         self._on_selection()
         self._on_doc_changed()
@@ -662,17 +666,12 @@ class TextMixin:
         m = {'upper': 'majuscules', 'lower': 'minuscules', 'words': 'mots'}[mode]
         changes = [(t, change_case(t.text, m)) for t in self._texts()]
         changes = [(t, s) for t, s in changes if s != t.text]
-        before = []
+        marks = []
         for t, _s in changes:                            # pour la casse initiale ; retouché depuis, le texte repart de là
             src = t.extra.get('case_source')
             if not (isinstance(src, str) and src.lower() == t.text.lower()):
-                before.append((t, src))
-                t.extra['case_source'] = t.text
-        if not self._retext(changes):                    # annulé : rien n'a changé, cette marque non plus
-            for t, src in before:
-                t.extra.pop('case_source', None)
-                if src is not None:
-                    t.extra['case_source'] = src
+                marks.append((t, t.text))
+        if not self._retext(changes, marks):             # annulé : rien n'a changé
             return 0
         self.statusBar().showMessage(tr('{0} texte(s) modifié(s)').format(len(changes)), 5000)
         return len(changes)
@@ -798,17 +797,19 @@ class TextMixin:
         return dlg
 
     def texts_in(self, scope: str) -> list:
-        """Les textes de 'selection', 'layer' (le plan actif) ou 'all' (tous les plans)."""
+        """Les textes de 'selection', 'layer' (le plan actif) ou 'all' (tous les plans, masqués compris), sauf les
+        verrouillés."""
         doc = self.canvas.doc
-        pool = {'selection': self.canvas.selection, 'layer': doc.active_layer.items}.get(
-            scope, [it for L in doc.layers for it in L.items])
+        pool = self.canvas.selection if scope == 'selection' else [
+            it for L in ([doc.active_layer] if scope == 'layer' else doc.layers) if not L.locked
+            for it in L.items if not it.locked]
         return [t for t in _leaves(pool) if isinstance(t, Text)]
 
     def find_replace_dialog(self, exec_dialog: bool = True):
         """La fenêtre Rechercher / remplacer. Rend ce qui a été changé (voir `replace_in_texts`) ; None : rien."""
         from ..find_replace_dialog import FindReplaceDialog
         title = tr('Rechercher / remplacer')
-        if not self._texts():
+        if not self.texts_in('selection') and not self.texts_in('all'):
             QMessageBox.information(self, title, tr('Aucun texte.'))
             return None
         dlg = FindReplaceDialog(self, self.texts_in, bool(self.texts_in('selection')),

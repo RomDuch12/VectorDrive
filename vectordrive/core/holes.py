@@ -27,7 +27,9 @@ class HoleSpec:
 
 
 def is_hole(item: Item) -> bool:
-    return isinstance(item, Shape) and 'trou' in item.extra
+    """Un trou encore rond : retouché au point ou étiré, ce n'est plus qu'une forme (le régler en refaisait un cercle
+    de 4 mm)."""
+    return isinstance(item, Shape) and 'trou' in item.extra and circle_of(item) is not None
 
 
 def circle_of(item: Item) -> tuple[float, float, float] | None:

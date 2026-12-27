@@ -4976,12 +4976,19 @@ class LiquifyTool(Tool):
         self._base = None           # (réglages, force réglée) pendant un geste : la pression la change (round rtab)
 
     def _targets(self) -> list:
+        """Les formes choisies ; sans sélection, celles qu'on voit et qu'on peut sélectionner (ni cachées, ni
+        verrouillées, ni d'un calque qui n'est pas montré)."""
         from ..core import solids as SO
         from .canvas import _leaves
         sel = list(_leaves(self.c.selection))
         if not sel:
-            sel = [it for L in self.c.doc.layers if L.visible and not L.locked for it in _leaves(L.items)]
-        return [it for it in sel if isinstance(it, Shape) and it.path.contours and not SO.is_solid(it)]
+            sel = list(_leaves([it for L in self.c.doc.layers if self.c.layer_shown(L) and not L.locked
+                                for it in L.items if not it.locked], visible_only=True))
+        return [it for it in sel if isinstance(it, Shape) and not it.locked and it.path.contours
+                and not SO.is_solid(it)]
+
+    #: ce qui ne vaut plus pour une forme déformée : ses réglages, le trou de perçage, l'objet TypeEdit d'origine
+    STALE = ('forme', 'sketch', 'sketch_box', 'script', 'corners', 'trou', 'vnd_obj', 'vnd_shift', 'vnd_moved')
 
     def _dab(self, c) -> None:
         from ..core import liquify as LQ
@@ -5059,7 +5066,7 @@ class LiquifyTool(Tool):
                 self.c.undo_push()
             for s, path in done:
                 s.path = path
-                s.extra = {k: v for k, v in s.extra.items() if k not in ('forme', 'sketch', 'sketch_box', 'script', 'corners')}
+                s.extra = {k: v for k, v in s.extra.items() if k not in self.STALE}
             self.c.invalidate([s for s, _p in done])
             self.c.documentChanged.emit()
         self.c.measured.emit(tr('{0} objet(s) déformé(s)').format(len(done)) if done else tr('Rien sous le pinceau'))

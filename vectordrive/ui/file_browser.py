@@ -297,6 +297,8 @@ class FileBrowserPanel(SymbolPanel):
         self._search_base = None
         self._search_results = False
         self._in_search = False
+        self._found = None                           # (texte, dossier, fichiers, {fichier: texte trouvé}, arrêtée)
+        self._found_where = ''
         super().__init__(settings, parent, big=True)
         self.add_selection.hide()                       # Ouvrir : rien à ajouter à la bibliothèque d'ici
         # en-tête des colonnes (affichage Détails) au-dessus de la liste
@@ -436,17 +438,39 @@ class FileBrowserPanel(SymbolPanel):
                              else tr('Affichage Détails : pas de vignettes (Affichage › Vignettes pour les voir)'))
 
     def _reshow(self) -> None:
-        """Le lieu affiché relu (affichage, tri ou filtre changés)."""
+        """Le lieu affiché relu (affichage, tri ou filtre changés) : ce qui est tapé dans la recherche le filtre encore
+        (il ne tombe qu'en allant ailleurs)."""
         if getattr(self, '_recents_shown', False):
-            self.show_recents()
+            self._again(self.show_recents)
         elif getattr(self, '_favs_shown', False):
-            self.show_favorites()
+            self._again(self.show_favorites)
         elif getattr(self, '_fav_shown', False) and getattr(self, '_fav_last', None):
-            self.show_fav_results(*self._fav_last)       # un dossier, un fichier cherché par son nom
+            self._again(lambda: self.show_fav_results(*self._fav_last))   # un dossier, un fichier cherché par son nom
+        elif self._search_results and self._found is not None:
+            self._show_found()                           # les fichiers trouvés, sans rechercher
         elif getattr(self, '_bibli_shown', False):
             self.show_bibli()
         elif getattr(self, '_folder', None) is not None:
-            self.show_folder(self._folder)
+            self._again(lambda: self.show_folder(self._folder))
+
+    def _again(self, show) -> None:
+        """`show()` montre de nouveau le même lieu : le texte de la recherche reste, et le filtre."""
+        text = self.search.text()
+        was, self._in_search = self._in_search, True
+        try:
+            show()
+        finally:
+            self._in_search = was
+        if text.strip():
+            self.search.blockSignals(True)
+            self.search.setText(text)
+            self.search.blockSignals(False)
+            self._filter_list()
+
+    def _deep_toggled(self, on: bool) -> None:
+        self.settings.setValue(self.DEEP_KEY, bool(on))
+        if getattr(self, '_folder', None) is not None and not self._search_results:
+            self._again(lambda: self.show_folder(self._folder))
 
     def _size_changed(self, v: int) -> None:
         if getattr(self, '_view', 'vignettes') == 'details':
@@ -581,15 +605,21 @@ class FileBrowserPanel(SymbolPanel):
             self._reshow()
             return
         shown = total = 0
+        mine = self._search_results and not getattr(self, '_fav_shown', False) and self._found is not None
+        hits = self._found[3] if mine else {}            # « Dans les textes » : trouvés par un de leurs textes
         for i in range(self.list.count()):
             it = self.list.item(i)
             if it.data(ROLE_KIND) == 'up':
                 continue
             total += 1
-            hide = m is not None and not m(pathlib.Path(it.data(Qt.ItemDataRole.UserRole)).name)
+            path = it.data(Qt.ItemDataRole.UserRole)
+            hide = m is not None and not m(pathlib.Path(path).name) and not (hits.get(path) and m(hits[path]))
             it.setHidden(hide)
             shown += not hide
-        if m is not None and not self._search_results:
+        self.list.itemSelectionChanged.emit()            # un fichier choisi caché : Ouvrir et Insérer ne le visent plus
+        if mine and m is not None and text == self._found[0]:
+            self.where.setText(self._found_where)        # le texte cherché : ce que la recherche a trouvé
+        elif m is not None and (mine or not self._search_results):       # (un autre, dans des résultats : filtrés)
             self.where.setText(tr('« {0} » : {1} sur {2} — Entrée : chercher aussi dans les sous-dossiers')
                                .format(text, shown, total))
         elif m is None and getattr(self, '_folder', None) is not None and not self._search_results:
@@ -752,6 +782,13 @@ class FileBrowserPanel(SymbolPanel):
         """(Récents, Favoris, la Bibli, Accès rapide choisis : pas un dossier — rien n'y est créé ni importé.)"""
         f = super().current_folder()
         return None if f is not None and str(f).startswith('::') else f
+
+    def new_folder(self, parent=None, name=None):
+        """Le dossier créé se voit : la recherche tapée, qui le cacherait, tombe et le dossier affiché revient."""
+        made = super().new_folder(parent, name)
+        if made is not None and self.search.text().strip() and getattr(self, '_folder', None) is not None:
+            self.show_folder(self._folder)
+        return made
 
     def _set_bibli(self, paths) -> None:
         self.settings.setValue(self.ROOTS_KEY, [str(p) for p in paths])
@@ -925,8 +962,8 @@ class FileBrowserPanel(SymbolPanel):
         self.settings.setValue(SORT_KEY, mode if mode in SORTS else 'nom')
         if hasattr(self, 'columns'):
             self._sort_indicator()
-        if getattr(self, '_folder', None) is not None and not self._search_results:
-            self.show_folder(self._folder)
+        if self._search_results or getattr(self, '_folder', None) is not None:
+            self._reshow()
 
     def _initial_roots(self, settings) -> list[pathlib.Path]:
         sys_roots = system_roots()
@@ -1044,6 +1081,19 @@ class FileBrowserPanel(SymbolPanel):
             if index is not None:
                 index.save()
         found.sort(key=lambda p: [x.lower() for x in p.parts])
+        self._found = (text, base, found, hits, stopped)
+        self._show_found()
+
+    def _in_order(self, found) -> list:
+        """Des résultats dans l'ordre choisi (en-têtes des colonnes, « Tri ») ; par nom : dossier par dossier, comme
+        ils ont été trouvés."""
+        mode = str(self.settings.value(SORT_KEY, 'nom') or 'nom')
+        return self.sorted_files(found) if mode in ('date', 'taille', 'type') else list(found)
+
+    def _show_found(self) -> None:
+        """Les fichiers trouvés par la dernière recherche (`_search`), dans l'ordre choisi."""
+        text, base, found, hits, stopped = self._found
+        found = self._in_order(found)
         self._in_search = True
         try:
             self._search_base = base
@@ -1052,8 +1102,9 @@ class FileBrowserPanel(SymbolPanel):
             self.show_files(found, {str(f): hits.get(str(f), '') for f in found})
         finally:
             self._in_search = False
-        self.where.setText(tr('« {0} » dans {1} : {2} fichier(s)').format(text, base, len(found))
-                           + (' — ' + tr('recherche arrêtée') if stopped else ''))
+        self._found_where = tr('« {0} » dans {1} : {2} fichier(s)').format(text, base, len(found)) + (
+            ' — ' + tr('recherche arrêtée') if stopped else '')
+        self.where.setText(self._found_where)
 
     # --- un dossier, un fichier par son nom, dans les favoris et le dossier affiché (demande du 20/11) ----------
     def fav_index(self):
@@ -1165,7 +1216,11 @@ class FileBrowserPanel(SymbolPanel):
             self._fill_tree()
             self.search_favorites(last[0], last[1])
             return
-        super().refresh()
+        if self._search_results and self.search.text().strip():
+            self._fill_tree()
+            self._search()                               # les résultats cherchés : la recherche refaite
+            return
+        self._again(super().refresh)                     # le filtre tapé reste (un fichier supprimé, renommé, F5)
 
     def show_fav_results(self, kind: str, text: str, paths, folder=None, checking: bool = False,
                          stopped: bool = False) -> None:
@@ -1187,7 +1242,7 @@ class FileBrowserPanel(SymbolPanel):
             if kind == 'dossier':
                 self.show_files([], {}, folders=list(paths))
             else:
-                self.show_files(list(paths), {str(f): '' for f in paths})
+                self.show_files(self._in_order(paths), {str(f): '' for f in paths})
         finally:
             self._in_search = False
         what = (tr('{0} dossier(s)') if kind == 'dossier' else tr('{0} fichier(s)')).format(len(paths))
@@ -1261,12 +1316,11 @@ class FileBrowserPanel(SymbolPanel):
         last = getattr(self, '_fav_last', None)
         if getattr(self, '_fav_shown', False) and last and last[0] == 'fichier':
             self.search_favorites(last[0], last[1])      # des fichiers cherchés : dans le nouveau format
-        elif getattr(self, '_recents_shown', False):
-            self.show_recents()
-        elif getattr(self, '_favs_shown', False):
-            self.show_favorites()
-        elif getattr(self, '_folder', None) is not None:
-            self.show_folder(self._folder)
+        elif self._search_results and not getattr(self, '_fav_shown', False) and self.search.text().strip():
+            self._search()
+        elif getattr(self, '_recents_shown', False) or getattr(self, '_favs_shown', False) \
+                or getattr(self, '_folder', None) is not None:
+            self._reshow()
 
 
 class FileBrowser(QDialog):

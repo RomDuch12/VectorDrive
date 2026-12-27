@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 import os
 
-import numpy as np
+from ..core.numpy_tard import np
 
 from ..core import progress
 
@@ -79,6 +79,14 @@ def distances(P, reg):
     return None if got is None else np.frombuffer(got)
 
 
+def near(P, segs):
+    """La distance de chaque point P (n, 2) au plus proche de ces côtés (m, 4) ; ou None."""
+    if not ready() or not len(P) or not len(segs):
+        return None
+    got = NATIVE.usin_near(np.ascontiguousarray(P, dtype=np.float64), np.ascontiguousarray(segs, dtype=np.float64))
+    return None if got is None else np.frombuffer(got)
+
+
 def inside(reg, xs, ys):
     """`shapely.contains_xy(reg, X, Y)` de la grille des `xs` et `ys` croissants : booléens (ny, nx), ou None."""
     import shapely
@@ -94,6 +102,30 @@ def inside(reg, xs, ys):
     j, i = np.nonzero(grid == 2)                         # trop près d'un bord : shapely répond
     if len(j):
         out[j, i] = shapely.contains_xy(reg, np.asarray(xs)[i], np.asarray(ys)[j])
+    return out
+
+
+#: en dessous, `inside_at` laisse shapely répondre
+FEW = 2000
+
+
+def inside_at(reg, P):
+    """`shapely.contains_xy(reg, x, y)` des points P (n, 2) : booléens, ou None (peu de points, moteur sans la
+    fonction : à shapely de répondre)."""
+    import shapely
+    if len(P) < FEW or not hasattr(NATIVE, 'usin_inside_at') or not ready() or not _areas(reg):
+        return None
+    P = np.ascontiguousarray(P, dtype=np.float64)
+    rings = shapely.get_rings(shapely.get_parts(reg))
+    got = NATIVE.usin_inside_at(shapely.get_coordinates(rings),
+                                np.cumsum(shapely.get_num_coordinates(rings)).tolist(), P)
+    if got is None:
+        return None
+    got = np.frombuffer(got, dtype=np.uint8)
+    out = got == 1
+    ask = np.nonzero(got == 2)[0]                        # trop près d'un bord : shapely répond
+    if len(ask):
+        out[ask] = shapely.contains_xy(reg, P[ask, 0], P[ask, 1])
     return out
 
 

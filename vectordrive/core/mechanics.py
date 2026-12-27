@@ -10,7 +10,8 @@ Repérage (réglable, `Settings`) :
   recouvrent d'au moins `min_area` mm² ;
 - **contact cylindrique** (STEP : faces cylindriques connues) : deux
   cylindres coaxiaux (à `tol` près) de même rayon (au jeu `clearance` près)
-  qui se recouvrent le long de l'axe.
+  qui se recouvrent le long de l'axe, l'un creux et l'autre plein (les deux
+  moitiés d'une empreinte ne se tiennent pas par elle).
 
 Liaison entre deux corps, d'après leurs contacts :
 
@@ -152,6 +153,20 @@ def face_cylinders(model) -> dict:
     return out
 
 
+def _hollow(tris, face, body, axis, centre):
+    """La matière du corps (triangles `body`) entoure-t-elle ce cylindre (triangles `face`) ? Sondée dans ce corps
+    seul : une goupille ajustée passe pour un creux quand on la sonde dans tout l'assemblage. None : corps ouvert, le
+    même point est dedans vu d'un côté et dehors vu de l'autre."""
+    from ..io.neostep.step3d import dans_la_matiere
+    t, own = tris[face], tris[body]
+    c = t[np.argmax(np.linalg.norm(np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]), axis=1))].mean(axis=0)
+    r = c - centre
+    r = _unit(r - (r @ axis) * axis)
+    q = c + max(1e-4, 2e-4 * float(np.linalg.norm(np.ptp(own.reshape(-1, 3), axis=0)))) * r
+    up, down = (bool(dans_la_matiere(k * own, k * q)[0]) for k in (1.0, -1.0))
+    return up if up == down else None
+
+
 def _plane_poly(tris, n):
     """Triangles projetés sur le plan de normale n : région shapely."""
     import shapely
@@ -203,6 +218,8 @@ def contacts(model, st: Settings | None = None) -> list[Contact]:
                 out.append(Contact(a, b, 'plan', tuple(n.tolist()), tuple(pt.tolist()), float(area)))
     cyl = face_cylinders(model)
     ck = list(cyl)
+    bo = model.body_ids()
+    hollow: dict = {}
     for i, fa in enumerate(ck):
         aa, ca, ra, ba = cyl[fa]
         for fb in ck[i + 1:]:
@@ -217,6 +234,11 @@ def contacts(model, st: Settings | None = None) -> list[Contact]:
             tb = tris[fo == fb].reshape(-1, 3) @ aa
             if min(ta.max(), tb.max()) - max(ta.min(), tb.min()) <= st.tol:
                 continue                                   # pas de recouvrement le long de l'axe
+            for f, a, c, b in ((fa, aa, ca, ba), (fb, ab, cb, bb)):
+                if f not in hollow:
+                    hollow[f] = _hollow(tris, fo == f, bo == b, a, c)
+            if hollow[fa] is not None and hollow[fa] == hollow[fb]:
+                continue                                   # deux creux, deux pleins : l'un n'est pas dans l'autre
             out.append(Contact(ba, bb, 'cylindre', tuple(aa.tolist()), tuple(ca.tolist()),
                                radius=float(min(ra, rb))))
     return out

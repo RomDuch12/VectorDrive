@@ -959,7 +959,7 @@ class SymbolList(QListWidget):
             ev.ignore()
 
     def startDrag(self, actions) -> None:
-        items = [i for i in self.selectedItems() if i.data(ROLE_KIND) != 'up'] or \
+        items = [i for i in self.selectedItems() if i.data(ROLE_KIND) != 'up' and not i.isHidden()] or \
             ([self.currentItem()] if self.currentItem() is not None else [])
         if not items:
             return
@@ -1572,7 +1572,7 @@ class SymbolPanel(QWidget):
 
     def open_selected(self) -> None:
         it = self.list.currentItem()
-        if it is not None:
+        if it is not None and not it.isHidden():
             self._activated(it)
 
     def go_up(self) -> None:
@@ -1593,7 +1593,7 @@ class SymbolPanel(QWidget):
             it = self.tree.currentItem()
             return [pathlib.Path(it.data(0, Qt.ItemDataRole.UserRole))] if it is not None else []
         return [pathlib.Path(i.data(Qt.ItemDataRole.UserRole)) for i in self.list.selectedItems()
-                if i.data(ROLE_KIND) != 'up']
+                if i.data(ROLE_KIND) != 'up' and not i.isHidden()]       # (cachés par la recherche : pas visés)
 
     def new_folder(self, parent: pathlib.Path | None = None, name: str | None = None) -> pathlib.Path | None:
         parent = parent or getattr(self, '_folder', None) or self.current_folder()

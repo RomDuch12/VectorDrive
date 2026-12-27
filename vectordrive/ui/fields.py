@@ -13,6 +13,14 @@ lignes de saisie numériques) :
   changent toujours ;
 * la virgule, le point et le point du pavé numérique sont tous acceptés
   comme séparateur décimal, quelle que soit la langue du poste ;
+* ce qui est tapé n'est jamais raccourci en silence : « 12,5 » dans un champ
+  entier ne devient pas 125 (la suite n'est pas prise), « 1200 » dans un champ
+  qui s'arrête à 1000 ne devient pas 120, une valeur trop petite ne laisse pas
+  la valeur d'avant sans rien dire : la limite est dite sous le champ, et
+  Entrée ou Tab montrent d'abord la valeur gardée, sans quitter le champ ;
+* un nombre collé est lu quel que soit son séparateur, avec ou sans son unité
+  (« 12.5 », « 1 250,5 », « 12,5 mm », « 50 % ») ; autre chose est refusé, et
+  dit ;
 * à l'ouverture d'une fenêtre de dialogue, son premier champ de saisie prend
   le focus, toute sa valeur sélectionnée (K en Mode Point : le rayon du
   congé, la valeur tapée le remplace ; demande du 27/11), sauf si la fenêtre
@@ -27,10 +35,15 @@ lignes de saisie numériques) :
 """
 from __future__ import annotations
 
+import re
+import sys
+import weakref
+
 from PySide6.QtCore import QEvent, QLocale, QObject, Qt, QTimer
-from PySide6.QtGui import QDoubleValidator, QIntValidator
+from PySide6.QtGui import QDoubleValidator, QIntValidator, QKeySequence, QValidator
 from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox, QApplication, QDateTimeEdit, QDialog,
-                               QDoubleSpinBox, QLineEdit, QScrollArea)
+                               QDoubleSpinBox, QLineEdit, QMenu, QScrollArea, QSpinBox, QStyledItemDelegate)
+from shiboken6 import isValid
 
 
 def numeric_editor(w) -> QLineEdit | None:
@@ -66,6 +79,13 @@ _SHOW = QEvent.Type.Show
 #: fenêtre de dialogue (son premier champ, sélectionné)
 _WATCHED = frozenset((_POLISH, _FOCUS_IN, _RELEASE, _DOUBLE, _KEY, _WHEEL, _SHOW))
 _NO_BUTTONS = QAbstractSpinBox.ButtonSymbols.NoButtons
+#: les touches qui quittent un champ ou le valident ; celles d'un nombre ; les modificateurs d'une commande
+_ARROWS = frozenset((Qt.Key.Key_Up, Qt.Key.Key_Down))
+_LEAVE = _ARROWS | {Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab, Qt.Key.Key_Backtab}
+_NUMBER_KEYS = frozenset('0123456789+-\u2212,.')
+_COMMAND = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier
+_MODIFIERS = frozenset((Qt.Key.Key_Shift, Qt.Key.Key_Control, Qt.Key.Key_Alt, Qt.Key.Key_AltGr, Qt.Key.Key_Meta,
+                        Qt.Key.Key_CapsLock, Qt.Key.Key_NumLock))
 
 
 def _select_value(le: QLineEdit) -> None:
@@ -205,11 +225,258 @@ def _own_dialog(obj) -> bool:
                    for c in type(obj).__mro__)
 
 
+# ------------------------------------------------------------------ ce qui est tapé et ce que le champ garde
+
+def _box(le):
+    """Le champ numérique (entier ou décimal) dont `le` est la ligne de saisie ; None : une date, une simple ligne."""
+    p = le.parentWidget()
+    return p if isinstance(p, (QSpinBox, QDoubleSpinBox)) else None
+
+
+def _decimals(box) -> int:
+    return box.decimals() if isinstance(box, QDoubleSpinBox) else 0
+
+
+def bare(box, text: str) -> str:
+    """`text` sans le préfixe ni le suffixe du champ (« 50 % » : « 50 »)."""
+    t = str(text).strip()
+    pre, suf = box.prefix().strip(), box.suffix().strip()
+    if pre and t.startswith(pre):
+        t = t[len(pre):]
+    if suf and t.lower().endswith(suf.lower()):
+        t = t[:-len(suf)]
+    return t.strip()
+
+
+def number_text(box, v: float) -> str:
+    """`v` écrit comme on le tape dans ce champ : ses décimales au plus, sans zéros inutiles."""
+    n = _decimals(box)
+    t = f'{v:.{n}f}'
+    return (t.rstrip('0').rstrip('.') if n else t).replace('.', box.locale().decimalPoint())
+
+
+def _with_unit(box, v: float) -> str:
+    return box.prefix() + number_text(box, v) + box.suffix()
+
+
+def limit_text(box, v: float) -> str:
+    """Pourquoi le champ ne prend pas `v` : « Maximum : 1000 mm », « Nombre entier »… ; '' : il le prend."""
+    from ..i18n import tr
+    if v > box.maximum():
+        return tr('Maximum : {0}').format(_with_unit(box, box.maximum()))
+    if v < box.minimum():
+        return tr('Minimum : {0}').format(_with_unit(box, box.minimum()))
+    n = _decimals(box)
+    if abs(v - round(v, n)) > 1e-9 * max(1.0, abs(v)):
+        return tr('{0} décimale(s) au plus').format(n) if n else tr('Nombre entier')
+    return ''
+
+
+def tell(le, text: str) -> None:
+    """Une phrase sous le champ."""
+    from PySide6.QtWidgets import QToolTip
+    QToolTip.showText(le.mapToGlobal(le.rect().bottomLeft()), text, le)
+
+
+def _state(le, text: str):
+    """Ce que le champ pense de `text` (`QValidator.State`)."""
+    v = le.validator()
+    return QValidator.State.Acceptable if v is None else v.validate(text, len(text))[0]
+
+
+#: propriété de la ligne : la frappe que le champ n'a pas prise en entier, [nombre tapé, texte montré, curseur]
+_LOST = 'vd_non_pris'
+
+
+def _lost(le) -> str | None:
+    """Le nombre tapé, quand le champ n'en a pas pris la fin et que rien n'a changé depuis ; sinon None."""
+    got = le.property(_LOST)
+    return got[0] if got and list(got[1:]) == [le.text(), le.cursorPosition()] else None
+
+
+def _typed(box, le, ch: str) -> bool:
+    """Une touche de nombre (chiffre, signe, séparateur). True : le champ ne la prend pas ; rien n'y change, ni pour
+    elle ni pour la suite du nombre, et la limite est dite sous le champ. False : à Qt."""
+    from ..core.calc import plain_number
+    from ..i18n import tr
+    text, was = le.text(), _lost(le)
+    if was is None:
+        a = le.selectionStart() if le.hasSelectedText() else le.cursorPosition()
+        b = a + len(le.selectedText())
+        whole = text[:a] + ch + text[b:]
+        cut = ch in ',.' and not _decimals(box)                 # entier : les décimales ne s'ajoutent pas aux unités
+        if not cut and _state(le, whole) != QValidator.State.Invalid:
+            return False
+        was = bare(box, whole)
+        if box.maximum() < 0 and was in ('-0', '\u22120'):       # « -0,5 », champ tout négatif : Qt passe le 0, « -,5 »
+            return False
+    else:
+        was += ch
+    v = plain_number(was)
+    if v is None and was[:1] in '-\u2212':                      # « - » seul, dans un champ sans nombre négatif
+        why = limit_text(box, -1.0) if box.minimum() >= 0 else ''
+    elif was[-1:] in ',.' and not _decimals(box):
+        why = tr('Nombre entier')
+    else:
+        why = '' if v is None else limit_text(box, v)
+    if not why and _lost(le) is None:
+        return False                                            # (un zéro de trop, une lettre… : Qt, comme avant)
+    le.setProperty(_LOST, [was, text, le.cursorPosition()])
+    if why:
+        tell(le, why)
+    return True
+
+
+def _leaving(box, le) -> bool:
+    """Entrée, Tab, ↑ ↓ : True quand le champ ne garderait pas ce qui a été tapé (à plus de 1 % près), valeur trop
+    grande, trop petite, décimales d'un champ entier. La valeur qu'il garde y est alors montrée, sélectionnée, et dite ;
+    la touche ne fait rien d'autre, et la suivante la valide. Avant, « 1200 » donnait 120 dans un champ qui s'arrête à
+    1000, et « 0,05 » laissait la valeur d'avant dans un champ qui commence à 0,1, sans un mot."""
+    from ..core.calc import plain_number
+    from ..i18n import tr
+    typed, shown = _lost(le), bare(box, le.text())
+    fits = _state(le, le.text()) == QValidator.State.Acceptable
+    if typed is None and (fits or not shown):
+        return False                                            # rien de tapé, ou une valeur que le champ prend
+    le.setProperty(_LOST, None)
+    typed = typed or shown
+    v, kept = plain_number(typed), plain_number(shown) if fits else None
+    if v is not None and kept is not None and abs(v - kept) <= 0.01 * abs(v):
+        return False
+    if box.keyboardTracking():
+        box.interpretText()                                     # la valeur gardée, telle que Qt l'écrit
+    else:
+        box.setValue(box.value())                               # rien n'était encore appliqué : la valeur d'avant
+    box.selectAll()
+    why = limit_text(box, v) if v is not None else limit_text(box, -1.0) if typed[0] in '-\u2212' else ''
+    tell(le, (why + '\n' if why else '') + tr('« {0} » n’est pas pris. Valeur gardée : {1} (Entrée la valide)')
+         .format(typed, box.text()))
+    return True
+
+
+def read_pasted(box, text: str, group: str = '') -> float | None:
+    """Le nombre d'un texte collé dans `box` : sans son préfixe ni son suffixe, quel que soit son séparateur ; avec son
+    unité si le champ est en mm (« 2 cm » : 20) ou n'en a pas (« 12 mm » : 12). None : autre chose."""
+    from ..core.calc import plain_length, plain_number
+    t = bare(box, text)
+    if not _decimals(box) and re.fullmatch(r'[+-]?[1-9]\d{0,2}[.,]\d{3}', t) and t[-4] != group:
+        return None                                             # champ entier : « 1.000 », mille ou un ?
+    v = plain_number(t, group)
+    unit = box.suffix().strip().lower()
+    if v is None and unit == 'mm':
+        v = plain_length(t, group)
+    elif v is None and not unit and t.lower().endswith('mm'):
+        v = plain_number(t[:-2], group)
+    return v
+
+
+def paste(le) -> bool:
+    """Coller dans un champ numérique : le nombre du presse-papiers, écrit comme le champ l'attend, à la place de la
+    valeur (ou de la partie sélectionnée). True : fait, ou refusé et dit sous le champ ; False : à Qt (une simple ligne,
+    un texte que le champ sait lire seul : « 120 % » en F2)."""
+    from ..i18n import tr
+    box = _box(le)
+    text = QApplication.clipboard().text().strip()
+    if box is None or not text or le.isReadOnly():
+        return False
+    le.setProperty(_LOST, None)
+    shown = le.text()
+    a = le.selectionStart() if le.hasSelectedText() else le.cursorPosition()
+    b = a + len(le.selectedText())
+    whole = not bare(box, shown[:a] + shown[b:])                # toute la valeur est remplacée
+    group = box.locale().groupSeparator()
+    v = read_pasted(box, text, group if group in (',', '.') else '')
+    short = text if len(text) <= 24 else text[:23] + '…'
+    if v is None:
+        if whole and _state(le, text) == QValidator.State.Acceptable:
+            return False
+        tell(le, tr('« {0} » n’est pas un nombre : rien n’est collé').format(short))
+        return True
+    why = limit_text(box, v) if whole else ''                   # (un arrondi à plus de 1 % : refusé aussi)
+    if why and (not box.minimum() <= v <= box.maximum() or abs(v - round(v, _decimals(box))) > 0.01 * abs(v)):
+        tell(le, tr('« {0} » n’est pas collé.').format(short) + '\n' + why)
+        return True
+    new, piece = number_text(box, v), bare(box, text)
+    if not whole and re.fullmatch(r'\d*[.,]?\d*', piece):       # un morceau : tel quel (« 05 » après « 12, » : 12,05)
+        new = re.sub('[.,]', box.locale().decimalPoint(), piece)
+    if not whole and _state(le, shown[:a] + new + shown[b:]) == QValidator.State.Invalid:
+        tell(le, tr('« {0} » ne va pas à cet endroit : rien n’est collé').format(short))
+        return True
+    if whole:
+        box.selectAll()
+    le.insert(new)
+    return True
+
+
+def _paste_menu(menu) -> None:
+    """« Coller » du menu du clic droit d'un champ numérique : comme Ctrl+V."""
+    le = menu.parent()
+    act = next((x for x in menu.actions() if x.objectName() == 'edit-paste'), None)
+    if act is None or not isinstance(le, QLineEdit) or _box(le) is None:
+        return
+    act.triggered.disconnect()
+    act.triggered.connect(lambda _=False: paste(le) or le.paste())
+
+
+class NumberCells(QStyledItemDelegate):
+    """Les cellules de nombres d'un tableau, lues comme un nombre collé (« 0,25 mm », « 1 250,5 », « 1,5° ») ; autre
+    chose est refusé, et dit : la cellule garde sa valeur (avant, elle valait 0, ou sa rangée était laissée de côté sans
+    un mot). `empty` : une cellule peut être vidée."""
+
+    def __init__(self, table, empty: bool = False):
+        super().__init__(table)
+        self.empty = empty
+
+    def setModelData(self, editor, model, index) -> None:        # noqa: N802 (API Qt)
+        from ..core.calc import plain_length
+        from ..i18n import tr
+        text = editor.text().strip()
+        v = plain_length(text.rstrip('° '))
+        if v is not None:
+            model.setData(index, f'{v:.10g}')
+        elif not text and self.empty:
+            model.setData(index, '')
+        else:
+            from PySide6.QtWidgets import QToolTip
+            t = self.parent()
+            QToolTip.showText(t.viewport().mapToGlobal(t.visualRect(index).bottomLeft()),
+                              tr('« {0} » n’est pas un nombre : la valeur d’avant est gardée').format(text), t)
+
+
 class NumericInputFilter(QObject):
-    """Filtre d'événements de l'application (voir le module)."""
+    """Filtre d'événements de l'application (voir le module). Il voit passer tous les événements de tous les éléments —
+    des dizaines de milliers à la construction d'une fenêtre — et chaque filtre posé sur l'application coûte un détour
+    de Qt vers Python : les autres filtres permanents lui sont confiés (`share`), avec les genres d'événements qu'ils
+    regardent."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.others: dict = {}                                      # genre → [filtre confié (référence faible)]
+
+    def share(self, who: QObject, types) -> None:
+        """`who.eventFilter` appelé pour les événements des genres `types`, avant ceux confiés plus tôt et avant ce
+        filtre-ci : l'ordre de Qt (le dernier posé, le premier servi). Un filtre détruit s'oublie de lui-même."""
+        ref = weakref.ref(who)
+        for t in types:
+            self.others[t] = [ref] + [r for r in self.others.get(t, ()) if r() is not None and r() is not who]
+
+    def _others(self, refs: list, obj, ev) -> bool:
+        for ref in tuple(refs):
+            who = ref()
+            if who is None or not isValid(who):
+                continue
+            try:
+                if who.eventFilter(obj, ev):
+                    return True
+            except Exception:                                       # comme Qt : dite (journal), et le suivant est servi
+                sys.excepthook(*sys.exc_info())
+        return False
 
     def eventFilter(self, obj, ev) -> bool:                      # noqa: N802 (API Qt)
         t = ev.type()
+        refs = self.others.get(t)
+        if refs is not None and self._others(refs, obj, ev):
+            return True
         if t not in _WATCHED:
             return False
         if t == _SHOW:                                              # une fenêtre de dialogue qui s'ouvre : son
@@ -218,6 +485,8 @@ class NumericInputFilter(QObject):
                     select_first_field(obj)                         # fenêtre réduite)
                 except RuntimeError:                                # (un élément déjà détruit côté Qt : rien)
                     pass
+            elif isinstance(obj, QMenu) and obj.objectName() == 'qt_edit_menu':
+                _paste_menu(obj)
             return False
         if t == _POLISH:                                            # jamais de flèches (demande du 15/11)
             if isinstance(obj, QAbstractSpinBox) and obj.buttonSymbols() != _NO_BUTTONS:
@@ -249,6 +518,8 @@ class NumericInputFilter(QObject):
             return False
         if t == _RELEASE:
             le = numeric_editor(obj)
+            if le is not None:
+                le.setProperty(_LOST, None)                         # à la souris : une autre saisie commence
             if le is not None and le.property('vd_click_select'):
                 le.setProperty('vd_click_select', False)            # le clic suivant place le curseur
                 if not le.hasSelectedText():                        # une partie choisie en glissant : gardée
@@ -265,6 +536,15 @@ class NumericInputFilter(QObject):
                 le.setProperty('vd_click_select', False)            # au clavier : le clic suivant place le curseur
             if le is None or le.isReadOnly():
                 return False
+            box = _box(le)
+            if box is not None and ev.key() in _LEAVE and not (ev.key() in _ARROWS and keeps_arrows(obj)) \
+                    and not ev.modifiers() & _COMMAND and _leaving(box, le):
+                return True                                         # la valeur gardée d'abord montrée
+            if box is not None and ev.matches(QKeySequence.StandardKey.Paste):
+                return paste(le)
+            if box is not None and ev.key() not in _MODIFIERS \
+                    and (not ev.text() or not ev.text().isprintable() or ev.modifiers() & _COMMAND):
+                le.setProperty(_LOST, None)                         # corrigé, tout sélectionné : une autre saisie
             if ev.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down) and not keeps_arrows(obj) \
                     and not ev.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
                 move_field(obj, ev.key() == Qt.Key.Key_Down)        # ↑ ↓ : d'un champ à l'autre, jamais la valeur
@@ -272,10 +552,13 @@ class NumericInputFilter(QObject):
             if ev.key() == Qt.Key.Key_Equal or ev.text() == '=':
                 calculate(le)
                 return True
+            if box is not None and len(ev.text()) == 1 and ev.text() in _NUMBER_KEYS \
+                    and not ev.modifiers() & _COMMAND and _typed(box, le, ev.text()):
+                return True                                     # hors des limites du champ : dit, rien ne change
             if ev.key() in (Qt.Key.Key_Comma, Qt.Key.Key_Period) or ev.text() in (',', '.'):
                 p = le.parentWidget()
                 if isinstance(p, QAbstractSpinBox) and not isinstance(p, QDoubleSpinBox):
-                    return True                                 # entier : pas de décimales
+                    return True                                 # une date : pas de décimales
                 sep = decimal_point(le)
                 if sep not in le.text() or le.hasSelectedText() and sep in le.selectedText():
                     le.insert(sep)
@@ -305,7 +588,7 @@ def calculate(le: QLineEdit, expr: str | None = None) -> float | None:
     devient la valeur du champ et le dernier résultat (« ans ») ; un calcul
     (pas un simple nombre) rejoint les calculs précédents."""
     from .. import portable
-    from ..core.calc import evaluate
+    from ..core.calc import evaluate, plain_number
     from ..i18n import tr
     p = le.parentWidget()
     box = p if isinstance(p, QAbstractSpinBox) else None
@@ -313,7 +596,10 @@ def calculate(le: QLineEdit, expr: str | None = None) -> float | None:
     hist, ans = history(st)
     if expr is None:
         from PySide6.QtWidgets import QInputDialog
-        cur = (box.text() if box is not None else le.text()).strip()
+        cur = (bare(box, box.text()) if _box(le) is not None else le.text()).strip()
+        special = box.specialValueText().strip() if box is not None else ''
+        if special and box.text().strip() == special:
+            cur = special                               # le texte spécial entier, sans rien y chercher
         expr, ok = QInputDialog.getItem(le.window(), tr('Calcul'),
                                         tr('Calcul (+ − * / ^, parenthèses, sqrt, sin, cos, tan en degrés, pi) ; '
                                            'unités en mm : 2cm, 1in, 3/4", 1\'6", 10pt ; angles : 30°15\', '
@@ -321,24 +607,27 @@ def calculate(le: QLineEdit, expr: str | None = None) -> float | None:
                                         [cur] + [h for h in hist if h != cur], 0, True)
         if not ok:
             return None
-        if box is not None and box.specialValueText() and box.value() == box.minimum() \
-                and expr.strip() == cur == box.specialValueText().strip():
+        if special and box.value() == box.minimum() and expr.strip() == cur == special:
             return None                                 # le texte spécial validé tel quel (valeur de l'outil d'un
         #                                                 champ « 0 = l'outil », « libre »…) : rien de figé ni calculé
     try:
-        v = evaluate(expr, ans)
+        v = plain_number(bare(box, expr)) if _box(le) is not None else None      # « 50 % », « 12 € », « 1 250,5 »
+        if v is None:
+            v = evaluate(expr, ans)
     except ValueError as ex:
-        from PySide6.QtWidgets import QToolTip
-        QToolTip.showText(le.mapToGlobal(le.rect().bottomLeft()), str(ex), le)
+        tell(le, str(ex))
         return None
     e = expr.strip()
-    try:
-        float(e.replace(',', '.'))
-    except ValueError:                                  # un calcul, pas un simple nombre
+    if plain_number(e if _box(le) is None else bare(box, e)) is None:     # un calcul, pas un simple nombre
         st.setValue('calcul/historique', ([e] + [h for h in hist if h != e])[:HISTORY_MAX])
     st.setValue('calcul/ans', v)
-    if isinstance(box, QDoubleSpinBox):
-        box.setValue(v)
+    if _box(le) is not None:
+        le.setProperty(_LOST, None)
+        kept = min(max(v, box.minimum()), box.maximum())
+        box.setValue(kept if isinstance(box, QDoubleSpinBox) else int(round(kept)))
+        if abs(v - box.value()) > 0.01 * abs(v):        # hors des limites du champ, ou arrondi à l'entier : dit
+            tell(le, tr('Résultat du calcul : {0}').format(f'{v:.6g}'.replace('.', decimal_point(le)))
+                 + '\n' + tr('Valeur gardée : {0}').format(box.text()) + ' (' + limit_text(box, v) + ')')
     elif box is not None and hasattr(box, 'setValue'):
         box.setValue(int(round(v)))
     else:
@@ -347,13 +636,45 @@ def calculate(le: QLineEdit, expr: str | None = None) -> float | None:
 
 
 _FILTER: NumericInputFilter | None = None
+_PENDING = False                                         # `_FILTER` créé, pas encore posé (`install_later`)
 
 
 def install(app: QApplication | None = None) -> NumericInputFilter:
     """Pose le filtre sur l'application (une seule fois)."""
-    global _FILTER
+    global _FILTER, _PENDING
     app = app or QApplication.instance()
     if _FILTER is None:
         _FILTER = NumericInputFilter(app)
         app.installEventFilter(_FILTER)
+    elif _PENDING:
+        _PENDING = False
+        app.installEventFilter(_FILTER)
+        polish = QEvent(_POLISH)
+        for w in app.allWidgets():                       # les champs déjà mis en forme sans lui
+            if isinstance(w, QAbstractSpinBox) and w.testAttribute(Qt.WidgetAttribute.WA_WState_Polished):
+                arrows = w.buttonSymbols()
+                _FILTER.eventFilter(w, polish)
+                if w.buttonSymbols() != arrows:          # sa largeur, retenue avec les flèches, se recalcule
+                    QApplication.sendEvent(w, QEvent(QEvent.Type.StyleChange))
     return _FILTER
+
+
+def install_later() -> NumericInputFilter:
+    """Le filtre, posé par le prochain `install` : la fenêtre principale se construit sans lui (40 000 événements dont
+    aucun n'est pour lui, sauf la mise en forme des champs, reprise à la pose : un dixième du lancement). Au plus tard,
+    il est posé au premier tour de la boucle des événements."""
+    global _FILTER, _PENDING
+    if _FILTER is None:
+        _FILTER = NumericInputFilter(QApplication.instance())
+        _PENDING = True
+        QTimer.singleShot(0, _FILTER, install)
+    return _FILTER
+
+
+def share(app: QApplication, who: QObject, types) -> None:
+    """Pose le filtre `who` sur l'application, pour les seuls genres d'événements `types` : confié à celui des champs
+    s'il y est (un seul détour vers Python par événement), sinon posé à part."""
+    if _FILTER is None:
+        app.installEventFilter(who)
+    else:
+        _FILTER.share(who, types)

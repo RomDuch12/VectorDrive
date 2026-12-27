@@ -40,31 +40,35 @@ def _segments(contours, tol: float) -> np.ndarray:
     return np.concatenate(out) if out else np.zeros((0, 2, 2))
 
 
-def _inside(P: np.ndarray, edges: np.ndarray, chunk: int = 4096) -> np.ndarray:
-    """Points dans la matière : croisements pair-impair d'une demi-droite +X."""
+def _inside(P: np.ndarray, edges: np.ndarray) -> np.ndarray:
+    """Points dans la matière : croisements pair-impair d'une demi-droite +X, une rangée (même Y) à la fois."""
     a, b = edges[:, 0], edges[:, 1]
     out = np.zeros(len(P), dtype=bool)
-    for i in range(0, len(P), chunk):
-        x, y = P[i:i + chunk, :1], P[i:i + chunk, 1:]
-        cross = (a[:, 1] > y) != (b[:, 1] > y)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            xi = a[:, 0] + (y - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])
-        out[i:i + chunk] = (cross & (x < xi)).sum(axis=1) % 2 == 1
+    ys, row = np.unique(P[:, 1], return_inverse=True)
+    order = np.argsort(row, kind='stable')
+    ends = np.cumsum(np.bincount(row, minlength=len(ys)))
+    for k, y in enumerate(ys):
+        progress.step(k, len(ys))
+        c = (a[:, 1] > y) != (b[:, 1] > y)
+        p, q = a[c], b[c]
+        xi = np.sort(p[:, 0] + (y - p[:, 1]) * (q[:, 0] - p[:, 0]) / (q[:, 1] - p[:, 1]))
+        at = order[ends[k - 1] if k else 0:ends[k]]
+        out[at] = (len(xi) - np.searchsorted(xi, P[at, 0], side='right')) % 2 == 1
     return out
 
 
 def _clearance(P: np.ndarray, segs: np.ndarray, chunk: int = 2048) -> np.ndarray:
-    """Distance de chaque point au segment le plus proche."""
+    """Distance de chaque point au segment le plus proche (arbre des segments : 280 pièces perforées d'un coup
+    demandaient 45 s à tous les comparer)."""
+    import shapely
     out = np.full(len(P), np.inf)
-    if not len(segs):
+    if not len(segs) or not len(P):
         return out
-    a, d = segs[:, 0], segs[:, 1] - segs[:, 0]
-    ll = np.maximum((d * d).sum(axis=1), 1e-300)
+    tree = shapely.STRtree(shapely.linestrings(segs))
     for i in range(0, len(P), chunk):
         progress.step(i, len(P))
-        q = P[i:i + chunk, None, :]
-        t = np.clip(((q - a) * d).sum(axis=2) / ll, 0.0, 1.0)
-        out[i:i + chunk] = np.linalg.norm(q - (a + d * t[..., None]), axis=2).min(axis=1)
+        (k, _j), d = tree.query_nearest(shapely.points(P[i:i + chunk]), return_distance=True, all_matches=False)
+        out[i + k] = d
     return out
 
 
@@ -117,14 +121,26 @@ def region_area(path, tol: float = 0.02) -> float:
     """Aire de la matière des contours fermés (pair-impair)."""
     rings = [np.asarray(c.flatten(tol), dtype=float) for c in path.contours if c.closed and c.segments]
     rings = [r for r in rings if len(r) >= 3]
+    if not rings:
+        return 0.0
     total = 0.0
+    edges = np.concatenate([_segments_from(r) for r in rings])
+    end = np.cumsum([len(r) for r in rings])
     for i, r in enumerate(rings):
+        progress.step(i, len(rings))
         x, y = r[:, 0], r[:, 1]
         a = abs(0.5 * float((x * np.roll(y, -1) - np.roll(x, -1) * y).sum()))
-        others = [o for j, o in enumerate(rings) if j != i]
-        depth = sum(bool(_inside(r[:1], _segments_from(o))[0]) for o in others)
-        total += -a if depth % 2 else a
+        k = end[i] - len(r)                              # (parité des autres : celle de tous leurs bords ensemble)
+        total += -a if _crossed(r[0], edges[:k]) != _crossed(r[0], edges[end[i]:]) else a
     return total
+
+
+def _crossed(p, edges: np.ndarray) -> bool:
+    """Croisements impairs de la demi-droite +X partie de `p`."""
+    a, b = edges[:, 0], edges[:, 1]
+    c = (a[:, 1] > p[1]) != (b[:, 1] > p[1])
+    a, b = a[c], b[c]
+    return bool((p[0] < a[:, 0] + (p[1] - a[:, 1]) * (b[:, 0] - a[:, 0]) / (b[:, 1] - a[:, 1])).sum() % 2)
 
 
 def _segments_from(ring: np.ndarray) -> np.ndarray:

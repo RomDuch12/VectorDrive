@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import asdict, dataclass, field, fields
 
-import numpy as np
+from .numpy_tard import np
 
 from .stock3d import StockBox, _mm
 

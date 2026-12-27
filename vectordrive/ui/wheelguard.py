@@ -11,6 +11,8 @@ from __future__ import annotations
 from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtWidgets import QApplication, QComboBox
 
+from . import fields
+
 _NAME = 'vd_combo_wheel_guard'
 
 
@@ -39,5 +41,5 @@ def install(app=None) -> ComboWheelGuard | None:
     if guard is None:
         guard = ComboWheelGuard(app)
         guard.setObjectName(_NAME)
-        app.installEventFilter(guard)
+        fields.share(app, guard, guard.WATCH)
     return guard

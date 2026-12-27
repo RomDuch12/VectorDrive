@@ -11,7 +11,10 @@ from __future__ import annotations
 import contextvars
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from concurrent.futures import ThreadPoolExecutor    # importé au premier calcul, pas au lancement
 
 _COUNT = 0                      # 0 : automatique
 _POOL: ThreadPoolExecutor | None = None
@@ -41,6 +44,7 @@ def _pool() -> ThreadPoolExecutor:
         if _POOL is None or _POOL_SIZE != n:
             if _POOL is not None:
                 _POOL.shutdown(wait=False)
+            from concurrent.futures import ThreadPoolExecutor
             _POOL = ThreadPoolExecutor(max_workers=n, thread_name_prefix='vd-geometrie')
             _POOL_SIZE = n
         return _POOL

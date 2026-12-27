@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from operator import attrgetter
 
-import numpy as np
+from ..core.numpy_tard import np
 
 #: part de la surface d'une poche à balayer pour la dire reprise ; en dessous de `NOTHING`, elle n'est pas gravée
 ENOUGH_AREA, NOTHING = 0.8, 0.25

@@ -342,15 +342,17 @@ class Fenetre(unittest.TestCase):
         """La fenêtre fermée pendant le calcul : elle attend la fin, le résultat est posé, puis elle se ferme."""
         w = self.window([self.relief(), Shape(path=star(4, 3, 1), tool=1)])
         w.show()
-        real, seen = R.multicopy, []
+        import threading
+        real, seen, asked = R.multicopy, [], threading.Event()
 
-        def slow(*a, **k):
-            time.sleep(.3)
+        def slow(*a, **k):                               # le calcul dure jusqu'à la fermeture demandée
+            asked.wait(20)
             return real(*a, **k)
 
         def close():
             w.close()
             seen.append(w.isVisible())
+            asked.set()
         QTimer.singleShot(100, close)
         with mock.patch.object(R, 'multicopy', slow):
             self.assertIsNotNone(w.relief_copy('circular', {'count': 3, 'total': 360.0}))

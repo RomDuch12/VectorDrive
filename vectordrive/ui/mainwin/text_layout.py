@@ -8,6 +8,7 @@ from PySide6.QtWidgets import QFormLayout, QLabel, QMessageBox, QDialog
 
 from ...core.document import Group, Shape, Text
 from ...core.geom import Affine
+from ...core.holes import is_hole
 from ..canvas import _leaves
 from ...i18n import tr
 
@@ -479,8 +480,7 @@ class TextLayoutMixin:
 
     def replace_font_dialog(self) -> None:
         from ..dialogs import FontBox, _buttons
-        texts = [t for t in _leaves(self.canvas.selection) if isinstance(t, Text)] or \
-            [t for t in self.canvas.doc.iter_leaves() if isinstance(t, Text)]
+        texts = self._texts()
         if not texts:
             QMessageBox.information(self, tr('Changer la police'), tr('Aucun texte.'))
             return
@@ -494,7 +494,7 @@ class TextLayoutMixin:
         box.setCurrentFont(texts[0].font)
         form.addRow(tr('Police'), box)
         _buttons(dlg, form)
-        if dlg.exec():
+        if dlg.exec() and box.currentText().strip():     # (champ effacé : pas de texte sans police)
             self.replace_font(texts, box.currentText())
 
     def replace_font(self, texts: list, font: str) -> int:
@@ -502,13 +502,14 @@ class TextLayoutMixin:
         place) ; un texte TypeEdit devient un texte VectorDrive."""
         from ...core import text as TX
         from ...core.document import drop_source_object
-        self.push_undo()
         n = 0
         for t in texts:
             fx = TX.char_fx(t)
             mixed = any('font' in f for f in fx.values())
             if t.font == font and not mixed:
                 continue
+            if not n:                          # (rien à changer : pas de pas vide, Refaire reste)
+                self.push_undo()
             if 'vnd_obj' in t.extra:
                 t.spacing = 0.0                # interlettrage calé sur l'ancienne police
             t.font = font
@@ -588,7 +589,7 @@ class TextLayoutMixin:
             self.edit_graduation(item)
         elif isinstance(item, Group) and 'dial' in item.extra:
             self.edit_dial(item)
-        elif isinstance(item, Shape) and 'trou' in item.extra:
+        elif is_hole(item):
             self.edit_holes([item])
         elif isinstance(item, Group) and 'hatch' in item.extra:
             self.edit_hatch(item)

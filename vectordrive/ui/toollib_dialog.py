@@ -237,6 +237,7 @@ class ToolLibraryDialog(QDialog):
         self._opening = False                            # (dépliage par la fenêtre : pas retenu)
         self._doc_setup = None                           # réglage FAO du document lu pour l'arbre (`_tools_of`)
         self._keep_form = False                          # arbre refait sans recharger la fiche (`_refill_keeping_form`)
+        self._clearing = False                           # arbre vidé pour être refait : pas un autre outil montré
         self._trimming = False                           # (`_one_library`)
         self.current = None
         self.settings = getattr(parent, 'settings', None)
@@ -316,7 +317,7 @@ class ToolLibraryDialog(QDialog):
             a = QAction(text, self)
             a.setToolTip(tip)
             a.setStatusTip(tip)
-            a.triggered.connect(lambda _=False, sl=slot: sl())
+            a.triggered.connect(lambda _=False, k=key, sl=slot: self._command(k, sl))
             self.acts[key] = a
         self.acts['ren'].setShortcut('F2')
         self.acts['del'].setShortcut('Del')
@@ -379,7 +380,7 @@ class ToolLibraryDialog(QDialog):
         top = bar_row
         from .tool_filters import FilterBar, open_large
         self.filters = FilterBar(self.settings, self)
-        self.filters.changed.connect(self.fill)
+        self.filters.changed.connect(lambda: self._refill_keeping_form())    # la fiche reste celle de son outil
         try:
             mk = panel.setup().post if panel is not None else ''
             ml = panel.post.currentText() if panel is not None and hasattr(panel, 'post') else mk
@@ -412,7 +413,7 @@ class ToolLibraryDialog(QDialog):
         from .tool_columns import install                 # colonnes arrangeables, n° T dans la sienne (cachée)
         install(self.tree, self.settings, 'outils/bibliotheque_colonnes')
         from .tool_filters import sortable
-        sortable(self.tree, lambda: self.fill(), self.settings, SORT)   # clic sur un titre : trier (retenu) ;
+        sortable(self.tree, lambda: self._refill_keeping_form(), self.settings, SORT)   # clic : trier (retenu) ;
         # troisième clic : l'ordre rangé
         self.tree.header().sortIndicatorChanged.connect(lambda _c, _o: self._order_actions())
         self.tree.header().setToolTip(tr('Clic sur un titre : trier (croissant, décroissant, puis l’ordre rangé ; '
@@ -756,7 +757,14 @@ class ToolLibraryDialog(QDialog):
         from . import tree_memory as TM
         if self.tree.topLevelItemCount() and not getattr(self, '_searching', False):
             self._view = TM.capture(self.tree)           # l'affichage d'avant : gardé quand l'arbre se refait
-        self.tree.clear()
+        self._clearing = True
+        try:
+            self.tree.clear()
+        finally:
+            self._clearing = False
+        self.current = None                              # plus d'outil montré (Qt ne le dit pas à chaque fois : la
+        self._sync_drawing_buttons()                     # fiche d'un outil supprimé restait celle des commandes)
+        self.body_note.hide()
         self._fav_keys = set(FAV.load(self.settings))
         sources = self._sources()
         order = [k for k in (DOC, MINE) if k in sources] + [k for k in sources if k not in (DOC, MINE)]
@@ -951,13 +959,15 @@ class ToolLibraryDialog(QDialog):
         return on
 
     def _refill_keeping_form(self) -> None:
-        """L'arbre refait (étoile, favoris rangés) : l'outil choisi le reste, et sa fiche en cours de saisie n'est pas
-        rechargée (rien de perdu de ce qui n'est pas encore enregistré)."""
-        keep, cur = self.selected(), self.current
+        """L'arbre refait (étoile, favoris rangés, recherche, filtres, tri retiré) : l'outil choisi le reste, et sa
+        fiche en cours de saisie n'est pas rechargée (rien de perdu de ce qui n'est pas encore enregistré). Un filtre
+        cache sa ligne : la fiche montrée reste la sienne, « Enregistrer la fiche » l'enregistre."""
+        cur = self.current
+        keep = self.selected() or cur
         self._keep_form = True
         try:
-            self.fill()
-            self.current = cur                            # (`fill` vide l'arbre : plus d'outil choisi un instant)
+            self.fill()                                   # (`fill` vide l'arbre : plus d'outil choisi un instant)
+            self.current = self.tool_by_id(cur.id) if cur is not None else None
             if keep is not None:
                 self.select(keep)
         finally:
@@ -1087,6 +1097,7 @@ class ToolLibraryDialog(QDialog):
         (`_LibTree.refuses`)."""
         if target is not None and self.tree.refuses(target):
             return False
+        self._keep_sheet()
         if target is not None and self._in_favorites(target):
             return self._drop_in_favorites(target, after)
         moving = self.selected_tools()
@@ -1323,6 +1334,8 @@ class ToolLibraryDialog(QDialog):
         return toggle_full_screen(self)
 
     def done(self, r) -> None:                                  # noqa: D401 — API Qt
+        if not self._leave_sheet():
+            return
         from .tool_filters import remember_large
         remember_large(self, self.settings, 'outils/fenetre_agrandie', full=True)
         self.remember_view()
@@ -1355,7 +1368,7 @@ class ToolLibraryDialog(QDialog):
         dlg = ToolPrefsDialog(self, self.settings, self.mine)
         if exec_dialog:
             if dlg.exec():
-                self.fill()
+                self._refill_keeping_form()
         return dlg
 
     def select(self, tool) -> None:
@@ -1372,8 +1385,14 @@ class ToolLibraryDialog(QDialog):
                 self._opening = False
 
     def _select(self, *_a) -> None:
+        if self._clearing:                                # l'arbre se vide : Qt passe un instant par une autre ligne
+            return                                       # (les commandes changeaient de bibliothèque sans leurs
+                                                         # outils : l'outil cliqué ensuite ne se montrait pas,
+                                                         # « Nouvel outil » n'ajoutait rien)
         it = self.tree.currentItem()
         key = it.data(0, SOURCE_ROLE) if it is not None else None
+        if not self._keep_form:                           # un autre outil montré : la fiche modifiée d'abord
+            self._keep_sheet()
         if key is not None and key != self.source_key():  # la bibliothèque suit la ligne choisie (arbre unique)
             self._use_source(key)
         if key is not None:
@@ -1382,7 +1401,9 @@ class ToolLibraryDialog(QDialog):
         same = self._keep_form and t is not None and self.current is not None and t.id == self.current.id
         self.current = t
         if same:                                          # arbre refait (étoile, favoris rangés) : la fiche en cours
-            return                                        # de saisie gardée telle quelle
+            self._sync_drawing_buttons()                 # de saisie gardée telle quelle, ses boutons et son avis aussi
+            self._refresh_preview()
+            return
         if t is None:
             self._sync_drawing_buttons()                 # plus d'outil choisi : plus de dessin à ouvrir
             self.body_note.hide()
@@ -1629,6 +1650,8 @@ class ToolLibraryDialog(QDialog):
         if not path or win is None:
             return False
         self.accept()
+        if self.isVisible():                              # fiche modifiée, « Annuler » : la fenêtre reste
+            return False
         if what == 'open':
             return bool(win.open_path(path))
         return bool(win.place_symbol_by_click(path))
@@ -1636,22 +1659,94 @@ class ToolLibraryDialog(QDialog):
     # --- édition -------------------------------------------------------------------------------------
     def apply(self) -> None:
         t = self.current
-        if t is None or not self.editable():
+        if t is None or not self.editable():             # rien n'est enregistré : le dire
+            self.info.setText(tr('Fiche non enregistrée : choisissez d’abord un outil dans la liste') if t is None else
+                              tr('Fiche non enregistrée : bibliothèque en lecture seule (« Copier dans mes outils », '
+                                 'puis modifier la copie)'))
             return
+        self._store_form(t)
+        self.fill()
+        self.select(t)
+        if self.current is None:                         # sa ligne cachée par un filtre : la fiche reste la sienne
+            self.current = self.tool_by_id(t.id)
+
+    def _store_form(self, t) -> None:
+        """La fiche dans l'outil `t`, enregistré avec sa bibliothèque."""
         before = toollib.favorite_key(t)
         self._form_into(t, note=True)                    # nature, cotes, profil (29/11), vitesses notées
         t.vendor, t.ref = self.w['vendor'].text().strip(), self.w['ref'].text().strip()
         cat = dict(t.catalog, fournisseur=t.vendor, reference=t.ref)
         url, prix = self.w['c_url'].text().strip(), self.w['c_prix'].value()
-        cat.update({'url': url} if url else {})
-        cat.update({'prix': prix, 'devise': 'EUR'} if prix else {})
+        if url:
+            cat['url'] = url
+        else:                                            # vidé dans la fiche : effacé
+            cat.pop('url', None)
+        if prix:
+            cat.update(prix=prix, devise='EUR')
+        elif cat.pop('prix', None):
+            cat.pop('devise', None)
         t.catalog = cat
         t.notes = self.w['notes'].toPlainText()
         from . import tool_favorites as FAV                # favori renommé, recoté : il le reste, à sa place (et
         FAV.rekey(self.settings, before, toollib.favorite_key(t), keep=self._key_shared(t, before))  # l'original)
         self.persist()
-        self.fill()
-        self.select(t)
+        self._form_snap = self._form_values()
+
+    #: commandes qui ne touchent pas à l'outil de la fiche : ce qui y est tapé attend
+    ASIDE = ('full', 'cat', 'aliases', 'prefs')
+
+    def _command(self, key: str, slot) -> None:
+        """Une commande de la barre, du menu ou du clavier : sur l'outil tel que sa fiche le montre (Dupliquer, Ajouter
+        au document, Exporter… prenaient l'outil d'avant la saisie, puis l'arbre refait perdait celle-ci)."""
+        if key not in self.ASIDE:
+            self._keep_sheet()
+        slot()
+
+    def _keep_sheet(self) -> bool:
+        """La fiche modifiée, pas encore enregistrée, l'est, et c'est dit : avant de montrer un autre outil ou d'agir
+        sur lui (la règle de « Choisir un outil » ; Échap la remet comme l'outil). Rend vrai si elle l'a été."""
+        if not self.form_modified() or not self.editable():
+            return False
+        t = self.tool_by_id(self.current.id)
+        if t is None:                                    # (supprimé entre-temps depuis une autre fenêtre)
+            self.info.setText(tr('Outil introuvable dans Mes outils : fiche non enregistrée'))
+            return False
+        try:
+            self._store_form(t)
+        except OSError as ex:                            # fichier tenu, partage coupé : dit, et la fenêtre répond
+            self.info.setText(tr('Fiche non enregistrée : {0}').format(ex))     # encore (l'outil garde la saisie)
+            return False
+        self.info.setText(tr('Fiche de « {0} » modifiée : enregistrée').format(t.name))
+        from PySide6.QtCore import QTimer                  # sa ligne réécrite une fois le clic fini
+        QTimer.singleShot(0, self, lambda k=self.source_key(): self._rewrite_rows(t, k))
+        return True
+
+    def _rewrite_rows(self, t, key) -> None:
+        """Les lignes de l'outil `t` de la bibliothèque `key` d'après sa fiche, sans refaire l'arbre (la sélection et le
+        défilement ne bougent pas)."""
+        from . import tool_favorites as FAV
+        from .tool_filters import SORT_ROLE
+        self._fav_keys = set(FAV.load(self.settings))
+        fresh = self._tool_row(t, key)
+        for it in list(self._items()):
+            if it.data(0, Qt.ItemDataRole.UserRole) != t.id or it.data(0, SOURCE_ROLE) != key:
+                continue
+            it.setIcon(0, fresh.icon(0))
+            it.setData(0, FAV.STAR_ROLE, fresh.data(0, FAV.STAR_ROLE))
+            for c in range(self.tree.columnCount()):
+                it.setData(c, SORT_ROLE, fresh.data(c, SORT_ROLE))
+                it.setToolTip(c, fresh.toolTip(c))
+                it.setText(c, fresh.text(c))
+
+    def _leave_sheet(self) -> bool:
+        """La fenêtre se ferme et la fiche est modifiée : l'enregistrer ? Rend faux pour rester (sans fenêtre montrée —
+        scripts, essais — : pas de question, rien d'enregistré)."""
+        if not self.isVisible() or not self.form_modified() or not self.editable():
+            return True
+        B = QMessageBox.StandardButton
+        got = QMessageBox.question(self, tr('Bibliothèque d\'outils'), tr('La fiche de « {0} » a été modifiée. '
+                                   'L’enregistrer ?').format(self.current.name), B.Save | B.Discard | B.Cancel, B.Save)
+        return got == B.Discard or got == B.Save and self._keep_sheet()     # (écriture refusée : dit, elle reste)
 
     def new_tool(self) -> None:
         t = model.CamTool(name=tr('Nouvel outil'), number=max([x.number for x in self.tools] + [0]) + 1)

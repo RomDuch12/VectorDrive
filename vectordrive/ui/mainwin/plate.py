@@ -243,19 +243,21 @@ class PlateMixin:
         self.dedupe_report(tol, across=across)
 
     def dedupe_report(self, tol: float = 0.01, *, across: bool = False, choice: str | None = None,
-                      keep_doubtful: bool = False) -> int:
+                      keep_doubtful: bool = False, whole: bool = False) -> int:
         """Superposés, avec le rapport (demande du 17/12) : cherche sans rien changer (calcul hors du fil de
         l'interface), puis la fenêtre `superposes_dialog` — OK (supprimer), Déplacer dans un nouveau calque, Annuler ;
         rien trouvé : un message. `choice` ('delete', 'layer', 'cancel') : sans fenêtre (essais). Un seul pas
-        d'annulation. Rend le nombre de contours retirés."""
+        d'annulation. `whole` : tout le dessin visible, sans regarder ni la sélection ni l'onglet de calque
+        (« Vérifier le dessin » les a cherchés partout). Rend le nombre de contours retirés."""
         from ...core import cleanup
         from ..progress import Cancelled, run
         from .. import superposes_dialog as SD
         doc = self.canvas.doc
-        sel = {id(s) for s in self.canvas.selection}
-        layers = [L for L in doc.layers if L.visible and not L.locked]
+        sel = set() if whole else {id(s) for s in self.canvas.selection}
+        layers = [L for L in doc.layers if (L.visible if whole else self.canvas.layer_shown(L)) and not L.locked]
         groups = [layers] if across else [[L] for L in layers]
-        plan = [(g, [it for L in g for it in L.items if not sel or id(it) in sel]) for g in groups]
+        plan = [(g, [it for L in g for it in L.items if (id(it) in sel if sel else it.visible and not it.locked)])
+                for g in groups]                         # (un double caché faisait partir le trait visible)
         plan = [(g, items) for g, items in plan if items]
         try:
             found = run(self, tr('Contours superposés'), lambda: [cleanup.find_overlaps(items, tol)
@@ -358,7 +360,18 @@ class PlateMixin:
             self.settings.setValue('raccord/liaison', link)
             self.settings.setValue('raccord/separement', apart)
         joins, closings = self.chain_contours(tol, link, apart)
-        self.statusBar().showMessage(tr('{0} raccord(s), {1} contour(s) fermé(s)').format(joins, closings), 6000)
+        msg = tr('{0} raccord(s), {1} contour(s) fermé(s)').format(joins, closings)
+        if not self.canvas.selection and not apart:      # sans sélection, une couleur à la fois : ce qui reste est dit
+            from ...core import chain as CH
+            shown = [L for L in self.canvas.doc.layers if self.canvas.layer_shown(L)]
+            left, closed = CH.between_colours(shown, tol, link)
+            if closed:
+                msg += ' — ' + tr('{0} contour(s) de plusieurs couleurs laissé(s) ouvert(s) : les sélectionner, puis '
+                                  'Raccorder, pour les fermer').format(closed)
+            elif left:
+                msg += ' — ' + tr('{0} jonction(s) entre couleurs différentes laissée(s) : sélectionner ces traits, '
+                                  'puis Raccorder, pour les réunir').format(left)
+        self.statusBar().showMessage(msg, 10000 if ' — ' in msg else 6000)
 
     def chain_contours(self, tol: float = 0.01, link: float = 0.0, separately: bool = False) -> tuple[int, int]:
         """Raccorde, calque par calque, les contours ouverts des formes de
@@ -369,7 +382,8 @@ class PlateMixin:
         sel = {id(s) for s in self.canvas.selection}
         was = [(L, list(L.items)) for L in self.canvas.doc.layers]
         before = self._ops_before(it for _L, items in was for it in items if not sel or id(it) in sel)
-        total_j, total_c, new_sel = CH.chain_layers(self.canvas.doc.layers, tol, sel or None, link, separately)
+        shown = [L for L in self.canvas.doc.layers if self.canvas.layer_shown(L)]
+        total_j, total_c, new_sel = CH.chain_layers(shown, tol, sel or None, link, separately)
         if total_j or total_c:
             from ...core.combine import traced
             done = [list(L.items) for L, _items in was]
@@ -386,6 +400,8 @@ class PlateMixin:
                     made[x.id] = parts[:1] if k else parts       # tous dans la première : assez pour décider, et court
             self._ops_follow(before, made, lost=True)
             self.canvas.invalidate()
+            new_sel += [it for L in shown for it in L.items if id(it) in sel and isinstance(it, Shape)
+                        and any(not c.closed for c in it.path.contours)]     # reliées à rien : encore choisies
             self.canvas.select(new_sel if sel else [])
             self._on_doc_changed()
         return total_j, total_c
@@ -394,8 +410,9 @@ class PlateMixin:
         from ...core import cleanup
         doc = self.canvas.doc
         sel = {id(s) for s in self.canvas.selection}
-        layers = [L for L in doc.layers if L.visible and not L.locked]
-        targets = {id(L): [it for it in L.items if (not sel or id(it) in sel)] for L in layers}
+        layers = [L for L in doc.layers if self.canvas.layer_shown(L) and not L.locked]
+        targets = {id(L): [it for it in L.items if (id(it) in sel if sel else it.visible and not it.locked)]
+                   for L in layers}
         from ...core.combine import traced
         every = [it for L in layers for it in targets[id(L)]]
         before = self._ops_before(every)
@@ -458,10 +475,10 @@ class PlateMixin:
         dlg = PlateDialog(self.canvas.doc.plate, self, settings=self.settings, drawing_bbox=self.canvas.doc.bbox(),
                           part_note=self.adjust_part_note())
         if dlg.exec():
-            self.apply_plate(dlg.plate(), dlg.adjust_matrix())
-            z = dlg.plate().zero_point(dlg.zero.currentData() or '')
-            if z is not None:
-                self.canvas.set_origin(*z)
+            plate, adjust = dlg.plate(), dlg.adjust_matrix()
+            zero = plate.zero_point(dlg.zero.currentData() or '')
+            if plate != self.canvas.doc.plate or adjust is not None or zero not in (None, tuple(self.canvas.origin)):
+                self.apply_plate(plate, adjust, zero)    # (rien de changé : pas de pas vide, Refaire reste)
 
     def new_table(self, params: dict | None = None):
         """Tableau : un groupe (traits + textes vivants), coin haut-gauche au
@@ -632,18 +649,20 @@ class PlateMixin:
         doc.extra[P3.KEY] = P3.to_dict(new)
         return ddx, ddy
 
-    def apply_plate(self, plate, adjust=None) -> None:
+    def apply_plate(self, plate, adjust=None, origin=None) -> None:
         """Nouvelle plaque (annulable) ; `adjust` : transformation de la
         composition (Ajuster la composition). Une pièce 3D centrée sur la
         plaque (ou dans son coin) la suit : sa prise du dessin aussi, pas
-        seulement les prises retournées."""
+        seulement les prises retournées. `origin` : le point zéro choisi,
+        rendu par Défaire avec la plaque (26/12 : il restait, et les
+        programmes étaient écrits depuis le coin d'une plaque défaite)."""
         from ...core import placement3d as P3
         from ...core import surface2d
         from ...io import model3d
         doc = self.canvas.doc
         old = doc.plate
         follows = model3d.source_of(doc) is not None and P3.of(doc).mode in self.FOLLOWS_PLATE
-        self.push_undo(keys=(P3.KEY,) if follows else ())
+        self.push_undo(keys=((P3.KEY,) if follows else ()) + (('origine',) if origin is not None else ()))
         if adjust is not None:
             for L in self.canvas.doc.layers:
                 if surface2d.of_layer(L) is None:          # une surface posée suit la pièce, pas la composition ;
@@ -676,5 +695,7 @@ class PlateMixin:
                 self.statusBar().showMessage(msg, 15000)
         elif surface2d.follow(self.canvas.doc):            # pièce centrée sur la plaque : ses surfaces la suivent
             self.canvas.invalidate()
+        if origin is not None:
+            self.canvas.set_origin(*origin)
         self.canvas.update()
         self._on_doc_changed()

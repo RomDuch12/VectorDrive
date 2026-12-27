@@ -146,7 +146,8 @@ class SketchView(QWidget):
         return (None, *self.to_doc(p))
 
     def _point(self, click: tuple) -> int:
-        return click[0] if click[0] is not None else self.ed.sketch.add_point(click[1], click[2])
+        sk = self.ed.sketch
+        return click[0] if click[0] in sk.points else sk.add_point(click[1], click[2])
 
     # --- souris ----------------------------------------------------------------------------------------------------
     def mousePressEvent(self, ev) -> None:
@@ -231,7 +232,7 @@ class SketchView(QWidget):
             if abs(click[1] - start[1]) < 1e-6 or abs(click[2] - start[2]) < 1e-6:
                 return
             self.ed.begin_change()
-            self.ed.sketch.add_rect(start[1], start[2], click[1], click[2])
+            self.ed.sketch.add_rect(start[1], start[2], click[1], click[2], self.ed.construction_box.isChecked())
             self.ed.commit()
         elif self.tool == 'circle':
             if not self.clicks:
@@ -584,6 +585,7 @@ class SketchEditor(QDialog):
             names = [self._describe(c) for c in self.sketch.constraints if c.id in rep.conflicts]
             self.shown_constraints = set(rep.conflicts)
             self.sketch = SK.Sketch.from_dict(self.pending)
+            self.view.clicks = []
             self.pending = None
             self.refresh(keep_message=True)
             self.message = tr('Refusé : cela contredirait {0}.').format(', '.join(names) or tr('les autres contraintes'))
@@ -603,6 +605,7 @@ class SketchEditor(QDialog):
             self.redo_stack.append(self.sketch.to_dict())
             self.sketch = SK.Sketch.from_dict(self.undo_stack.pop())
             self.view.selected = []
+            self.view.clicks = []                        # le tracé en cours partait d'un point peut-être disparu
             self.refresh()
 
     def redo(self) -> None:
@@ -610,6 +613,7 @@ class SketchEditor(QDialog):
             self.undo_stack.append(self.sketch.to_dict())
             self.sketch = SK.Sketch.from_dict(self.redo_stack.pop())
             self.view.selected = []
+            self.view.clicks = []                        # le tracé en cours partait d'un point peut-être disparu
             self.refresh()
 
     def refresh(self, keep_message: bool = False) -> None:

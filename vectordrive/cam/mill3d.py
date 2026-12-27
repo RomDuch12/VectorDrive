@@ -15,7 +15,7 @@ import os
 import threading
 from dataclasses import dataclass
 
-import numpy as np
+from ..core.numpy_tard import np
 
 from ..core import progress
 from . import isoline_native as _ISO
@@ -23,6 +23,9 @@ from . import simplify_native as _SIMP
 
 #: plus grande carte de hauteurs (points)
 MAX_POINTS = 6_000_000
+#: écart (mm) pris pour nul entre un fond plat de la carte et une cote de passe : la pièce est lue en simple
+#: précision, un plat peut y être quelques cent-millièmes au-dessus de sa cote (26/12)
+SAME_Z = 1e-4
 #: stratégies qui usinent une pièce 3D (zone : faces ou contours choisis dans la vue 3D)
 KINDS = ('surface3d', 'ebauche3d', 'reprise3d', 'niveaux3d')
 #: modèles chargés : (fichier, date, placement) → Model3D (les plus récents)
@@ -811,9 +814,21 @@ def spiral(em, setup, op, tool, T, g: Grid, levels, mask=None, box=None, skip_do
         before = zl
 
 
+def tell_apart(tp, tool, step: float, what: str) -> None:
+    """Dit les bandes de brut que laissent des passes plus écartées que l'outil n'est large (26/12 ; comme la poche,
+    `strategies.tell_ridges`)."""
+    width = tool.body_diameter()                         # (une fiche de cône peut n'avoir que sa queue)
+    if tool.kind != 'laser' and step > width + 1e-6:
+        tp.warnings.append(f'{what} : passes écartées de {step:g} mm, plus que la largeur de l\'outil '
+                           f'({width:g} mm) — des bandes de brut restent entre elles : réduire la distance '
+                           'entre passes')
+
+
 def finish(em, setup, op, tool, T, g: Grid, levels, mask=None, tp=None) -> None:
     """Passes sur la carte compensée T selon les réglages de l'opération : sens, angle ou spirale ;
     par cotes de Z, l'outil suivant ou non la surface déjà usinée, ou en tranches parallèles au profil."""
+    if tp is not None:
+        tell_apart(tp, tool, step_over(op, tool, g.res), 'relief' if op.kind == 'relief' else 'surface 3D')
     slices = int(getattr(op, 'parallel_slices', 0) or 0)
     skip = not getattr(op, 'follow_profile', True)
     if slices > 0:
@@ -1145,6 +1160,21 @@ def iso_segments(F, g: Grid) -> np.ndarray:
     return np.concatenate(segs) if segs else np.zeros((0, 2, 2))
 
 
+def at_level(T, z: float):
+    """Points de la carte T à la cote z, à `SAME_Z` près : l'outil y passe, au ras des parois qui en montent.
+    Une pente qui traverse z n'en est pas : la courbe de niveau y passe entre deux points."""
+    F = T - z
+    m = np.abs(F) <= SAME_Z
+    j, i = np.nonzero(m)
+    if len(j):
+        near = ((F[j, np.maximum(i - 1, 0)], F[j, np.minimum(i + 1, F.shape[1] - 1)]),
+                (F[np.maximum(j - 1, 0), i], F[np.minimum(j + 1, F.shape[0] - 1), i]))
+        for a, b in near:
+            slope = (np.minimum(a, b) < -SAME_Z) & (np.maximum(a, b) > SAME_Z)
+            m[j[slope], i[slope]] = False
+    return m
+
+
 def iso_region(F, g: Grid, tol: float = 0.0):
     """Région shapely {F ≤ 0} : courbes de niveau fermées, remplies en
     pair-impair (un îlot dans un trou dans une forme…). `tol` : tracé
@@ -1210,6 +1240,9 @@ def flat_heights(H, res: float, min_area: float, min_width: float = 0.0) -> list
                     break
             if not sub.any():
                 continue
+            top = float(H[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1][sub].max())
+            if top > h + 1e-6:                            # sa cote vraie : arrondie dessous, son palier le sautait
+                h = top
         keep.append(h)
     return sorted(keep, reverse=True)
 
@@ -1220,7 +1253,7 @@ def rough_levels(op, tool, depth: float, H=None, res: float = 0.1) -> list[float
     carte laissés) — sinon un
     fond entre deux paliers garderait jusqu'à une passe de matière."""
     from . import strategies as S
-    zs = S.levels(depth, op.step_down or tool.step_down)
+    zs, flats = S.levels(depth, op.step_down or tool.step_down), []
     if H is not None:
         stock = max(0.0, float(op.stock or 0.0))
         r = tool.diameter / 2
@@ -1228,12 +1261,13 @@ def rough_levels(op, tool, depth: float, H=None, res: float = 0.1) -> list[float
             z = h + stock + res / 2                       # comme la carte de l'ébauche (demi-pas)
             if -depth - 1e-9 <= z < -1e-6:
                 zs.append(z)
+                flats.append(z)
     out = []
     for z in sorted(zs, reverse=True):
         if not out or out[-1] - z > 0.01:
             out.append(z)
-        else:
-            out[-1] = min(out[-1], z)
+        elif out[-1] - z < 1e-9 or out[-1] not in flats:     # plus bas, le palier d'un plat le sauterait
+            out[-1] = z
     return out
 
 
@@ -1279,6 +1313,8 @@ def zlevel_rough(em, setup, op, tool, tp, T, g: Grid, levels, mask=None, here=(0
         for order in groups:                               # rampe depuis le palier d'avant, pas depuis le dessus
             S.mill_rings(em, order, [z_prev, z], allowed, ramp, inside=inside, only={1})
         done += 1
+    if done:
+        tell_apart(tp, tool, step, 'ébauche 3D')
     return done
 
 
@@ -1462,11 +1498,25 @@ def _rest_envelopes(em, setup, op, tool, T, g, step, mask, min_rest, direction, 
     return done
 
 
-def waterline(em, setup, op, tool, T, g: Grid, levels, mask=None) -> int:
+#: une marche plus basse, au bord d'un fond plat, n'est pas une paroi (mm)
+WALL = 0.05
+
+
+def foot_levels(op, tool, H, res: float, levels) -> list[float]:
+    """Les fonds plats (ceux où l'ébauche se pose, `rough_levels`) entre deux cotes de `levels`, ou sous la dernière :
+    le tour de leurs parois n'était fait qu'à la cote d'avant, au-dessus d'eux ; dessous, la surépaisseur de l'ébauche
+    restait."""
+    r, stock = tool.diameter / 2, max(0.0, float(op.stock or 0.0))
+    zs = [h + stock for h in flat_heights(H, res, max(res * res * 4, math.pi * r * r), 2 * r)]
+    return [z for z in zs if z < -1e-6 and not any(-SAME_Z <= a - z <= 0.01 for a in levels)]
+
+
+def waterline(em, setup, op, tool, T, g: Grid, levels, mask=None, feet=()) -> int:
     """Niveaux constants : à chaque cote z, le centre de l'outil suit la
     courbe de niveau T = z (l'outil touche la pièce sur tout son tour) —
-    finition des parois raides ; limitée au masque (zone, pentes). Rend le
-    nombre de courbes usinées."""
+    finition des parois raides ; limitée au masque (zone, pentes). `feet` :
+    cotes de fonds plats en plus (`foot_levels`), le tour au pied de leurs
+    parois seulement. Rend le nombre de courbes usinées."""
     import shapely
     from . import strategies as S
     tol = setup.tolerance
@@ -1481,9 +1531,18 @@ def waterline(em, setup, op, tool, T, g: Grid, levels, mask=None) -> int:
     foot[:-1] |= cy & (T[:-1] < T[1:])
     foot[1:] |= cy & (T[1:] < T[:-1])
     high = np.maximum(T, dilate_max(T))
+    levels = sorted({*levels, *feet}, reverse=True)
     for zi, z in enumerate(levels):
         progress.step(zi, len(levels), 'Niveaux constants : cote {0} sur {1}')
+        near = None
+        if z in feet:                                    # ce plat, au pied de ses parois : pas ailleurs
+            near = dilate(at_level(T, z) & dilate(T > z + WALL, 2), 3)
+            if not near.any():
+                continue
         F = T - z
+        # fond plat à cette cote : dedans, jusqu'aux parois ; et jamais la courbe juste sur un point de la carte :
+        # deux brins s'y touchaient, la région entière se perdait (26/12)
+        F[(np.abs(F) <= 1e-6) | at_level(T, z)] = -1e-8
         low = np.maximum(F, 0.1 * np.minimum(z - high, -1e-9))              # à un dixième de pas près
         reg = iso_region(np.where(foot & (F < 0), low, F), g, tol / 4)
         if reg.is_empty:
@@ -1491,6 +1550,8 @@ def waterline(em, setup, op, tool, T, g: Grid, levels, mask=None) -> int:
         lines = shapely.boundary(reg)
         if allow is not None:
             lines = lines.intersection(allow)
+        if near is not None:
+            lines = lines.intersection(iso_region(np.where(near, -1.0, 1.0), g))
         chains = []
         for ln in getattr(lines, 'geoms', [lines]):
             if ln.is_empty or ln.geom_type not in ('LineString', 'LinearRing') or ln.length < 2 * g.res:

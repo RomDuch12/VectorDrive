@@ -158,6 +158,12 @@ def generate(key: str, values: dict | None = None):
     return bodies, v, G.file_name(key, v), f'{f.label} {f.standard}'.strip()
 
 
+def head_above(key: str, v: dict) -> float:
+    """Ce dont la tête de la vis dépassera d'un lamage trop peu profond (mm) ; 0 : rien."""
+    from ..core import stepgen as G
+    return round(G.head_above(key, v), 2)
+
+
 # --- le texte et sa relecture ----------------------------------------------------------------------------------------
 def step_bytes(bodies, name: str, description: str = 'VectorDrive') -> bytes:
     from ..core import brep as B

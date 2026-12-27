@@ -527,20 +527,45 @@ def file_stems(bs: list, picks=None) -> list:
     return out
 
 
+def same_file(a, b) -> bool:
+    """Les deux chemins disent-ils le même fichier (casse, « . », lien) ?"""
+    a, b = pathlib.Path(a), pathlib.Path(b)
+    try:
+        return a.samefile(b)
+    except OSError:                                     # l'un des deux n'existe pas (encore)
+        return a.resolve() == b.resolve()
+
+
+def split_files(path, folder, bs: list, picks=None) -> list:
+    """Les fichiers que `split` écrit, un par corps. Un corps qui porte le nom du fichier `path` prend un numéro :
+    écrit dans le même dossier, il remplaçait la pièce entière (26/12)."""
+    folder = pathlib.Path(folder)
+    stems = file_stems(bs, picks)
+    used = {s.lower() for s in stems}
+    out = []
+    for s in stems:
+        if same_file(folder / f'{s}.step', path):
+            base, i = s, 2
+            while s.lower() in used:
+                s, i = f'{base}_{i}', i + 1
+            used.add(s.lower())
+        out.append(folder / f'{s}.step')
+    return out
+
+
 def split(path, folder, picks=None, moves: dict | None = None) -> list:
-    """Un STEP par corps dans `folder` (nommé d'après le corps, `file_stems`) ; `moves` comme pour
-    `extract` ; rend les fichiers. Un échec en cours de route dit les fichiers déjà écrits."""
+    """Un STEP par corps dans `folder` (nommé d'après le corps, `split_files` ; jamais `path` lui-même) ; `moves`
+    comme pour `extract` ; rend les fichiers. Un échec en cours de route dit les fichiers déjà écrits."""
     from ..core import progress as P
     ents, bs = _load(path)
     sel = _picks(picks, len(bs))
     folder = pathlib.Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     done, cache = [], {}
-    for i, (k, stem) in enumerate(zip(sel, file_stems(bs, sel))):
+    for i, (k, out) in enumerate(zip(sel, split_files(path, folder, bs, sel))):
         P.step(i, len(sel), 'Corps {0} sur {1}')
         try:
-            done.append(write_bodies([(ents, bs[k], (moves or {}).get(k))], folder / f'{stem}.step', bs[k].name,
-                                     cache=cache))
+            done.append(write_bodies([(ents, bs[k], (moves or {}).get(k))], out, bs[k].name, cache=cache))
         except (OSError, ExtractError) as ex:
             if not done:
                 raise

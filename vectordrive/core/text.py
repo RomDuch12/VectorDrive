@@ -1100,15 +1100,17 @@ def split_columns(lines: list[str], n: int) -> list[list[str]]:
 def columns(t, n: int, gutter: float) -> list:
     """Texte en colonnes : copies de `t` portant chacune une part des lignes,
     côte à côte (écart `gutter` entre colonnes), premières lignes de base
-    alignées sur celle de `t`."""
+    alignées sur celle de `t`. Chacune a son identifiant : celui de `t` partagé, l'opération FAO faite sur une colonne
+    dégroupée gravait toutes les autres (26/12)."""
     import copy as _copy
-    from .document import drop_source_object
+    from .document import drop_source_object, new_id
     from .geom import Affine
     parts = split_columns(t.text.split('\n'), n)
     out = []
     x_next = None
     for k, lines in enumerate(parts):
         c = _copy.copy(t)
+        c.id = new_id()
         c.extra = {key: v for key, v in t.extra.items() if key not in ('columns',)}
         drop_source_object(c)
         c.text = '\n'.join(lines)

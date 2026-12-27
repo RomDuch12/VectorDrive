@@ -344,6 +344,11 @@ class StepGenDialog(QDialog):
         self.info.setText(tr('{0}.step\nVolume {1:.3f} cm³ — masse {2:.1f} g ({3})\nEncombrement {4:.2f} × {5:.2f} × '
                              '{6:.2f} mm').format(G.file_name(self.key, v), vol, vol * rho,
                                                   tr(MATERIAL.get(tuple(b.color), 'acier')), x1 - x0, y1 - y0, z1 - z0))
+        out = G.head_above(self.key, v)
+        if out:                                          # le dessin est fait, moins profond : à l'atelier de juger
+            self.info.setText(self.info.text() + '\n' + tr(
+                'Attention : pièce trop mince pour ce lamage, la tête de la vis dépassera de {0:g} mm').format(
+                    round(out, 2)))
 
     # --- dépôt --------------------------------------------------------------------------------------------
     def _show_folder(self) -> None:

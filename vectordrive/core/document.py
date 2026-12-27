@@ -226,10 +226,11 @@ class Item:
             c.extra['solide'] = transformed_extra(sd, m)
         cd = self.extra.get('corners') if isinstance(self.extra, dict) else None
         if isinstance(cd, dict) and not m.is_identity and getattr(c, 'path', None) is not None:
+            from .corners import signature as corners_signature
             from .corners import transformed as corners_transformed    # coins réglables : ils suivent
             if c.extra is self.extra:
-                c.extra = dict(self.extra)
-            nd = corners_transformed(cd, m, c.path)
+                c.extra = dict(self.extra)               # (retouchée autrement depuis : une courbe, elle le reste)
+            nd = corners_transformed(cd, m, c.path) if cd.get('result') == corners_signature(self.path) else None
             if nd is None:
                 c.extra.pop('corners', None)
             else:
@@ -245,10 +246,10 @@ class Item:
             turned(self.extra, c, m)
         fd = self.extra.get('forme') if isinstance(self.extra, dict) else None
         if isinstance(fd, dict) and not m.is_identity and getattr(c, 'path', None) is not None:
-            from .forms import transformed
+            from .forms import describes, transformed
             if c.extra is self.extra:
-                c.extra = dict(self.extra)
-            nd = transformed(fd, m, c.path)
+                c.extra = dict(self.extra)               # (retouchée depuis : une courbe, elle le reste)
+            nd = transformed(fd, m, c.path) if describes(fd, self.path) else None
             if nd is None:
                 c.extra.pop('forme', None)
             else:

@@ -347,8 +347,8 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         # à côté de l'exe en mode portable, sinon le registre du poste
         from .. import portable
         self.settings = portable.settings()
-        from .fields import install as install_fields
-        install_fields()                                 # champs de valeur : double-clic, virgule ou point
+        from . import fields
+        fields.install_later()                           # champs de valeur : double-clic, virgule ou point
         self.canvas = Canvas()
         self.canvas.undo_push = self.push_undo
         self.canvas.ops_guard = self._ops_guard
@@ -474,7 +474,8 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         self.canvas.relief_replace_fn = self._relief_swap
         self.canvas.sculpt_params = self.sculpt_params()
         from PySide6.QtWidgets import QApplication as _QA
-        _QA.instance().installEventFilter(self)
+        fields.install()
+        fields.share(_QA.instance(), self, (_SHORTCUT_OVERRIDE, _KEY_PRESS, _CONTEXT_MENU))
         from . import wheelguard
         wheelguard.install(_QA.instance())               # la molette ne change pas une liste déroulante au survol
         from . import pathmemory

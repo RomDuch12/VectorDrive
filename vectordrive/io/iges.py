@@ -20,9 +20,10 @@ import pathlib
 import numpy as np
 
 from ..core import progress
-from ..core.chain import chain_tagged
+from ..core.chain import between_colours, chain_tagged
 from ..core.document import Document, Layer, Shape
 from ..core.geom import Conic, Contour, Cubic, Line, Path, dist
+from ..i18n import tr
 from .colors import ToolColors, black_first, hex_of
 
 CURVES = (100, 102, 104, 106, 110, 112, 126)
@@ -1303,6 +1304,24 @@ def _cut_note(r: _Reader) -> list[str]:
     return [cut_note()] if r.cut else []
 
 
+def _chain_by_tool(cs: list, tints: list, tools, tol: float) -> tuple[list, list, int]:
+    """Les courbes d'un niveau raccordées, une couleur à la fois comme celles d'un DXF : réunies, un trait rouge au bout
+    d'un trait noir devenait noir, et son outil n'usinait plus rien. Rend (contours, outils, raccords)."""
+    first = [t for c, t in zip(cs, tints) if c.closed or not c.segments]       # (l'ordre d'arrivée des outils)
+    for t in first + list(tints):
+        tools.tool(t)
+    groups: dict = {}
+    for c, t in zip(cs, tints):
+        groups.setdefault(tools.tool(t), []).append(c)
+    out, nums, joins = [], [], 0
+    for num, group in groups.items():
+        got, _tags, n, _closed = chain_tagged(group, group, tol)
+        out += got
+        nums += [num] * len(got)
+        joins += n
+    return out, nums, joins
+
+
 def read(path) -> Document:
     """Vue de dessus : courbes par niveau, puis hauteurs des faces et silhouette."""
     from ..core.geom import Affine
@@ -1321,11 +1340,11 @@ def read(path) -> Document:
     scale = Affine.scaling(k)
     tools = ToolColors(doc)                              # une couleur = un outil (F10 › Fichiers)
     for level in sorted(by_level):
-        cs, tints, n, _closed = chain_tagged(by_level[level], r.tints[level], JOIN / k)
+        cs, nums, n = _chain_by_tool(by_level[level], r.tints[level], tools, JOIN / k)
         joined += n
-        items = [Shape(path=Path([c]).transformed(scale) if k != 1.0 else Path([c]), tool=tools.tool(t))
-                 for c, t in zip(cs, tints)]
+        items = [Shape(path=Path([c]).transformed(scale) if k != 1.0 else Path([c]), tool=t) for c, t in zip(cs, nums)]
         doc.layers.append(Layer(name=f'IGES niveau {level}' if several else 'IGES', items=items))
+    left = between_colours(doc.layers, JOIN)[1]
     black_first(doc, tools)
     curves = sum(len(cs) for cs in by_level.values())
     if len(tris):
@@ -1342,6 +1361,9 @@ def read(path) -> Document:
     doc.report = [f'{name} : {curves} courbe(s), {r.faces} surface(s), {len(tris)} triangles']
     if joined:
         doc.report.append(f'IGES : {joined} raccord(s) entre courbes')
+    if left:
+        doc.report.append('IGES : ' + tr('{0} contour(s) de plusieurs couleurs laissé(s) ouvert(s) : les sélectionner, '
+                                         'puis Raccorder, pour les fermer').format(left))
     if r.untrimmed:
         doc.report.append(f'IGES : {r.untrimmed} face(s) à bord illisible, prises entières')
     doc.report += r.notes + _note_skipped(r)

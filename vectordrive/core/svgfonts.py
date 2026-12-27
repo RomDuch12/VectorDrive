@@ -11,7 +11,6 @@ import html
 import math
 import pathlib
 import re
-import xml.etree.ElementTree as ET
 
 from .geom import Affine, Path
 
@@ -69,6 +68,7 @@ class SvgFont:
     """Une police SVG : `index`, `glyph(code)`, `kerning(a, b)`."""
 
     def __init__(self, path: str):
+        import xml.etree.ElementTree as ET               # (ici : pas au lancement)
         from ..io.svg import parse_path
         self._parse = parse_path
         root = ET.parse(path).getroot()

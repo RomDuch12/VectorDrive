@@ -29,6 +29,10 @@ MIN_AREA2 = 1e-6            # double de l'aire : en dessous, la normale d'un tri
 PROBES = 16                 # sections contrôlées par arête
 
 
+END_LEAN = 0.2              # cosinus : une face de bout plus couchée que cela le long de l'arête n'arrête rien
+WALL_IN = 0.002             # mm : la matière ajoutée contre une paroi y entre un peu, sans fente
+
+
 class EdgeBlendError(SO.SolidError):
     pass
 
@@ -209,6 +213,53 @@ def _section(e, a, b, convex: bool, r: float, fillet: bool, arc_sides: int) -> n
     return np.array([q1 + a * (o * eps), q1] + arc + [q2, q2 + b * (o * eps), tip])
 
 
+def _end_plane(v, a, b, d, tris: np.ndarray, boxes: tuple):
+    """La normale de la face où l'arête s'arrête au sommet `v` : la troisième du coin, si elle est plane et seule."""
+    t = tris[np.all(boxes[0] - 1e-4 <= v, axis=1) & np.all(boxes[1] + 1e-4 >= v, axis=1)]
+    t = t[(np.abs(t - v) < 1e-4).all(axis=2).any(axis=1)]
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    size = np.linalg.norm(n, axis=1)
+    n = n[size > 1e-7] / size[size > 1e-7][:, None]
+    n = n[(n @ a < 0.9999) & (n @ b < 0.9999)]
+    if not len(n) or (n @ n[0] < 0.9999).any() or abs(float(n[0] @ d)) < END_LEAN:
+        return None
+    return n[0]
+
+
+def _ends(ch: Chain, frames: tuple, tris: np.ndarray, boxes: tuple) -> tuple:
+    """Le plan de bout au premier et au dernier sommet, None s'il n'y en a pas."""
+    if ch.closed:
+        return None, None
+    pts, a, b, d = frames
+    return tuple(_end_plane(pts[i], a[i], b[i], d[i], tris, boxes) for i in (0, -1))
+
+
+def _lean(q: np.ndarray, v, d, n) -> np.ndarray:
+    """Les points glissés le long de l'arête jusqu'au plan de bout."""
+    return q - np.outer((np.atleast_2d(q) - v) @ n / float(d @ n), d).reshape(np.shape(q))
+
+
+def _end_section(sec: np.ndarray, v, d, n, convex: bool, tris: np.ndarray) -> np.ndarray:
+    """La section du bout `v` posée dans le plan `n` de la face qui arrête l'arête ; `d` : le sens de l'arête vers le
+    dehors. Une face plus courte que le raccord ne l'arrête qu'en partie : devant le vide, la section ne recule pas
+    (il resterait de la matière) ; contre une paroi, elle reste d'équerre (il en partirait au-delà de l'arête)."""
+    leant = _lean(sec, v, d, n)
+    if not convex:
+        return leant + d * WALL_IN if float(n @ d) < 0.0 else leant
+    slide = (leant - sec) @ d
+    if float(np.abs(slide).max()) < 1e-6:
+        return leant
+    face = tris[(np.abs((tris - v) @ n) < 1e-3).all(axis=1)]
+    boxes = (face.min(axis=1), face.max(axis=1))
+    held = [_near_surface(leant[k], face, boxes, 0.05) for k in (1, -3)]     # T1 et T2 : sur la face de bout ?
+    if float(n @ d) > 0.0:
+        return leant if all(held) else sec + np.outer(np.maximum(slide, 0.0), d)
+    boxes = (tris.min(axis=1), tris.max(axis=1))
+    if not any(held) and all(_near_surface(sec[k], tris, boxes, 0.05) for k in (1, -3)):
+        return sec
+    return leant
+
+
 def _sweep(sections: list, closed: bool):
     """Le volume balayé par les sections."""
     M = SO._m()
@@ -268,14 +319,19 @@ def _near_surface(q: np.ndarray, tris: np.ndarray, boxes: tuple, tol: float) -> 
     return False
 
 
-def _fits(frames: tuple, convex: bool, radii: list, fillet: bool, tris: np.ndarray, boxes: tuple) -> bool:
-    """Le raccord tombe-t-il sur les faces de l'arête ? Sinon, le rayon dépasse leur largeur."""
-    pts, a, b, _d = frames
+def _fits(frames: tuple, convex: bool, radii: list, fillet: bool, tris: np.ndarray, boxes: tuple,
+          ends: tuple = (None, None)) -> bool:
+    """Le raccord tombe-t-il sur les faces de l'arête ? Sinon, le rayon dépasse leur largeur. À un bout que ferme une
+    face penchée (`ends`), le raccord se cherche aussi dans cette face : d'équerre à l'arête il en sort (26/12)."""
+    pts, a, b, d = frames
     count = len(pts)
     for i in sorted(set(int(k) for k in np.linspace(0, count - 1, min(PROBES, count)))):
         t1, t2, back, _phi = _setback(a[i], b[i], convex, radii[i], fillet)
         tol = 0.02 + 0.02 * back
-        if not (_near_surface(pts[i] + t1 * back, tris, boxes, tol) and _near_surface(pts[i] + t2 * back, tris, boxes, tol)):
+        q = np.array([pts[i] + t1 * back, pts[i] + t2 * back])
+        n = ends[0] if i == 0 else ends[1] if i == count - 1 else None
+        tries = [q] if n is None else [q, _lean(q, pts[i], d[i], n)]
+        if not any(all(_near_surface(x, tris, boxes, tol) for x in t) for t in tries):
             return False
     return True
 
@@ -286,12 +342,13 @@ def largest(ch: Chain, solid, fillet: bool = True, start: float = 1000.0) -> flo
     tris = np.asarray(solid.triangles(), dtype=np.float64)
     boxes = (tris.min(axis=1), tris.max(axis=1))
     count = len(frames[0])
+    ends = _ends(ch, frames, tris, boxes)
     low, high = 0.0, start
-    if _fits(frames, ch.convex, [high] * count, fillet, tris, boxes):
+    if _fits(frames, ch.convex, [high] * count, fillet, tris, boxes, ends):
         return high
     for _i in range(16):
         mid = (low + high) / 2.0
-        if _fits(frames, ch.convex, [mid] * count, fillet, tris, boxes):
+        if _fits(frames, ch.convex, [mid] * count, fillet, tris, boxes, ends):
             low = mid
         else:
             high = mid
@@ -308,13 +365,21 @@ def _arc_sides(r: float) -> int:
     return max(3, min(MAX_SEGMENTS, int(math.ceil(math.pi / 2.0 / step))))
 
 
-def _body(man, ch: Chain, frames: tuple, radii: list, fillet: bool):
-    """Ce qu'il faut retirer ou ajouter le long de l'arête."""
+def _body(man, ch: Chain, frames: tuple, radii: list, fillet: bool, ends: tuple, tris: np.ndarray):
+    """Ce qu'il faut retirer ou ajouter le long de l'arête, arrêté dans les faces de bout `ends` (26/12 : d'équerre à
+    l'arête, une pièce en dépouille gardait un coin de matière au bout du congé, ou il en manquait un)."""
     pts, a, b, d = frames
     sides = _arc_sides(max(radii)) if fillet else 1
     sections = [_section(pts[i], a[i], b[i], ch.convex, radii[i], fillet, sides) for i in range(len(pts))]
     if ch.closed:
         return _sweep(sections, True)
+    for end, near, sign in ((0, 1, -1.0), (-1, -2, 1.0)):
+        n = ends[end]
+        if n is None:
+            continue
+        leant = _end_section(sections[end], pts[end], d[end] * sign, n, ch.convex, tris)
+        if ((leant - sections[near]) @ d[end] * sign > 0.0).all():       # sinon l'arête est trop courte pour la pente
+            sections[end] = leant
     if ch.convex:                       # continuer dans le vide, s'il y en a
         reach = max(2.0 * max(radii), 1.0)
         for end, out in ((0, -d[0]), (-1, d[-1])):
@@ -394,10 +459,11 @@ def apply(solid, values: dict):
         ch = chains[k]
         frames = _frames(ch)
         radii = _radii(ch, r0, r1, len(frames[0]))
-        if not _fits(frames, ch.convex, radii, fillet, tris, boxes):
+        ends = _ends(ch, frames, tris, boxes)
+        if not _fits(frames, ch.convex, radii, fillet, tris, boxes, ends):
             top = largest(ch, solid, fillet, max(radii))
             raise EdgeBlendError(f'rayon trop grand pour cette arête : au plus {top:.2f} mm environ')
-        (cuts if ch.convex else adds).append(_body(man, ch, frames, radii, fillet))
+        (cuts if ch.convex else adds).append(_body(man, ch, frames, radii, fillet, ends, tris))
         chosen.append((ch, frames))
     if cuts:
         man = man - M.Manifold.batch_boolean(cuts, M.OpType.Add)

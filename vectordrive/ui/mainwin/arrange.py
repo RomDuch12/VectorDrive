@@ -720,13 +720,14 @@ class ArrangeMixin:
         if not shapes:
             QMessageBox.information(self, tr('Points doubles'), tr('Sélectionnez au moins un objet.'))
             return 0
-        self.push_undo()
-        n = 0
-        for sh in shapes:
-            sh.path, k = drop_null_segments(sh.path)
-            n += k
-        self.canvas.invalidate(shapes)
-        self._on_doc_changed()
+        done = [drop_null_segments(sh.path) for sh in shapes]
+        n = sum(k for _p, k in done)
+        if n:                                            # (aucun : ni pas vide, ni Refaire vidé)
+            self.push_undo()
+            for sh, (p, _k) in zip(shapes, done):
+                sh.path = p
+            self.canvas.invalidate(shapes)
+            self._on_doc_changed()
         self.statusBar().showMessage(tr('{0} point(s) double(s) supprimé(s)').format(n), 5000)
         return n
 
@@ -741,12 +742,13 @@ class ArrangeMixin:
 
     def _map_contours(self, fn) -> None:
         sel = self.canvas.selection
-        if not sel:
-            return
+        shapes = [leaf for leaf in _leaves(sel) if isinstance(leaf, Shape)]
+        new = [[fn(c) for c in leaf.path.contours] for leaf in shapes]
+        if all(a is b for leaf, cs in zip(shapes, new) for a, b in zip(leaf.path.contours, cs)):
+            return                                       # déjà ainsi : ni pas vide, ni Refaire vidé
         self.push_undo()
-        for leaf in _leaves(sel):
-            if isinstance(leaf, Shape):
-                leaf.path = geom.Path([fn(c) for c in leaf.path.contours])
+        for leaf, cs in zip(shapes, new):
+            leaf.path = geom.Path(cs)
         self.canvas.invalidate()
         self._on_selection()
         self._on_doc_changed()
@@ -755,4 +757,4 @@ class ArrangeMixin:
         self._map_contours(lambda c: c if c.closed else c.close())
 
     def open_contours(self) -> None:
-        self._map_contours(lambda c: c.opened())
+        self._map_contours(lambda c: c.opened() if c.closed else c)

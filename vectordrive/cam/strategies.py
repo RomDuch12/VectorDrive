@@ -14,6 +14,7 @@ from ..core.document import Document, Group, Shape, Text
 from ..core.geom import Path
 from .model import CamSetup, CamTool, Move, Operation, Toolpath
 from .post_native import feed_along, ring_from
+from . import vite_native
 from ..core import progress
 from ..core import memory as _memory
 from ..core import surface2d as _S2
@@ -1703,6 +1704,33 @@ def _solid(zone):
     return zone.solid() if isinstance(zone, _LowZone) else zone
 
 
+class _Facts:
+    """Ce que les liaisons basses demandent aux mouvements d'un parcours : tout en une lecture par le moteur natif
+    (`cam/vite_native.py`), sinon chaque réponse par sa boucle (1,6 million de mouvements relus trois fois à chaque
+    recalcul : une seconde, 26/12). Pour le temps d'un appel : les mouvements ne doivent pas changer."""
+
+    def __init__(self, moves):
+        self.moves, self.got = moves, vite_native.facts(moves)
+
+    def mark(self) -> tuple:
+        """Leur nombre et la somme de leurs cotes."""
+        total = self.got[0] if self.got is not None else sum(m.x + 2.0 * m.y + 3.0 * m.z for m in self.moves)
+        return len(self.moves), round(total, 6)
+
+    def cuts_above(self, z: float) -> bool:
+        if self.got is not None:
+            return self.got[1] > z
+        return any(m.kind != 'rapid' and m.z > z for m in self.moves)
+
+    def links(self, safe: float):
+        """`_links_up` en tableau (liaison, départ / arrivée, x / y)."""
+        import numpy as np
+        if self.got is None:
+            return np.array(_links_up(self.moves, safe), dtype=float).reshape(-1, 2, 2)
+        rows = self.got[2]
+        return rows[rows[:, 4] >= safe - 1e-9, :4].reshape(-1, 2, 2)
+
+
 def _links_up(moves, safe: float) -> list:
     """Les liaisons qu'`apply_faced` peut baisser : [((x, y) du départ, (x, y) de l'arrivée)] des suites de rapides, ni la
     première ni la dernière, qui avancent et montent au dégagement `safe`."""
@@ -1722,7 +1750,7 @@ def _links_up(moves, safe: float) -> list:
     return out
 
 
-def _zones_under(got: list, moves, op, r: float, make: bool = True) -> list | None:
+def _zones_under(got: list, facts: _Facts, op, r: float, make: bool = True) -> list | None:
     """Parmi les zones vidées d'une prise (`got`), celles dont dépendent les liaisons du parcours : aucune si pas une
     liaison n'a ses deux bouts sur une zone (elle ne serait pas couverte), sinon celles que touche l'encombrement de ces
     liaisons élargi du rayon de l'outil. 300 opérations dont 100 poches (22/12) : l'union des 100 zones refaite pour
@@ -1730,10 +1758,9 @@ def _zones_under(got: list, moves, op, r: float, make: bool = True) -> list | No
     ligne. Seules les zones près d'une liaison sont faites (`_LowZone`) ; `make` faux : None s'il en manque une."""
     import numpy as np
     import shapely
-    links = _links_up(moves, op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0))
-    if not links:
+    ends = facts.links(op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0))
+    if not len(ends):
         return []
-    ends = np.array(links, dtype=float)                  # (liaison, départ / arrivée, x / y)
     box = np.array([z[0].box if isinstance(z[0], _LowZone) else z[0].bounds for z in got], dtype=float).reshape(-1, 4)
     pts, pad = shapely.points(ends.reshape(-1, 2)), 0.01  # (0,01 mm : au-delà de l'arrondi des zones)
 
@@ -1770,13 +1797,14 @@ def _zones_under(got: list, moves, op, r: float, make: bool = True) -> list | No
     return [got[k] for k in np.flatnonzero(touched(*lo, *hi))]
 
 
-def apply_faced(tp, op, setup, zone, floor: float) -> int:
+def apply_faced(tp, op, setup, zone, floor: float, facts: _Facts | None = None) -> int:
     """Liaisons de `tp` au-dessus de la zone surfacée : au dégagement bas de l'opération au lieu de son dégagement
     (`op.safe_z`, gardé pour tout ce qui traverse une partie non surfacée). Un outil entier doit rester dans la
     zone, de son départ à son arrivée ; le premier et le dernier mouvement du parcours ne changent pas. Rend le
     nombre de liaisons baissées. À refaire depuis `tp.unfaced` : le surfaçage a pu changer. `zone` : la surface, ou
     une fonction qui la rend (faite seulement si elle sert) ; la zone rentrée du rayon de l'outil est gardée
-    (`_faced_inner` : une fois par zone et par diamètre, pas une fois par parcours ; 15/12)."""
+    (`_faced_inner` : une fois par zone et par diamètre, pas une fois par parcours ; 15/12). Le parcours abaissé est
+    gardé avec lui (`_lowered`) tant que ses mouvements (`facts`), la zone et les cotes sont les mêmes (26/12)."""
     from shapely.prepared import prep
     from shapely.geometry import LineString
     moves = tp.unfaced if tp.unfaced is not None else tp.moves
@@ -1789,13 +1817,19 @@ def apply_faced(tp, op, setup, zone, floor: float) -> int:
     if tool is None or tool.kind == 'laser' or not getattr(op, 'safe_z_faced', 0.0) or low >= safe - 1e-9 \
             or (getattr(op, 'wrap', 'none') or 'none') != 'none' or tp.cycles or tp.source != 'vectordrive':
         return 0
-    if any(m.kind != 'rapid' and m.z > low - 1e-9 for m in moves):
+    facts = facts or _Facts(moves)
+    if facts.cuts_above(low - 1e-9):
         return 0                                         # une coupe au-dessus du dégagement bas : rien à gagner, tout à perdre
     if callable(zone):                                   # l'union des zones : faite ici, seulement si elle sert
         zone = zone()
     inner = _faced_inner(zone, tool.diameter)
     if inner.is_empty:
         return 0
+    mark, kept = (low, safe, facts.mark()), getattr(tp, '_lowered', None)
+    if kept is not None and kept[0] is moves and kept[1] is inner and kept[2] == mark:
+        if kept[4]:
+            tp.unfaced, tp.moves = moves, kept[3]
+        return kept[4]
     with _ZONE_LOCK:                                     # zone gardée d'un calcul à l'autre : un seul fil à la fois
         test = prep(inner)
 
@@ -1827,6 +1861,7 @@ def apply_faced(tp, op, setup, zone, floor: float) -> int:
         i = j
     if n:
         tp.unfaced, tp.moves = moves, out
+    tp._lowered = (moves, inner, mark, out if n else moves, n)
     return n
 
 
@@ -1847,13 +1882,14 @@ def flat_floor(op, tool) -> bool:
     return op.kind == 'poche' and tool is not None and tool.kind == 'fraise' and clears_all(op, tool)
 
 
-def low_zone_of(tp, setup, moves=None):
+def low_zone_of(tp, setup, moves=None, facts: _Facts | None = None):
     """`faced_zone(tp)` (`_LowZone` : la surface à la demande ; None : rien de vidé), gardée avec le parcours tant que
     ses mouvements sont les mêmes : la même liste, autant de
     mouvements, la même somme de leurs cotes (un parcours déplacé ou retaillé sur place est refait). `moves` : ceux
-    d'où `apply_faced_all` repartira, s'ils ne sont pas encore remis dans le parcours (`faced_warm`)."""
+    d'où `apply_faced_all` repartira, s'ils ne sont pas encore remis dans le parcours (`faced_warm`) ; `facts` : déjà
+    lus."""
     moves = tp.moves if moves is None else moves
-    mark = (len(moves), round(sum(m.x + 2.0 * m.y + 3.0 * m.z for m in moves), 6))
+    mark = (facts or _Facts(moves)).mark()
     memo = getattr(tp, '_low_zone', None)
     if memo is None or memo[0] is not moves or memo[1] != mark:
         runs = _floor_runs(setup.tool(tp.tool_id), moves)
@@ -1919,14 +1955,15 @@ def apply_faced_all(setup, toolpaths) -> None:
             continue
         hold =(getattr(op, 'setup_face', '') or '', getattr(op, 'body3d', -1))
         low = rank in useful and op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id))
-        mine = low_zone_of(tp, setup) if low else None   # (ses mouvements d'origine : avant de les abaisser)
         got = zones.get(hold)
+        facts = _Facts(tp.moves) if low or got else None
+        mine = low_zone_of(tp, setup, facts=facts) if low else None      # (d'origine : avant de les abaisser)
         if got:
             floor = max(f for _z, f, _p in got)          # (la cote : celle de toutes les zones)
             tool = setup.tool(tp.tool_id)
-            near = _zones_under(got, tp.moves, op, tool.diameter / 2) if tool is not None else []
-            n = apply_faced(tp, op, setup, lambda near=near: _faced_union([_solid(z) for z, _f, _p in near]), floor) \
-                if near else 0
+            near = _zones_under(got, facts, op, tool.diameter / 2) if tool is not None else []
+            n = apply_faced(tp, op, setup, lambda near=near: _faced_union([_solid(z) for z, _f, _p in near]), floor,
+                            facts) if near else 0
             if n:
                 low = max(0.0, floor) + float(op.safe_z_faced or 0.0)
                 safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
@@ -2485,6 +2522,36 @@ def cut_chain(em: Emitter, pts: list, closed: bool, zs: list[float], *, ramp: bo
         z_prev = z
 
 
+def cut_strokes(em: Emitter, rows: list, z: float) -> int:
+    """`cut_chain(em, trait, False, [z])` de chaque trait [(x, y), (x, y)] des rangées `rows` (`_hatch_rows`) : les
+    mêmes mouvements, écrits d'une traite (une gravure laser en a des centaines de milliers). Rend leur nombre."""
+    n = 0
+    if type(em) is not Emitter:
+        for segs in rows:
+            for c in segs:
+                cut_chain(em, c, False, [z])
+                n += 1
+        return n
+    add, safe, clear, pos = em.moves.append, em.safe, em.clear, em.pos
+    down = not abs(z - clear) < 1e-12                    # (`plunge`)
+    own = {'fin': True} if em.fin else {}
+    for segs in rows:
+        n += len(segs)
+        for (ax, ay), (bx, by) in segs:
+            if pos is not None and pos[2] < safe:
+                add(Move('rapid', pos[0], pos[1], safe))
+            add(Move('rapid', ax, ay, safe))
+            add(Move('rapid', ax, ay, clear))
+            if down:
+                add(Move('plunge', ax, ay, z))
+            pos = (ax, ay, z if down else clear)
+            if not math.dist(pos, (bx, by, z)) < 1e-9:   # (`feed`)
+                add(Move('feed', bx, by, z, **own))
+                pos = (bx, by, z)
+    em.pos = pos
+    return n
+
+
 def _walk_back(em: 'Emitter', spts: list, sabs: list, zf, z: float, edges: list | None) -> None:
     """Le retour sur le trait, à la même cote : le même chemin à l'envers, pontets compris."""
     whole = sabs[-1]
@@ -2996,12 +3063,11 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
     piece = base if ra > 0 else reg                      # ce que la finition longe : la pièce aux angles arrondis, au
     r_fin = cut_radius(op, tool) + float(getattr(op, 'offset_add', 0.0) or 0.0)      # décalage demandé (25/12)
     if not getattr(op, 'common_line', False):
-        said = len(tp.warnings)
-        check_contours(op, reg, path_geom, tp)
-        if len(tp.warnings) == said and not getattr(op, 'trochoidal', False) and r_fin > 0:
+        told = check_contours(op, reg, path_geom, tp)
+        if told != 'nombre' and not getattr(op, 'trochoidal', False) and r_fin > 0:
             d_fin = r_fin if ext else -r_fin             # là où pas même la finition n'entre
             tell_narrow(tp, piece, path_geom if d_fin == d and not loops else buffer_checked(piece, d_fin, qs), d_fin,
-                        qs, 'détourage')
+                        qs, 'détourage', told=told)
     order = holes_first(path_geom, region_right, here, getattr(op, 'small_first', False),
                         getattr(op, 'small_first_by', 'aire'), rank=drawing_rank(geoms, tol, abs(r)),
                         all_holes=getattr(op, 'holes_order', 'element') == 'tous')
@@ -3542,16 +3608,26 @@ def _area(v: float) -> str:
     return f'{v:.3g}' if v < 1000 else f'{v:.0f}'
 
 
-def tell_narrow(tp, reg, paths, d: float, qs: int, what: str, why: str = 'où l\'outil n\'entre pas') -> None:
+def tell_narrow(tp, reg, paths, d: float, qs: int, what: str, why: str = 'où l\'outil n\'entre pas',
+                told: str = '') -> None:
     """Dit les endroits que laisse un outil tenu à `d` du bord de `reg` (d < 0 : dedans), dont le centre suit le bord
     de `paths` : une fente, un bras, un angle très aigu où il n'entre pas ; le nombre de contours est le même, rien ne
-    le disait. Comme en trochoïdal (`trochoidal._narrow`) : les angles de plus de 60° environ ne comptent pas."""
+    le disait. Comme en trochoïdal (`trochoidal._narrow`) : les angles de plus de 60° environ ne comptent pas. `told` :
+    ce que `check_contours` a déjà dit, laissé — 'voisines', entre deux pièces ; 'perdus', un contour entier."""
     import shapely
     if abs(d) < 1e-6 or paths.is_empty:
         return
     full = paths.buffer(-1.02 * d, quad_segs=qs)         # (2 % : la flèche des arcs aplatis)
     left = shapely.get_parts(reg.difference(full) if d < 0 else full.difference(reg))
     left = left[(shapely.get_type_id(left) == 3) & (shapely.area(left) > max(0.65 * d * d, 0.01))]
+    if told and len(left):
+        import numpy as np
+        solids = shapely.get_parts(reg)
+        if told == 'perdus':                             # (là où l'outil n'entre pas du tout)
+            solids = solids[shapely.intersects(solids, paths)]
+        near = shapely.STRtree(solids).query(left, predicate='dwithin', distance=1e-6)[0]
+        touched = np.bincount(near, minlength=len(left))
+        left = left[touched == 1 if told == 'voisines' else touched > 0]
     if len(left):
         q = left[int(shapely.area(left).argmax())].representative_point()
         tp.warnings.append(f'{what} : {len(left)} endroit(s) {why} (passages ou angles trop étroits), pas usiné(s) '
@@ -3586,25 +3662,27 @@ def tell_shut(tp, op, tool, moves, rings: list) -> None:
                 return
 
 
-def check_contours(op, reg, paths, tp) -> None:
+def check_contours(op, reg, paths, tp) -> str:
     """TypeEdit avertit dès que le nombre de trajectoires d'une passe diffère du nombre de contours : un contour ou une
     portion n'a pas pu être découpé, parce que l'outil est trop gros par exemple. Sans cela, il manque au programme un
-    morceau du dessin et personne ne le sait."""
+    morceau du dessin et personne ne le sait. Rend ce qui est dit : 'voisines', 'perdus', 'nombre', ou ''."""
     parts, done = _solid_parts(reg), _solid_parts(paths)
     if op.side == 'exterieur':
         if len(done) < len(parts):
             tp.warnings.append(f'détourage : {len(parts) - len(done)} pièce(s) trop proche(s) de leur voisine — '
                                'détourées ensemble, sans couper entre elles (voir « Découpe sur ligne commune »)')
-            return
+            return 'voisines'
     else:
         lost = lost_parts(reg, paths)
         if lost:
             tp.warnings.append(f'détourage intérieur : {lost} contour(s) plus étroit(s) que l\'outil, non usiné(s)')
-            return
+            return 'perdus'
     theory, real = (sum(1 + len(p.interiors) for p in g) for g in (parts, done))
     if theory != real:
         tp.warnings.append(f'détourage : {real} trajectoire(s) par passe pour {theory} contour(s) — '
                            'l\'outil ne passe pas partout')
+        return 'nombre'
+    return ''
 
 
 def drawing_rank(geoms: list, tol: float, reach: float = 0.0):
@@ -4122,6 +4200,39 @@ def part_rings(reg, geoms: list, region_right: bool, exteriors=True) -> list[lis
     return [g for g in groups if g]
 
 
+class _RingTable:
+    """Les anneaux de tous les polygones d'une région, leurs points lus d'un seul coup : ce que `rings_of` rend polygone
+    par polygone (points de deux nombres : les régions du calcul n'ont pas de Z)."""
+
+    def __init__(self, geom):
+        import numpy as np
+        import shapely
+        polys = shapely.get_parts(geom)
+        self.polys = polys = polys[(shapely.get_type_id(polys) == 3) & ~shapely.is_empty(polys)]
+        self.rings, owner = shapely.get_rings(polys, return_index=True)
+        self.xy = shapely.get_coordinates(self.rings)
+        self.at = np.r_[0, np.cumsum(shapely.get_num_coordinates(self.rings))].tolist()
+        self.outer = np.searchsorted(owner, np.arange(len(polys) + 1)).tolist()    # polygone → son premier anneau
+        self.ccw = shapely.is_ccw(self.rings).tolist()
+
+    def starts(self):
+        """Le premier point du contour extérieur de chaque polygone."""
+        import shapely
+        return shapely.get_point(self.rings[self.outer[:-1]], 0)
+
+    def ring(self, r: int):
+        """Les points de l'anneau `r`."""
+        return self.xy[self.at[r]:self.at[r + 1]]
+
+    def turned(self, i: int, region_on_right: bool, exteriors) -> list:
+        """`rings_of` du polygone `i`, un tableau par anneau."""
+        outer = exteriors if isinstance(exteriors, bool) else \
+            not exteriors.covers(self.polys[i].representative_point())
+        first = self.outer[i]
+        return [self.ring(r)[::-1] if (self.ccw[r] == (r == first)) == region_on_right else self.ring(r)
+                for r in range(first if outer else first + 1, self.outer[i + 1])]
+
+
 def nested_rings(reg, geoms: list, region_right: bool, exteriors=True, here=None) -> list[list]:
     """Comme part_rings, pour des retraits successifs usinés du centre vers le bord, dans l'ordre relevé dans TE13 : chaque polygone après ceux
     qu'il contient, une branche finie avant la suivante. Quatre coins qui restent au-delà de l'axe d'une bande ne sont plus parcourus tour à tour
@@ -4129,17 +4240,18 @@ def nested_rings(reg, geoms: list, region_right: bool, exteriors=True, here=None
     import numpy as np
     import shapely
     each = exteriors if isinstance(exteriors, list) else [exteriors] * len(geoms)
-    levels = [[p for p in getattr(g, 'geoms', [g]) if p.geom_type == 'Polygon' and not p.is_empty] for g in geoms]
+    levels = [_RingTable(g) for g in geoms]
     kids: dict = {}
     roots: list = []
     prev_k, prev_tree = None, None
-    for k, polys in enumerate(levels):
-        if not polys:
+    for k, table in enumerate(levels):
+        polys = table.polys
+        if not len(polys):
             continue
         if prev_tree is None:
             roots += [(k, i) for i in range(len(polys))]
         else:
-            src, dst = prev_tree.query(shapely.points([p.exterior.coords[0] for p in polys]), predicate='intersects')
+            src, dst = prev_tree.query(table.starts(), predicate='intersects')
             parent: dict = {}
             for a, b in zip(src.tolist(), dst.tolist()):
                 parent.setdefault(a, b)
@@ -4154,15 +4266,16 @@ def nested_rings(reg, geoms: list, region_right: bool, exteriors=True, here=None
     if len(parts) <= 1:
         by_part[0] = roots
     elif roots:
-        src, dst = shapely.STRtree(parts).query(shapely.points([levels[k][i].exterior.coords[0] for k, i in roots]), predicate='intersects')
+        first = {k: levels[k].starts() for k in {k for k, _i in roots}}
+        src, dst = shapely.STRtree(parts).query(np.array([first[k][i] for k, i in roots], dtype=object),
+                                                predicate='intersects')
         owner: dict = {}
         for a, b in zip(src.tolist(), dst.tolist()):
             owner.setdefault(a, b)
         for n, node in enumerate(roots):
             by_part.setdefault(owner.get(n, 0), []).append(node)
 
-    def nearest(pts, pos):
-        c = np.asarray(pts)[:, :2]
+    def nearest(c, pos):
         d = np.sum((c - pos) ** 2, axis=1)
         i = int(np.argmin(d))
         return float(d[i]), c[i]
@@ -4172,27 +4285,30 @@ def nested_rings(reg, geoms: list, region_right: bool, exteriors=True, here=None
         if not by_part[j]:
             continue
         out = []
-        pos = np.array(here[:2], dtype=float) if here is not None else np.array(levels[by_part[j][0][0]][by_part[j][0][1]].exterior.coords[0][:2], dtype=float)
+        k, i = by_part[j][0]
+        pos = np.array(here[:2], dtype=float) if here is not None else levels[k].ring(levels[k].outer[i])[0]
         stack = [[(None, None), list(by_part[j])]]
         while stack:
             node, rest = stack[-1]
             if rest:
                 pick = 0
                 if len(rest) > 1:
-                    pick = min(range(len(rest)), key=lambda t: nearest(levels[rest[t][0]][rest[t][1]].exterior.coords, pos)[0])
+                    pick = min(range(len(rest)), key=lambda t: nearest(
+                        levels[rest[t][0]].ring(levels[rest[t][0]].outer[rest[t][1]]), pos)[0])
                 child = rest.pop(pick)
                 stack.append([child, list(kids.get(child, ()))])
                 continue
             stack.pop()
             if node[0] is None:
                 continue
-            rings = rings_of(levels[node[0]][node[1]], region_right, exteriors=each[node[0]])
+            table = levels[node[0]]
+            rings = table.turned(node[1], region_right, each[node[0]])
             placed = []
             while rings:                                  # dans le polygone : l'anneau le plus près d'abord
-                pick = min(range(len(rings)), key=lambda t: nearest(rings[t], pos)[0])
-                ring = rings.pop(pick)
-                pos = nearest(ring, pos)[1]
-                placed.append(ring)
+                found = [nearest(c, pos) for c in rings]
+                pick = min(range(len(rings)), key=lambda t: found[t][0])
+                pos = found[pick][1]
+                placed.append(list(zip(*(v.tolist() for v in rings.pop(pick).T))))
             if placed:
                 out.append((node[0], placed))
         groups.append(out)
@@ -5031,10 +5147,7 @@ def _laser_fill(doc, setup, op, tool, tp, em, here) -> None:
                 if rows is None:
                     tp.warnings.append('gravure laser : pas trop fin pour cette surface')
                     return
-                for segs in rows:
-                    for c in segs:
-                        cut_chain(em, c, False, [z])
-                        lines += 1
+                lines += cut_strokes(em, rows, z)
         if op.finish and not first:
             outline(z)
         if marks:
@@ -5236,6 +5349,7 @@ def spiral_leftover(groups: list, centers, R: float, region_right: bool, qs: int
     pas atteinte. Le reste, entre deux tours écartés d'au plus 2R, est plus étroit que 2R : un tour le long de son
     bord l'enlève. Mesuré sur le parcours même (`groups` : [(points, fermé)], reprises d'angle comprises) : les
     centres permis (`centers`) élargis de `R`, moins ce que les tours balaient."""
+    import numpy as np
     import shapely
     out: list = [[] for _g in groups]
     lines = [shapely.LineString([p[:2] for p in pts]) for g in groups for pts, _closed in g if len(pts) >= 2]
@@ -5252,9 +5366,15 @@ def spiral_leftover(groups: list, centers, R: float, region_right: bool, qs: int
         return out
     owner = [shapely.union_all([shapely.LineString([p[:2] for p in pts]) for pts, _c in g if len(pts) >= 2])
              for g in groups]
-    for pts in loops:
-        at = shapely.Point(pts[0][:2])
-        out[min(range(len(groups)), key=lambda i: owner[i].distance(at))].append(pts)
+    starts = shapely.points([pts[0][:2] for pts in loops])
+    if any(o.is_empty for o in owner):                   # (un groupe sans tour : sa distance n'est pas un nombre)
+        near = [min(range(len(groups)), key=lambda i: owner[i].distance(at)) for at in starts]
+    else:                                                # le premier des plus proches ; tous mesurés, 138 000 fois :
+        k, j = shapely.STRtree(owner).query_nearest(starts)              # 1,5 s pour 400 formes (26/12)
+        near = np.full(len(loops), len(groups))
+        np.minimum.at(near, k, j)
+    for pts, i in zip(loops, near):
+        out[i].append(pts)
     for i, (g, more) in enumerate(zip(groups, out)):     # au plus proche, depuis la fin du dernier tour du groupe
         if len(more) > 1 and g:
             last = g[-1][0]
@@ -5406,6 +5526,14 @@ def opened_by(moves: list, z: float, r: float, qs: int):
     D'après les mouvements mêmes : un balayage sans tour du contour, une spirale, une reprise d'angle comptent pour
     ce qu'ils enlèvent vraiment."""
     import shapely
+    swept = _swept_by(moves, z, r, qs)
+    return shapely.union_all(swept) if len(swept) else None
+
+
+def _swept_by(moves: list, z: float, r: float, qs: int):
+    """`opened_by`, pas encore réuni : une surface par suite d'avances à la cote `z`, en tableau."""
+    import numpy as np
+    import shapely
     runs, cur, prev = [], [], None
     for m in moves:
         if prev is not None and m.kind != 'rapid' and prev.kind != 'rapid' and abs(m.z - z) < 1e-6 \
@@ -5422,8 +5550,8 @@ def opened_by(moves: list, z: float, r: float, qs: int):
     if len(cur) >= 2:
         runs.append(cur)
     if not runs:
-        return None
-    return shapely.union_all(shapely.buffer([shapely.LineString(c) for c in runs], r, quad_segs=qs))
+        return np.array([], dtype=object)
+    return shapely.buffer(np.array([shapely.LineString(c) for c in runs], dtype=object), r, quad_segs=qs)
 
 
 def finish_pass(em, op, tool, tp, reg, region_right: bool, zs: list, qs: int, ramp: bool = False) -> None:
@@ -5484,7 +5612,11 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     for o in loose:
         tp.warnings.append(f'poche, seulement le reste : « {o.name or o.kind} » non comptée (balayage sans tour du '
                            'contour ou texturé, ou passes plus écartées que l\'outil)')
-    prevs = [o for o in prevs if all(o is not x for x in loose)]
+    apart = [o for o in prevs if all(o is not x for x in loose) and not (same_copies(doc, o, op) and same_wrap(o, op))]
+    for o in apart:                                      # (une copie qu'elle n'a pas vidée restait pleine, sans un mot)
+        tp.warnings.append(f'poche, seulement le reste : « {o.name or o.kind} » non comptée (pas les mêmes copies, ou '
+                           'pas le même enroulement)')
+    prevs = [o for o in prevs if all(o is not x for x in loose + apart)]
     if not prevs:
         tp.warnings.append('poche, seulement le reste : aucune poche avant celle-ci qui vide tout, poche entière')
         return False
@@ -5617,19 +5749,32 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     return True
 
 
-def tell_ridges(tp, op, tool, moves, zone, step: float, z: float, r: float, qs: int) -> None:
+def tell_ridges(tp, op, tool, moves, zone, step: float, z: float, r: float, qs: int, what: str = 'poche',
+                cure: str = 'réduire la distance entre passes') -> None:
     """Dit les bandes que laissent des passes plus écartées que la largeur de l'outil (un pas réglé, puis un outil plus
-    fin), mesurées sur les mouvements : `zone`, ce que la poche devait vider, moins ce qu'ils ont ouvert."""
+    fin), mesurées sur les mouvements : `zone`, ce que la poche (ou le surfaçage) devait vider, moins ce qu'ils ont
+    ouvert."""
     R = max(r, tool.radius_at(abs(op.depth)))
     if step <= 2 * R + 1e-6 or zone.is_empty:
         return
-    opened = opened_by(moves, z, R + 0.002, qs)
-    left = [p for p in _solid_parts(zone if opened is None else zone.difference(opened)) if p.area > 0.01]
-    if left:
-        q = max(left, key=lambda p: p.area).representative_point()
-        tp.warnings.append(f'poche : passes écartées de {step:g} mm, plus que la largeur de l\'outil ({2 * R:g} mm) — '
+    import numpy as np
+    import shapely
+    from ..core import workers
+    swept, parts = _swept_by(moves, z, R + 0.002, qs), np.array(_solid_parts(zone), dtype=object)
+    if len(swept) and len(parts):                        # zone par zone, entre les fils : tout réuni d'un bloc prenait
+        k, j = shapely.STRtree(swept).query(parts, predicate='intersects')               # la moitié du calcul (26/12)
+        order = np.argsort(k, kind='stable')
+        near, at = swept[j[order]], np.searchsorted(k[order], np.arange(len(parts) + 1)).tolist()
+        parts = [p for some in workers.pmap(
+            lambda q: [parts[i].difference(shapely.union_all(near[at[i]:at[i + 1]])) for i in range(*q)],
+            _slices((shapely.get_num_coordinates(parts) + np.diff(at)).tolist(), 500)) for g in some
+            for p in _solid_parts(g)]
+    left = [p for p in parts if p.area > 0.01]
+    if left:                                             # la plus grande ; à égalité, la plus basse, puis à gauche
+        q = max(left, key=lambda p: (round(p.area, 6), -p.bounds[1], -p.bounds[0])).representative_point()
+        tp.warnings.append(f'{what} : passes écartées de {step:g} mm, plus que la largeur de l\'outil ({2 * R:g} mm) — '
                            f'{_area(sum(p.area for p in left))} mm² restent pleins entre elles (vers X {q.x:.2f} Y '
-                           f'{q.y:.2f}) : réduire la distance entre passes')
+                           f'{q.y:.2f}) : {cure}')
 
 
 def pocket_step(op, tool, r: float) -> float:
@@ -6650,8 +6795,15 @@ def _facing(doc, setup, op, tool, tp, em, here) -> None:
     # NeoDrive (« un surfaçage par plaque », demande du 14/12) — sinon (rien de choisi, une couleur, la plaque), comme
     # avant, une seule zone : l'encombrement
     shapes = facing_shapes(items) if op.items and not whole else []
-    for box in [s[0] for s in shapes] or [bb]:
+    boxes = [s[0] for s in shapes] or [bb]
+    for box in boxes:
         _face_box(box, op, tool, em)
+    from .travel import crest
+    if tool.kind != 'laser' and crest(tool) == math.inf:     # des bandes de brut entre les passes (26/12)
+        import shapely
+        tell_ridges(tp, op, tool, em.moves, shapely.union_all(shapely.box(*zip(*boxes))), face_step(tool),
+                    op_levels(op, tool)[-1], tool.body_diameter() / 2, 16, 'surfaçage',
+                    'réduire le recouvrement de l\'outil')
     if not cycle_faithful(op, tool, 'surfacage'):        # passes choisies, outil conique : les mouvements
         return
     if getattr(op, 'face_direction', 'aller_retour') in ('avalant', 'opposition'):
@@ -6691,12 +6843,17 @@ def facing_shapes(items) -> list:
     return out
 
 
+def face_step(tool) -> float:
+    """L'écart demandé entre les passes d'un surfaçage (le vrai, passes entières, est au plus celui-ci)."""
+    return max(0.05, (tool.stepover or 0.4) * tool.diameter)
+
+
 def _face_box(bb, op, tool, em) -> None:
     """Les passes d'un surfaçage sur la boîte `bb` (débordement et rayon de l'outil compris), à chaque passe en Z."""
     r = tool.diameter / 2
     ext = op.extension + r
     x0, y0, x1, y1 = bb[0] - ext, bb[1] - ext, bb[2] + ext, bb[3] + ext
-    step = max(0.05, (tool.stepover or 0.4) * tool.diameter)
+    step = face_step(tool)
     a = math.radians(op.face_angle)
     ca, sa = math.cos(a), math.sin(a)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -6924,9 +7081,11 @@ def _compute(doc: Document, setup: CamSetup, op: Operation, here=(0.0, 0.0)) -> 
     ramp_token = _RAMP_LIMIT.set(max(0.0, float(getattr(op, 'ramp_max', 0.0) or 0.0)))
     sides_token = _SIDES.set({})
     doubles_token = _DOUBLES.set([0])                    # contours en double écartés de sa région (`drop_doubles`)
+    before_token = _PREVIOUS.set(planned_before(setup, op, _PREVIOUS.get()))
     try:
         fn(doc, setup, op, tool, tp, em, here)
     finally:
+        _PREVIOUS.reset(before_token)
         n_doubles = _DOUBLES.get()[0]
         _DOUBLES.reset(doubles_token)
         _SIDES.reset(sides_token)
@@ -6991,6 +7150,69 @@ def copies_of(op) -> tuple[int, int]:
     return max(1, int(getattr(op, 'copies_x', 1) or 1)), max(1, int(getattr(op, 'copies_y', 1) or 1))
 
 
+def copy_places(doc, op) -> set:
+    """Multicopie : les décalages (x, y) de ses copies, la première à (0, 0)."""
+    (nx, ny), (dx, dy) = copies_of(op), copies_pitch(doc, op)
+    return {(round(i * dx, 3), round(j * dy, 3)) for i in range(nx) for j in range(ny)}
+
+
+def same_copies(doc, before, op) -> bool:
+    """Ce que `before` a usiné l'est-il aussi à chaque copie de `op` (multicopie) ? `op` sans copie : oui."""
+    return copies_of(op) == (1, 1) or copy_places(doc, op) <= copy_places(doc, before)
+
+
+def other_views(doc, setup, op) -> dict:
+    """Opération liée, tracée à plat et une seule fois : les autres façons de lire ce que les parcours d'avant
+    (`previous_toolpaths`) ont creusé, pour `linkprev.cleared` et `linkprev.uncleared` ({} : aucune). `shifts` : les
+    décalages des autres copies (multicopie) si un parcours d'avant n'a pas les mêmes — réduit à ce qui restait sous la
+    première, le tracé laissait les autres pleines, sans un mot. `posed` : les parcours d'avant là où ils sont vraiment,
+    si `planned_before` les a remis à plat."""
+    before = previous_toolpaths()
+    ops = {o.id: o for o in setup.operations}
+    out = {}
+    if copies_of(op) != (1, 1) and not all(same_copies(doc, ops[tp.op_id], op) for tp in before
+                                           if getattr(tp, 'op_id', None) in ops):
+        out['shifts'] = sorted(copy_places(doc, op) - {(0.0, 0.0)})
+    if posed := [tp.posed for tp in before if hasattr(tp, 'posed')]:
+        out['posed'] = posed
+    return out
+
+
+def same_wrap(before, op) -> bool:
+    """Les deux opérations sont-elles posées pareil : à plat toutes les deux, ou enroulées sur la même pièce ?"""
+    from . import wrap as WR
+    return WR.Wrap.of(before) == WR.Wrap.of(op) and \
+        (getattr(before, 'wrap_model', '') or '') == (getattr(op, 'wrap_model', '') or '')
+
+
+def planned_before(setup, op, previous):
+    """Les parcours d'avant tels que la stratégie de `op`, qui trace à plat, les lit : pour une opération enroulée,
+    ceux de la même pièce ronde remis à plat — lus enroulés, plus bas de côté que dessus, ils semblaient avoir creusé
+    jusqu'au fond, et la matière restait sans un mot —, au Z réel (Z de départ compris, comme les autres). Un autre
+    (`blind` : projeté sur une pièce modelée, copié sur d'autres pièces rondes, posé autrement) ne dit rien du tracé à
+    plat : lu comme s'il n'avait rien creusé. `posed` : le parcours tel qu'il est, enroulé."""
+    from . import wrap as WR
+    if not previous or WR.Wrap.of(op) is None:
+        return previous
+    import copy
+    ops, out = {o.id: o for o in setup.operations}, []
+    top = float(getattr(op, 'z_start', 0.0) or 0.0)
+    for tp in previous:
+        o = ops.get(getattr(tp, 'op_id', None))
+        moves = WR.flat(tp.moves, o) if o is not None and WR.is_round(op) and same_wrap(o, op) else None
+        flat = copy.copy(tp)
+        flat.blind = moves is None
+        if moves is None and tp.moves:
+            at = tp.moves[0]
+            moves = [Move('rapid', at.x, at.y, top + 1.0), Move('plunge', at.x, at.y, top - 1e-9)]
+        elif moves:                                      # (`wrap.flat` : la cote sous la surface de la pièce)
+            for m in moves:
+                m.z += float(getattr(o, 'z_start', 0.0) or 0.0)
+        flat.moves, flat.posed = moves or [], tp
+        out.append(flat)
+    return out
+
+
 def copies_on_part(op, dx: float, dy: float) -> tuple[bool, bool]:
     """Les copies en X, en Y d'un parcours enroulé sont-elles sur la même pièce ronde ? En travers de l'axe, un pas de
     moins d'un diamètre (deux pièces côte à côte se toucheraient) ; le long d'un cône, un pas plus court que lui."""
@@ -7021,12 +7243,38 @@ def _wrapped_copies(doc, op, setup, tool, tp, safe: float) -> None:
             on = copies_on_part(op, dx, dy)
         same, other = (nx if on[0] else 1, ny if on[1] else 1), (1 if on[0] else nx, 1 if on[1] else ny)
         _multicopy(doc, op, tp, safe, same)
+        flat = tp.moves
         _wrap(op, setup, tool, tp)
+        _tell_side_bite(doc, op, setup, tool, tp, flat, same)
         if tp.moves and other != (1, 1):
             _multicopy(doc, op, tp, max([safe] + [m.z for m in tp.moves if m.kind == 'rapid']), other)
             tp.warnings.append('multicopie : copies sur d\'autres pièces pareilles, posées à la même hauteur')
         return
+    flat = tp.moves
     _wrap(op, setup, tool, tp)
+    _tell_side_bite(doc, op, setup, tool, tp, flat)
+
+
+def _tell_side_bite(doc, op, setup, tool, tp, flat: list, copies=(1, 1)) -> None:
+    """Dit ce que la fraise d'un détourage ou d'une poche enroulés, restée verticale, coupe au-delà du trait (26/12 :
+    une pièce détourée trop étroite, sans un mot). `flat` : ses mouvements à plat ; `copies` : celles qui sont sur la
+    même pièce."""
+    from . import wrap as WR
+    if not tp.moves or not WR.is_round(op) or not (op.kind == 'poche' or op.kind == 'contour' and op.side != 'sur'):
+        return
+
+    def edges():
+        import numpy as np
+        import shapely
+        reg = region([g for it in source_items(doc, op) if (g := item_geometry(it))], setup.tolerance)
+        rings = [shapely.get_coordinates(r) for r in shapely.get_rings(shapely.get_parts(reg)).tolist()]
+        out = np.concatenate([np.stack([c[:-1], c[1:]], 1) for c in rings] or [np.zeros((0, 2, 2))])
+        dx, dy = copies_pitch(doc, op) if copies != (1, 1) else (0.0, 0.0)
+        return np.concatenate([out + (i * dx, j * dy) for i in range(copies[0]) for j in range(copies[1])])
+    bite = WR.side_bite(flat, WR.Wrap.of(op), op.safe_z, tool.radius_at(abs(op.depth)), edges)
+    if bite:
+        tp.warnings.append(f'enroulement : l\'outil reste vertical et coupe jusqu\'à {bite:.2f} mm au-delà du trait, '
+                           'de côté, là où la pièce est la plus en pente (un outil plus fin, ou une surépaisseur)')
 
 
 def _multicopy(doc, op, tp, safe: float, counts=None) -> None:
@@ -7441,6 +7689,9 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
             if chain and key is not None:                # … de ceux de sa gamme seulement ; une désactivée n'a rien
                 own = tuple((o.id, keys_of.get(o.id) if o.enabled else 'inactive') for o in chain)   # coupé, mais
                 key = key + (('gamme',) + own,) if all(k is not None for _o, k in own) else None     # compte ici
+            if key is not None and op.kind == 'vcarve':
+                past = G.before_state(setup.operations, _rank(setup, op))    # cône de gamme : l'outil d'avant (26/12)
+                key = key + (('avant', tuple(past)),) if past is not None else key
             if key is not None and loop_ctl:
                 others = _loop_deps(doc, setup, op)      # boucles intérieures : les autres opérations comptent
                 key = key + (('boucles', others),) if others is not None else None
@@ -7478,9 +7729,11 @@ def compute_all(doc: Document, setup: CamSetup, only=None) -> list[Toolpath]:
                 here = (tp.moves[-1].x, tp.moves[-1].y)
         apply_faced_all(setup, out)
         for tp in out:                                   # les zones vidées, gardées avec les parcours repris ensuite
-            zone, kept = getattr(tp, '_low_zone', None), _TP_CACHE.get(keys_of.get(tp.op_id))
-            if zone is not None and kept is not None and zone[0] is kept.moves:
-                kept._low_zone = zone
+            kept = _TP_CACHE.get(keys_of.get(tp.op_id))
+            for name in ('_low_zone', '_lowered'):       # (et ses liaisons abaissées)
+                memo = getattr(tp, name, None)
+                if memo is not None and kept is not None and memo[0] is kept.moves:
+                    setattr(kept, name, memo)
         return out
     finally:
         _LEAVES.reset(token_leaves)
@@ -7614,13 +7867,12 @@ def faced_due(setup, toolpaths) -> bool:
     return False
 
 
-def _low_zone_kept(tp, moves):
+def _low_zone_kept(tp, moves, facts: _Facts):
     """La zone vidée de `low_zone_of(tp, setup, moves)` si elle est déjà gardée avec le parcours, sinon False."""
     memo = getattr(tp, '_low_zone', None)
     if memo is None or memo[0] is not moves:
         return False
-    mark = (len(moves), round(sum(m.x + 2.0 * m.y + 3.0 * m.z for m in moves), 6))
-    return memo[2] if memo[1] == mark else False
+    return memo[2] if memo[1] == facts.mark() else False
 
 
 def faced_warm(setup, toolpaths, dry: bool = False) -> int:
@@ -7645,14 +7897,15 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
         if not moves:
             continue
         hold = (getattr(op, 'setup_face', '') or '', getattr(op, 'body3d', -1))
-        got = zones.get(hold)
+        got, facts = zones.get(hold), None               # (les mouvements : lus une fois, s'il le faut)
         tool = setup.tool(tp.tool_id)
         if got and tool is not None and tool.kind != 'laser' and getattr(op, 'safe_z_faced', 0.0) and not cycles \
                 and (getattr(op, 'wrap', 'none') or 'none') == 'none' and tp.source == 'vectordrive':
             low = max(0.0, max(f for _z, f in got)) + float(op.safe_z_faced or 0.0)
             safe = op.safe_z + float(getattr(op, 'z_start', 0.0) or 0.0)
-            if low < safe - 1e-9 and not any(m.kind != 'rapid' and m.z > low - 1e-9 for m in moves):
-                near = _zones_under(got, moves, op, tool.diameter / 2, not dry)   # (les mêmes que `apply_faced_all`)
+            facts = _Facts(moves) if low < safe - 1e-9 else None
+            if facts is not None and not facts.cuts_above(low - 1e-9):
+                near = _zones_under(got, facts, op, tool.diameter / 2, not dry)   # (les mêmes que `apply_faced_all`)
                 if near is None:
                     return 1
                 if near:
@@ -7661,7 +7914,8 @@ def faced_warm(setup, toolpaths, dry: bool = False) -> int:
                         return 1                         # (à sec : il en manque une)
                     n += 1
         if rank in useful and op.kind in LOW_ZONE_KINDS and flat_floor(op, setup.tool(op.tool_id)):
-            mine = _low_zone_kept(tp, moves) if dry else low_zone_of(tp, setup, moves)
+            facts = facts or _Facts(moves)
+            mine = _low_zone_kept(tp, moves, facts) if dry else low_zone_of(tp, setup, moves, facts)
             if mine is False:
                 return 1
             if mine is not None:
@@ -7732,6 +7986,11 @@ def _op_key(doc_key, setup_key, op: Operation, here, only):
         return None
     return (doc_key, setup_key, d, (round(here[0], 9), round(here[1], 9)),
             frozenset(only) if only is not None else None, bool(_DRAWING_ORDER.get()))
+
+
+def _rank(setup: CamSetup, op: Operation) -> int:
+    """Le rang de `op` dans les opérations du réglage."""
+    return next(i for i, o in enumerate(setup.operations) if o.id == op.id)
 
 
 def _loop_deps(doc: Document, setup: CamSetup, op: Operation) -> str | None:

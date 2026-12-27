@@ -40,10 +40,14 @@ le compagnon — même dessin, même origine, et le VND réécrit au même endro
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import functools
 import hashlib
 import json
+import os
 import pathlib
+import stat
+import time
 import zipfile
 import zlib
 
@@ -54,6 +58,10 @@ from . import native
 #: par outil) ; ses calques sont ceux du compagnon, un pour un
 MULTI = 'calques_multicolores'
 LINK = 'compagnon.json'
+#: marque de `doc.extra` (26/12) : le compagnon de ce chemin était à côté du fichier, pas repris à l'ouverture (tenu par
+#: un autre programme, abîmé, celui d'un autre fichier) ; l'enregistrement suivant à cette place le met de côté
+#: (`_set_aside`) au lieu de l'effacer
+LEFT = 'vnd_compagnon_laisse'
 #: clés de `doc.extra` que le VND redonne lui-même (ou propres à un autre format lu)
 _FROM_VND = ('page_mm', 'compagnon', 'smb_fonts')
 #: ce que lève un .vdz abîmé, selon l'endroit (un octet changé au milieu : zlib.error) — traité comme illisible
@@ -102,7 +110,10 @@ def twin_of(path) -> pathlib.Path | None:
     names = [str(link.get('fichier') or ''), p.with_suffix('.vnd').name, p.stem if pathlib.Path(p.stem).suffix else '']
     for name in names:
         if name and name.lower() != p.name.lower() and p.with_name(name).is_file():
-            return p.with_name(name)
+            own = companion_path(p.with_name(name))
+            if own.name.lower() != p.name.lower() and is_companion(own):
+                continue                                 # il a déjà le sien : `path`, mis de côté (`_set_aside`) ou
+            return p.with_name(name)                     # copié, s'ouvre seul (26/12)
     return None
 
 
@@ -289,12 +300,66 @@ def replaced(path) -> bool:
         return False
 
 
-def is_companion(path) -> bool:
+def _state(path):
+    """Vrai : un compagnon ; faux : autre chose, ou rien ; l'erreur : un fichier est là, qui ne se lit pas (tenu par un
+    autre programme, partage coupé, abîmé) — « je ne sais pas », jamais « non »."""
+    from ..core import netguard
+    try:                                                 # (`open` dit « absent » d'un partage coupé, et « argument
+        if stat.S_ISDIR(os.stat(path).st_mode):          # refusé » d'un nom trop long : `stat` les distingue)
+            return False
+    except OSError as ex:
+        absent = isinstance(ex, (FileNotFoundError, NotADirectoryError)) or ex.errno in (errno.EINVAL,
+                                                                                        errno.ENAMETOOLONG)
+        return False if absent and not netguard.is_net_error(ex) else ex
     try:
         with zipfile.ZipFile(path) as z:
             return LINK in z.namelist()
-    except (OSError, zipfile.BadZipFile):
+    except FileNotFoundError:
         return False
+    except (OSError, zipfile.BadZipFile) as ex:
+        return ex
+
+
+def is_companion(path) -> bool:
+    return _state(path) is True
+
+
+def _settled(path):
+    """`_state`, un fichier tenu un instant (antivirus, synchronisation) redemandé après une courte attente, deux
+    fois au plus."""
+    for wait in (0.1, 0.3):
+        got = _state(path)
+        if not isinstance(got, PermissionError):
+            return got
+        time.sleep(wait)
+    return _state(path)
+
+
+def _not_taken(doc: Document, cp: pathlib.Path, why: str) -> list[str]:
+    """Le compagnon `cp` n'est pas repris dans `doc` (`why`) : retenu (`LEFT`) et dit."""
+    from ..i18n import tr
+    if isinstance(doc.extra, dict):
+        doc.extra[LEFT] = str(cp)
+    return [why + ' — ' + tr('les outils, textes et usinages qu’il garde ne sont pas dans ce dessin ; à '
+                             'l’enregistrement, il sera mis de côté (.bak)')]
+
+
+def _left_here(doc: Document, cp: pathlib.Path) -> bool:
+    """`cp` est-il le compagnon laissé à l'ouverture de `doc` (`LEFT`) ? Par son chemin entier (lecteur réseau et UNC :
+    le même) : une copie du même nom, enregistrée ailleurs entre-temps, n'efface pas la marque."""
+    from ..core import netguard
+    was = doc.extra.get(LEFT) if isinstance(doc.extra, dict) else None
+    return isinstance(was, str) and netguard.path_key(was) == netguard.path_key(cp)
+
+
+def _set_aside(cp: pathlib.Path) -> str:
+    """Le compagnon `cp`, jamais repris dans le dessin qu'on enregistre, renommé en « ….vdz.bak » (« .bak2 »… si ce nom
+    est pris) ; rend ce nom."""
+    p, k = cp.with_name(cp.name + '.bak'), 2
+    while p.exists():
+        p, k = cp.with_name(f'{cp.name}.bak{k}'), k + 1
+    cp.replace(p)
+    return p.name
 
 
 def _walk(items):
@@ -399,7 +464,8 @@ def foreign_reasons(doc: Document, path) -> list[str]:
 def sync(doc: Document, vnd_path, mode: str = 'besoin') -> tuple[pathlib.Path | None, list[str]]:
     """Après l'écriture de `vnd_path` (un VND, ou tout autre format que le VDZ) : écrit (ou met à jour, ou supprime)
     son compagnon. `mode` : 'besoin' (s'il y a des données à garder),
-    'toujours', 'jamais'. Rend (chemin du compagnon ou None, raisons)."""
+    'toujours', 'jamais'. Rend (chemin du compagnon ou None, raisons) ; (None, [pourquoi]) : un compagnon périmé, tenu
+    par un autre programme, est resté à côté."""
     cp = companion_path(vnd_path)
     key = format_key(vnd_path)
     why = (reasons(doc) if te_native(vnd_path) else foreign_reasons(doc, vnd_path)) if mode != 'jamais' else []
@@ -409,11 +475,35 @@ def sync(doc: Document, vnd_path, mode: str = 'besoin') -> tuple[pathlib.Path | 
             why.append('outils des objets d\'un calque de plusieurs couleurs')
     if mode == 'toujours' and not why:
         why = ['document VectorDrive complet']
+    aside, left = '', _left_here(doc, cp)
+    try:
+        if left and _state(cp) is not False:             # pas repris à l'ouverture : son travail n'est pas dans `doc`
+            aside = _set_aside(cp)
+        there = _state(cp)
+        if why and isinstance(there, OSError):           # tenu : on ne sait pas ce que c'est, rien n'est remplacé
+            raise there
+    except OSError as ex:
+        if not why:                                      # rien à écrire à côté : il y reste, la marque aussi
+            return None, []
+        from .registry import _explain
+        _explain(ex, cp)
+        raise
+    if left:
+        doc.extra.pop(LEFT, None)
     if not why:
-        if cp.exists() and is_companion(cp):
-            cp.unlink()
+        if isinstance(there, OSError):                   # tenu un instant (antivirus) : redemandé
+            there = _settled(cp)
+        try:
+            if there is True:
+                cp.unlink()
+        except OSError as ex:
+            there = ex
+        if isinstance(there, OSError) and not isinstance(there, FileNotFoundError):
+            from ..i18n import tr
+            return None, [tr('{0}, resté à côté parce qu’un autre programme le tient, garde l’état d’avant et serait '
+                             'relu à l’ouverture : enregistrer de nouveau une fois libre').format(cp.name)]
         return None, []
-    if cp.exists() and not is_companion(cp):
+    if there is not True and cp.exists():
         raise FileExistsError(f'{cp.name} existe déjà et n\'est pas un compagnon de VND : '
                               'données VectorDrive non enregistrées (renommer l\'un des deux)')
     plates = _plates(doc)                                # pas écrites dans le fichier : comptées à part
@@ -448,6 +538,9 @@ def sync(doc: Document, vnd_path, mode: str = 'besoin') -> tuple[pathlib.Path | 
             pass
         _explain(ex, cp, tmp)
         raise
+    if aside:
+        from ..i18n import tr
+        why = why + [tr('celui d’avant, pas repris à l’ouverture, gardé dans {0}').format(aside)]
     return cp, why
 
 
@@ -456,16 +549,22 @@ def apply(doc: Document, vnd_path, plates: bool = True) -> list[str]:
     Rend les messages pour l'utilisateur. `plates` faux : sans les plaques de reprise du compagnon (un symbole, un
     logo : pas ce repère de l'usinage)."""
     cp = companion_path(vnd_path)
-    if not cp.exists() or not is_companion(cp):
+    there = _settled(cp)
+    if there is False:
         return []
     try:
+        if there is not True:                            # tenu, ou abîmé (26/12) : ouvert sans rien dire, il était
+            raise there                                  # effacé à l'enregistrement suivant
         with zipfile.ZipFile(cp) as z:
             link = json.loads(z.read(LINK).decode('utf-8'))
             comp = native.from_dict(native.loads(z.read('document.json').decode('utf-8')))
+        if not isinstance(link, dict) or not isinstance(link.get('fichier', ''), str) or not all(
+                isinstance(link.get(k) or [], list) for k in ('raisons', 'compteurs', 'objets', 'plaques')):
+            raise ValueError(LINK)
     except BROKEN as ex:
-        return [f'compagnon {cp.name} illisible ({ex}) : ignoré']
+        return _not_taken(doc, cp, f'compagnon {cp.name} illisible ({getattr(ex, "strerror", None) or ex}) : ignoré')
     if link.get('fichier', '').lower() != pathlib.Path(vnd_path).name.lower():
-        return [f'{cp.name} accompagne {link.get("fichier")}, pas ce VND : ignoré']
+        return _not_taken(doc, cp, f'{cp.name} accompagne {link.get("fichier")}, pas ce VND : ignoré')
     if not te_native(vnd_path):
         return _apply_foreign(doc, vnd_path, cp, link, comp)
     shift = _origin_shift(comp.extra)                    # le zéro du VND est l'origine du dessin : on y revient
@@ -563,7 +662,7 @@ def apply(doc: Document, vnd_path, plates: bool = True) -> list[str]:
             doc.layers[:] = out
     if same:                                             # images : le VND écrit un calque par outil (round 1160)
         n += _images_back(doc, written, ordre, twins, split=not link.get(MULTI))
-    kept = ', '.join(link.get('raisons') or [])
+    kept = ', '.join(str(r) for r in link.get('raisons') or [])
     if same:
         more = []
         if n:

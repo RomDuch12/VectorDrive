@@ -12,7 +12,7 @@ import operator
 from dataclasses import dataclass
 
 from . import fitcurve
-from .calc import _decimal_commas
+from .calc import MANY, _decimal_commas
 from .geom import Contour, Path, dist, polyline
 
 #: écart admis aux formules (mm)
@@ -44,7 +44,7 @@ def compile_expr(text: str, var: str = 't'):
     if not expr:
         raise ValueError('formule vide')
     try:
-        tree = ast.parse(_decimal_commas(expr), mode='eval')
+        tree = ast.parse(_decimal_commas(expr, MANY | {'atan2'}), mode='eval')
     except (SyntaxError, ValueError, RecursionError, MemoryError) as ex:
         raise ValueError(f'formule illisible : {text}') from ex
 
@@ -309,15 +309,20 @@ def _spiro(s: GuillocheSpec, tol: float) -> list:
     turns = round(r * 1000) // math.gcd(round(R * 1000), round(r * 1000))    # tours pour revenir au départ
     if not 1 <= turns <= MAX_SPIRO_TURNS:
         raise ValueError(f'trop de tours pour refermer la courbe ({turns}) : prendre des rayons plus ronds')
+    lines = s.lines
+    if abs(d) < 1e-9:                                    # stylo au centre : un cercle, tracé une seule fois
+        turns = lines = 1
     sign = 1.0 if s.outside else -1.0
     k = (R + sign * r) / r
 
     def base(t):
         return (R + sign * r) * math.cos(t) - sign * d * math.cos(k * t), (R + sign * r) * math.sin(t) - d * math.sin(k * t)
     first = sample(base, 0.0, math.tau * turns, tol, max(START_POINTS, 64 * turns), jumps=False)
-    out = []
-    for i in range(s.lines):
-        a = math.tau * i / s.lines
+    lobes = round(R * 1000) // math.gcd(round(R * 1000), round(r * 1000))    # la courbe se répète à chaque lobe : les
+    turn = math.tau if math.gcd(lines, lobes) == 1 else math.tau / lobes     # copies se partagent un lobe, sinon
+    out = []                                                                 # certaines retombent sur d'autres
+    for i in range(lines):
+        a = turn * i / lines
         ca, sa = math.cos(a), math.sin(a)
         out.extend([[(x * ca - y * sa, x * sa + y * ca) for x, y in run] for run in first])
     return out

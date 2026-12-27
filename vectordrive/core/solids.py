@@ -34,7 +34,7 @@ import uuid
 import zlib
 from dataclasses import dataclass, field
 
-import numpy as np
+from .numpy_tard import np
 
 #: couleur des volumes sans couleur (aluminium, comme les modèles 3D)
 ALU = (0.70, 0.74, 0.80)
@@ -80,6 +80,17 @@ class Solid:
         man = M.Manifold(mesh)
         if man.status() != M.Error.NoError:
             raise SolidError(f'maillage non fermé : {man.status()}')
+        # la relecture en simple précision fond parfois un éclat et déforme la pièce, sans erreur (26/12 : 58 mm³ d'un
+        # chanfrein) : le volume des triangles rangés fait foi, la double précision le retrouve
+        v = np.asarray(self.verts, dtype=np.float64)
+        (ax, ay, az), (bx, by, bz), (cx, cy, cz) = ((v - v[:1])[np.asarray(self.tris)[:, k]].T for k in range(3))
+        volume = float((ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)).sum()) / 6.0
+        gap = abs(man.volume() - volume)
+        if gap > 1e-6 and gap > 2.0 * man.get_tolerance() * man.surface_area():
+            exact = M.Manifold(M.Mesh64(vert_properties=np.asarray(self.verts, dtype=np.float64),
+                                        tri_verts=np.asarray(self.tris, dtype=np.uint64)))
+            if exact.status() == M.Error.NoError and abs(exact.volume() - volume) < gap:
+                return exact
         return man
 
     @classmethod
@@ -426,6 +437,10 @@ def boolean(op: str, solids: list) -> Solid:
         man = M.Manifold.batch_boolean(mans, M.OpType.Intersect)
     else:
         raise SolidError(op)
+    # deux volumes qui se touchent par une face : ce qu'ils ont en commun est plat, et les remplaçait par rien (26/12).
+    # Plat : moins de 0,1 µm d'épaisseur en moyenne (tournés, les arrondis en laissent jusqu'à 0,02 µm)
+    if 2 * abs(man.volume()) <= 1e-4 * man.surface_area():
+        raise SolidError('volume vide')
     s = _solid(man, solids[0].name)
     s.color = solids[0].color
     return s

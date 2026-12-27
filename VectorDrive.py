@@ -1684,7 +1684,6 @@ def main(argv=None) -> int:
         # nombres avec point décimal dans les champs de saisie
         from PySide6.QtCore import QLocale
         QLocale.setDefault(QLocale(QLocale.Language.English, QLocale.Country.UnitedKingdom))
-    from vectordrive.ui.main_window import MainWindow
     from vectordrive import gpu
     gpu.before_qt(str(portable.settings().value(gpu.SETTING, 'auto') or 'auto'))    # rendu logiciel : avant Qt
     app = QApplication(sys.argv[:1])
@@ -1738,7 +1737,8 @@ def main(argv=None) -> int:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('VectorDrive.VectorDrive')
         except Exception:
             pass
-    w = MainWindow()
+    from vectordrive.ui.main_window import MainWindow    # (pas plus tôt : un fichier passé à la fenêtre déjà ouverte
+    w = MainWindow()                                     # n'a pas besoin de l'interface)
     w.hold_received(True)                                # (13/12) fichiers d'autres lancements : après la restauration
     from vectordrive.ui.options import value as option
     session_on = not args.new_window and option(st, 'options/session') and w.start_session()
@@ -1757,8 +1757,10 @@ def main(argv=None) -> int:
             w._instance_server = instance.serve(w)        # lancements suivants : un onglet ici
     if starting is not None:
         starting.unlock()
+    import threading
+    from vectordrive.core import numpy_tard
+    threading.Thread(target=numpy_tard.charge, name='numpy', daemon=True).start()       # prêt pour le premier calcul
     if sys.platform == 'win32':                           # cartes graphiques lues en fond : F10 s'ouvre aussitôt
-        import threading
         threading.Thread(target=gpu.adapters, name='cartes', daemon=True).start()
     if sys.platform == 'win32' and getattr(sys, 'frozen', False) and \
             st.value('explorateur/menu', False) in (True, 'true'):

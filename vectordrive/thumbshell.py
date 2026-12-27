@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import pathlib
 import sys
+import threading
 
 from .shellmenu import CLASSES, _notify, _winreg_delete_tree, _winreg_read, _winreg_write, available, executable
 
@@ -223,6 +224,8 @@ def render(request: bytes) -> bytes:
 #: abandonne une demande au bout de 25 s : un dossier de gros dessins servi un par un en perdait)
 RENDER_PROCESSES = 4
 _RENDER_POOL = None
+_POOL_LOCK = threading.Lock()
+_ALONE = threading.Lock()                                # une demande refaite à part à la fois (`_drawn`)
 
 
 def _start_render_process() -> None:
@@ -242,17 +245,48 @@ def _start_render_process() -> None:
         pass
 
 
+def _new_pool(n: int):
+    import multiprocessing
+    from concurrent.futures import ProcessPoolExecutor
+    return ProcessPoolExecutor(n, mp_context=multiprocessing.get_context('spawn'), initializer=_start_render_process)
+
+
 def render_pool():
     """Processus de tracé (créés à la première demande)."""
     global _RENDER_POOL
-    if _RENDER_POOL is None:
-        import multiprocessing
-        from concurrent.futures import ProcessPoolExecutor
-        from .core import workers
-        _RENDER_POOL = ProcessPoolExecutor(max(1, min(RENDER_PROCESSES, workers.process_limit())),
-                                           mp_context=multiprocessing.get_context('spawn'),
-                                           initializer=_start_render_process)
-    return _RENDER_POOL
+    from .core import workers
+    with _POOL_LOCK:                                     # une demande par fil : un seul réservoir
+        if _RENDER_POOL is None:
+            _RENDER_POOL = _new_pool(max(1, min(RENDER_PROCESSES, workers.process_limit())))
+        return _RENDER_POOL
+
+
+def _drawn(req: bytes) -> bytes:
+    """La vignette tracée par un processus de tracé. Un processus arrêté net (dessin qui l'emporte, mémoire) casse tout
+    le réservoir de Python : refait à la demande suivante ; les demandes prises dans l'arrêt sont refaites une à une,
+    chacune dans son processus — celle qui l'emporte encore n'a pas de vignette (26/12 : elle était retracée dans le
+    serveur, emporté à son tour, et le réservoir restait cassé). Aucun processus possible sur ce poste :
+    BrokenProcessPool, tracé sur place (`handle`)."""
+    global _RENDER_POOL
+    from concurrent.futures.process import BrokenProcessPool
+    from .core import workers
+    pool = render_pool()
+    try:
+        return pool.submit(render, req).result(timeout=60)
+    except BrokenProcessPool:
+        with _POOL_LOCK:
+            if _RENDER_POOL is pool:
+                _RENDER_POOL = None
+    with _ALONE:
+        pool = _new_pool(1)
+        try:
+            pool.submit(os.getpid).result(timeout=60)
+            try:
+                return pool.submit(render, req).result(timeout=60)
+            except BrokenProcessPool:
+                return b''
+        finally:
+            workers.terminate_pool(pool)
 
 
 def handle(conn, renderer=None) -> None:
@@ -261,7 +295,7 @@ def handle(conn, renderer=None) -> None:
     try:
         req = conn.recv_bytes(65536)
         try:
-            rep = renderer(req) if renderer is not None else render_pool().submit(render, req).result(timeout=60)
+            rep = renderer(req) if renderer is not None else _drawn(req)
         except Exception:                                # noqa: BLE001 — processus en défaut : tracé sur place
             try:
                 rep = render(req)
@@ -278,7 +312,6 @@ def serve(idle: float = IDLE, address: str = PIPE) -> int:
     """Serveur de vignettes : plusieurs demandes à la fois (une par fil,
     tracées sur les processus de tracé) ; s'arrête après `idle` secondes
     sans demande. Un serveur déjà lancé : rend 0 tout de suite."""
-    import threading
     import time
     from multiprocessing.connection import Listener
     os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')

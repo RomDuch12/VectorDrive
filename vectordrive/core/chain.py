@@ -42,10 +42,13 @@ def _with_end(s: Segment, p) -> Segment:
 def chain_layers(layers, tol: float = 0.01, only: set | None = None, link: float = 0.0,
                  separately: bool = False) -> tuple[int, int, list]:
     """Raccorde, calque par calque, les contours ouverts des formes de
-    premier niveau (toutes, ou celles dont l'id est dans `only`) des
-    calques visibles et non verrouillés. Une forme par chaîne ; les
-    contours fermés restent dans leur forme. Rend (raccords, fermetures,
-    formes nouvelles ou modifiées). Les calques sont modifiés en place.
+    premier niveau (celles dont l'id est dans `only`, sinon toutes, ni
+    cachées ni verrouillées) des calques visibles et non verrouillés. Une
+    forme par chaîne, à l'outil du premier de ses morceaux ; sans `only`,
+    seuls des traits de même outil se raccordent. Les contours fermés et
+    ceux qui ne se raccordent à rien restent dans leur forme. Rend
+    (raccords, fermetures, formes nouvelles ou modifiées). Les calques sont
+    modifiés en place.
     `link` : voir `chain`. `separately` : chaque contour ne se ferme que
     sur lui-même, aucun n'est relié à un autre, et les formes restent."""
     import copy
@@ -56,38 +59,68 @@ def chain_layers(layers, tol: float = 0.01, only: set | None = None, link: float
     for L in layers:
         if not L.visible or L.locked:
             continue
-        shapes = [it for it in L.items if isinstance(it, Shape) and (only is None or id(it) in only)
-                  and any(not c.closed for c in it.path.contours)]
-        opens = [c for s in shapes for c in s.path.contours if not c.closed and c.segments]
-        if not opens:
+        shapes = [it for it in L.items if isinstance(it, Shape)
+                  and (it.visible and not it.locked if only is None else id(it) in only)
+                  and any(not c.closed and c.segments for c in it.path.contours)]
+        if not shapes:
             continue
         if separately:
             total_c += _close_each(L, shapes, tol, link, touched)
             continue
-        chained, j, c = chain(opens, tol, link)
-        if not j and not c:
+        groups: dict = {}                                # un outil par groupe ; une sélection : un seul groupe
+        for s in shapes:
+            groups.setdefault(s.tool if only is None else None, []).append(s)
+        taken: dict = {}                                 # id(forme) → rangs de ses contours pris dans une chaîne
+        made = []
+        for group in groups.values():
+            opens = [(s, n, c) for s in group for n, c in enumerate(s.path.contours) if not c.closed and c.segments]
+            chained, tags, j, c = chain_tagged([o[2] for o in opens], opens, tol, link)
+            if not j and not c:
+                continue
+            total_j += j
+            total_c += c
+            alone = set()
+            for k, (s, n, was) in zip(chained, tags):
+                if not k.closed and list(k.segments) == list(was.segments):     # relié à rien : il reste où il est
+                    alone.add((id(s), n))
+                else:
+                    made.append(Shape(path=Path([k]), tool=s.tool))
+            for s, n, _was in opens:
+                if (id(s), n) not in alone:
+                    taken.setdefault(id(s), set()).add(n)
+        if not made:
             continue
-        total_j += j
-        total_c += c
-        tool = shapes[0].tool
-        ids = {id(s) for s in shapes}
         items = []
         for it in L.items:
-            if id(it) in ids:
-                rest = [k for k in it.path.contours if k.closed]
-                if rest:
-                    keep = copy.copy(it)
-                    keep.path = Path(rest)
-                    items.append(keep)
-                    touched.append(keep)
-            else:
+            if id(it) not in taken:
                 items.append(it)
-        for k in chained:
-            sh = Shape(path=Path([k]), tool=tool)
-            items.append(sh)
-            touched.append(sh)
-        L.items = items
+                continue
+            rest = [k for n, k in enumerate(it.path.contours) if n not in taken[id(it)] and (k.closed or k.segments)]
+            if rest:
+                keep = copy.copy(it)
+                keep.path = Path(rest)
+                items.append(keep)
+                touched.append(keep)
+        L.items = items + made
+        touched += made
     return total_j, total_c, touched
+
+
+def between_colours(layers, tol: float = 0.01, link: float = 0.0) -> tuple[int, int]:
+    """(raccords, contours fermés) que `chain_layers`, sans `only`, a laissés de côté parce que les traits n'y sont pas
+    du même outil : ce que les sélectionner puis Raccorder donnerait. Rien n'est changé."""
+    from .document import Shape
+    joins = closings = 0
+    for L in layers:
+        if not L.visible or L.locked:
+            continue
+        opens = [(s.tool, c) for s in L.items if isinstance(s, Shape) and s.visible and not s.locked
+                 for c in s.path.contours if not c.closed and c.segments]
+        if len({t for t, _c in opens}) > 1:
+            _cs, _tags, j, c = chain_tagged([c for _t, c in opens], opens, tol, link)
+            joins += j
+            closings += c
+    return joins, closings
 
 
 def _close_each(layer, shapes: list, tol: float, link: float, touched: list) -> int:

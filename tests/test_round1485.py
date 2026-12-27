@@ -305,11 +305,14 @@ class AxeEnV(unittest.TestCase):
     def test_inside(self):
         reg = Point(0, 0).buffer(9).difference(box(-1, -1, 1, 1))
         xy = np.random.default_rng(2).uniform(-10, 10, (90_000, 2))
-        with mock.patch.object(sweep, '_inside', wraps=sweep._inside) as f:
+        want = shapely.contains_xy(reg, xy[:, 0], xy[:, 1])
+        self.assertTrue(np.array_equal(A._inside(reg, xy), want))               # (26/12 : par le moteur natif)
+        with mock.patch.object(usin_native, 'NATIVE', None), \
+                mock.patch.object(sweep, '_inside', wraps=sweep._inside) as f:  # sans lui : entre les fils
             got = A._inside(reg, xy)
             A._inside(reg, xy[:50])
         self.assertEqual(f.call_count, 1)
-        self.assertTrue(np.array_equal(got, shapely.contains_xy(reg, xy[:, 0], xy[:, 1])))
+        self.assertTrue(np.array_equal(got, want))
 
 
 def stretched_before(c, rect, dx, dy):

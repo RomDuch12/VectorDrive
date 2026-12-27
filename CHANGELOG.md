@@ -9718,3 +9718,105 @@ Ces versions avaient été publiées sans relecture indépendante. Cette relectu
 - Outil sans référence fabricant : le programme SimPL l'appelle par son nom, et la vérification ne le reconnaissait pas. Un surfaçage n'y comptait presque pas, et la poche ou le perçage d'après était signalé « dans la matière » à tort dans un brut plus haut que la plaque. À l'inverse, un outil large qui descendait contre le brut passait sans avis.
 - Machine sans changeur d'outil, un programme par parcours : même correction, l'outil est celui du parcours.
 - Sortie tournée ou en miroir avec un brut plus haut que la plaque : un rapide dans la surépaisseur est maintenant signalé. L'en-tête du programme ramenait le haut du brut à celui de la plaque.
+### v1.361.0 — Modélisation 3D : assemblages STEP, congés, vis et esquisse
+
+- Assemblage STEP : quand deux pièces se touchent, une goupille dans son alésage n'est plus prise pour un trou à percer. L'animation n'enfonce plus une plaque dans l'autre, et les deux moitiés d'un moule s'écartent au lieu de coulisser.
+- « Un fichier par corps » : un corps qui porte le nom du fichier d'origine ne l'écrase plus, il prend un numéro. Extraire des corps par-dessus le fichier d'origine est refusé.
+- Congés et chanfreins : ils se posent sur une pièce en dépouille ou contre une paroi ronde, où ils étaient refusés ou laissaient un reste de matière.
+- Vis proposées : un trou fraisé à partir de M10 reçoit une vis à tête fraisée. Une vis trop longue ou trop courte pour le taraudage du dessous est signalée. Un passage de M16 au-dessus d'un taraudage M16 est reconnu.
+- Esquisse : « Annuler » pendant un tracé de lignes ne bloque plus « OK ». Un rectangle dessiné avec « Construction » reste en construction. Une forme garde son contour fermé quand un trait part d'un de ses coins.
+### v1.362.0 — Un fichier tenu par un autre programme ne fait plus rien perdre
+
+- **VND et son fichier .vdz** : si le .vdz qui garde les usinages, les textes et les outils ne se lit pas à l’ouverture (tenu par un autre programme, abîmé, ou renommé avec le VND), c’est dit. À l’enregistrement, il est mis de côté (« .vdz.bak ») au lieu d’être effacé. Le traitement par lot le dit aussi.
+- **Mémoire de l’assistant** : un fichier corrigé à la main dans le Bloc-notes, ou tenu un instant, n’est plus pris pour une mémoire vide et remplacé.
+- **Symboles SMB** : un symbole remplacé reste entier si le disque est plein ou le réseau coupé pendant l’écriture.
+- **Recherche de formes et recherche dans les textes des symboles** : un fichier tenu pendant la recherche est relu la fois suivante. Avant, il n’était plus jamais trouvé.
+- **Dossiers favoris** : un réseau coupé pendant la recherche ne vide plus la liste des fichiers connus.
+- **Assistant** : les textes d’un dessin (noms de calques, gravures) ne passent plus pour une demande de l’utilisateur. Une réponse mal formée du service ne bloque plus la discussion.
+- **Assistant externe (MCP)** : VectorDrive fermé pendant une demande : l’assistant est prévenu que le changement a peut-être été fait, au lieu de lire « VectorDrive n’est pas lancé ».
+- **Vignettes de l’explorateur** : un dessin qui arrête le programme de tracé n’empêche plus les vignettes suivantes.
+### v1.363.0 — Outils de dessin : chaque trait garde son outil
+
+- **Raccorder, et ouverture d’un DXF** (le raccord y est d’office) : chaque trait garde sa couleur, donc son outil. Avant, dès qu’un raccord se faisait dans un calque, tous ses traits ouverts prenaient l’outil du premier. Sans sélection, seuls des traits de même outil se raccordent ; pour relier des traits d’outils différents, les sélectionner. Un trait qui ne se raccorde à rien n’est plus refait.
+- **Opération sur une surface posée en 2D** : quand ses objets quittent la surface, son Z de sécurité reste au-dessus de la pièce. Avant, une opération à qui on avait déjà donné le Z de la surface pouvait garder un Z de sécurité trop bas, à la hauteur du dessus de la pièce ou dessous ; un dessin enregistré avec ce défaut est redressé aussi.
+- **Liquéfier, Rogner à la plaque, Superposés et Raccorder, sans sélection** : les objets cachés, verrouillés ou d’un calque qui n’est pas montré ne sont plus touchés. Avant, un double caché pouvait faire supprimer le trait visible. **Même outil**, **Même forme** et **Détection des intersections** ne prennent plus d’objets d’un calque qui n’est pas montré.
+- **Vérifier le dessin, Corriger** les contours superposés : la correction porte sur tout le dessin visible, comme la vérification, même quand un seul calque est montré ou qu’une sélection est en place.
+- **Formes (rectangle, étoile, flèche…)** : une forme retouchée au point reste une courbe. Avant, la déplacer puis la rouvrir effaçait la retouche. Même chose pour les coins réglables. Un trou retouché ou étiré n’est plus pris pour un trou de 4 mm.
+- **Pointillés ajustés** : plus de point en trop au départ d’un contour fermé.
+- **Guilloché, spirographe** : aucun trait n’est tracé deux fois, quel que soit leur nombre.
+- **Liquéfier** : retirer les points inutiles ne change plus la forme vue pendant le geste.
+- **Repère triangle** retourné : il garde son sens quand on le rouvre. **Flèche** à pointe échancrée : son contour ne se croise plus.
+- **Propriétés de masse** : justes aussi pour un contour qui se croise.
+- **Allonger** : un contour trop court est laissé tel quel et annoncé, les autres sont changés.
+### v1.364.0 — Ce qu’un filtre cache n’est plus visé ; fiches d’outils jamais perdues
+
+- **Choisir un outil** : OK et Entrée ne prennent plus un outil caché par la recherche ou les filtres. Avant, une recherche sans résultat puis Entrée mettait dans l’opération l’ancien outil, qu’on ne voyait plus. La fenêtre reste ouverte et le dit ; sans rien toucher à la liste, OK garde l’outil de l’opération.
+- **Bibliothèque d’outils** : une fiche modifiée n’est plus perdue. Elle s’enregistre quand on montre un autre outil (dit sous la liste), reste en place quand on tape un filtre ou qu’on trie, et la fermeture demande s’il faut l’enregistrer. Échap annule toujours la saisie. Si le fichier ne peut pas être écrit, c’est dit et la fenêtre reste ouverte. Le prix et l’adresse du fabricant peuvent être effacés.
+- **Bibliothèque d’outils** : après une recherche, l’outil cliqué dans une autre bibliothèque montre toujours sa fiche, et « Nouvel outil » l’ajoute bien. Parfois la fiche restait vide et rien n’était ajouté.
+- **Listes d’outils** : la colonne du nom garde de quoi se lire sur un petit écran ou à 150 % ; la liste défile si la place manque.
+- **Modèles FAO, catalogue d’opérations, raccourcis** : Supprimer, Appliquer, Ajouter, Affecter ou Effacer ne visent plus une ligne cachée par le filtre. Une opération choisie aussi dans « Récents » n’est ajoutée qu’une fois.
+- **Ouvrir** : la recherche tapée survit au tri, au choix des formats, à l’affichage et à F5 ; un clic sur une colonne trie aussi les résultats d’une recherche ; les fichiers trouvés par « Dans les textes » se voient (la liste restait vide) ; un fichier caché n’est plus ouvert ni supprimé. Un dossier créé pendant une recherche se voit tout de suite.
+- **Espace de travail (étau, mandrin, brides)** : remplacer ou supprimer un espace gardé demande une confirmation.
+- **Personnaliser le ruban** : Entrée dans le filtre ne ferme plus la fenêtre, « epaisseur » trouve « Épaisseur », un export impossible est dit, et les onglets masqués d’un plugin absent ce jour-là restent masqués.
+- **Raccourcis** : Entrée dans le filtre choisit la première commande montrée au lieu de fermer la fenêtre.
+### v1.365.0 — Pièces 3D : le pied des parois et les fonds plats ; balayage entre deux chemins : plus de trous
+
+- Niveaux constants (usinage 3D) : quand une passe tombait juste à la hauteur d'un fond plat, l'outil ne faisait pas le tour des parois qui montent de ce fond, sans avis. Il restait jusqu'à une passe de matière au pied. Le tour est maintenant fait. Des traits perdus au milieu du plat ont disparu.
+- Même oubli corrigé au fond d'une poche fermée choisie seule, et sur une pièce épaisse posée sur Z 0.
+- Ébauche 3D : un fond plat pouvait garder toute une passe de matière, sans avis, quand sa hauteur n'était pas ronde (au millième), quand la pièce épaisse était posée sur Z 0, ou quand une passe tombait juste à côté. Chaque fond plat où l'outil tient est maintenant vidé.
+- Recalculez les opérations « Niveaux constants » et « Ébauche 3D » déjà faites sur une pièce à fonds plats.
+- Relief, balayage entre deux chemins parallèles posés de biais, ou entre un chemin et son symétrique autour d'un axe incliné : le relief pouvait avoir des trous jusqu'au fond et des hauteurs fausses. Chaque point a maintenant sa hauteur. Un relief déjà fait n'est pas changé : s'il a des trous, refaites le balayage.
+### v1.366.0 — FAO : bruts de plusieurs pièces, sorties tournées, passes trop écartées
+
+- Plusieurs pièces 3D dans le même programme : le brut de chacune compte. Seul celui de la première était connu, et un rapide à travers le brut de la seconde passait sans avis.
+- Surfaçage dont les passes sont plus écartées que l'outil n'est large (recouvrement réglé au-dessus de 1) : des bandes de brut restent. C'est maintenant dit, et les opérations suivantes ne descendent plus en rapide dedans. L'ébauche 3D et la surface 3D le disent aussi. Avec un foret, la hauteur des crêtes suit son vrai recouvrement.
+- Sortie tournée ou en miroir : la vérification des rapides connaît la pièce ronde et le brut plus petit que la plaque. Elle bloquait des programmes justes.
+- Gravure sur un cylindre réglé auparavant en cône : la pièce ronde est de nouveau reconnue.
+- Panneaux : un trou taraudé à la fraise n'est plus coupé entre deux programmes. La fraise descendait droit dans la paroi à chaque demi-tour ; le filet entier va au panneau de son axe.
+- Détourage : l'avis « l'outil n'entre pas » n'est plus tu quand un autre endroit du dessin a déjà son avis (pièces trop proches, contour plus petit que l'outil).
+- Détourage ou poche sur un cylindre : l'outil reste vertical et déborde du trait sur la partie en pente. Le débord est maintenant dit, en mm. Le parcours ne change pas.
+- Deux pointes coniques différentes avec le même numéro T : c'est maintenant dit avant l'écriture.
+### v1.367.0 — Gravure au cône, finition et fer à dorer nettement plus rapides
+
+- Sur un grand dessin de textes, la gravure 2,5D est une fois et demie à deux fois plus rapide, la finition au cône deux fois ou plus, le fer à dorer trois fois ou plus. Les parcours sont exactement les mêmes.
+- Gravure 2,5D en paliers, sans passes sur les flancs, « poche par poche » : la région n'est plus refaite à chaque palier de chaque lettre (dix textes : 93 s, maintenant 14).
+- Recalculer sans rien changer : 2,8 s, maintenant 1,1 s sur une page de vingt opérations (1,6 million de mouvements). Temps, longueurs, liaisons basses et tracés des opérations inchangées sont gardés.
+- Poches à passes plus écartées que l'outil : un tiers plus rapides sur des centaines de formes. L'avertissement « passes écartées » cite toujours la même place quand plusieurs zones se valent : la plus basse, puis la plus à gauche.
+### v1.368.0 — Champs de nombres : ce qui n’est pas pris est dit
+
+- **Champs de nombres**, dans toutes les fenêtres : un chiffre qui ne tient pas dans le champ n’est plus avalé en silence. Avant, « 12,5 » dans un champ entier donnait 125, « 1200 » dans un champ limité à 1000 donnait 120. Maintenant la frappe s’arrête là et une bulle dit pourquoi (nombre entier, maximum, minimum, nombre de décimales). Une valeur trop petite ou incomplète est dite aussi, avec celle qui est gardée : Entrée une seconde fois la valide. Un clic sur OK ou ailleurs garde la valeur affichée.
+- **Coller un nombre** : « 12,5 mm », « 1 250,5 », « 2 cm », « 1.000,25 » sont compris, au clavier comme au menu du clic droit. Un texte qui n’est pas un nombre, ou une valeur hors des limites, est refusé et dit ; avant, rien ne se passait.
+- **Calcul dans un champ** : `hypot(3,4)` vaut 5 (avant : 3,4), `min(2;5)`, `max(1,5;2)` et `round(2,345;2)` marchent, `007+1` aussi. Dans un champ en %, en ° ou en €, le calcul repart de la valeur affichée. Un résultat hors des limites du champ est dit. Les erreurs sont en français.
+- **Tableaux** (largeur des outils, lignes guides, points forcés d’un programme U01) : « 0,25 mm » est compris ; un texte illisible laisse la valeur d’avant et le dit. Avant, la largeur de l’outil passait à 0, ou la ligne était oubliée.
+- **Import IGES** : des traits de couleurs différentes qui se touchent gardent chacun la leur, comme en DXF. Avant, ils devenaient un seul contour, de la première couleur : l’autre outil n’avait plus rien à usiner. À l’ouverture d’un DXF ou d’un IGES, et après **Raccorder** sans sélection, les contours restés ouverts parce qu’ils ont plusieurs couleurs sont comptés, avec le geste pour les fermer.
+- **Pièces à percer pour des vis (STEP)** : quand la plaque est trop mince pour la tête de la vis, la fenêtre dit de combien la tête dépassera. L’assistant le signale aussi.
+- **Niveaux constants (3D)** : le pied des parois est suivi sur chaque fond plat situé entre deux passes, ou sous la dernière. Avant, une bande de matière pouvait y rester, haute de presque une passe. Le parcours est un peu plus long.
+- **Enregistrer la vis**, **la pièce posée** : le fichier STEP d’origine n’est plus jamais remplacé.
+- **Fichier compagnon** : s’il est périmé et tenu par un autre programme au moment d’enregistrer, c’est dit. Avant, il restait à côté du dessin et son ancien contenu pouvait être relu à l’ouverture.
+- **Vérifier le dessin** : un contour superposé à un objet verrouillé est annoncé à part : il faut d’abord le déverrouiller. Avant, « Corriger » était proposé et ne faisait rien.
+- **Formulaires** : une case ouverte le temps d’une saisie se retrouve pliée la fois suivante, comme elle l’était.
+- **Fichiers abîmés** : une bibliothèque d’outils vide, un installateur ouvert à la place de l’archive portable, un compteur de crédits illisible dans un dessin : le message est clair, et rien n’est changé.
+### v1.369.0 — Gamme fraise puis cône : plus de matière laissée ; calques verrouillés respectés partout
+
+- **Gamme de production (fraise puis cône)** : le cône reprend ce que la fraise de sa propre gamme a laissé. Quand la même fraise servait ailleurs dans le programme (un autre logo moins profond, une découpe), le cône se réglait sur cette autre opération : il laissait de la matière au fond, ou faisait des passes à vide. Une surépaisseur montée à la main sur la fraise est maintenant enlevée jusqu’au fond, et le cône est refait quand sa fraise est retouchée. **Les programmes d’un travail où la même fraise sert dans plusieurs opérations sont à recalculer.**
+- **Calques verrouillés ou masqués** : lancées sans sélection, les commandes de casse, d’espacement, de police et « en cercles » ne prennent plus que les objets montrés et non verrouillés. Rechercher et remplacer et la reprise des intersections laissent les objets verrouillés.
+- **Texte en colonnes** : une fois le groupe défait, l’opération FAO faite sur une colonne ne grave qu’elle ; elle gravait toutes les autres.
+- **Plaque** : Défaire rend aussi le point zéro. Il restait au coin de la plaque défaite, et le programme était décalé d’autant. Une largeur ou une hauteur à 0 n’écrase plus tout le dessin en un point.
+- **Volumes** : l’intersection de deux volumes qui se touchent seulement par une face est refusée ; les deux volumes disparaissaient.
+- **Défaire et Refaire** : le rapport d’imbrication et la « casse initiale » reviennent avec le dessin. Une commande qui n’a rien changé (premier plan d’un objet déjà devant, points en double, ouvrir un contour ouvert, police identique) ne vide plus « Refaire ».
+- **Multicopie** : « Ignorer le premier objet » avec un seul objet le dit ; rien ne se passait.
+- **Perforer** : 280 pièces d’un coup en moins d’une seconde au lieu de 45 s. **Création de texture** : une case fine ne bloque plus la fenêtre ; l’avancement se voit et s’annule.
+### v1.370.0 — FAO : matière oubliée par les gammes liées, enroulées ou multicopiées, et au fond des gravures
+
+- Gravure 2,5D : plus de crête au milieu des fonds plats. Selon la largeur de la forme, la pointe laissait jusqu’à 0,2 mm de matière au milieu d’un fond de 0,4 mm (0,38 sur 0,8 avec un cône à 30°), là où deux passes ne se rejoignaient pas ; une passe à mi-pas y est ajoutée. De petites pointes restent dans les coins aigus du fond, comme avant. Les gravures à fond plat sont un peu plus longues : 6 % en moyenne, jusqu’à la moitié en plus sur une très petite forme.
+- Gravure liée au parcours précédent, enroulée sur un cylindre : le fond est repris partout où l’opération d’avant n’est pas descendue assez bas. Il restait plein sur les côtés de la pièce, sans avis. Vrai aussi avec un Z de départ.
+- Multicopie : une opération liée, ou une poche « Seulement le reste », copiée après une opération qui ne l’est pas, usine maintenant ses autres copies en entier. Elles restaient pleines, sans avis. « Seulement le reste » dit quelle opération n’est pas comptée.
+- Panneaux : un détourage trochoïdal qui tient dans un seul panneau n’est plus coupé à chaque boucle (6 descentes au lieu de 512 sur un rectangle de 60 × 40 mm).
+
+Les parcours déjà calculés ne changent qu’au prochain calcul.
+### v1.371.0 — Étape liée au parcours précédent et lancement plus rapides
+
+- Étape liée au parcours précédent : les calculs les plus longs, une gravure 2,5D qui en suit une autre par exemple, vont jusqu'à quatre ou cinq fois plus vite (64 s, maintenant 14 ; 9,8 s, maintenant 1,7). Ceux qui prenaient déjà une seconde ou deux changent peu. Les parcours sont exactement les mêmes.
+- Gravure laser remplie : plus de deux fois plus rapide sur un grand dessin de textes. Gravure 2,5D en ligne médiane : entre un cinquième et un tiers de temps en moins.
+- Lancement : la fenêtre s'affiche environ une demi-seconde plus tôt. Changer de thème est aussi plus rapide.
+- Aligner 20 000 objets : environ un quart de temps en moins.

@@ -654,6 +654,43 @@ def placed_stock(doc, setup, toolpaths=(), origin=None) -> PlacedStock | None:
     return None if stock is None else PlacedStock(stock, origin)
 
 
+class TurnedStock:
+    """Le brut d'une sortie orientée (`post.oriented`) : `stock` (brut du réglage, pièce ronde ou modelée, boîte de la
+    plaque ; None : de la matière partout), en mm du dessin, vu à travers l'orientation `how` de la plaque `rect` (x0,
+    y0, x1, y1). `origin` : le zéro du programme, dans la plaque orientée (None : les parcours orientés, encore en mm du
+    dessin)."""
+
+    def __init__(self, stock, top: float, how: str, rect, origin=None):
+        from .post import ORIENTATIONS
+        x0, y0, x1, y1 = (float(v) for v in rect)
+        fn = ORIENTATIONS[how]
+        b, u, v = (fn(p, q, x1 - x0, y1 - y0) for p, q in ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0)))
+        self.turn = (u[0] - b[0], u[1] - b[1], v[0] - b[0], v[1] - b[1])     # une rotation, ou un miroir : son inverse
+        self.corner = (x0, y0)                                               # est sa transposée
+        ox, oy = (float(origin[0]), float(origin[1])) if origin is not None else (0.0, 0.0)
+        self.shift = (ox - x0 - b[0], oy - y0 - b[1])
+        self.stock, self.top = stock, float(top)
+
+    def heights(self, x, y):
+        import numpy as np
+        p, q = np.asarray(x, dtype=float) + self.shift[0], np.asarray(y, dtype=float) + self.shift[1]
+        a, b, c, d = self.turn
+        x, y = a * p + b * q + self.corner[0], c * p + d * q + self.corner[1]
+        if self.stock is None:
+            return np.full(np.broadcast(x, y).shape, self.top)
+        if hasattr(self.stock, 'heights'):
+            return self.stock.heights(x, y)
+        if hasattr(self.stock, 'inside'):
+            inside = self.stock.inside(x, y)
+        else:
+            bx0, by0, bx1, by1 = self.stock[0], self.stock[1], self.stock[3], self.stock[4]
+            inside = (x >= bx0 - 1e-9) & (x <= bx1 + 1e-9) & (y >= by0 - 1e-9) & (y <= by1 + 1e-9)
+        return np.where(inside, self.top, NO_MATTER)
+
+    def inside(self, x, y):
+        return self.heights(x, y) > NO_MATTER / 2
+
+
 def no_z(tp, op=None, tool=None) -> bool:
     """Parcours sans Z réel à vérifier : électroérosion à fil, laser (opération ou outil)."""
     from .wire_edm import is_wire
@@ -683,11 +720,11 @@ def known_no_z(setup=None, toolpaths=()) -> bool:
 
 
 def check_toolpaths(toolpaths, setup, doc=None, *, settings=None, heights=None, heights_by_op=None,
-                    top: float | None = None, max_cells: int = MAX_CELLS) -> list:
+                    top: float | None = None, max_cells: int = MAX_CELLS, stock=None) -> list:
     """Les cas des rapides des parcours de VectorDrive (dans l'ordre), chacun avec le Z de sécurité de son opération
     (`heights` : les mêmes pour tous ; `heights_by_op` : {opération : Heights} lus d'avance — un calcul dans un autre
-    fil ne lit pas les réglages). Sans `doc` (parcours tournés) : matière partout au haut du brut `top`. Fil, laser,
-    parcours sans Z réel : sautés."""
+    fil ne lit pas les réglages). `stock` : le brut de parcours tournés (`TurnedStock`) ; sans lui ni `doc` : matière
+    partout au haut du brut `top`. Fil, laser, parcours sans Z réel : sautés."""
     ops = {o.id: o for o in getattr(setup, 'operations', [])}
     st = None
     runs = []
@@ -706,12 +743,15 @@ def check_toolpaths(toolpaths, setup, doc=None, *, settings=None, heights=None, 
                         [(m.kind, m.x, m.y, m.z, m.cx, m.cy, 0) for m in tp.moves]))
     if not runs:
         return []
-    box, top = material_of(doc, setup, toolpaths) if doc is not None else (None, float(top or 0.0))
+    if stock is not None:
+        box, top = stock, stock.top
+    else:
+        box, top = material_of(doc, setup, toolpaths) if doc is not None else (None, float(top or 0.0))
     return check_runs(runs, box, top, max_cells)
 
 
 def check_output(toolpaths=(), setup=None, doc=None, files=(), *, box=None, top=None, settings=None, heights=None,
-                 heights_by_op=None, rules=None, tools=None, max_cells: int = MAX_CELLS) -> list:
+                 heights_by_op=None, rules=None, tools=None, max_cells: int = MAX_CELLS, stock=None) -> list:
     """Les cas d'une sortie, sans jamais lever d'exception (Annuler excepté ; programme illisible : un cas
     « relecture », les parcours vérifiés à sa place ; parcours en défaut : un cas « erreur », rien de vérifié, ou
     « parcours », un avis, si le programme écrit, relu, n'avait rien à vérifier — pas s'il a été écarté faute de Z
@@ -720,7 +760,7 @@ def check_output(toolpaths=(), setup=None, doc=None, files=(), *, box=None, top=
     ceux des parcours — un même rapide n'est compté qu'une fois. `box`, `top` : brut dans le repère du programme
     (`top` None : celui des parcours) ; `heights` : Z de sécurité du programme (sinon ceux des opérations) ;
     `heights_by_op` : ceux des parcours ; `rules` : correspondances des chemins (`cam.ncpaths`) ; `tools` : l'outil des
-    programmes qui n'en nomment aucun (`file_tools`)."""
+    programmes qui n'en nomment aucun (`file_tools`) ; `stock` : le brut de parcours tournés (`check_toolpaths`)."""
     from ..core.progress import Cancelled
     from .postcheck import is_program
     out, checked, read = [], False, False
@@ -747,7 +787,7 @@ def check_output(toolpaths=(), setup=None, doc=None, files=(), *, box=None, top=
     if not checked and toolpaths:
         try:
             out += check_toolpaths(list(toolpaths), setup, doc, settings=settings, heights_by_op=heights_by_op,
-                                   top=top, max_cells=max_cells)
+                                   top=top, max_cells=max_cells, stock=stock)
         except Cancelled:
             raise
         except Exception as ex:                          # noqa: BLE001 — rien de vérifié : bloque si F10 « bloquer »

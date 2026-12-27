@@ -485,6 +485,7 @@ class TemplatesPanel(QWidget):
                         it.setExpanded(str(it.data(0, ROLE_KEY)) in opened)
         finally:
             self._busy = False
+        self._sync_buttons()                             # une ligne choisie vient d'être cachée, ou de revenir
 
     # --- lignes choisies -----------------------------------------------------------------------------
     @staticmethod
@@ -493,15 +494,26 @@ class TemplatesPanel(QWidget):
         k = str(it.data(0, ROLE_KEY) or '')
         return 'm:' + k[2:] if k.startswith('o:') else k
 
+    @staticmethod
+    def seen(it) -> bool:
+        """La ligne n'est pas cachée par le filtre (ni elle, ni son modèle, ni son groupe)."""
+        while it is not None:
+            if it.isHidden():
+                return False
+            it = it.parent()
+        return True
+
     def selected_keys(self) -> list[str]:
+        """Les lignes choisies, celles que le filtre cache exceptées : aucune commande ne vise ce qu'on ne voit pas
+        (Supprimer efface les fichiers). Elles redeviennent choisies quand le filtre est effacé."""
         out = []
         for it in self.items():
-            if it.isSelected():
+            if it.isSelected() and self.seen(it):
                 k = self.key_of(it)
                 if k not in out:
                     out.append(k)
         cur = self.tree.currentItem()
-        if not out and cur is not None:
+        if not out and cur is not None and self.seen(cur):
             out.append(self.key_of(cur))
         return out
 

@@ -281,7 +281,9 @@ def two_rails_python(A, B, prof1, prof2=None, proportional: bool = False):
                     vs = [-k0 / k1]
                 else:
                     w = np.sqrt(np.where(k1 * k1 - 4 * k0 * k2 >= 0, k1 * k1 - 4 * k0 * k2, np.nan))
-                    vs = [(-k1 - w) / (2 * k2), (-k1 + w) / (2 * k2)]
+                    # sans soustraire deux nombres presque égaux (parallèles posés de biais : des trous, 26/12)
+                    s = -0.5 * (k1 + np.copysign(w, k1))
+                    vs = [s / k2, k0 / s]
                 for v in vs:
                     dx, dy = e[0] + g[0] * v, e[1] + g[1] * v
                     u = np.where(np.abs(dx) >= np.abs(dy), (hx - f[0] * v) / dx, (hy - f[1] * v) / dy)

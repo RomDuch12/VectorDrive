@@ -16,6 +16,7 @@ import sys
 import threading
 
 from . import progress
+from .netguard import is_net_error
 
 VERSION = 1
 #: au-delà, la recherche s'arrête (la liste montrée resterait illisible)
@@ -153,9 +154,13 @@ class FavIndex:
             old = dirs.get(rel)
             try:
                 mtime = os.stat(folder).st_mtime
-            except OSError:
+            except OSError as ex:
                 if rel == '':                            # la racine disparue en cours : rien d'oublié
                     break
+                if not os.path.isdir(str(root)):         # réseau coupé, clé débranchée en cours (26/12) : l'index
+                    return None                          # reste tel quel, rien n'est « disparu »
+                if is_net_error(ex) or not isinstance(ex, (FileNotFoundError, NotADirectoryError)):
+                    continue                             # lui seul refusé, tenu, sur un serveur éteint : là
                 if old is not None:
                     self._drop(dirs, rel)
                     changed = self.dirty = True

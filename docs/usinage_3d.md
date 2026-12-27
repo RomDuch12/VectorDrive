@@ -27,7 +27,7 @@ pièce 3D, le dit sous la barre de la vue.
 |---|---|
 | Ébauche 3D (sélection, sinon toute la pièce) | paliers en Z ; à chaque palier, tout ce que l'outil peut enlever sans entamer la pièce ni la surépaisseur, en anneaux, entrée en rampe ; un palier juste au-dessus de chaque fond plat |
 | Balayage 3D | passes parallèles qui suivent la surface (sens X, Y ou croisé), limitées aux pentes voulues |
-| Niveaux constants | le tour des parois à chaque cote (finition des parois raides) |
+| Niveaux constants | le tour des parois à chaque cote (finition des parois raides), et au pied de celles qui montent d'un fond plat entre deux cotes |
 | Contours dans le dessin | les contours fermés deviennent des formes du dessin, pour les parcours 2D |
 | Poche jusqu'au fond | fond plat choisi : ses contours et une poche à sa profondeur |
 | Trous → perçages | trous verticaux complets — cylindres creux du STEP ; pour un maillage ou des volumes du dessin percés, faces aux parois verticales posées sur un cercle : un cercle par trou dans le dessin, un perçage par diamètre et profondeur |

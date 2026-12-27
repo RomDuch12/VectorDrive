@@ -41,7 +41,6 @@ import subprocess
 import sys
 import tempfile
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 
 from . import __version__
@@ -89,7 +88,8 @@ def _read(source: str, name: str) -> bytes:
         url = urllib.parse.urljoin(source.rstrip('/') + '/', name)
         if urllib.parse.urlparse(url).scheme != 'https':
             raise UpdateError('les mises à jour par Internet doivent passer par https')
-        with urllib.request.urlopen(url, timeout=TIMEOUT) as r:     # noqa: S310 - https vérifié
+        from urllib.request import urlopen               # (ici : le réseau n'est pas chargé au lancement)
+        with urlopen(url, timeout=TIMEOUT) as r:         # noqa: S310 - https vérifié
             return r.read()
     return (pathlib.Path(source) / name).read_bytes()
 
@@ -235,7 +235,8 @@ def fetch(up: Update, dest_dir=None) -> pathlib.Path:
     if is_url(up.installer):
         if urllib.parse.urlparse(up.installer).scheme != 'https':
             raise UpdateError('les mises à jour par Internet doivent passer par https')
-        with urllib.request.urlopen(up.installer, timeout=60) as r, open(dest, 'wb') as f:  # noqa: S310
+        from urllib.request import urlopen
+        with urlopen(up.installer, timeout=60) as r, open(dest, 'wb') as f:  # noqa: S310
             shutil.copyfileobj(r, f)
     else:
         shutil.copyfile(up.installer, dest)

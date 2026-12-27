@@ -199,7 +199,8 @@ class CatalogDialog(QDialog):
     def open_doc(self, entry=None):
         """Document de l'opération choisie, à sa page ; rend la fenêtre (None : pas de document)."""
         import os
-        e = entry or next(iter(self.selected_entries()), None)
+        cur = self.tree.currentItem()                    # (cachée par la recherche, sa fiche encore montrée)
+        e = entry or next(iter(self.selected_entries()), None) or (cur.data(0, ROLE) if cur is not None else None)
         if e is None or not e.doc or not os.path.isfile(e.doc):
             self.note.setText(tr('Document introuvable sur ce poste : {0}').format(e.doc if e else ''))
             return None
@@ -226,10 +227,13 @@ class CatalogDialog(QDialog):
 
     # --- choix ----------------------------------------------------------------------------
     def selected_entries(self) -> list:
-        sel = [it.data(0, ROLE) for it in self.tree.selectedItems() if it.data(0, ROLE) is not None]
-        cur = self.tree.currentItem()
-        if not sel and cur is not None and cur.data(0, ROLE) is not None:
-            sel = [cur.data(0, ROLE)]
+        """Les opérations choisies et montrées (la recherche en cache : pas ajoutées sans qu'on les voie), chacune une
+        fois (« ★ Récents » montre une deuxième ligne de la même)."""
+        sel: list = []
+        for it in self.tree.selectedItems() or [self.tree.currentItem()]:
+            e = it.data(0, ROLE) if it is not None and not it.isHidden() else None
+            if e is not None and all(e is not x for x in sel):
+                sel.append(e)
         return sel
 
     def add_file(self, path: str | None = None) -> bool:
@@ -254,6 +258,10 @@ class CatalogDialog(QDialog):
         if self.chosen:
             remember(self.settings, self.chosen)
             super().accept()
+        elif self.catalogs:                              # Entrée dans la recherche, sans rien de choisi : le dire
+            some = any(not it.isHidden() for it, _e in self.entries())
+            self.note.setText(tr('Rien n’est ajouté : choisissez une opération dans la liste') if some else
+                              tr('Aucune opération ne correspond à la recherche'))
 
 
 def _reparent(win, parent) -> None:

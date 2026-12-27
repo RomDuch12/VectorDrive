@@ -18,13 +18,17 @@ from ...i18n import tr
 
 def after_read(doc, path: str, tol: float | None) -> None:
     """Traitements à l'ouverture selon les options, sans Qt (fil de calcul) : contours des DXF raccordés à `tol`
-    (None : pas de raccord)."""
+    (None : pas de raccord) ; ceux que leurs couleurs laissent ouverts sont dits."""
     if tol is None:
         return
     from ...core import chain as CH
     j, c, _ = CH.chain_layers(doc.layers, tol)
     if j:
         doc.report.append(tr('{0} raccord(s), {1} contour(s) fermé(s)').format(j, c))
+    _joins, left = CH.between_colours(doc.layers, tol)
+    if left:
+        doc.report.append(tr('{0} contour(s) de plusieurs couleurs laissé(s) ouvert(s) : les sélectionner, puis '
+                             'Raccorder, pour les fermer').format(left))
 
 
 def read_ready(path: str, tol: float | None, with_companion: bool = True, preread=None):

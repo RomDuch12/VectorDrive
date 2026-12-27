@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractSlider, QAbstractSpinBo
                                QLineEdit, QTabBar, QToolButton, QWidget)
 
 from ..i18n import tr
+from . import fields
 
 #: nom du bouton (objectName), pour le retrouver
 NAME = 'vd_fullscreen_close'
@@ -162,5 +163,5 @@ def install(app: QApplication | None = None) -> bool:
     if app.findChild(QObject, WATCH) is None:
         watch = _Watch(app)
         watch.setObjectName(WATCH)
-        app.installEventFilter(watch)
+        fields.share(app, watch, watch.TYPES)
     return True

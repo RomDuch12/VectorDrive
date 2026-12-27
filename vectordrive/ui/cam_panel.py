@@ -3736,16 +3736,18 @@ class CamPanel(QWidget):
         et activation exceptés) : les parcours calculés avant sont à refaire
         (une opération seule : elle seule, mémoire des parcours). Lue sur le
         réglage écrit (identifiants tels quels) ; illisible : jamais la même."""
+        from ..cam.gamme import before_state
         doc = self.doc if doc is None else doc
         fao = doc.extra.get('fao') if isinstance(doc.extra, dict) else None
         fao = fao if isinstance(fao, dict) else {}
         tools = {str(t.get('id')): t for t in fao.get('tools') or [] if isinstance(t, dict)}
         rest = {k: v for k, v in fao.items() if k not in ('operations', 'tools', 'post', 'post_options', 'arc_fit')}
         ops, before = {}, []
+        every = [d for d in fao.get('operations') or [] if isinstance(d, dict)]
         raw = fao.get('stock2d')
         high, faced = bool(isinstance(raw, dict) and raw.get('kind') and raw.get('top')), []
-        for d in fao.get('operations') or []:
-            if isinstance(d, dict) and d.get('enabled', True) and d.get('instruction') != 'externe':
+        for rank, d in enumerate(every):
+            if d.get('enabled', True) and d.get('instruction') != 'externe':
                 mine = {k: v for k, v in d.items() if k not in ('enabled', 'name', 'restart_from', 'restart_to',
                                                                 'restart_sig', 'link_group', 'link_color')}
                 own = strategies._digest((mine, tools.get(str(d.get('tool_id'))), tools.get(str(d.get('ref_tool_id')))))
@@ -3756,6 +3758,10 @@ class CamPanel(QWidget):
                     and d.get('ref_tool_id') and (d.get('gamme_rule') or 0) >= 885)   # (relief, gamme : relief8)
                 ops[str(d.get('id', ''))] = strategies._digest((own, before)) if after and \
                     own is not None and None not in before else own
+                if d.get('kind') == 'vcarve':            # cône de gamme : ce qu'a laissé l'outil d'avant (26/12)
+                    past, k = before_state(every, rank, dict.get), str(d.get('id', ''))
+                    if past is not None and ops[k] is not None:
+                        ops[k] = strategies._digest((ops[k], past))
                 before = before + [own]
                 if high:                                 # brut au-dessus de la plaque : surfacé avant elle, ou non
                     k = str(d.get('id', ''))             # (`strategies.stock_top` : ses dégagements en dépendent)
@@ -7812,15 +7818,19 @@ class CamPanel(QWidget):
 
     def _rest_after(self, s: model.CamSetup, op: model.Operation) -> set:
         """Poches « seulement le reste » actives après `op`, déjà calculées : ce qu'elles usinent dépend de `op` ;
-        de même la reprise et le cône d'une gamme en relief dont `op` est une opération d'avant (relief8)."""
+        de même la reprise et le cône d'une gamme en relief dont `op` est une opération d'avant (relief8), et tout cône
+        de gamme dont `op` est l'outil d'avant (26/12 : sa surépaisseur changée, le cône gardait l'ancien parcours)."""
         from ..cam import gamme
         ids = [o.id for o in s.operations]
         if op.id not in ids:
             return set()
         have = {t.op_id for t in self.toolpaths if t.op_id}
-        return {o.id for o in s.operations[ids.index(op.id) + 1:]
+        k = ids.index(op.id)
+        return {o.id for i, o in enumerate(s.operations[k + 1:], k + 1)
                 if o.enabled and o.id in have and ((o.kind == 'poche' and getattr(o, 'rest_previous', False))
                                                    or self._needs_previous(o)
+                                                   or (gamme.before_state(s.operations, i) is not None
+                                                       and gamme.tool_before(s.operations, i) == k)
                                                    or (self._relief_chain(s, o)
                                                        and op.id in {e.id for e in gamme.earlier_ops(s, o)}))}
 
@@ -9259,7 +9269,8 @@ class CamPanel(QWidget):
         """Ce dont le temps d'un parcours dépend encore (`_path_seconds`)."""
         import copy
         op = next((o for o in s.operations if o.id == tp.op_id), None)
-        return copy.copy(op), copy.copy(s.tool(tp.tool_id)), copy.copy(spec), getattr(tp, 'feeds', None)
+        return copy.copy(op), copy.copy(s.tool(tp.tool_id)), copy.copy(spec), getattr(tp, 'feeds', None), \
+            getattr(tp, 'finishes', None)
 
     def _time_missing(self, tps, s, spec) -> None:
         """Les temps pas encore gardés de ces parcours, s'il y a beaucoup de mouvements à parcourir : faits dans le fil
@@ -9306,10 +9317,15 @@ class CamPanel(QWidget):
         from . import skipped_pockets
         from ..cam import timing as TM
         memo = getattr(self, '_moves_memo', None)
-        if memo:                                         # parcours partis (recalcul, retrait) : leur mémoire rendue
+        if memo:                                         # parcours partis (recalcul, retrait) : leur mémoire rendue …
             live = {id(tp) for tp in self.toolpaths}
-            for k in [k for k in memo if k[0] not in live]:
-                del memo[k]
+            gone = [(k[1], memo.pop(k)) for k in [k for k in memo if k[0] not in live]]
+            same = {(id(e[1]), name): e for name, e in gone}         # … ou passée à celui qui a ses mouvements : une
+            for tp in self.toolpaths:                    # opération que le calcul a reprise telle quelle (26/12)
+                for name in ('temps', 'longueurs'):
+                    e = same.get((id(tp.moves), name))
+                    if e is not None:
+                        memo.setdefault((id(tp), name), (tp,) + e[1:])
         s = self.setup()
         lines = []
         known = {o.id: o for o in s.operations}
@@ -10057,7 +10073,8 @@ class CamPanel(QWidget):
         out = pathlib.Path(path)
         overlap, where = float(values.get('overlap', 0.0)), values.get('origin', 'bottom_left')
         try:
-            cut = run(self.win, tr('Parcellisation'), PN.split, tps, panels, overlap, s.tolerance)
+            cut = run(self.win, tr('Parcellisation'), PN.split, tps, panels, overlap, s.tolerance,
+                      {o.id for o in s.operations if o.kind == 'taraudage'})
         except Cancelled:
             return []
         panels, cut = PN.filled(panels, cut)
@@ -10240,13 +10257,15 @@ class CamPanel(QWidget):
         relu s'il en a de vérifiables (brut réglé, sinon plaque, au zéro du programme), sinon ceux des parcours `tps`
         — un même rapide n'est compté qu'une fois. Calcul suivi (avancement, Annuler) ; les réglages sont lus ici,
         pas dans le calcul. Annuler (cas « annule ») ou une erreur (cas « erreur ») : rien n'est vérifié, la
-        sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : sans plaque, haut du brut gardé."""
+        sortie est bloquée si F10 « bloquer » est réglé. Sortie tournée : le brut (plaque, pièce ronde) tourné avec."""
         from ..cam import ncpaths, post
         from ..cam import rapid_check as RC
         from .progress import Cancelled, run
         s = self.setup()
         st = self.win.settings
-        normal = getattr(s, 'output_orient', 'normal') in ('normal', '', None)   # sinon parcours tournés : sans plaque
+        how, plate = getattr(s, 'output_orient', 'normal'), self._stock_box()
+        normal = how not in post.ORIENTATIONS or how == 'normal' or plate is None or \
+            plate[3] <= plate[0] or plate[4] <= plate[1]                          # (sans plaque, rien n'est tourné)
         try:
             by_op = {o.id: RC.safe_heights(o, st) for o in s.operations}
             ops = [o for o in s.operations if getattr(o, 'enabled', True)]
@@ -10264,9 +10283,16 @@ class CamPanel(QWidget):
                 used = {tp.op_id for tp in tps or () if tp.moves}
                 got = round_stock([o for o in ops if o.id in used or not used], self.doc.plate, self.program_origin())
                 box, top = (box, top) if got is None else (got, got.top)
+            stock = None
+            if not normal:                               # 26/12 : avis à tort (pièce ronde, petit brut)
+                on = {o.id for o in ops}
+                rect = (plate[0], plate[1], plate[3], plate[4])
+                got, top = RC.material_of(self.doc, s, [tp for tp in mine if tp.op_id in on])
+                zero = post.oriented([], how, rect, self.program_origin())[1]
+                stock, box = RC.TurnedStock(got, top, how, rect), RC.TurnedStock(got, top, how, rect, zero)
             return run(self.win, tr('Vérification des rapides'), RC.check_output, list(tps or ()), s,
                        self.doc if normal else None, list(files or ()), box=box, top=top, heights=heights,
-                       heights_by_op=by_op, rules=rules, tools=tools)
+                       heights_by_op=by_op, rules=rules, tools=tools, stock=stock)
         except Cancelled:
             return [RC.Issue('annule', detail='Vérification des rapides annulée : les rapides ne sont pas vérifiés.')]
         except Exception as ex:                          # noqa: BLE001 — dite ; bloque si F10 « bloquer »

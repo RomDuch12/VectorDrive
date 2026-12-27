@@ -128,10 +128,10 @@ class Sketch:
         self.constraints.append(c)
         return c
 
-    def add_rect(self, x0: float, y0: float, x1: float, y1: float) -> list[int]:
+    def add_rect(self, x0: float, y0: float, x1: float, y1: float, construction: bool = False) -> list[int]:
         """Quatre traits qui se suivent, tenus horizontaux et verticaux."""
         pts = [self.add_point(x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
-        out = [self.add_line(pts[i], pts[(i + 1) % 4]) for i in range(4)]
+        out = [self.add_line(pts[i], pts[(i + 1) % 4], construction) for i in range(4)]
         for k, ln in enumerate(out):
             self.add_constraint('horizontal' if k % 2 == 0 else 'vertical', ln)
         return out
@@ -432,7 +432,7 @@ class Sketch:
                 chain.extend(self._pieces(eid, reverse))
                 node = a if reverse else b
                 nxt = next((e for e in at[node] if e not in used), None)
-                if nxt is None or len(at[node]) > 2 and node != start_node:
+                if nxt is None or len(at[node]) > 2:         # un carrefour coupe, même celui d'où l'on part
                     return chain, node
                 eid = nxt
 

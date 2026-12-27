@@ -35,6 +35,9 @@ _PALETTES: list = []                # les palettes du cache, de la plus ancienne
 _LETTRES: dict = {}                 # texte → (tracé, cadre) dans la police monotrait intégrée
 _CHARGES: dict = {}                 # palette → ses tons calculés (`_charge`)
 _EN_COURS: tuple = ()               # la palette du dessin en cours (`_peint`)
+#: couleurs d'un thème lues par `_palette`
+_CLES = ('icon', 'icon_accent', 'ribbon', 'window') + tuple('icon_' + k for k in TEINTES)
+_LUES: dict = {}                    # ces couleurs → leur palette (`_palette` : une demande par bouton du ruban)
 ICONS: dict = {}                    # nom → fonction de dessin (rempli famille par famille, plus bas)
 
 
@@ -58,12 +61,20 @@ def _palette() -> tuple[str, ...]:
     from . import themes as T
     from .theme import current
     c = current().colors
+    lues = tuple(map(c.get, _CLES))
+    try:
+        got = _LUES.get(lues)
+    except TypeError:                                    # (une couleur d'un fichier de thème qui n'est pas un texte)
+        lues, got = (None,), None
+    if got is not None:
+        return got
     ink, acc = _inks()
+    sur = bool(lues[0])                                  # (sans encre à lui, le thème suit la fenêtre : pas gardée)
     try:
         bg = T.hexa(*T.rgb(str(c.get('ribbon') or c.get('window') or '').split(';')[0]))
         sombre = T.luminance(ink) > T.luminance(bg)
     except (ValueError, TypeError, IndexError):
-        sombre = dark_theme()
+        sombre, sur = dark_theme(), False
         bg = '#26292d' if sombre else '#f7f8fa'
     base = TEINTES_SOMBRE if sombre else TEINTES_CLAIR
     out = [ink, acc, bg]
@@ -72,6 +83,10 @@ def _palette() -> tuple[str, ...]:
         if not (isinstance(v, str) and T.is_color(v)):
             v = base[k] or T.mix(bg, ink, 0.24)            # papier d'un thème sombre : un ton au-dessus du fond
         out.append(v)
+    if sur:
+        if len(_LUES) > 20:                              # (l'éditeur de thèmes les fait défiler)
+            _LUES.clear()
+        _LUES[lues] = tuple(out)
     return tuple(out)
 
 
@@ -79,9 +94,9 @@ def _charge(pal: tuple[str, ...]) -> None:
     """Pose la palette `pal` (voir `_palette`) pour les fonctions de dessin, avec les tons dérivés : `x_f` l'aplat
     doux de la teinte x (vers le blanc sur fond clair, vers le fond sur fond sombre), `shade` le papier ombré."""
     global _INK, _ACCENT
-    if pal in _CHARGES:                                  # déjà calculée : reprise (copies, un dessin les retouche)
-        _PAL.clear()
-        _PAL.update({k: QColor(v) for k, v in _CHARGES[pal].items()})
+    if pal in _CHARGES:                                  # déjà calculée : les mêmes couleurs, qu'un dessin ne
+        _PAL.clear()                                     # retouche pas (il en fait une copie)
+        _PAL.update(_CHARGES[pal])
         _INK, _ACCENT = _PAL['ink'], _PAL['accent']
         return
     from . import themes as T
@@ -96,7 +111,7 @@ def _charge(pal: tuple[str, ...]) -> None:
         _PAL[k + '_f'] = QColor(T.mix(v, T.mix(bg, '#000000', 0.25), 0.5) if sombre else T.mix(v, '#ffffff', 0.58))
     _PAL['shade'] = QColor(T.mix(_PAL['paper'].name(), ink, 0.22))
     _INK, _ACCENT = _PAL['ink'], _PAL['accent']
-    _CHARGES[pal] = {k: QColor(v) for k, v in _PAL.items()}
+    _CHARGES[pal] = dict(_PAL)
 
 
 def _peint(draw, pal=None) -> QPixmap:

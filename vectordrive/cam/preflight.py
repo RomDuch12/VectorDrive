@@ -624,6 +624,17 @@ def _mm(v) -> str:
     return f'{v:.3f}'.rstrip('0').rstrip('.').replace('.', ',')
 
 
+def _tip_shape(t) -> tuple:
+    """Ce qui distingue deux outils de même nature et de même Ø : la pointe et l'angle d'un cône, le profil d'un outil
+    de forme (26/12 : une pointe à 30° pour une à 60°, même numéro T, sans un mot)."""
+    from .model import PROFILE_KINDS
+    if t.kind == 'conique':
+        return round(t.tip, 4), round(t.angle, 4)
+    if t.kind not in PROFILE_KINDS:
+        return ()
+    return tuple((round(float(r), 4), round(float(h), 4)) for r, h in t.profile or ())
+
+
 def safety(doc, setup, toolpaths, post_warnings=(), *, all_paths=None, linked=None, half: bool = True) -> list:
     """Ce qui rendrait le programme faux, signalé avant l'écriture même
     quand la vérification est coupée : ensemble lié à moitié actif, en tête
@@ -788,7 +799,7 @@ def inspect(doc, setup, toolpaths, *, post_warnings=(), timing_spec=None, all_pa
         t = setup.tool(tp.tool_id)
         if t is not None and t.number:
             by_number.setdefault(t.number, set()).add((t.kind, round(t.diameter, 4), t.power, t.frequency,
-                                                       t.pulse))
+                                                       t.pulse, _tip_shape(t)))
     for n, sets in sorted(by_number.items()):
         if len(sets) > 1 and all(x[0] == 'laser' for x in sets):     # (15/12 : le numéro d'un laser, son entrée)
             if len({x[4] for x in sets}) > 1:        # durées différentes : bloquant (`laser_entries`, 17/12)

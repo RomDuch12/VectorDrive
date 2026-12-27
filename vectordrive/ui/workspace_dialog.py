@@ -399,13 +399,20 @@ class WorkspaceDialog(QDialog):
         return True
 
     def save_library(self, name: str = '') -> str:
+        if not self.ws.elements:                         # rien à garder : dit (avant : le nom demandé, puis rien)
+            self.info.setText(tr('Espace de travail vide : ajoutez d’abord un élément'))
+            return ''
         if not name:
             name, ok = QInputDialog.getText(self, tr('Enregistrer l\'espace de travail'), tr('Nom'),
                                             text=self.ws.name or '')
             if not ok:
                 return ''
+            if name.strip() and WS._file(name.strip()).is_file() and not self._sure(
+                    tr('Enregistrer l\'espace de travail'),
+                    tr('« {0} » existe déjà. Le remplacer par celui-ci ?').format(name.strip())):
+                return ''
         name = name.strip()
-        if not name or not self.ws.elements:
+        if not name:
             return ''
         ws = self.value()
         ws.name = name
@@ -452,8 +459,17 @@ class WorkspaceDialog(QDialog):
             QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
         return files
 
+    def _sure(self, title: str, text: str) -> bool:
+        B = QMessageBox.StandardButton
+        return QMessageBox.question(self, title, text, B.Yes | B.No, B.No) == B.Yes
+
     def delete_library(self, name: str = '') -> bool:
-        name = name or self.library.currentData() or ''
+        """Supprime l'espace gardé `name` ; d'office celui de la liste, après confirmation (le fichier est effacé)."""
+        if not name:
+            name = self.library.currentData() or ''
+            if not name or not self._sure(tr('Supprimer'), tr('Supprimer l’espace de travail gardé « {0} » ? '
+                                                              'Il ne pourra pas être retrouvé.').format(name)):
+                return False
         ok = WS.delete_user(name)
         self.fill_library()
         return ok

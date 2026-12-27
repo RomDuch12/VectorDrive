@@ -113,15 +113,19 @@ def ranges(length: float, pattern, scale: float = 1.0) -> list[tuple[float, floa
         return None
     if not any(d >= 0 for d in pat):
         return []
+    marks = [0.0]
+    for d in pat:
+        marks.append(marks[-1] + abs(d))
     out = []
-    pos, i = 0.0, 0
-    while pos < length - 1e-12:
-        d = pat[i % len(pat)]
-        if d >= 0:
-            out.append((pos, min(pos + d, length)))
-        pos += abs(d)
-        i += 1
-    return out
+    n = 0
+    while True:                                          # places comptées depuis le motif, sans cumuler les arrondis :
+        for k, d in enumerate(pat):                      # un reste de 1e-12 mm au bout faisait un point de trop
+            pos = n * total + marks[k]
+            if pos >= length - 1e-9:
+                return out
+            if d >= 0:
+                out.append((pos, min(n * total + marks[k + 1], length)))
+        n += 1
 
 
 def fitted_scale(length: float, pattern, scale: float = 1.0) -> float:

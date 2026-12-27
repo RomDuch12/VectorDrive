@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 import threading
 
-import numpy as np
+from ..core.numpy_tard import np
 
 try:
     from .. import vdpathops as _mod             # type: ignore[attr-defined]

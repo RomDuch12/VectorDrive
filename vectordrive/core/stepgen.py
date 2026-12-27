@@ -372,6 +372,17 @@ def _hole_profile(kind: str, size: str, thick: float) -> list:
     raise GenError(f'trou inconnu : {kind}')
 
 
+def head_above(key: str, v: dict) -> float:
+    """Ce dont la tête de la vis CHC dépasse de la pièce (mm) : dans une plaque plus mince que la tête, le lamage laisse
+    1 mm de fond et n'a plus la hauteur de la tête (M12 dans 10 mm : 3 mm dehors). 0 : rien, ou pas de lamage."""
+    if key not in ('plaque', 'bride_ronde', 'mors_doux') or v.get('pattern') == 'aucun' or v.get('n') == 0 \
+            or v.get('hole', 'lamage') != 'lamage':
+        return 0.0
+    z0, z1, _c = _hole_profile('lamage', v['size'], float(v['thickness']))[1]
+    out = ISO4762[v['size']][1] - (z1 - z0)
+    return out if out > 1e-6 else 0.0
+
+
 def build_plate(v) -> list:
     L, W, e, rc = float(v['length']), float(v['width']), float(v['thickness']), float(v['corner'])
     _need(L > 0 and W > 0 and e > 0, 'dimensions positives')

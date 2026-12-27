@@ -309,6 +309,9 @@ class StepBodiesDialog(QDialog):
                                                   str(src.parent / f'{stem}.step'), STEP_FILTER)
             if not out:
                 return None
+        if X.same_file(out, self.path):                  # les corps non cochés seraient perdus
+            self._say(tr('Écriture impossible : {0}').format(tr('le fichier source lui-même : choisir un autre nom')))
+            return None
         if self._changed_on_disk():
             return None
         try:
@@ -333,7 +336,7 @@ class StepBodiesDialog(QDialog):
             folder = QFileDialog.getExistingDirectory(self, tr('Dossier des fichiers par corps'), str(src.parent))
             if not folder:
                 return []
-        names = [pathlib.Path(folder) / f'{s}.step' for s in X.file_stems(self.bodies, picks)]
+        names = X.split_files(self.path, folder, self.bodies, picks)
         there = [p.name for p in names if p.exists()]
         if there and ask:
             r = QMessageBox.question(self, tr('Un fichier par corps'),

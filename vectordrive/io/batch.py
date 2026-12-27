@@ -104,11 +104,12 @@ def _convert_one(src: str, dst: str, overwrite: bool, proof: bool, live_texts: b
         note = None
         if companion.te_native(dst_p):                 # comme Enregistrer (réglage « vnd/compagnon ») : à côté, ce
             try:                                       # que le fichier ne garde pas (outils des objets d'un calque
-                companion.sync(doc, dst_p, mode=companion_mode)    # de plusieurs couleurs…) ; « jamais » : retiré
-            except FileExistsError as ex:              # un x.vdz qui n'est pas un compagnon : fichier écrit, dit
-                note = str(ex)
+                comp, why = companion.sync(doc, dst_p, mode=companion_mode)    # de plusieurs couleurs…) ; « jamais » :
+                note = ' ; '.join(why) if comp is None and why else None       # retiré (resté là : dit)
+            except (FileExistsError, PermissionError) as ex:    # un x.vdz qui n'est pas un compagnon, ou tenu
+                note = str(ex)                         # (26/12) : le fichier, lui, est écrit ; dit
         said = [r for r in (*read, *(doc.report[n_read:] if not companion.te_native(dst_p) else ()))
-                if not r.startswith('compagnon ')]
+                if not r.startswith(f'compagnon {companion.companion_path(src_p).name} relu')]    # (pas repris : dit)
         if said:                                         # ce qui n'a pas été lu ou écrit : dit, comme à l'ouverture
             more = f' (+ {len(said) - 3} autre(s) remarque(s))' if len(said) > 3 else ''
             note = ' ; '.join(x for x in (note, *said[:3]) if x) + more

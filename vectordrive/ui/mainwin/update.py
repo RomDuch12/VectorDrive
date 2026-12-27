@@ -256,7 +256,12 @@ class UpdateMixin:
         if self.session_dir is None:                     # gardés pour la mise à jour : rouverts au redémarrage
             self._remember_reopen()
         if portable.is_portable():
-            portable.launch_portable_update(path)          # remplace le dossier, puis relance
+            try:
+                portable.launch_portable_update(path)      # remplace le dossier, puis relance
+            except (OSError, ValueError) as ex:            # pas une archive portable, disque plein : dit, on reste
+                self._forget_kept_now()
+                QMessageBox.critical(self, tr('Mises à jour'), str(ex))
+                return
         else:
             update.launch_installer(path)
         self.modified = False

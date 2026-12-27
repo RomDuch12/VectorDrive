@@ -285,18 +285,28 @@ class CadMixin:
                       params=params)
         if p is None:
             return 0
-        self.push_undo(tr('Allonger'))
-        n = 0
-        try:
-            for sh in sel:
-                sh.path = P([C.lengthen(c, p['mode'], float(p['value']), p['end']) if not c.closed else c
-                             for c in sh.path.contours])
-                n += 1
-        except ValueError as ex:
-            self.statusBar().showMessage(str(ex), 6000)
-        self.canvas.invalidate(sel)
-        self._on_doc_changed()
-        return n
+        made, short = [], 0                              # tout est calculé avant de toucher au dessin
+        for sh in sel:
+            out, moved = [], False
+            for c in sh.path.contours:
+                try:
+                    out.append(c if c.closed else C.lengthen(c, p['mode'], float(p['value']), p['end']))
+                    moved = moved or not c.closed
+                except ValueError:                       # plus rien n'en resterait : laissé tel quel, et dit
+                    out.append(c)
+                    short += 1
+            if moved:
+                made.append((sh, P(out)))
+        if made:
+            self.push_undo(tr('Allonger'))
+            for sh, path in made:
+                sh.path = path
+            self.canvas.invalidate([sh for sh, _path in made])
+            self._on_doc_changed()
+        if short:
+            self.statusBar().showMessage(tr('{0} forme(s) changée(s) ; {1} contour(s) trop court(s) pour cette valeur, '
+                                            'laissé(s) tel(s) quel(s)').format(len(made), short), 8000)
+        return len(made)
 
     def cad_center_marks(self, params: dict | None = None):
         """Repères de centre des cercles et arcs choisis ; rend le groupe."""

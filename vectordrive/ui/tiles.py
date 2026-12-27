@@ -177,6 +177,8 @@ class TileBoard(QWidget):
         self.arrange(self.saved() or self.default_layout())
         #: cases pliées (seul le titre reste) ; gardées sous `{key}_pliees`
         self.folded: set = set()
+        #: dépliées le temps d'une saisie (`_focus_moved`) : gardées pliées par `save_folds`
+        self._brief: set = set()
         for name in self.saved_folds():
             self.fold(name, True, save=False)
         # le focus entre dans une case pliée (Tab, champ montré par le formulaire) : elle se déplie
@@ -189,6 +191,7 @@ class TileBoard(QWidget):
             return
         for name in folded:
             self.fold(name, False, save=False)           # le temps de la saisie ; la case reste pliée la fois suivante
+            self._brief.add(name)
 
     # --- disposition -------------------------------------------------------------------------------------------
     def default_layout(self, n: int | None = None) -> list[list[str]]:
@@ -305,6 +308,7 @@ class TileBoard(QWidget):
         self.arrange(self.default_layout())
         for name in list(self.folded):
             self.fold(name, False, save=False)
+        self._brief.clear()
         if self.settings is not None and self.key:
             self.settings.remove(self.key)
             self.settings.remove(self.key + '_pliees')
@@ -326,6 +330,7 @@ class TileBoard(QWidget):
         if g is None:
             return
         base = str(g.property('vd_title') or g.title())
+        self._brief.discard(name)
         if on:
             self.folded.add(name)
             g.setTitle(FOLDED_MARK + base)
@@ -348,7 +353,8 @@ class TileBoard(QWidget):
         except ValueError:
             old = []
         kept = [n for n in old if isinstance(n, str) and n not in self.tiles] if isinstance(old, list) else []
-        self.settings.setValue(self.key + '_pliees', json.dumps(sorted(set(kept) | self.folded), ensure_ascii=False))
+        self.settings.setValue(self.key + '_pliees', json.dumps(sorted(set(kept) | self.folded | self._brief),
+                                                                     ensure_ascii=False))
 
     def toggle(self, name: str) -> None:
         self.fold(name, name not in self.folded)

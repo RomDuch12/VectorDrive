@@ -8,11 +8,12 @@ quand ses fonctions de calcul ne donnent pas les mêmes bits que `math`, `numpy`
 demande), ou si la variable d'environnement VECTORDRIVE_TROCH_PYTHON vaut 1 (essais, comparaison)."""
 from __future__ import annotations
 
+import functools
 import math
 import os
 import random
 
-import numpy as np
+from ..core.numpy_tard import np
 
 try:
     from .. import vdpathops as _mod             # type: ignore[attr-defined]
@@ -25,13 +26,18 @@ API = 1
 FORCE_PYTHON = os.environ.get('VECTORDRIVE_TROCH_PYTHON', '').strip() not in ('', '0')
 #: le moteur natif, ou None : repli Python (les essais le remplacent par None pour comparer)
 NATIVE = _mod if _mod is not None and getattr(_mod, 'TROCH_API', 0) == API and not FORCE_PYTHON else None
-#: points d'une boucle entière regardés par `Clearing.loop`, et leurs angles
+#: points d'une boucle entière regardés par `Clearing.loop`
 RING = 180
-RING_ANG = np.arange(RING) * (2 * math.pi / RING)
-RING_COS, RING_SIN = np.cos(RING_ANG), np.sin(RING_ANG)
 
 _SAME_MATH = None
 _KERNEL = None
+
+
+@functools.lru_cache(maxsize=None)
+def ring() -> tuple:
+    """Les angles des `RING` points d'une boucle entière, leurs cosinus et leurs sinus."""
+    ang = np.arange(RING) * (2 * math.pi / RING)
+    return ang, np.cos(ang), np.sin(ang)
 
 
 def _same_math() -> bool:
@@ -63,7 +69,7 @@ def _kernel():
     global _KERNEL
     if _KERNEL is None:
         from . import trochoidal as T
-        _KERNEL = NATIVE.TrochKernel(T._COS.tolist(), T._SIN.tolist(), RING_COS.tolist(), RING_SIN.tolist())
+        _KERNEL = NATIVE.TrochKernel(*(a.tolist() for a in (*T.half_loop(), *ring()[1:])))
     return _KERNEL
 
 

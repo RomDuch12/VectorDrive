@@ -8,6 +8,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout
 from ..core import guides as GD
 from ..i18n import tr
 from .dialogs import _spin
+from .fields import NumberCells
 
 
 def _text(v: float) -> str:
@@ -28,6 +29,8 @@ class GuidesDialog(QDialog):
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        for col in (1, 2, 3):
+            self.table.setItemDelegateForColumn(col, NumberCells(self.table))
         lay.addWidget(self.table)
         row = QHBoxLayout()
         for label, slot in ((tr('Ajouter'), self.add_row), (tr('Supprimer'), self.remove_row), (tr('Tout effacer'), self.clear)):

@@ -145,8 +145,6 @@ class ToolPickerDialog(QDialog):
         self.tree.header().setToolTip(tr('Clic sur un titre : trier (croissant, décroissant, puis l’ordre d’origine)'))
         from PySide6.QtCore import QSize
         self.tree.setIconSize(QSize(14, 26))
-        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.tree.header().setStretchLastSection(False)
         self.tree.itemDoubleClicked.connect(lambda it, _c: self._pick(it))
         self.tree.currentItemChanged.connect(self._current)
         row.addWidget(self.tree, 1)
@@ -163,6 +161,10 @@ class ToolPickerDialog(QDialog):
         self.edited = False
         row.addWidget(self.sheet)
         lay.addLayout(row, 1)
+        self.none = QLabel()                             # liste vide, ou rien de choisi à OK : dit sous la liste
+        self.none.setWordWrap(True)
+        self.none.hide()
+        lay.addWidget(self.none)
         bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         bb.accepted.connect(lambda: self._pick(self.tree.currentItem()))
         bb.rejected.connect(self.reject)
@@ -173,7 +175,8 @@ class ToolPickerDialog(QDialog):
         self._was_q = False                              # une recherche est tapée
         self._fill(doc_tools, current)
         self._filter('')
-        self.search.setFocus()
+        self._opened_on = (current, self._asked())       # comme à l'ouverture : OK garde l'outil de l'opération, même
+        self.search.setFocus()                           # réservé à une autre machine (`_pick`)
 
     def _group(self, nodes: dict, name: str, root=None) -> QTreeWidgetItem:
         from .tool_filters import group_item
@@ -413,12 +416,14 @@ class ToolPickerDialog(QDialog):
             from . import tree_memory as TM               # avant la recherche : l'affichage à remettre après elle
             self._view = TM.capture(self.tree)
         shown = set()
+        tools = 0
         prefs = toolprefs.load(self.settings)
         only = bool(self.op_kind) and not self.only.isHidden() and self.only.isChecked()
         for it in self._items():
             key = it.data(0, ROLE)
             if not key:
                 continue
+            tools += 1
             t = self._tool(key)
             if t is None:
                 ok = not q
@@ -449,6 +454,26 @@ class ToolPickerDialog(QDialog):
                 TM.restore(self.tree, self._view, current=False)
             finally:
                 self._opening = False
+        self._say(self._nothing_shown() if tools and not shown else '')
+
+    def _asked(self) -> tuple:
+        """Ce que demandent la recherche, les filtres et « Seulement les outils adaptés »."""
+        f = self.filters
+        return (self.search.text().strip(), f.kind.currentData(), f.dmin.value(), f.dmax.value(),
+                f.vendor.currentData(), f.mach.isChecked(), self.only.isChecked())
+
+    def _say(self, text: str) -> None:
+        """Une phrase sous la liste ('' : aucune)."""
+        self.none.setText(text)
+        self.none.setVisible(bool(text))
+
+    def _nothing_shown(self) -> str:
+        """Pourquoi la liste est vide, et comment revoir les outils."""
+        text = tr('Aucun outil ne correspond : ✕ efface la recherche et les filtres')
+        for box in (self.filters.mach, self.only):
+            if not box.isHidden() and box.isChecked():
+                text += tr(' ; décochez « {0} » pour en voir plus').format(box.text())
+        return text
 
     def _tool(self, key):
         if isinstance(key, str) and key.startswith('lib:'):
@@ -584,6 +609,7 @@ class ToolPickerDialog(QDialog):
             sheet.show_tool(None)
             self.info.clear()
             return
+        self._say('')
         sheet.show_tool(t, self._source(key))
         from .tool_filters import machine_labels
         if not hasattr(self, '_mlabels'):
@@ -619,6 +645,13 @@ class ToolPickerDialog(QDialog):
         self._refresh(t.id if t.id in self._doc else 'lib:' + t.id)
 
     def _pick(self, it) -> None:
+        hidden = it is not None and it.isHidden() and (it.data(0, ROLE), self._asked()) != self._opened_on
+        if it is None or hidden:                         # rien de choisi, ou un outil que la recherche ou un filtre
+            t = self._tool(it.data(0, ROLE)) if hidden else None     # cache : jamais pris sans qu'on le voie
+            if not self.none.text():
+                self._say(tr('« {0} » est caché par la recherche ou les filtres : choisissez un outil dans la liste')
+                          .format(t.name) if t is not None else tr('Choisissez un outil dans la liste'))
+            return
         if self.sheet.modified and self.sheet.save(emit=False):    # fiche modifiée : enregistrée avant de choisir
             self.edited = True
         key = it.data(0, ROLE) if it is not None else None

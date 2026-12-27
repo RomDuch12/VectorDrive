@@ -299,20 +299,27 @@ class ShapesMixin:
         else:
             motif, cell, advised = PT.preset_motif(pattern, max(0.05, width))
             sym = advised if symmetry == 'auto' else symmetry
-        new = []
-        try:
-            for x in leaves:
-                closed = geom.Path([c for c in contours(x) if c.closed and c.segments])
-                if not closed.contours:
-                    continue
+        from ...core import progress as P
+
+        def work():
+            new = []
+            for k, (tool, closed) in enumerate(jobs):
+                P.step(k, len(jobs))
                 region = pathops._to_shapely(pathops.normalize(closed))
                 p = PT.tile(region, motif, cell, sym, angle)
                 if border:
                     p = geom.Path(p.contours + closed.contours)
                 if p.contours:
-                    new.append(Shape(path=p, tool=x.tool, name=tr('Texture')))
+                    new.append(Shape(path=p, tool=tool, name=tr('Texture')))
+            return new
+        jobs = [(x.tool, geom.Path([c for c in contours(x) if c.closed and c.segments])) for x in leaves]
+        jobs = [j for j in jobs if j[1].contours]
+        try:                                             # dans le fil de calcul : une case fine gelait la fenêtre
+            new = self._tracked(tr('Création de texture'), work)
         except ValueError:
             QMessageBox.warning(self, tr('Création de texture'), tr('Case trop petite pour cette surface.'))
+            return []
+        if new is None:                                  # annulé
             return []
         if not new:
             QMessageBox.information(self, tr('Création de texture'), tr('Sélectionnez des contours fermés ou des textes.'))
@@ -1196,7 +1203,7 @@ class ShapesMixin:
         sel = {id(s) for s in self.canvas.selection}
         if not sel:
             return
-        self.push_undo()
+        orders = []                                      # (déjà devant, derrière : ni pas vide, ni Refaire vidé)
         for L in self.canvas.doc.layers:
             items = L.items
             picked = [it for it in items if id(it) in sel]
@@ -1204,9 +1211,9 @@ class ShapesMixin:
                 continue
             rest = [it for it in items if id(it) not in sel]
             if kind == 'front':
-                L.items = rest + picked
+                items = rest + picked
             elif kind == 'back':
-                L.items = picked + rest
+                items = picked + rest
             else:
                 items = list(items)
                 rng = range(len(items) - 2, -1, -1) if kind == 'forward' else range(1, len(items))
@@ -1214,7 +1221,14 @@ class ShapesMixin:
                     j = i + 1 if kind == 'forward' else i - 1
                     if id(items[i]) in sel and id(items[j]) not in sel:
                         items[i], items[j] = items[j], items[i]
-                L.items = items
+            if any(a is not b for a, b in zip(items, L.items)):
+                orders.append((L, items))
+        if not orders:
+            self.statusBar().showMessage(tr('L’ordre est déjà celui-là : rien de changé.'), 4000)
+            return
+        self.push_undo()
+        for L, items in orders:
+            L.items = items
         self.canvas.invalidate()
         self._on_doc_changed()
 

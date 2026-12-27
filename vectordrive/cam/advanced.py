@@ -24,7 +24,7 @@ from collections import OrderedDict
 from ..core.document import Image
 from .model import Move
 from . import simplify_native as _SIMP
-from . import usin_native
+from . import usin_native, vite_native
 from .post_native import feed_along
 from . import strategies as S
 from ..core import progress
@@ -78,20 +78,20 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
         if getattr(op, 'link_previous', False):          # le fond repris, comme avant (`_linked_floor`)
             _linked_floor(doc, setup, op, tool, tp, em)
         return
-    geoms = [g for it in S.source_items(doc, op) if (g := S.item_geometry(it))]
     tol = setup.tolerance
-    reg = S.region(geoms, tol)
-    if reg.is_empty:
-        tp.warnings.append('gravure 2,5D : aucun contour fermé')
-        return
-    stock = max(0.0, float(op.stock or 0.0))
-    if stock > 0.0:                                       # la matière laissée le long des bords : ils se rapprochent
-        reg = reg.buffer(-stock, join_style='mitre').buffer(0)
+    reg = zone                                            # un palier : la région, ou l'une de ses formes, déjà faite
+    if reg is None:                                       # (refaite à chacun : 93 s pour dix textes, 26/12)
+        geoms = [g for it in S.source_items(doc, op) if (g := S.item_geometry(it))]
+        reg = S.region(geoms, tol)
         if reg.is_empty:
-            tp.warnings.append(f'gravure 2,5D : surépaisseur de {stock:g} mm trop grande pour ces formes')
+            tp.warnings.append('gravure 2,5D : aucun contour fermé')
             return
-    if zone is not None:                                  # une forme à la fois (poche par poche)
-        reg = zone
+        stock = max(0.0, float(op.stock or 0.0))
+        if stock > 0.0:                                   # la matière laissée le long des bords : ils se rapprochent
+            reg = reg.buffer(-stock, join_style='mitre').buffer(0)
+            if reg.is_empty:
+                tp.warnings.append(f'gravure 2,5D : surépaisseur de {stock:g} mm trop grande pour ces formes')
+                return
     tan_h = math.tan(math.radians(tool.angle) / 2)
     rt = tool.tip / 2
     r_max = _body(tool) / 2
@@ -112,7 +112,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
         # ordre global : passe par passe sur tout le dessin ; poche par poche : chaque forme jusqu'au fond
         import copy
         global_order = getattr(op, 'pass_order', 'poche') == 'global' or getattr(op, 'finish_skip_frame', False)
-        zones = [None] if global_order else S._nearest_first(S._solid_parts(reg), here)
+        zones = [reg] if global_order else S._nearest_first(S._solid_parts(reg), here)
         for part in zones:
             prev = 0.0
             for z in S.levels(depth_max, vstep):
@@ -160,6 +160,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     base = S.erode(reg, d_ring, qs)
     from . import linkprev
     linked = bool(getattr(op, 'link_previous', False)) and bool(linkprev.cutting(S.previous_toolpaths()))
+    others = S.other_views(doc, setup, op) if linked else {}   # multicopie, enroulement
     if contour_2d and base.is_empty:
         tp.warnings.append(f'contour 2D : formes plus étroites que le cône à {depth_max:g} mm de profondeur '
                            f'(il faut {2 * d_ring:.3f} mm) ; réduire la profondeur ou le décalage')
@@ -171,10 +172,10 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             flat_step = _floor_step(op, rt, tan_h)
             inner = S.erode(base, flat_step, qs)
             if linked and not inner.is_empty:
-                todo = linkprev.uncleared(reg, S.previous_toolpaths(), setup, -depth_max, tol)
+                todo = linkprev.uncleared(reg, S.previous_toolpaths(), setup, -depth_max, tol, **others)
                 if todo is not None:
                     inner = inner.intersection(todo.buffer(rt + flat_step, quad_segs=qs)).buffer(0)
-            flat = S.concentric(inner, flat_step, tol) if not inner.is_empty else []
+            flat = _floor_shells(inner, flat_step, qs, tol) if not inner.is_empty else []
             passes += [(d_ring + (k + 1) * flat_step, -depth_max, g) for k, g in enumerate(flat)]
         missed = reg.difference(base.buffer(d_ring, quad_segs=qs).buffer(tol)).area
         if missed > 1e-3:
@@ -183,7 +184,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
     elif linked and not base.is_empty:
         # lié au parcours précédent : le fond est repris (même en finition « bords seuls »), mais
         # seulement là où les parcours d'avant ont laissé de la matière à la profondeur de la gravure
-        todo = linkprev.uncleared(reg, S.previous_toolpaths(), setup, -depth_max, tol)
+        todo = linkprev.uncleared(reg, S.previous_toolpaths(), setup, -depth_max, tol, **others)
         if todo is not None:
             near = rt + 2 * (rt + FLAT_RIDGE * tan_h) + step
             base = base.intersection(todo.buffer(near, quad_segs=qs)).buffer(0)
@@ -203,7 +204,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             done = S.erode(reg, R + d_flat, qs).buffer(R, quad_segs=qs)
             todo = base.buffer(rt, quad_segs=qs).difference(done).buffer(-0.005).buffer(0.005)
             base = base.intersection(todo.buffer(rt + 1e-3, quad_segs=qs))
-        flat = S.concentric(base, flat_step, tol) if not base.is_empty else []
+        flat = _floor_shells(base, flat_step, qs, tol) if not base.is_empty else []
         if len(flat) > 400:
             tp.warnings.append(f'gravure 2,5D : fond plat en {len(flat)} passes à la pointe — '
                                'une gamme (ébauche à la fraise plate) serait plus rapide')
@@ -350,8 +351,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
                 else:
                     em.travel(*pts[0][:2])
                     em.plunge(z)
-                for p in pts[1:]:
-                    em.feed(p[0], p[1], z)
+                feed_along(em, pts, z)
         cut_along(todo)
         _cut_axis(em, axis_of.pop(gi, []), here, cotes)  # parties étroites de la forme : avant la suivante
     _cut_axis(em, [c for cs in axis_of.values() for c in cs], here, cotes)
@@ -630,7 +630,7 @@ def _linked_floor(doc, setup, op, tool, tp, em) -> None:
     near = rt + 2 * (rt + FLAT_RIDGE * tan_h) + max(0.01, op.resolution or 0.05)   # comme `_vcarve` liée
     r_top = tool.radius_at(depth)                        # le cône à la surface (borné par son corps)
     zones, tops = [], []
-    for p in prev:
+    for p in linkprev.cutting(linkprev.readable(prev)):
         if (getattr(p, 'kind', None) or kinds.get(getattr(p, 'op_id', None))) not in FLOOR_KINDS:
             continue                                     # surfaçage, mise à niveau : larges et peu profonds
         z_low = min(m.z for m in p.moves if m.kind != 'rapid')
@@ -815,6 +815,38 @@ def _floor_rings(op, tool, tp, em, base, top: float, full: bool, depth: float, r
         if rings:                                        # liaisons au fond dans cette zone seulement (avant : toute
             S.mill_rings(em, rings, zs, part.buffer(tol), ramp)   # la forme réduite, à travers la matière)
             em.retract()
+
+
+def _floor_shells(base, fs: float, qs: int, tol: float) -> list:
+    """Les retraits successifs de `fs` d'un fond plat (`strategies.concentric`), chacun avec une passe à mi-pas au
+    milieu des bandes où le retrait suivant n'entre plus : la pointe y laissait une crête jusqu'à (pas − pointe / 2) /
+    tan — 0,19 mm au milieu d'un fond à 0,4 mm, pour `FLAT_RIDGE`. Les coins d'un retrait ne sont pas des bandes :
+    ses côtés les couvrent (à 0,75 pas du suivant, la diagonale d'un angle droit ; plus aigus, sur 2,5 pas de long)."""
+    import numpy as np
+    import shapely
+    shells = S.concentric(base, fs, tol)
+    every = [shapely.get_parts(g) for g in shells] + [np.array([], dtype=object)]
+    for k in range(len(shells)):
+        parts, after = every[k], every[k + 1]
+        # une partie sans retrait suivant, ou dont l'aire perdue n'est pas celle d'un tour régulier (pas × longueur
+        # moyenne des deux bords) : une bande y a disparu — les autres ne coûtent rien
+        at, own = shapely.STRtree(parts).query(shapely.point_on_surface(after), 'intersects')
+        inner, area, edge = (np.bincount(own, v, len(parts)) for v in
+                             (None, shapely.area(after)[at], shapely.length(after)[at]))
+        lost = shapely.area(parts) - area - fs * (shapely.length(parts) + edge) / 2
+        some = (inner > 0) & (np.abs(lost) > 0.1 * fs * fs)
+        bands = [shapely.get_parts(S.erode(S._polys(parts[inner == 0]), 0.5 * fs, qs))] if (inner == 0).any() else []
+        if some.any():
+            near = S._polys(after[at[some[own]]])
+            half = S.erode(S._polys(parts[some]), 0.5 * fs, qs)
+            g = shapely.get_parts(half.difference(near.buffer(0.75 * fs, quad_segs=qs)))
+            x0, y0, x1, y1 = shapely.bounds(g).T
+            long = x1 - x0 + y1 - y0 > 2.5 * fs
+            long[~long] = shapely.distance(g[~long], near) > 0.76 * fs
+            bands.append(g[long])
+        if sum(map(len, bands)):                         # disjointes du retrait suivant : mises avec lui, sans réunion
+            shells[k + 1:k + 2] = [S._polys(np.concatenate([after, *bands]))]
+    return [g for g in shells if not g.is_empty]
 
 
 def _concentric_rings(op, part, fs: float, qs: int, tol: float, outer: bool = True) -> list:
@@ -1228,8 +1260,9 @@ def _waterline3d(doc, setup, op, tool, tp, em, here) -> None:
     mask = mill3d.combine(zone, mill3d.slope_mask(T, res, op.slope_min, op.slope_max))
     step = op.step_down or (mill3d.scallop_step(tool.diameter / 2, 0.01) if tool.kind == 'boule'
                             else tool.step_down)
-    levels = [z for z in S.levels(depth, step) if z > float(T.min()) - 1e-9]
-    if not mill3d.waterline(em, setup, op, tool, T, g, levels, mask):
+    levels = [z for z in S.levels(depth, step) if z > float(T.min()) - mill3d.SAME_Z]
+    feet = mill3d.foot_levels(op, tool, H, res, levels)
+    if not mill3d.waterline(em, setup, op, tool, T, g, levels, mask, feet):
         tp.warnings.append('niveaux constants : aucune paroi dans la zone')
 
 
@@ -1590,7 +1623,7 @@ class _PrismRest:
         from . import linkprev
         bottom = -H + 1e-3
         prev, radii = [], []
-        for p in linkprev.cutting(S.previous_toolpaths()):
+        for p in linkprev.cutting(linkprev.readable(S.previous_toolpaths())):
             t = setup.tool(p.tool_id)
             low = min((m.z for m in p.moves if m.kind != 'rapid'), default=0.0)
             if t is None or t.kind == 'laser' or low > bottom:
@@ -1924,10 +1957,18 @@ def _voronoi_edges(pts):
     import numpy as np
     import shapely
     none = np.empty((0, 2)), np.empty((0, 2))
-    tris = shapely.get_parts(shapely.delaunay_triangles(shapely.multipoints(pts)))
-    if len(tris) == 0:                                   # points alignés : aucune arête finie
+    tris = shapely.delaunay_triangles(shapely.linestrings(pts))         # (GEOS n'en lit que les points)
+    xy = shapely.get_coordinates(tris).reshape(-1, 4, 2)                # (T, 4, 2) : l'anneau fermé de chacun
+    if len(xy) == 0:                                     # points alignés : aucune arête finie
         return none
-    xy = shapely.get_coordinates(tris).reshape(-1, 4, 2)[:, :3]         # (T, 3, 2) : l'anneau fermé sans son 4e point
+    got = vite_native.voronoi(xy)
+    return _edges_of(xy) if got is None else got
+
+
+def _edges_of(xy):
+    """Les arêtes de Voronoï de ces triangles (T, 4, 2). Référence du moteur natif (`cam/vite_native.py`)."""
+    import numpy as np
+    xy = xy[:, :3]                                       # sans le 4e point de l'anneau, le premier
     _u, site = np.unique(xy[:, :, 0] + 1j * xy[:, :, 1], return_inverse=True)   # rang de chaque sommet (x puis y)
     site = site.reshape(-1, 3).astype(np.int64)
     b, c = xy[:, 1] - xy[:, 0], xy[:, 2] - xy[:, 0]      # centres des cercles, depuis le premier sommet (précision)
@@ -1947,14 +1988,40 @@ def _voronoi_edges(pts):
     return a_xy[ok], b_xy[ok]
 
 
+def _sorted_points(P):
+    """`np.unique(P, axis=0)` des points (n, 2) — triés en x puis en y, chacun une fois —, trois fois plus vite."""
+    import numpy as np
+    P = P[np.lexsort((P[:, 1], P[:, 0]))]
+    return P[np.r_[True, (P[1:] != P[:-1]).any(axis=1)][:len(P)]]
+
+
 def _inside(reg, xy):
-    """`shapely.contains_xy(reg, x, y)` des points (n, 2) ; beaucoup de points : partagés entre les fils, chacun avec sa
-    copie de la région (`sweep._inside`), sauf depuis un fil de calcul."""
+    """`shapely.contains_xy(reg, x, y)` des points (n, 2), par le moteur natif ; sans lui, beaucoup de points : partagés
+    entre les fils, chacun avec sa copie de la région (`sweep._inside`), sauf depuis un fil de calcul."""
     import shapely
+    got = usin_native.inside_at(reg, xy)
+    if got is not None:
+        return got
     if len(xy) >= 40_000 and not threading.current_thread().name.startswith('vd-geometrie'):
         from ..core import sweep
         return sweep._inside(reg, xy[:, 0], xy[:, 1])
     return shapely.contains_xy(reg, xy[:, 0], xy[:, 1])
+
+
+def _rings(reg):
+    """Tous les anneaux des polygones de `reg` (extérieurs et trous), en un tableau."""
+    import shapely
+    parts = shapely.get_parts(reg)
+    return shapely.get_rings(parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)])
+
+
+def _sides(rings):
+    """Les côtés de ces anneaux, un trait de deux points chacun."""
+    import numpy as np
+    import shapely
+    c, at = shapely.get_coordinates(rings, return_index=True)
+    same = at[1:] == at[:-1]
+    return shapely.linestrings(np.stack([c[:-1][same], c[1:][same]], axis=1))
 
 
 def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[tuple[float, float]]]:
@@ -1965,13 +2032,9 @@ def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[t
     import shapely
     import numpy as np
     min_dist = step if min_dist is None else min_dist
-    pts = []                                               # points du bord, en tableaux (sans objets Python)
-    for poly in getattr(reg, 'geoms', [reg]):
-        if poly.geom_type != 'Polygon' or poly.is_empty:
-            continue
-        for ring in [poly.exterior] + list(poly.interiors):
-            pts.append(shapely.get_coordinates(shapely.segmentize(ring, step))[:-1])
-    pts = np.unique(np.round(np.concatenate(pts), 9), axis=0) if pts else np.empty((0, 2))
+    rings = _rings(reg)
+    pts, at = shapely.get_coordinates(shapely.segmentize(rings, step), return_index=True)   # points du bord,
+    pts = _sorted_points(np.round(pts[:-1][at[1:] == at[:-1]], 9))                          # chacun une fois
     if len(pts) < 3:                                       # (sans doublons : GEOS refuse sinon le Voronoï)
         return []
     a_xy, b_xy = _voronoi_edges(pts)
@@ -1982,33 +2045,89 @@ def _medial_axis(reg, step: float, min_dist: float | None = None) -> list[list[t
     shapely.prepare(reg)
     ok = _inside(reg, a_xy)
     ok[ok] = _inside(reg, b_xy[ok])
-    segs = []
-    for poly in getattr(reg, 'geoms', [reg]):
-        if poly.geom_type != 'Polygon' or poly.is_empty:
-            continue
-        for ring in [poly.exterior] + list(poly.interiors):
-            c = np.asarray(ring.coords)[:, :2]
-            segs.append(np.stack([c[:-1], c[1:]], axis=1))
-    tree = None
-    for xy in (a_xy, b_xy):
-        idx = np.nonzero(ok)[0]
-        if len(idx) == 0:
-            break
-        far = usin_native.distances(xy[idx], reg)
+    idx = np.nonzero(ok)[0]
+    if len(idx):
+        ends = np.concatenate([a_xy[idx], b_xy[idx]])
+        far = usin_native.distances(ends, reg)
         if far is not None:                              # les mêmes distances, sans l'arbre
             close = far <= min_dist
         else:
-            if tree is None:
-                tree = shapely.STRtree(shapely.linestrings(np.concatenate(segs)))
-            near, _t = tree.query(shapely.points(xy[idx]), predicate='dwithin', distance=min_dist)
-            close = np.zeros(len(idx), dtype=bool)
-            close[np.unique(near)] = True
+            tree = shapely.STRtree(_sides(rings))
+            near, _t = tree.query(shapely.points(ends), predicate='dwithin', distance=min_dist)
+            close = np.zeros(len(ends), dtype=bool)
+            close[near] = True
         # dwithin : distance ≤ min_dist ; l'ancien test écartait distance < min_dist (égalité négligeable)
-        ok[idx[close]] = False
+        ok[idx[close.reshape(2, -1).any(axis=0)]] = False
     from ..core import reste_native
     a_xy, b_xy = a_xy[ok], b_xy[ok]
     got = reste_native.chains(a_xy, b_xy)
     return _chain_edges(a_xy, b_xy) if got is None else got
+
+
+#: points du bord traités ensemble par `medial_axes` : au-delà, les triangles de GEOS prendraient trop de mémoire
+AXES_POINTS = 20_000
+
+
+def medial_axes(regs, step: float, min_dist: float) -> list:
+    """`medial_axis` de chaque polygone du tableau `regs`. Beaucoup de petits (les recoins des lettres d'un dessin) :
+    GEOS les reçoit par paquets ; une cinquantaine d'appels par recoin, chacun rendant puis reprenant le verrou de
+    Python, laissaient les fils s'attendre (26/12)."""
+    import numpy as np
+    import shapely
+    if len(regs) <= AXIS_MEMO_MAX:                       # peu : un par un, gardés d'un calcul à l'autre
+        return [medial_axis(g, step, min_dist=min_dist) for g in regs]
+    size = np.cumsum(shapely.get_num_coordinates(regs) + shapely.length(regs) / step)
+    cuts = np.flatnonzero(np.diff(size // AXES_POINTS)) + 1
+    return [c for some in np.split(regs, cuts) for c in _medial_axes(some, step, min_dist)]
+
+
+def _medial_axes(regs, step: float, min_dist: float) -> list:
+    """`_medial_axis` de chaque polygone du tableau `regs` : les mêmes calculs, ceux de GEOS en un appel pour tous."""
+    import numpy as np
+    import shapely
+    from ..core import reste_native
+    out: list = [[] for _ in regs]
+    rings, own = shapely.get_rings(regs, return_index=True)
+    pts, at = shapely.get_coordinates(shapely.segmentize(rings, step), return_index=True)
+    same = at[1:] == at[:-1]
+    pts, of = np.round(pts[:-1][same], 9), own[at[:-1][same]]     # les points du bord, chacun une fois par polygone
+    order = np.lexsort((pts[:, 1], pts[:, 0], of))
+    pts, of = pts[order], of[order]
+    new = np.r_[True, (of[1:] != of[:-1]) | (pts[1:] != pts[:-1]).any(axis=1)][:len(pts)]
+    pts, of = pts[new], of[new]
+    enough = np.bincount(of, minlength=len(regs)) >= 3
+    if not enough.any():
+        return out
+    pts, of, rank = pts[enough[of]], np.flatnonzero(enough), np.cumsum(enough)[of[enough[of]]] - 1
+    tris, at = shapely.get_parts(shapely.delaunay_triangles(shapely.multipoints(pts, indices=rank)), return_index=True)
+    xy, cut = shapely.get_coordinates(tris).reshape(-1, 4, 2), np.searchsorted(at, np.arange(len(of) + 1))
+    edges = []                                           # les arêtes de chacun
+    for i, j in zip(cut.tolist(), cut[1:].tolist()):
+        got = vite_native.voronoi(xy[i:j]) if j > i else (pts[:0], pts[:0])
+        edges.append(_edges_of(xy[i:j]) if got is None else got)
+    of = np.repeat(of, [len(e[0]) for e in edges])
+    a, b = (np.concatenate([e[k] for e in edges]) for k in (0, 1))
+    shapely.prepare(regs)
+    ok = shapely.contains_xy(regs[of], a[:, 0], a[:, 1])
+    ok[ok] = shapely.contains_xy(regs[of[ok]], b[ok, 0], b[ok, 1])
+    a, b, of = a[ok], b[ok], of[ok]
+    c, at = shapely.get_coordinates(rings, return_index=True)
+    same = at[1:] == at[:-1]
+    sides, side_of = np.concatenate([c[:-1][same], c[1:][same]], axis=1), own[at[:-1][same]]
+    for k in np.unique(of).tolist():
+        i, j = np.searchsorted(of, (k, k + 1)).tolist()
+        ends = np.concatenate([a[i:j], b[i:j]])
+        mine = sides[slice(*np.searchsorted(side_of, (k, k + 1)).tolist())]
+        far = usin_native.near(ends, mine)
+        if far is None:
+            tree = shapely.STRtree(shapely.linestrings(mine.reshape(-1, 2, 2)))
+            far = np.ones(len(ends)) + min_dist
+            far[tree.query(shapely.points(ends), predicate='dwithin', distance=min_dist)[0]] = min_dist
+        good = (far > min_dist).reshape(2, -1).all(axis=0)
+        a_xy, b_xy = a[i:j][good], b[i:j][good]
+        got = reste_native.chains(a_xy, b_xy)
+        out[k] = _chain_edges(a_xy, b_xy) if got is None else got
+    return out
 
 
 def _chain_edges(a_xy, b_xy) -> list:
@@ -2062,17 +2181,20 @@ def _axis_by_part(reg, axis, groups) -> dict:
     import shapely
     parts = list(getattr(reg, 'geoms', [reg]))
     tree = shapely.STRtree(parts)
-    owner = {}
-    for gi, group in enumerate(groups):
-        x, y = group[0][1][0][0][0], group[0][1][0][0][1]
-        hit = tree.query(shapely.points(x, y), predicate='intersects')
-        if len(hit):
-            owner.setdefault(int(hit[0]), gi)
+
+    def first_part(xy) -> dict:                          # {rang du point : première partie qui le contient}
+        found: dict = {}
+        if xy:
+            for i, j in zip(*(q.tolist() for q in tree.query(shapely.points(xy), predicate='intersects'))):
+                found.setdefault(i, j)
+        return found
+    owner: dict = {}
+    for gi, j in sorted(first_part([g[0][1][0][0][:2] for g in groups]).items()):
+        owner.setdefault(j, gi)
     out: dict = {}
-    for c in axis:
-        hit = tree.query(shapely.points(c[0][0], c[0][1]), predicate='intersects')
-        gi = owner.get(int(hit[0]), -1) if len(hit) else -1
-        out.setdefault(gi, []).append(c)
+    where = first_part([c[0][:2] for c in axis])
+    for i, c in enumerate(axis):
+        out.setdefault(owner.get(where.get(i), -1), []).append(c)
     return out
 
 
@@ -2102,27 +2224,39 @@ def corner_axis(reg, d0, rt, tan_h, depth_max, max_angle, keep=True, known=()) -
     celles de `narrow_axis`, sauf là où l'une d'elles passe déjà, là où il n'y a pas la place, et sur le cadre sauté (`keep`)."""
     if d0 <= rt + 1e-6 or max_angle <= 0:
         return []
-    from shapely.geometry import LineString, MultiLineString, Point
+    import numpy as np
+    import shapely
+    from shapely.geometry import Point
     z0 = -min(depth_max, (d0 - rt) / tan_h)
-    seen = MultiLineString([[p[:2] for p in c] for c in known if len(c) >= 2]) if known else None
-    out = []
+    seen = [c for c in known if len(c) >= 2]             # les lignes déjà là
+    tips, ends, edges = [], [], []                       # les distances de tous les angles d'un coup (26/12)
     for poly in getattr(reg, 'geoms', [reg]):
         if poly.geom_type != 'Polygon' or poly.is_empty:
             continue
         skip_outer = keep is not True and keep.covers(poly.representative_point())
-        edge = poly.boundary
+        edge = None
         for v, b, ang in S.corner_pulls(poly, False, max_angle):
             s = math.sin(ang / 2)
             if s < 1e-6 or (skip_outer and poly.exterior.distance(Point(v)) < 1e-9):
                 continue
-            tip = (v[0] + b[0] * rt / s, v[1] + b[1] * rt / s)
-            end = (v[0] + b[0] * d0 / s, v[1] + b[1] * d0 / s)
-            if abs(edge.distance(Point(tip)) - rt) > 1e-3 or abs(edge.distance(Point(end)) - d0) > 1e-3:
-                continue
-            if seen is not None and seen.distance(LineString([tip, end])) < (d0 - rt) / 4:
-                continue
-            out.append([(end[0], end[1], z0), (tip[0], tip[1], 0.0)])
-    return out
+            if edge is None:
+                edge = poly.boundary
+            tips.append((v[0] + b[0] * rt / s, v[1] + b[1] * rt / s))
+            ends.append((v[0] + b[0] * d0 / s, v[1] + b[1] * d0 / s))
+            edges.append(edge)
+    if not tips:
+        return []
+    T, E, edges = np.array(tips), np.array(ends), np.array(edges, dtype=object)
+    ok = np.flatnonzero(~(np.abs(shapely.distance(edges, shapely.points(T)) - rt) > 1e-3))
+    ok = ok[~(np.abs(shapely.distance(edges[ok], shapely.points(E[ok])) - d0) > 1e-3)]
+    if seen and len(ok):
+        lines = shapely.linestrings([p[:2] for c in seen for p in c],
+                                    indices=np.repeat(np.arange(len(seen)), [len(c) for c in seen]))
+        pulls, room = shapely.linestrings(np.stack([T[ok], E[ok]], axis=1)), (d0 - rt) / 4
+        i, j = shapely.STRtree(lines).query(pulls, predicate='dwithin', distance=room * (1 + 1e-9))
+        done = i[shapely.distance(lines[j], pulls[i]) < room]
+        ok = np.delete(ok, done)
+    return [[(*ends[i], z0), (*tips[i], 0.0)] for i in ok.tolist()]
 
 
 def narrow_axis(reg, d0, rt, tan_h, depth_max, step, qs) -> list:
@@ -2134,48 +2268,97 @@ def narrow_axis(reg, d0, rt, tan_h, depth_max, step, qs) -> list:
     import shapely
     if d0 <= rt + 1e-6:
         return []
-    fit = S.erode(reg, rt + 1e-3, qs)                    # la pointe y tient
-    if fit.is_empty:
+    found = _left_by_first(reg, d0, rt, step, qs)
+    if found is None:
         return []
-    opened = S.erode(reg, d0, qs).buffer(d0, quad_segs=qs)
-    # zone de la pointe moins l'ouverture (et pas la région moins l'ouverture : leurs bords se
-    # confondent presque partout, la différence en devenait très lente)
-    uncut = fit.difference(opened).buffer(-1e-4).buffer(1e-4)
-    if uncut.is_empty or uncut.area < 1e-8:
-        return []
-    zone = reg.intersection(uncut.buffer(d0 + step, quad_segs=qs))       # l'axe calculé près d'elles seulement
+    zone, near = found                                   # l'axe calculé près d'elles seulement
     ax_step = max(0.02, min(step, d0 / 2))
     chains = medial_axis(zone, ax_step, min_dist=max(ax_step / 2, rt))
     if not chains:
         return []
-    segs = []
-    for poly in getattr(reg, 'geoms', [reg]):
-        if poly.geom_type != 'Polygon' or poly.is_empty:
-            continue
-        for ring in [poly.exterior] + list(poly.interiors):
-            c = np.asarray(ring.coords)[:, :2]
-            segs.append(np.stack([c[:-1], c[1:]], axis=1))
-    tree = shapely.STRtree(shapely.linestrings(np.concatenate(segs)))      # demi-largeur : distance au vrai bord
-    near = uncut.buffer(1e-3)                            # là où rien d'autre ne passe
     shapely.prepare(near)
-    dense = [shapely.get_coordinates(shapely.segmentize(shapely.LineString(c), ax_step)) for c in chains]
-    allp = np.concatenate(dense)                         # demi-largeurs de tous les points d'un coup
-    _i, dist = tree.query_nearest(shapely.points(allp), return_distance=True, all_matches=False)
+    allp, line = shapely.get_coordinates(shapely.segmentize(shapely.linestrings(     # toutes les lignes d'un coup
+        [p for c in chains for p in c], indices=np.repeat(np.arange(len(chains)), [len(c) for c in chains])), ax_step),
+        return_index=True)                               # demi-largeurs de tous les points d'un coup :
+    dist = usin_native.distances(allp, reg)              # distance au vrai bord
+    if dist is None:
+        dist = shapely.STRtree(_sides(_rings(reg))).query_nearest(shapely.points(allp), return_distance=True,
+                                                                  all_matches=False)[1]
     ok = (dist > rt + 1e-4) & (dist <= d0 + 1e-6) & shapely.contains_xy(near, allp[:, 0], allp[:, 1])
     z = -np.minimum(depth_max, (dist - rt) / tan_h)
-    out, k = [], 0
-    for c in dense:
-        cur = []
-        for j in range(k, k + len(c)):
-            if ok[j]:
-                cur.append((float(allp[j, 0]), float(allp[j, 1]), float(z[j])))
-            elif cur:
-                out.append(cur)
-                cur = []
-        if cur:
-            out.append(cur)
-        k += len(c)
-    return [p for p in out if len(p) >= 2 and min(q[2] for q in p) < -0.005]
+    return [p for p in runs_of(allp, z, line, ok) if min(q[2] for q in p) < -0.005]
+
+
+def runs_of(xy, z, line, ok) -> list:
+    """Les suites d'au moins deux points gardés (`ok`) d'une même ligne : listes de (x, y, z)."""
+    import numpy as np
+    rows = list(zip(xy[:, 0].tolist(), xy[:, 1].tolist(), z.tolist()))
+    joined = np.r_[False, ok[1:] & ok[:-1] & (line[1:] == line[:-1]), False]
+    starts, stops = np.flatnonzero(ok & ~joined[:-1]), np.flatnonzero(ok & ~joined[1:]) + 1
+    return [rows[i:j] for i, j in zip(starts.tolist(), stops.tolist()) if j - i >= 2]
+
+
+def _islands(parts, gap: float) -> list:
+    """Rangs des formes par voisinage : deux formes dont les encombrements sont à moins de `gap` sont ensemble."""
+    import numpy as np
+    import shapely
+    box = shapely.bounds(parts) + np.array([-gap / 2, -gap / 2, gap / 2, gap / 2])
+    i, j = shapely.STRtree(shapely.box(*box.T)).query(shapely.box(*box.T))
+    up = list(range(len(parts)))
+
+    def top(k):
+        while up[k] != k:
+            up[k] = up[up[k]]
+            k = up[k]
+        return k
+    for a, b in zip(i[i < j].tolist(), j[i < j].tolist()):
+        a, b = top(a), top(b)
+        if a != b:
+            up[max(a, b)] = min(a, b)
+    out: dict = {}
+    for k in range(len(parts)):
+        out.setdefault(top(k), []).append(k)
+    return list(out.values())
+
+
+def _left_by_first(reg, d0: float, rt: float, step: float, qs: int):
+    """Ce que le premier retrait `d0` laisse là où la pointe tient (rayon `rt`) : (la région près de là, cette place
+    élargie de 1e-3), ou None. Beaucoup de formes : par groupes de voisines (rien ne passe d'un groupe à l'autre, tout
+    reste à moins de `d0` + `step` d'une forme), partagés entre les fils ; un tampon GEOS de toutes les lettres
+    d'un dessin ne se partage pas (26/12)."""
+    import numpy as np
+    import shapely
+    from ..core import workers
+    parts = shapely.get_parts(reg)
+    parts = parts[(shapely.get_type_id(parts) == 3) & ~shapely.is_empty(parts)]
+    many = len(parts) > S.MANY_PARTS and reg.geom_type == 'MultiPolygon'
+
+    def one(some):
+        g, eroded = (some, lambda d: S.erode(some, d, qs)) if not many else \
+            (S._polys(some), lambda d: S.drop_splinters(S._erode_parts(some, d, qs), g, -d, qs))
+        fit = eroded(rt + 1e-3)                          # la pointe y tient
+        if fit.is_empty:
+            return None
+        opened = eroded(d0).buffer(d0, quad_segs=qs)
+        # zone de la pointe moins l'ouverture (et pas la région moins l'ouverture : leurs bords se
+        # confondent presque partout, la différence en devenait très lente)
+        uncut = fit.difference(opened).buffer(-1e-4).buffer(1e-4)
+        if uncut.is_empty:
+            return None
+        return uncut.area, g.intersection(uncut.buffer(d0 + step, quad_segs=qs)), uncut.buffer(1e-3)
+    if not many:
+        got = [one(reg)]
+    else:
+        order = _islands(parts, 2 * (d0 + step) + 0.01)
+        size = shapely.get_num_coordinates(parts)
+        got = workers.pmap(lambda c: one(parts[[k for isle in order[c[0]:c[1]] for k in isle]]),
+                           S._slices([int(size[isle].sum()) for isle in order], 1000))
+    got = [x for x in got if x is not None]
+    if not got or sum(x[0] for x in got) < 1e-8:
+        return None
+    if len(got) == 1:
+        return got[0][1:]
+    return tuple(S._polys(np.array([x[k] for x in got], dtype=object)) for k in (1, 2))
 
 
 def prune_hairs(chains: list, reg, max_angle: float = 135.0, walls=None, tiny: float = 0.0) -> list:
@@ -2187,7 +2370,6 @@ def prune_hairs(chains: list, reg, max_angle: float = 135.0, walls=None, tiny: f
     if not chains:
         return chains
     import numpy as np
-    import shapely
     limit = math.sin(math.radians(max_angle) / 2)
     n = len(chains)
     ends = np.array([[chains[i][0][:2], chains[i][-1][:2]] for i in range(n)], dtype=float).reshape(-1, 2)
@@ -2198,7 +2380,8 @@ def prune_hairs(chains: list, reg, max_angle: float = 135.0, walls=None, tiny: f
             walls = _walls_index(reg)
         if walls is None:
             return chains
-        _i, dist = walls.query_nearest(shapely.points(ends), return_distance=True, all_matches=False)
+        from .finish import _wall_distances
+        dist = _wall_distances(walls, ends)
     key = [(round(float(p[0]), 4), round(float(p[1]), 4)) for p in ends]
     at: dict = {}
     for i in range(n):
@@ -2401,6 +2584,37 @@ def _emboss_cut(em, ring: list, z: float, op_levels: list, can_link) -> None:
         feed_along(em, pts, lz)
 
 
+class _Nearest:
+    """Des formes à faire, la plus proche de l'outil d'abord : `pop((x, y))` rend le rang de celle dont le contour est
+    le plus près (la première à égalité) et l'enlève. Leurs encombrements écartent les autres sans les mesurer : chaque
+    contour mesuré à chaque départ, 1,3 million de distances et 15 s pour 60 textes (26/12)."""
+
+    def __init__(self, polys: list):
+        import numpy as np
+        import shapely
+        self.rings = shapely.get_exterior_ring(np.array(polys, dtype=object))
+        self.box = shapely.bounds(self.rings).T
+        self.todo = np.ones(len(polys), dtype=bool)
+        self.left = len(polys)
+
+    def pop(self, pos) -> int:
+        import numpy as np
+        import shapely
+        self.left -= 1
+        if self.left == 0:
+            k = int(self.todo.argmax())
+        else:
+            (x0, y0, x1, y1), (x, y) = self.box, pos
+            low = np.hypot(np.maximum(np.maximum(x0 - x, x - x1), 0.0), np.maximum(np.maximum(y0 - y, y - y1), 0.0))
+            low[~self.todo] = np.inf
+            here = shapely.points(x, y)
+            best = shapely.distance(self.rings[low.argmin()], here)
+            near = np.flatnonzero(low <= best * (1 + 1e-9) + 1e-12)
+            k = int(near[shapely.distance(self.rings[near], here).argmin()])
+        self.todo[k] = False
+        return k
+
+
 def _emboss_inside(reg, op, tool, em, here, edge, r, step, qs, region_right, op_levels) -> int:
     """Le galbe dans les formes (TE13) : passes concentriques depuis le bord, l'axe de l'outil à bord + k × la distance entre passes,
     la cote donnée par le profil en retirant le rayon de l'outil ; le fond est vidé jusqu'au centre. Quand une forme se sépare en
@@ -2441,17 +2655,13 @@ def _emboss_inside(reg, op, tool, em, here, edge, r, step, qs, region_right, op_
         kids.append(out)
     kids.append([[] for _ in plan[-1][2]])
     done = set()
-    stack = [[(0, i) for i in range(len(plan[0][2]))]]
+    stack = [(0, list(range(len(plan[0][2]))), _Nearest(plan[0][2]))]     # (retrait, ses parties, celles à faire)
     while stack:
-        todo = stack[-1]
-        if not todo:
+        k, ranks, todo = stack[-1]
+        if not todo.left:
             stack.pop()
             continue
-        pos = em.pos[:2] if em.pos is not None else here
-        from shapely.geometry import Point
-        here_pt = Point(pos)
-        k, i = min(todo, key=lambda n: plan[n[0]][2][n[1]].exterior.distance(here_pt))
-        todo.remove((k, i))
+        i = ranks[todo.pop(em.pos[:2] if em.pos is not None else here)]
         z = plan[k][0]
         if z < -1e-9:
             rings = [(pts, True) for pts in S.rings_of(plan[k][2][i], region_right)]
@@ -2459,7 +2669,7 @@ def _emboss_inside(reg, op, tool, em, here, edge, r, step, qs, region_right, op_
                 _emboss_cut(em, pts, z, op_levels, can_link)
             done.add(k)
         if kids[k][i]:
-            stack.append([(k + 1, c) for c in kids[k][i]])
+            stack.append((k + 1, kids[k][i], _Nearest([plan[k + 1][2][c] for c in kids[k][i]])))
     return len(done)
 
 

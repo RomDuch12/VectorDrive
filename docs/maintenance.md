@@ -265,6 +265,7 @@ la main.
 | `cam/typeedit.py` | 219 | Parcours d'outil de TypeEdit : fichiers `.000`, `.001`… écrits à côté du VND (un par outil ou par passe), format « VNV ». | cam.model, cam.tooldb, io.mfc | 2 / 4 |
 | `cam/usin_native.py` | 117 | Calcul des parcours hors trochoïdal par le moteur natif (`vdpathops`, Rust, module `usin`) : distance aux parois, points d'une grille dans une région, compensation d'un outil sur une carte ; repli Python. | cam.advanced, core.progress, vdpathops | 1 / 1 |
 | `cam/post_native.py` | 179 | Ce qui suit le calcul d'un parcours par le moteur natif (`vdpathops`, Rust, module `post`) : arcs, temps, encombrement, simulation, lignes des programmes ; repli Python. | cam.arcfit, cam.arcfit_native, cam.model, cam.strategies, core.progress, vdpathops | 1 / 1 |
+| `cam/vite_native.py` | 80 | Gravure au cône et liaisons basses par le moteur natif (`vdpathops`, Rust, module `vite`) : distance aux parois d'une région, arêtes de Voronoï, ce que les liaisons basses demandent aux mouvements ; repli Python. | cam.advanced, cam.model, cam.usin_native, vdpathops | 3 / 1 |
 | `cam/waveforms.py` | 160 | Formes d'onde de la source laser (JPT M7, MOPA à fibre) : les couples F-T. | i18n | 1 / 1 |
 | `cam/wire_edm.py` | 1379 | Électroérosion à fil. | cam.model, cam.strategies, core.stock2d | 9 / 3 |
 | `cam/wobble.py` | 151 | Oscillation du faisceau laser (wobble), reprise de TauDrive (même auteur). | cam.model | 3 / 1 |
@@ -372,6 +373,7 @@ la main.
 | `core/nesting_tight.py` | 172 | Resserrer une imbrication selon la forme : la grille laisse du jeu, la géométrie exacte le reprend. | core.geom, core.nesting, core.nesting_shape, core.progress | 1 / 1 |
 | `core/netguard.py` | 213 | Chemins réseau sans gel de l'interface. | i18n | 21 / 3 |
 | `core/nodes.py` | 1021 | Édition point par point d'un contour (Mode Point de TypeEdit). | core.geom | 9 / 18 |
+| `core/numpy_tard.py` | 33 | numpy chargé à son premier emploi, pas au lancement. |  | 14 / 1 |
 | `core/offsetchain.py` | 177 | Décalages enchaînés. | core.curvefit, core.geom, core.parallel, core.pathops, core.progress, core.punch, core.workers | 2 / 1 |
 | `core/orient.py` | 36 | Sens des contours pour l'affichage (Ctrl+7) et l'export : contour fermé horaire en vert, anti-horaire en bleu (foncés sur fond clair, … | core.geom | 2 / 2 |
 | `core/overkill.py` | 51 | Nettoyer les superpositions (comme NETTOYER / OVERKILL en DAO) : des traits droits qui se recouvrent en partie (le même bord dessiné deux … | core.geom | 1 / 1 |

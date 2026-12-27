@@ -281,6 +281,10 @@ class U01Dialog(QDialog):
                                 'point X Y) :')))
         self.table = QTableWidget(0, len(self.COLS))
         self.table.setHorizontalHeaderLabels([tr('Ligne'), 'U', 'V', tr('Durée du forçage'), 'X', 'Y'])
+        from .fields import NumberCells
+        for c, key in enumerate(self.COLS):
+            if key != 'mode':
+                self.table.setItemDelegateForColumn(c, NumberCells(self.table, empty=True))
         for f in values['forcages']:
             self.add_row(f)
         lay.addWidget(self.table)

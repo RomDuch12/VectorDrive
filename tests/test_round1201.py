@@ -177,6 +177,7 @@ class Sheet(unittest.TestCase):
         self.addCleanup(dlg.deleteLater)
         dlg.show()
         self.addCleanup(dlg.close)
+        self.addCleanup(dlg.revert_form)                 # (une fiche laissée modifiée : la fermeture demanderait)
         return dlg, p
 
     def pick(self, dlg, name):

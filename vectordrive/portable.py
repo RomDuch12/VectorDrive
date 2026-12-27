@@ -870,16 +870,25 @@ def launch_portable_update(archive, *, pid: int | None = None, target: pathlib.P
     `VectorDrive.ini` ni à `donnees`) puis relance l'exécutable. Renvoie le
     chemin du script. La version en place est d'abord copiée à l'abri : si un fichier
     ne peut pas être remplacé (robocopy : code 8 ou plus), elle est remise, et
-    l'application relancée le dit (`failed_update`, 24/12)."""
+    l'application relancée le dit (`failed_update`, 24/12). Autre chose qu'une archive portable
+    (l'installeur…) : ValueError, rien de lancé, rien qui traîne."""
     import json
     target = pathlib.Path(target or app_dir())
     work = pathlib.Path(tempfile.mkdtemp(prefix='vectordrive_portable_'))
-    with zipfile.ZipFile(archive) as z:
-        z.extractall(work / 'neuf')                      # à part : le script et la copie n'iraient pas avec elle
     # l'archive contient un dossier VectorDrive/ (ou directement les fichiers)
     src = work / 'neuf'
-    if (src / 'VectorDrive' / 'VectorDrive.exe').exists():
-        src = src / 'VectorDrive'
+    try:
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(src)                            # à part : le script et la copie n'iraient pas avec elle
+        src = next(p for p in (src / 'VectorDrive', src) if (p / 'VectorDrive.exe').exists())
+    except (OSError, zipfile.BadZipFile, StopIteration) as ex:
+        import shutil
+        from .i18n import tr
+        shutil.rmtree(work, ignore_errors=True)
+        if isinstance(ex, OSError):
+            raise
+        raise ValueError(tr('{0} n’est pas une archive portable de VectorDrive : rien n’a été changé').format(
+            pathlib.Path(archive).name)) from None
     pid = pid or os.getpid()
     script = work / 'appliquer_maj.cmd'
     before = work / 'avant'

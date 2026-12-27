@@ -283,6 +283,10 @@ class PartHoleDialog(QDialog):
                                                   STEP_FILTER)
             if not out:
                 return None
+        from ..io import step_extract as X
+        if X.same_file(out, self.path):                  # la pièce percée serait perdue
+            self._say(tr('Écriture impossible : {0}').format(tr('le fichier source lui-même : choisir un autre nom')))
+            return None
         try:
             B.write(out, bodies, pathlib.Path(out).stem)
         except (OSError, ValueError) as ex:

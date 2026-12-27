@@ -55,6 +55,8 @@ FULL_DEG = 300.0
 CLOSE_MM = 0.3
 #: une fraisure s'ouvre à ce rapport du diamètre du trou au moins ; en dessous : un chanfrein d'entrée
 COUNTERSINK_RATIO = 1.5
+#: le lecteur STEP pose des sommets sur les cordes d'un cercle (0,05 mm au plus) : ils sont sous le rayon
+CHORD_MM = 0.06
 #: un lamage moins profond que cette part du diamètre de la vis : un lamage de surface
 SPOTFACE_RATIO = 0.5
 #: un lamage s'ouvre à ce rapport du diamètre du trou au moins (la tête y entre) ; en dessous : un trou étagé
@@ -348,7 +350,7 @@ def _entry(part: Part, g: _Group, end: float, sgn: float) -> dict:
         w = Q - c
         rad = np.linalg.norm(w - np.outer(w @ a, a), axis=1)
         if abs(float(q.min())) <= eps and float(q.max()) > tol \
-                and float(rad.min()) >= r - eps and float(rad.max()) <= 4.0 * r \
+                and float(rad.min()) >= r - eps - CHORD_MM and float(rad.max()) <= 4.0 * r \
                 and np.ptp(rad) > tol and np.corrcoef(q, rad)[0, 1] > 0.9:
             cones.append((Q, float(q.max()), float(rad.max())))
     if cones and _coverage(np.concatenate([Q for Q, _h, _R in cones]), c, a) >= FULL_DEG:
@@ -458,6 +460,10 @@ def _fit(part: Part, g: _Group, opened: dict, feats: dict, flip: bool) -> HoleFi
     tap, tap_err = _match(d_hole, list(G.ISO4762), _tap_drill)
     clr, clr_err = _clear_match(d_hole, list(G.ISO4762))
     plain, size = ('taraude', tap) if tap_err <= clr_err + 1e-9 else ('passage', clr)
+    thread = None if through else _thread(part, g, head_hi)
+    if plain == 'taraude' and thread is not None and clr_err <= tap_err + 1e-9 \
+            and abs(thread[0] - _tap_drill(clr)) <= CLOSE_MM:
+        plain, size = 'passage', clr                      # Ø17,5 : le perçage d'un M20, ou le passage du M16 dessous
     cb, cs = feat['counterbore'], feat['countersink']
     if cb is not None and cb[1] >= SPOTFACE_RATIO * float(size[1:]):
         kind, seat_s = 'lamage', end + feat['chamfer']
@@ -469,7 +475,7 @@ def _fit(part: Part, g: _Group, opened: dict, feats: dict, flip: bool) -> HoleFi
     extra = {'tap': (tap, tap_err), 'clear': (clr, clr_err), 'countersink': cs, 'chamfer': feat['chamfer'],
              'length': s1 - s0}
     if not through:
-        extra['thread'] = _thread(part, g, head_hi)
+        extra['thread'] = thread
     return HoleFit(list(g.faces), axis, seat, r, seat_s - far, through, kind, cb, bool(flip), extra)
 
 
@@ -512,9 +518,16 @@ def propose(fit: HoleFit) -> dict:
         note += ' ; vissée dans le taraudage dessous'
         if th[2]:
             want = fit.depth + 1.5 * d
-            L = next((x for x in lens if x >= want - 1e-6), lens[-1])
+            L = next((x for x in lens if x >= want - 1e-6), None)
         else:
             L = max((x for x in lens if x <= fit.depth + th[1] - P + 1e-6), default=lens[0])
+            if L > fit.depth + th[1] - P + 1e-6:
+                note += f' ; trou trop court pour la plus courte de la norme ({L:g})'
+            elif L == lens[-1] and L < fit.depth + min(d, th[1] - P):   # moins d'un diamètre en prise, ou rien
+                L = None
+        if L is None:
+            L = lens[-1]
+            note += f' ; plus long que la plus longue de la norme ({L:g})'
     elif fit.through:
         want = fit.depth + 1.5 * d if fit.kind != 'taraude' else fit.depth
         L = next((x for x in lens if x >= want - 1e-6), None)

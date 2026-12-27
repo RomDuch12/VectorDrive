@@ -12,7 +12,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-import numpy as np
+from .numpy_tard import np
 
 from . import scene_native
 from .document import Group, Image, Item, Shape, Text

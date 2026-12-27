@@ -109,10 +109,10 @@ def steps_box(steps):
 
 def feed_along(em, pts, z: float, start: int = 1) -> None:
     """`em.feed(p[0], p[1], z)` pour chaque point de `pts[start:]`."""
-    from .model import Move
-    from .strategies import Emitter
-    if type(em) is Emitter and type(pts) is list and len(pts) - start > 3 and ready():
-        got = NATIVE.post_feeds(Move, em.moves, em.pos, pts, start, z, bool(em.fin))
+    if type(pts) is list and len(pts) - start > 3 and ready():
+        from .model import Move                          # (appelée par trait : un import coûte plus qu'un trait court)
+        from .strategies import Emitter
+        got = NATIVE.post_feeds(Move, em.moves, em.pos, pts, start, z, bool(em.fin)) if type(em) is Emitter else None
         if got is not None:
             em.pos = got
             return

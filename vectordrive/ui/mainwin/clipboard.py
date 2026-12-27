@@ -426,9 +426,9 @@ class ClipboardMixin:
         self.canvas.update()
 
     def _shapes_op(self, title: str, fn) -> None:
-        """Applique fn(path) → (path, n) aux formes sélectionnées (tout le
-        dessin sans sélection) ; n cumulé dans la barre d'état."""
-        targets = [s for s in _leaves(self.canvas.selection or list(self.canvas.doc.iter_items()))
+        """Applique fn(path) → (path, n) aux formes sélectionnées (sans
+        sélection, à toutes celles de `free_items`) ; n cumulé dans la barre d'état."""
+        targets = [s for s in _leaves(self.canvas.selection or self.free_items())
                    if isinstance(s, Shape)]
         if not targets:
             QMessageBox.information(self, title, tr('Aucun contour.'))

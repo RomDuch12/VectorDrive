@@ -332,10 +332,12 @@ class ContourStroke:
             if isinstance(a, np.ndarray) and isinstance(b, np.ndarray) and _flat(a, b, tol):
                 lab = np.hypot(*(b[3] - a[0]))
                 lak, lkb = max(np.hypot(*(a[3] - a[0])), 1e-9), max(np.hypot(*(b[3] - a[3])), 1e-9)
-                items[i] = np.array((a[0], a[0] + (a[1] - a[0]) * (lab / lak), b[3] + (b[2] - b[3]) * (lab / lkb), b[3]))
-                del items[i + 1]
-            else:
-                i += 1
+                one = np.array((a[0], a[0] + (a[1] - a[0]) * (lab / lak), b[3] + (b[2] - b[3]) * (lab / lkb), b[3]))
+                if np.all(_dist_seg(one[1:3], a[0], b[3]) <= tol):       # poignées allongées : elles aussi à plat,
+                    items[i] = one                                       # sinon la courbe s'écartait de l'aperçu
+                    del items[i + 1]
+                    continue
+            i += 1
         return items
 
     def contour(self, tol: float = 0.0) -> Contour:

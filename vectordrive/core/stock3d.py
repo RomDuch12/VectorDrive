@@ -29,10 +29,11 @@ Hauteur `sz` à 0 (bloc, rond) : la pièce et la surépaisseur du dessus.
 """
 from __future__ import annotations
 
+import functools
 import math
 from dataclasses import asdict, dataclass, fields
 
-import numpy as np
+from .numpy_tard import np
 
 KINDS = {'': 'Aucun (matière au haut de la pièce)', 'marges': 'Boîte de la pièce + marges',
          'bloc': 'Bloc (longueur × largeur × hauteur)', 'rond': 'Barre ronde (Ø × hauteur)',
@@ -99,6 +100,19 @@ class StockBox:
         dx = np.maximum(np.maximum(self.x0 - xs, xs - self.x1), 0.0)       # coins arrondis : comme l'outil
         dy = np.maximum(np.maximum(self.y0 - ys, ys - self.y1), 0.0)
         return dx * dx + dy * dy <= extra * extra
+
+
+@dataclass
+class StockGroup(StockBox):
+    """Les bruts de plusieurs pièces 3D posées côte à côte ; ses cotes : celles de leur boîte commune."""
+    boxes: tuple = ()
+
+    def footprint(self):
+        import shapely
+        return shapely.union_all([b.footprint() for b in self.boxes])
+
+    def inside(self, xs, ys, extra: float = 0.0):
+        return functools.reduce(np.logical_or, [b.inside(xs, ys, extra) for b in self.boxes])
 
 
 def from_dict(d) -> Stock3D:
@@ -219,3 +233,20 @@ def box_for(doc, setup, model) -> StockBox | None:
         return None
     box = _extent(model)
     return None if box is None else resolve(st, box, getattr(doc, 'plate', None))
+
+
+def box_around(doc, setup, models) -> StockBox | None:
+    """Le brut réuni de ces pièces posées (None : aucune), chacune avec le sien (`box_for`) ; une pièce qui tient dans
+    un bloc ou un rond déjà posé y est taillée. Une seule pièce : son `StockBox` même."""
+    found = []
+    for model in models:
+        box = box_for(doc, setup, model)
+        if box is None or box in found or \
+                of_setup(setup).kind in ('bloc', 'rond') and any(not check(b, _extent(model)) for b in found):
+            continue
+        found.append(box)
+    if len(found) < 2:
+        return found[0] if found else None
+    return StockGroup(min(b.x0 for b in found), min(b.y0 for b in found), max(b.x1 for b in found),
+                      max(b.y1 for b in found), max(b.top for b in found), min(b.bottom for b in found),
+                      boxes=tuple(found))

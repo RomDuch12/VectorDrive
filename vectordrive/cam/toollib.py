@@ -164,7 +164,13 @@ def load(path) -> list[CamTool]:
     p = pathlib.Path(path)
     if not p.exists():
         return []
-    return from_json(p.read_text(encoding='utf-8'))
+    try:
+        return from_json(p.read_text(encoding='utf-8'))
+    except (json.JSONDecodeError, UnicodeDecodeError):   # dit en clair, avec quoi faire (« Expecting value… » avant)
+        from ..i18n import tr
+        raise ToolLibError(tr('fichier vide ou abîmé (coupure de courant ?)') + (
+            ' ; ' + tr('ouvrir « Bibliothèque d’outils… » le met de côté et repart de zéro')
+            if p == default_path() else '')) from None
 
 
 def load_or_aside(path) -> tuple[list[CamTool], str]:

@@ -201,6 +201,13 @@ class LayersMixin:
         if i >= 0:
             self.layer_tabs.setCurrentIndex(i)
 
+    def free_items(self) -> list:
+        """Les objets que prend une commande lancée sans sélection : ceux des calques montrés et non verrouillés, ni
+        masqués ni verrouillés eux-mêmes (26/12 : casse, police, « en cercles »… changeaient aussi les autres, sans que
+        rien ne se voie à l'écran)."""
+        return [it for L in self.canvas.doc.layers if self.canvas.layer_shown(L) and not L.locked
+                for it in L.items if it.visible and not it.locked]
+
     def say_unseen(self) -> None:
         """La commande qui vient de finir a posé des objets sur le calque actif alors qu'il est masqué ou verrouillé
         (dessiner, coller, une forme de la bibliothèque…) : la barre d'état le dit, une fois par pas de Défaire.

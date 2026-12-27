@@ -202,17 +202,22 @@ def _late_outline(t: Text) -> None:
         _NO_OUTLINE[id(t)] = (weakref.ref(t), t.font, t.text)
 
 
-def _transformed_shapes(items: list, m: Affine, qt: QTransform, entries: list) -> list:
+def _transformed_shapes(items: list, m, qt: QTransform | None, entries: list, at: int = 0, n: int = 0) -> list:
     """Fil de travail (`Canvas._transform_big`) : [(forme transformée, entrée du cache d'affichage ou None)] — le
     chemin d'affichage d'avant transformé par Qt (QPainterPath : permis hors du fil de l'interface), comme dans
-    `transform_selection`. Ne touche ni au dessin ni à la vue."""
+    `transform_selection`. Ne touche ni au dessin ni à la vue. `m` : la matrice de toutes (`qt`, la même pour Qt), ou
+    la liste d'une matrice par forme ; `at`, `n` : rang de la première et nombre de formes du travail entier."""
     from ..core import memory
     from ..core import progress as P
     out = []
+    ms = m if isinstance(m, (list, tuple)) else None
     with memory.bulk(plain=True):
         for k, (it, e) in enumerate(zip(items, entries)):
             if not k % 500:
-                P.step(k, len(items))
+                P.step(at + k, n or len(items))
+            if ms is not None:
+                m = ms[k]
+                qt = QTransform(m.a, m.b, m.c, m.d, m.e, m.f)
             t = it.transformed(m)
             if e is not None and t.path:
                 q = qt.map(e[1])
@@ -227,13 +232,11 @@ def _transformed_each(jobs: list) -> list:
     """`_transformed_shapes` avec une matrice par forme (`Canvas.transform_each`) ; `jobs` : [(forme, matrice, entrée du
     cache d'affichage ou None)]."""
     from ..core import memory
-    from ..core import progress as P
     out = []
     with memory.bulk(plain=True):                        # une fois pour toutes : une par forme, les collectes repartaient
-        for k, (it, m, e) in enumerate(jobs):            # entre deux formes (Aligner 20 000 objets : 1 s de plus)
-            if not k % 500:
-                P.step(k, len(jobs))
-            out += _transformed_shapes([it], m, QTransform(m.a, m.b, m.c, m.d, m.e, m.f), [e])
+        for k in range(0, len(jobs), 500):               # entre deux formes (Aligner 20 000 objets : 1 s de plus)
+            items, ms, entries = zip(*jobs[k:k + 500])
+            out += _transformed_shapes(items, ms, None, entries, k, len(jobs))
     return out
 
 
@@ -1303,7 +1306,13 @@ class Canvas(QWidget):
         # valent encore, au lieu de les refaire tous (10/12 : un œil cliqué refaisait les tracés de tous les autres
         # parcours — 600 000 mouvements, 0,6 s par clic)
         shown = {id(tp) for tp, _c in self.toolpaths}
-        self._tp_old = {k: e for k, e in {**self._tp_old, **self._tp_cache}.items() if k in shown}
+        old = {**self._tp_old, **self._tp_cache}
+        self._tp_old = {k: e for k, e in old.items() if k in shown}
+        same = {id(e[3]): e for e in old.values()}       # un parcours repris tel quel par un nouveau calcul : une copie
+        for tp, _c in self.toolpaths:                    # qui a les mêmes mouvements (26/12)
+            e = same.get(id(getattr(tp, 'moves', None)))
+            if e is not None and type(tp) is type(e[0]):
+                self._tp_old.setdefault(id(tp), (tp,) + e[1:])
         self._tp_cache = {}
         self.invalidate()
 
