@@ -133,6 +133,15 @@ class PlainInput(QPlainTextEdit):
     def createMimeDataFromSelection(self):
         return _plain_mime(self)
 
+    def event(self, ev):
+        # Échap pour la liste des noms ouverte, pas pour la commande « Sélection » (même touche), qui la prenait
+        # depuis Qt 6.11
+        if ev.type() == QEvent.Type.ShortcutOverride and ev.key() == Qt.Key.Key_Escape \
+                and getattr(self, 'mention_open', bool)():
+            ev.accept()
+            return True
+        return super().event(ev)
+
     def keyPressEvent(self, ev):                         # noqa: N802 — nom imposé par Qt
         hook = getattr(self, 'mention_key', None)        # la citation @nom (17/12) : la touche qui choisit dans la
         if hook is not None and hook(ev):                # liste des marqueurs n'écrit rien dans la demande

@@ -127,21 +127,34 @@ class Reached(unittest.TestCase):
             self.assertEqual(zpass.plan(2.0, M.CamTool(kind='fraise', diameter=2.0)), (2.0, ''))
 
     def test_rapide_jusqu_a_la_borne(self):
-        """Le plus long des calculs d'essai permis, les deux ensemble (avec et sans limite) : sous 100 ms."""
+        """Le plus long des calculs d'essai permis, les deux ensemble (avec et sans limite) : sous 100 ms au repos.
+        Moins de 100 retraits (80 ; 107 et plus sans l'une de ses bornes), et moins de 4 fois un calcul fixe mesuré
+        tour à tour (1 à 1,8)."""
         import math
         import time
+        import shapely
         from vectordrive.ui import zpass
+
+        def fixed():
+            for k in range(400):
+                pts = shapely.get_coordinates(shapely.segmentize(shapely.box(0, 0, 30, 20).buffer(-0.02 * k), 0.5))
+                sum(math.hypot(x, y) for x, y in pts.tolist())
         for top, mode in ((1.0, 'passes'), (0.99 * zpass.WIDEST, 'passes'), (0.99 * zpass.WIDEST, 'contour')):
             op = engraving(vcarve_mode=mode, resolution=top / zpass.OFFSETS)
             options = {n: getattr(op, n) for n in zpass.DECIDING}
-            depth, took = (top - 0.05) / math.tan(math.radians(20)), []
+            depth, took, ref = (top - 0.05) / math.tan(math.radians(20)), [], []
             for _ in range(5):
                 zpass._reach.cache_clear()
+                with mock.patch.object(shapely, 'buffer', side_effect=shapely.buffer) as cut:
+                    at = time.perf_counter()
+                    zpass.plan(depth, cone(), zpass.OFFSETS - 3, options)
+                    took.append(time.perf_counter() - at)
                 at = time.perf_counter()
-                zpass.plan(depth, cone(), zpass.OFFSETS - 3, options)
-                took.append(time.perf_counter() - at)
+                fixed()
+                ref.append(time.perf_counter() - at)
             self.assertEqual(zpass._reach.cache_info().currsize, 2)                    # les deux ont été faits
-            self.assertLess(min(took), 0.1, (top, mode))
+            self.assertTrue(0 < cut.call_count < 100, (top, mode, cut.call_count))
+            self.assertLess(min(took), 4 * min(ref), (top, mode))
 
     def test_un_seul_calcul_pour_les_memes_reglages(self):
         from vectordrive.ui import zpass

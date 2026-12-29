@@ -305,8 +305,8 @@ class Window(unittest.TestCase):
         win.full_btn.click()                                               # le bouton bascule : fenêtrée
         self.assertFalse(win.isFullScreen())
         self.assertIn(self.w.settings.value('fao/reglages_plein_ecran'), (False, 'false'))
-        app.processEvents()
-        self.assertEqual((win.width(), win.height()), (720, 480))
+        self.assertEqual((win.width(), win.height()), (720, 480))          # (avant `processEvents` : l'affichage simulé
+        #                                          de Qt 6.11 rend 1 × 1 à une fenêtre ouverte d'emblée en plein écran)
 
     # --- clavier, icônes --------------------------------------------------------------------------------------
     def test_keyboard(self):

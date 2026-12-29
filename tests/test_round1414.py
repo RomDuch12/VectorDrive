@@ -216,11 +216,11 @@ class Fenetre(Files):
         shown = paint_entries(doc)                       # fait dans le fil de calcul, comme à l'ouverture
         spent = []
 
-        def step(fn):
-            t = time.perf_counter()
+        def step(fn):                                    # le calcul du fil de l'interface, pas son attente d'un cœur
+            t = time.thread_time()
             fn()
             app.processEvents()
-            spent.append(time.perf_counter() - t)
+            spent.append(time.thread_time() - t)
         d = ImportChoiceDialog(None, 'logo.ai', pr, doc, shown)
         self.addCleanup(d.deleteLater)
         step(d.show)

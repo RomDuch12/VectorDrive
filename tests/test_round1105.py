@@ -82,17 +82,16 @@ class TestScan(unittest.TestCase):
     def test_faster_than_pypdf(self):
         data = TEXT_PAGE * 400
 
-        def best(fn):
-            out = []
-            for _ in range(3):
+        size = len(pypdf_ops(data))
+        spent = {pdf.fast_operations: [], pypdf_ops: []}
+        for _ in range(5):                               # tour à tour : la même charge du poste pour les deux
+            for fn, out in spent.items():
                 t = time.perf_counter()
                 got = fn(data)
                 out.append(time.perf_counter() - t)
-            return min(out), got
-        t_fast, fast = best(pdf.fast_operations)
-        t_ref, ref = best(pypdf_ops)
-        self.assertEqual(len(fast), len(ref))
-        self.assertLess(t_fast * 1.5, t_ref, (t_fast, t_ref))
+                self.assertEqual(len(got), size)
+        t_fast, t_ref = map(min, spent.values())
+        self.assertLess(t_fast, t_ref, 'pypdf 7.4, plus rapide qu’avant : le lecteur maison gagne encore 1,6 fois')
 
     def test_text_still_read(self):
         # un PDF avec texte : formes et textes vivants comme avant

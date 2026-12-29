@@ -486,7 +486,7 @@ class Measure(unittest.TestCase):
             app.processEvents()
         self.assertEqual(n, 5)
         self.assertEqual([sum(1 for _ in t.doc.iter_leaves()) for t in w.docs], [12000 + k for k in range(5)])
-        self.assertLess(max(beat.gaps), 1.5, BEFORE)                        # avant : 2 à 3 s d'un bloc
+        self.assertLess(max(beat.gaps), 0.6 * sum(beat.gaps), BEFORE)       # avant : presque toute la reprise d'un bloc
         self.assertTrue(memory.collecting())
         self.assertGreater(gc.get_freeze_count(), frozen)
         gc.unfreeze()

@@ -209,7 +209,7 @@ def _mesh_item(T, tool: int):
     P = np.where((a < 0)[:, None, None], P[:, ::-1], P)[np.abs(a) > 1e-12]   # tous en sens direct
     if not len(P):
         return None, False
-    cs = M.CrossSection(list(P), M.FillRule.NonZero)
+    cs = M.CrossSection.non_zero(list(P))
     loops = [polyline([tuple(map(float, q)) for q in poly], closed=True) for poly in cs.to_polygons() if len(poly) >= 3]
     return (Shape(path=Path(loops), tool=tool, name='Maillage ouvert') if loops else None), False
 

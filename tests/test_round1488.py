@@ -265,7 +265,8 @@ class Relief(unittest.TestCase):
         i, j = (k.ravel() for k in np.meshgrid(np.arange(70), np.arange(50), indexing='ij'))
         for w, h, x, y in ((200, 200, 0, 0), (37.3, 0.9, -12.7, 1e3)):
             sets.append((x + w * i / 70, y + h * j / 50, x + w * (i + 1) / 70, y + h * (j + 1) / 50))
-        self.assertTrue(step3d._rectangles_surs())
+        if not step3d._rectangles_surs():                # GEOS 3.14 (shapely 2.2) : l'autre diagonale, la sonde rend
+            self.skipTest('GEOS coupe autrement')        # la main à GEOS (`_delaunay_geos`), plus lent, juste
         for s in sets:
             g = shapely.box(*s)
             want = step3d._delaunay_geos(g)[0]

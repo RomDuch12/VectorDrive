@@ -215,12 +215,12 @@ class Identical(unittest.TestCase):
         for got, want in ((h, np.hypot(x, y)), (a, np.arctan2(y, x)), (c, np.cos(np.abs(x) / 2.0)),
                           (m, (x + math.pi) % (2 * math.pi) - math.pi)):
             self.assertEqual(np.asarray(got).tobytes(), want.tobytes())
-        self.assertEqual(struct.pack('<d', total), struct.pack('<d', float(x.sum())))
+        self.assertEqual(struct.pack('<d', total), struct.pack('<d', A.slice_sum(x)))
         rng = np.random.default_rng(20261212)                                       # sommes de toutes longueurs
         for n in (1, 7, 8, 9, 127, 128, 129, 255, 1000, 8191, 8192, 8193, 20000):
             Y = np.ascontiguousarray(np.column_stack([rng.uniform(-3, 3, n), np.zeros(n)]))
             self.assertEqual(struct.pack('<d', ENGINE.arcfit_probe(Y)[4]),
-                             struct.pack('<d', float(np.ascontiguousarray(Y[:, 0]).sum())), n)
+                             struct.pack('<d', A.slice_sum(np.ascontiguousarray(Y[:, 0]))), n)
 
     @needs_engine
     def test_arc_of_identical_on_random_slices(self):

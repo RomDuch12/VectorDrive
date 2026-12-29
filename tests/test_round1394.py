@@ -4,6 +4,7 @@ de toute la région à chaque distance, toutes en même temps (une par fil) : fi
 départ de chacun), Annuler entre deux formes ; retraits concentriques rendus déjà simplifiés. Parcours identiques."""
 import ctypes
 import hashlib
+import itertools
 import math
 import os
 import random
@@ -98,6 +99,7 @@ class TestRoom(unittest.TestCase):
         """(calculs menés à la fois au plus, au plus après la baisse) de `pmap_room` sur n éléments de pointe `cost`,
         mémoire disponible simulée `free` ; drop = (élément qui la fait tomber à 256 Mo, premier élément observé)."""
         lock, now, top, after, memory = threading.Lock(), [0], [0], [0], [free]
+        meet, fell = threading.Barrier(8), threading.Event()       # (baisse) les 8 premiers ensemble, puis après elle
 
         def fn(x):
             with lock:
@@ -107,9 +109,14 @@ class TestRoom(unittest.TestCase):
                     after[0] = max(after[0], now[0])
             if task is not None:
                 task.cancel()
+            if drop and x < 8:
+                meet.wait(20)
             time.sleep(hold)
             if drop and x == drop[0]:
                 memory[0] = GB // 4
+                fell.set()
+            elif drop and x < 8:
+                fell.wait(20)
             with lock:
                 now[0] -= 1
             return 2 * x
@@ -204,38 +211,51 @@ class TestOffsets(unittest.TestCase):
         if os.name == 'nt':
             self.assertLess(new, old / 2, (new / 2 ** 20, old / 2 ** 20))
 
+    def together(self, fn, n=8):
+        """fn(), ses n premiers retraits menés ensemble, un par fil : chacun attend les autres avant son calcul. Bridés
+        (pointe surestimée : 2 ou 3 à la fois), ils ne se retrouvent jamais (BrokenBarrierError)."""
+        meet, rank, real = threading.Barrier(n), itertools.count(), shapely.buffer
+
+        def buffer(*a, **k):
+            if next(rank) < n:
+                meet.wait(20)
+            return real(*a, **k)
+        with mock.patch.object(shapely, 'buffer', buffer):
+            fn()
+        self.assertGreaterEqual(next(rank), n)
+
     def test_single_big_form_not_slower(self):
         """Une grande forme seule à bord dense, mémoire disponible faible : retraits aussi vite qu'avant (une distance
-        par fil, à 20 % près) — l'estimation de la pointe ne la bride plus."""
+        par fil : autant à la fois, sans plus de calcul) — l'estimation de la pointe ne la bride plus."""
         reg = motif(seed=5, strokes=70, side=90.0, size=72.0)
         qs = S._quad_segs(0.3, 0.01)
         dists = [0.5 + 0.8 * k for k in range(8)]
         workers.set_count(8)
         timings: dict = {}
         with mock.patch.object(workers, 'available_memory', return_value=2 * GB):
-            for name, fn in (('avant', lambda: workers.pmap(lambda d: S.erode(reg, d, qs), dists)),
-                             ('chaque', lambda: S.erode_each(reg, dists, qs)),
-                             ('retraits', lambda: S.erosions(reg, dists, qs)),
-                             ('avant', lambda: workers.pmap(lambda d: S.erode(reg, d, qs), dists))):
-                t = time.perf_counter()
+            for name, fn in 2 * (('avant', lambda: workers.pmap(lambda d: S.erode(reg, d, qs), dists)),
+                                 ('chaque', lambda: S.erode_each(reg, dists, qs)),
+                                 ('retraits', lambda: S.erosions(reg, dists, qs))):
+                t = time.process_time()                                          # le calcul de tous les fils
                 fn()
-                timings[name] = min(timings.get(name, 1e9), time.perf_counter() - t)
-        self.assertGreater(timings['avant'], 0.05)                               # (un vrai calcul)
+                timings[name] = min(timings.get(name, 1e9), time.process_time() - t)
+            self.together(lambda: S.erode_each(reg, dists, qs))
+            self.together(lambda: S.erosions(reg, dists, qs))
+        self.assertGreater(timings['avant'], 0.2)                                # (un vrai calcul)
         for name in ('chaque', 'retraits'):
-            self.assertLess(timings[name], 1.2 * timings['avant'] + 0.05, timings)
+            self.assertLess(timings[name], 1.5 * timings['avant'], timings)
         # la même avec trois petits carrés à côté : une région de plusieurs formes, dont la pointe est comptée ; un
         # poste qui a 8 Go de libre ne doit pas la ralentir (17/12 : estimée 4 Ko par point et par mm, 2 fois plus lent)
         reg = shapely.MultiPolygon([reg] + [shapely.box(100 + 8 * k, 0, 105 + 8 * k, 5) for k in range(3)])
         timings = {}
         with mock.patch.object(workers, 'available_memory', return_value=8 * GB):
-            for name, fn in (('avant', lambda: workers.pmap(lambda d: S.erode(reg, d, qs), dists)),
-                             ('chaque', lambda: S.erode_each(reg, dists, qs)),
-                             ('avant', lambda: workers.pmap(lambda d: S.erode(reg, d, qs), dists)),
-                             ('chaque', lambda: S.erode_each(reg, dists, qs))):
-                t = time.perf_counter()
+            for name, fn in 2 * (('avant', lambda: workers.pmap(lambda d: S.erode(reg, d, qs), dists)),
+                                 ('chaque', lambda: S.erode_each(reg, dists, qs))):
+                t = time.process_time()
                 fn()
-                timings[name] = min(timings.get(name, 1e9), time.perf_counter() - t)
-        self.assertLess(timings['chaque'], 1.2 * timings['avant'] + 0.05, timings)
+                timings[name] = min(timings.get(name, 1e9), time.process_time() - t)
+            self.together(lambda: S.erode_each(reg, dists, qs))
+        self.assertLess(timings['chaque'], 1.5 * timings['avant'], timings)
 
     def test_erode_each_cancel_between_forms(self):
         """Annuler arrête un gros retrait forme par forme : rendu en moins d'une seconde."""

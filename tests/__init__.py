@@ -237,11 +237,12 @@ def _close_windows_between_classes():
 _close_windows_between_classes()
 
 
-def _release_keys_after_each_test():
+def _release_keys_and_buttons_after_each_test():
     """`QTest.keyClick` ou `mouseClick` avec Ctrl, Maj ou Alt laisse Qt croire la touche enfoncée : hors écran, aucun
     clavier ne le dément. L'essai suivant qui lit `QApplication.keyboardModifiers()` se trompait — l'outil Marqueur
     ouvrait sa fenêtre de réglages (Ctrl sur l'outil) et la suite attendait sans fin, selon l'ordre des essais
-    (round 932). Après chaque essai, les touches sont relâchées."""
+    (round 932). Après chaque essai, les touches sont relâchées ; les boutons de la souris aussi (round 1523) :
+    `QTest.mouseDClick` ne relâche pas le sien, et l'assistant croyait à un glisser dans les essais suivants."""
     import unittest
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
@@ -262,8 +263,14 @@ def _release_keys_after_each_test():
                 sink = Sink()                        # un relâchement sans modificateur : Qt les oublie
                 QTest.keyRelease(sink, Qt.Key.Key_Control)
                 sink.deleteLater()
+            if isinstance(app, QApplication) and QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+                sink = QWidget()                     # (pas une QWindow : elle ferait servir les événements en attente)
+                for b in (Qt.MouseButton.LeftButton, Qt.MouseButton.RightButton, Qt.MouseButton.MiddleButton):
+                    if QApplication.mouseButtons() & b:
+                        QTest.mouseRelease(sink, b)
+                sink.deleteLater()
 
     unittest.TestCase.run = run_then_release
 
 
-_release_keys_after_each_test()
+_release_keys_and_buttons_after_each_test()

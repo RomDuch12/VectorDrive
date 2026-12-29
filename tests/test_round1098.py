@@ -33,6 +33,9 @@ class Win(unittest.TestCase):
         cls.w.close()
 
     def dialog(self):
+        st = self.w.settings                             # le jeu où Mode Point a sa touche (P), TypeEdit installé ou non
+        self.addCleanup(st.setValue, 'raccourcis/jeu', st.value('raccourcis/jeu', ''))
+        st.setValue('raccourcis/jeu', 'typeedit_classique')
         dlg = self.w.shortcuts_dialog(exec_dialog=False)
         self.addCleanup(dlg.deleteLater)
         return dlg

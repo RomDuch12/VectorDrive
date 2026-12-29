@@ -2,6 +2,7 @@
 (violation d'accès : l'application se ferme). Un calcul annulé finit en arrière-plan pendant que le suivant, ou
 l'interface, se sert des mêmes zones vidées, du même brut et des mêmes mémoires. Et la garde : tout nouvel appel à
 `shapely.prepare` ou `prep` oblige à dire pourquoi la géométrie n'est qu'à un fil."""
+import contextlib
 import ast
 import os
 import pathlib
@@ -56,6 +57,13 @@ class Watch:
 
     def __init__(self):
         self.lock, self.inside, self.both, self.calls = threading.Lock(), {}, 0, 0
+
+    def methods(self):
+        """`zone.covers(…)` : depuis Shapely 2.2, ne passe plus par `shapely.covers`."""
+        from shapely.geometry.base import BaseGeometry
+        if tuple(int(n) for n in shapely.__version__.split('.')[:2]) < (2, 2):
+            return contextlib.nullcontext()
+        return mock.patch.object(BaseGeometry, 'covers', self.wrap(BaseGeometry.covers))
 
     def wrap(self, real):
         def call(a, b, *args, **kw):
@@ -143,7 +151,8 @@ class FacedZones(unittest.TestCase):
         w = Watch()
         got = []
         with mock.patch.object(shapely, 'dwithin', w.wrap(shapely.dwithin)), \
-                mock.patch.object(shapely, 'covers', w.wrap(shapely.covers)):
+                mock.patch.object(shapely, 'covers', w.wrap(shapely.covers)), \
+                w.methods():
             errors = in_two_threads(lambda: got.append(snap(S.compute_all(doc, setup))))
         self.assertEqual(errors, [])
         self.assertEqual(w.both, 0, BEFORE)

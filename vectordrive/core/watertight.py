@@ -318,6 +318,9 @@ def to_solid(tris, name: str = 'Volume', tol: float = 0.01, color=None):
     parts = man.decompose()
     if len(parts) > 1:                                   # débris sans volume laissés par les bouchages
         keep = [p for p in parts if abs(p.volume()) > 1e-6 * abs(man.volume())]
-        if keep and len(keep) < len(parts):
-            man = type(man).compose(keep)
+        if keep and len(keep) < len(parts):              # les corps gardés, mis bout à bout sans calcul
+            kept = [SO.Solid.from_manifold(p) for p in keep]
+            at = np.cumsum([0] + [len(k.verts) for k in kept])
+            return SO.Solid(np.concatenate([k.verts for k in kept]),
+                            np.concatenate([k.tris + n for k, n in zip(kept, at)]), name, s.color)
     return SO.Solid.from_manifold(man, name, s.color)

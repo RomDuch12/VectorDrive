@@ -90,7 +90,7 @@ def _probe(nat) -> bool:
     want = (np.hypot(x, y), np.arctan2(y, x), np.cos(np.abs(x) / 2.0), (x + math.pi) % (2 * math.pi) - math.pi)
     if any(np.asarray(g, dtype=float).tobytes() != w.tobytes() for g, w in zip(got[:4], want)):
         return False
-    if np.float64(got[4]).tobytes() != np.float64(x.sum()).tobytes():
+    if np.float64(got[4]).tobytes() != np.float64(A.slice_sum(x)).tobytes():
         return False
     NATIVE = None
     try:

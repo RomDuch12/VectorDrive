@@ -9876,3 +9876,7 @@ Sans orientation de sortie et sans panneaux, les programmes sont identiques.
 
 - **Panneaux et « Orientation de sortie »** : quand tout l'usinage d'un panneau tient sur une seule rangée de trous ou un seul trait droit, le programme est maintenant tourné ou retourné comme les autres. Depuis la 1.375.0, le rapport annonçait la plaque tournée alors que le programme ne l'était pas : **ces programmes-là sont à refaire**.
 - **Panneaux tournés d'un quart de tour** : la vérification avant l'écriture signale de nouveau tous les rapides dans la matière. Sur une plaque plus longue que large, une partie passait sans un mot.
+### v1.380.0 — Affichage et volumes 3D : moteurs mis à jour
+
+- **Affichage (Qt 6.12), calcul et volumes 3D (Manifold 4)** : VectorDrive embarque les dernières versions de ses composants. Il n'y a rien à refaire : dessins, programmes et réglages se rouvrent comme avant.
+- **Volumes 3D** : une opération impossible (maillage ouvert, rayon trop grand) est toujours refusée avec sa raison, au lieu de laisser un volume vide.

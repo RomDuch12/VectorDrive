@@ -384,11 +384,11 @@ class Morceaux(unittest.TestCase):
         import sys
         sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'outils'))
         import tests_paralleles as TP
-        self.assertEqual(TP.processes([], {}), 4)
+        self.assertEqual(TP.processes([], {}), TP.cores())
         self.assertEqual(TP.processes([], {'VD_ESSAIS_PROCESSUS': ' 6 '}), 6)
         self.assertEqual(TP.processes(['--processus', '2'], {'VD_ESSAIS_PROCESSUS': '6'}), 2)
         for odd in ('', 'x', '-3', '2,5'):
-            self.assertEqual(TP.processes([], {'VD_ESSAIS_PROCESSUS': odd}), 4)
+            self.assertEqual(TP.processes([], {'VD_ESSAIS_PROCESSUS': odd}), TP.cores())
         self.assertEqual(TP.processes([], {'VD_ESSAIS_PROCESSUS': '0'}), 1)
 
 

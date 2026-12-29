@@ -1,9 +1,25 @@
 # Maintenance ciblée
 
-Le cœur compte environ 460 modules et 1 300 fichiers d'essais. Pour un changement, on lance d'abord les essais
+Le cœur compte environ 460 modules et 1 500 fichiers d'essais. Pour un changement, on lance d'abord les essais
 qui le concernent — quelques fichiers, en quelques minutes — puis, avant une publication, la suite entière
 (`outils/tests_paralleles.py`, que `outils/fin_de_round.sh` lance). Ce document dit où chercher quoi, comment trouver
 les essais d'un changement, et donne la carte de tous les modules du paquet `vectordrive`.
+
+## Lancer la suite entière
+
+```
+python outils/tests_paralleles.py                    # un processus par cœur (quatre au moins)
+python outils/tests_paralleles.py --processus 6      # ou la variable VD_ESSAIS_PROCESSUS
+python outils/tests_paralleles.py --morceau 12 48    # un seul des 48 morceaux, dans ce processus
+```
+
+Les fichiers d'essais sont répartis en 48 morceaux, toujours les mêmes ; chaque processus libre prend le suivant. Un
+morceau bloqué est arrêté au bout de 40 minutes, avec tout ce qu'il a lancé et la pile de chaque fil. Les erreurs sont
+reprises à la fin, et la dernière ligne dit le nombre d'essais, la durée et « OK » ou non.
+
+Les morceaux tournent en même temps : un essai ne compare donc jamais une durée à un nombre de secondes juste au-dessus
+de ce qu'on mesure sur un poste libre. Il compte (accès, cadres, calculs lancés), ou compare au même travail mesuré au
+même moment, ou mesure le temps de calcul du fil (`time.thread_time`).
 
 ## Lancer les essais ciblés
 
@@ -123,7 +139,7 @@ est chargé par chaque essai : modifié, la sortie conseille la suite entière. 
 | Moteur natif (Rust) | `natif/vdpathops/src/*.rs`, enveloppes `cam/*_native.py`, `core/mesh_native.py` (repli Python obligatoire) |
 | Traduction | `i18n.py`, `ressources/i18n/en.json` (mis à jour par la chaîne de publication) |
 | Mise à jour, mode portable | `app_update.py`, `app_update_web.py`, `update.py`, `portable.py` |
-| Outils du dépôt | `outils/tests_paralleles.py` (suite entière), `outils/essais_cibles.py` (essais ciblés, carte), `outils/publier.py`, `outils/i18n_wrap.py`, `outils/guide.py`, `outils/chasse_gels.py` (pires gels de la fenêtre, sonde `ui/freeze_probe.py`) |
+| Outils du dépôt | `outils/tests_paralleles.py` (suite entière, un processus par cœur), `outils/essais_cibles.py` (essais ciblés, carte), `outils/publier.py`, `outils/i18n_wrap.py`, `outils/guide.py`, `outils/chasse_gels.py` (pires gels de la fenêtre, sonde `ui/freeze_probe.py`) |
 
 Les chemins sont donnés dans `vectordrive/`, sauf ceux de `natif/` et `outils/`.
 

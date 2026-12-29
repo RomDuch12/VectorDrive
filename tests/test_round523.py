@@ -17,7 +17,7 @@ class TestPieces(unittest.TestCase):
         n = 4
         pieces = [mods[k::n] for k in range(n)]
         flat = [m for p in pieces for m in p]
-        self.assertEqual(sorted(flat), mods)
+        self.assertEqual(sorted(flat), sorted(mods))
         self.assertEqual(len(flat), len(set(flat)))
 
     def test_script_used(self):

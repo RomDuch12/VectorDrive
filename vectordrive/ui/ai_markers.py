@@ -321,6 +321,7 @@ class MentionCompleter(QObject):
         self.completer.activated.connect(lambda t: self.insert(t))
         self._just = False                               # un nom vient d'être mis : la touche qui l'a pris ne passe pas
         edit.textChanged.connect(lambda: self.update())
+        edit.mention_open = lambda: self.completer.popup().isVisible()
         edit.mention_key = self.key                      # `PlainInput.keyPressEvent` la consulte d'abord
 
     def update(self) -> list:

@@ -492,7 +492,9 @@ class Window(unittest.TestCase):
                     mock.patch.object(w, '_ask_save', return_value=answer) as ask:
                 self.assertEqual(w.close_tab(w.doc_index), answer == 'discard')
                 self.assertTrue(done.wait(10))
-                time.sleep(0.3)                              # l'effacement suit l'écriture, dans le même fil
+                for t in threading.enumerate():              # l'effacement suit l'écriture, dans le même fil
+                    if t.name.startswith('vd-calcul-'):
+                        t.join(10)
             self.assertEqual(ask.call_count, 1, answer)
             self.assertEqual(written, [False], answer)
             self.assertNotIn(tab.uid, [e.uid for e in closed_store.entries()], f'{answer} ; {BEFORE}')
@@ -561,10 +563,14 @@ class BigOpen(unittest.TestCase):
         try:
             if not w.docs:
                 w.new_document()
-            lag, ok = lag_during(w.open_path, str(d / 'grand.vdz'))
+            t = time.perf_counter()
+            with MainThreadBoxes() as boxes:
+                lag, ok = lag_during(w.open_path, str(d / 'grand.vdz'))
+            total = time.perf_counter() - t
             self.assertTrue(ok)
             self.assertEqual(sum(1 for _ in w.canvas.doc.iter_leaves()), n)
-            self.assertLess(lag, 1.5, f"{lag:.2f} s ; {BEFORE}")
+            self.assertLess(boxes.n, 20, BEFORE)         # avant : un cadre par objet, dans ce fil (sans horloge)
+            self.assertLess(lag, 0.6 * total, f"{lag:.2f} s sur {total:.2f} ; {BEFORE}")
         finally:
             for t in w.docs:
                 t.modified = False

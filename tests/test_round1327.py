@@ -382,6 +382,7 @@ class Drawing(unittest.TestCase):
     def test_two_thousand_circles(self):
         """Gros dessin : entrée rapide (tracé grossier), mesure toujours fine (points 4 et 5)."""
         import time
+        from PySide6.QtGui import QPolygonF
         from vectordrive.core.geom import circle
         from vectordrive.ui import measure3d_mode as MM
         m = M()
@@ -402,9 +403,17 @@ class Drawing(unittest.TestCase):
         self.assertGreater(abs(m.distance(far, sc.curve_els[0]).distance - 20.0), 0.005)    # le tracé n'y suffirait pas
         self.assertAlmostEqual(m.distance(far, a).distance, 20.0, delta=0.001)
         xy = np.concatenate(lines)[:, :2]
-        t = time.perf_counter()
-        polys = [MM.polygon(xy[s:s + len(ln)]) for s, ln in zip(np.cumsum([0] + [len(ln) for ln in lines[:-1]]), lines)]
-        self.assertLess(time.perf_counter() - t, 0.3)                               # 0,4 s avant, par image
+        parts = np.split(xy, np.cumsum([len(ln) for ln in lines[:-1]]))
+        took = before = math.inf
+        for _ in range(3):                                                          # tour à tour, le meilleur de 3
+            t = time.perf_counter()
+            polys = [MM.polygon(p) for p in parts]
+            took = min(took, time.perf_counter() - t)
+            t = time.perf_counter()
+            for p in parts:                                                         # avant : un objet Python par point
+                QPolygonF([QPointF(x, y) for x, y in p.tolist()])
+            before = min(before, time.perf_counter() - t)
+        self.assertLess(took, before / 2)                                           # seul : 0,025 s contre 0,12 s
         self.assertEqual((len(polys), polys[0].size()), (2000, len(lines[0])))
         self.assertAlmostEqual(polys[3][2].x(), float(lines[3][2][0]), delta=1e-12)
 

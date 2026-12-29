@@ -40,6 +40,7 @@ KEEP = 3
 #: mise à jour dont la disposition a été remise
 VERSION_KEY, RESUME_KEY, PASSED_KEY = 'mise_en_page/version', 'mise_en_page/a_reprendre', 'mise_en_page/passage'
 #: la dernière version qui a tourné avec ces réglages (écrite à chaque lancement, par toutes les versions)
+PANELS_KEY = 'mise_en_page/panneaux'                    # les panneaux présents à la dernière session (`note_panels`)
 RAN_KEY = 'nouveautes/vu'
 #: à reprendre : la disposition d'office
 OFFICE = 'office'
@@ -374,9 +375,20 @@ def index_for(win, where) -> dict | None:
     return got if got is not None else session.load_index(where)
 
 
+def note_panels(win) -> None:
+    """Les panneaux présents quand la session est relevée (`restored`) : dans les réglages, la session garde sa forme,
+    lue par les versions d'avant."""
+    from PySide6.QtWidgets import QDockWidget
+    text = '|'.join(sorted(d.objectName() for d in win.findChildren(QDockWidget)))
+    if str(win.settings.value(PANELS_KEY, '') or '') != text:
+        win.settings.setValue(PANELS_KEY, text)
+
+
 def restored(win, index: dict, ok: bool) -> None:
     """Qt a remis la disposition (`ok`) ou l'a refusée : gardée de côté. Remise : les panneaux qu'elle ne connaît pas
-    (un panneau neuf, un plugin de plus) sont notés ; les colonnes leur donnent leur onglet (`Columns._newcomers`)."""
+    (un panneau neuf, un plugin de plus) sont notés ; les colonnes leur donnent leur onglet (`Columns._newcomers`). De
+    même un panneau absent à l'enregistrement (son plugin retiré, puis remis) : Qt garde son nom, mais depuis PySide6
+    6.11 le remet seul, hors de ses onglets."""
     from PySide6.QtWidgets import QDockWidget
     if not ok:
         try:
@@ -385,7 +397,9 @@ def restored(win, index: dict, ok: bool) -> None:
             pass
         return
     raw = base64.b64decode(index['state'])
-    win._panels_unknown = [d.objectName() for d in win.findChildren(QDockWidget) if not knows(raw, d.objectName())]
+    there = [n for n in str(win.settings.value(PANELS_KEY, '') or '').split('|') if n]   # (vide : jamais noté)
+    win._panels_unknown = [n for n in (d.objectName() for d in win.findChildren(QDockWidget))
+                           if not knows(raw, n) or there and n not in there]
 
 
 def knows(state: bytes, name: str) -> bool:

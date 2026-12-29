@@ -391,6 +391,8 @@ def merge(primary: list, secondary: list) -> list:
 
 def candidate_files() -> list[str]:
     """TeTurboKey.ini des TypeEdit installés sur ce poste, le plus récent d'abord."""
+    if os.environ.get('VECTORDRIVE_NO_TYPEEDIT') == '1':     # (essais : comme sur un poste sans TypeEdit)
+        return []
     pats = [os.path.join(os.environ.get('PROGRAMDATA', 'C:/ProgramData'), 'Gravotech', 'TypeEdit_*', 'CONFIG',
                          'TeTurboKey.ini'),
             'C:/TypeEdit_*/CONFIG/TeTurboKey.ini', 'C:/TypeEdit_*/Config/TeTurboKey.ini']

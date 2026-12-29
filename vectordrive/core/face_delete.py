@@ -154,6 +154,7 @@ def _beyond(solid, gone_tris: np.ndarray, planes: list):
     return None
 
 
+@SO.told
 def apply(solid, values: dict):
     """Le volume sans les faces de `values['picks']` (de draft3d.pick_of, un par face)."""
     picks = values.get('picks') or []

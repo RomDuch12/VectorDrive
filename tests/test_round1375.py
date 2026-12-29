@@ -305,14 +305,18 @@ class Window(unittest.TestCase):
         from vectordrive.ui import progress
         w, c = self.w, self.w.canvas
         items = shapes(20000)
+        m = geom.Affine.translation(1, 0)
+        progress.AUTO_CANCEL_AFTER_MS = None
+        self.fill(shapes(20000))                         # la référence : le même déplacement, tout dans ce fil (avant)
+        w.select_all()
+        with unittest.mock.patch.object(c, '_transform_big', return_value=None):
+            _r, before = worst_gap(lambda: (c.transform_selection(m), c.repaint()))
         L = self.fill(items)
         w.select_all()
         self.assertEqual(len(c.selection), 20000)
-        m = geom.Affine.translation(1, 0)
         undo = len(w._undo)
-        progress.AUTO_CANCEL_AFTER_MS = None
         _r, gap = worst_gap(lambda: (c.transform_selection(m), c.repaint()))
-        self.assertLess(gap, ALIVE_MS, f'interface figée {gap} ms')
+        self.assertLess(gap, 0.75 * before, f'interface figée {gap} ms contre {before}')     # 0,4 à 0,5 ; avant : 1
         self.assertEqual(len(w._undo), undo + 1)
         self.assertEqual(c.last_transform, m)
         self.assertEqual(len(L.items), 20000)

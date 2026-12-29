@@ -253,6 +253,8 @@ def snapshot(win) -> dict:
                 #                                                 autre poste) ; inconnu : mémo pas repris
         snap = native.snapshot(t.doc) if keep_doc and not t.pristine() else None
         docs.append((entry, snap, list(t.toolpaths) if t.toolpaths else None))
+    from . import layout_keep
+    layout_keep.note_panels(win)
     r = win.ribbon
     return {'docs': docs, 'serial': next(_SERIAL), 'pris': time.time(),
             'written': dict(getattr(win, '_session_written', {}) or {}), 'win': win,

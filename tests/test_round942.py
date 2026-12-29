@@ -89,7 +89,8 @@ class F2(unittest.TestCase):
         d = self.w.dims
         b = d.anchor.buttons[(0.5, 0.5)]
         self.assertGreaterEqual(b.width(), 15)                              # avant : 14 px, et pâles
-        self.assertLessEqual(d.minimumSizeHint().height(), 250)             # à droite de X et Y : le panneau ne grandit pas
+        # à droite de X et Y : le panneau ne grandit pas (261 avec Qt 6.12)
+        self.assertLessEqual(d.minimumSizeHint().height(), 265)
         self.assertIn('pavé numérique', b.toolTip())
         self.assertIn('#1971c2', b.styleSheet())                            # la case choisie : pleine, à la couleur d'accent
 

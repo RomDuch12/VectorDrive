@@ -147,7 +147,7 @@ Les réglages sont sous `panneaux_colonnes/` (« colonnes/ » est celui des colo
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QDockWidget, QFrame, QGraphicsView, QGridLayout, QHBoxLayout, QLabel,
                                QMenu, QScrollArea, QSizeGrip, QSizePolicy, QSplitter, QTabBar, QToolButton, QVBoxLayout,
                                QWidget)
@@ -479,6 +479,39 @@ class Columns(QObject):
             bar.title.setText(title)
         self.dress_later()
 
+    def tab_bars(self) -> list:
+        """Les barres d'onglets des panneaux que Qt tient à jour. Depuis PySide6 6.11, une disposition remise
+        (`restoreState`) laisse l'ancienne barre, encore montrée, à côté de la neuve, avec les mêmes panneaux : y
+        déplacer un onglet plante, y lire l'ordre trompe. Vidée et cachée ici."""
+        bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+        held = [{bar.tabData(i) for i in range(bar.count())} - {None, 0} for bar in bars]
+        kept = []
+        for bar, mine in zip(bars, held):
+            if any(mine & other for other in held if other is not mine) and not self._bar_lives(bar):
+                was = bar.blockSignals(True)
+                try:
+                    while bar.count():
+                        bar.removeTab(bar.count() - 1)
+                finally:
+                    bar.blockSignals(was)
+                bar.hide()
+            else:
+                kept.append(bar)
+        return kept
+
+    def _bar_lives(self, bar) -> bool:
+        """Qt tient-il encore cette barre à jour ? Un titre faux mis à un onglet : au changement de titre annoncé à son
+        panneau, Qt remet le vrai dans sa barre à lui seulement."""
+        dock = self.dock_at(bar, 0)
+        if dock is None:
+            return True
+        text = bar.tabText(0)
+        bar.setTabText(0, '\u2063')
+        QCoreApplication.sendEvent(dock, QEvent(QEvent.Type.WindowTitleChange))
+        lives = bar.tabText(0) != '\u2063'
+        bar.setTabText(0, text)
+        return lives
+
     def dress_later(self) -> None:
         if not self._dress_due:
             self._dress_due = True
@@ -491,7 +524,7 @@ class Columns(QObject):
         self._dress_due = False
         short = self.tab_mode() == 'court'
         try:
-            bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+            bars = self.tab_bars()
         except RuntimeError:                             # fenêtre détruite entre-temps
             return
         self.order_tabs(bars)                            # l'ordre du tableau (29/11), s'il a été choisi
@@ -523,7 +556,7 @@ class Columns(QObject):
         groupe dans l'ordre de ses onglets ; puis les cachés de ces colonnes, puis les détachés, par titre."""
         pos = {}
         try:
-            bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+            bars = self.tab_bars()
         except RuntimeError:                             # fenêtre détruite entre-temps
             return []
         for bar in bars:
@@ -571,7 +604,7 @@ class Columns(QObject):
             return False
         try:
             if bars is None:
-                bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+                bars = self.tab_bars()
         except RuntimeError:                             # fenêtre détruite entre-temps
             return False
         moved = False
@@ -911,7 +944,11 @@ class Columns(QObject):
                 for d in front:                          # les onglets qui étaient devant le restent
                     d.raise_()
         hold = self._program_mate_width(dock, group)
+        joins = show and group and self._datron(dock) and dock not in self.win.tabifiedDockWidgets(group[0])
         self._quiet(do)
+        if joins and hold is None:                       # la fenêtre Programme arrive dans des onglets : à sa largeur
+            wish = min(dock.sizeHint().width(), self.win.width() // 2)   # (PySide6 6.12 la coupait en deux)
+            hold = [(dock, wish)] if dock.width() < wish else None
         self._give_width(dock, hold)
         text = prog.text_dock() if prog is not None and dock is getattr(self.win, 'dock_program', None) else None
         if text is not None and prog.split_wanted():
@@ -1655,9 +1692,8 @@ class Columns(QObject):
         sous lui y deviendrait alors un onglet)."""
         try:
             import shiboken6
-            from PySide6.QtWidgets import QTabBar
             ptr = int(shiboken6.getCppPointer(dock)[0])
-            bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+            bars = self.tab_bars()
             return any(int(bar.tabData(i) or 0) == ptr for bar in bars for i in range(bar.count()))
         except (ImportError, TypeError, ValueError, RuntimeError):
             return False
@@ -2637,7 +2673,7 @@ class Columns(QObject):
     def _bar_of(self, dock):
         """(barre d'onglets, rang) de l'onglet de `dock` ; (None, -1) : aucun."""
         try:
-            bars = self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly)
+            bars = self.tab_bars()
         except RuntimeError:
             return None, -1
         for bar in bars:
@@ -3745,7 +3781,7 @@ class Columns(QObject):
 
     # --- les onglets des panneaux ----------------------------------------------------------------------------------
     def _watch_tabs(self) -> None:
-        for bar in self.win.findChildren(QTabBar, options=Qt.FindChildOption.FindDirectChildrenOnly):
+        for bar in self.tab_bars():
             if not bar.property('vd_columns'):
                 bar.setProperty('vd_columns', True)
                 bar._vd_glow = TabGlow(bar, self)        # leur taille, leur dessin, leur survol (19/12)

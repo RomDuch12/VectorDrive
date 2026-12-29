@@ -281,10 +281,10 @@ def _sweep(sections: list, closed: bool):
     p0, p1, p2 = verts[tris[:, 0]], verts[tris[:, 1]], verts[tris[:, 2]]
     if float((p0 * np.cross(p1, p2)).sum()) < 0.0:
         tris = tris[:, ::-1]
-    man = M.Manifold(M.Mesh(vert_properties=np.asarray(verts, dtype=np.float32), tri_verts=tris))
-    if man.status() != M.Error.NoError:
-        raise EdgeBlendError('rayon trop grand pour cette arête : le balayage se recoupe')
-    return man
+    try:
+        return M.Manifold(M.Mesh(vert_properties=np.asarray(verts, dtype=np.float32), tri_verts=tris))
+    except M.ManifoldError as ex:
+        raise EdgeBlendError('rayon trop grand pour cette arête : le balayage se recoupe') from ex
 
 
 def _radii(ch: Chain, r0: float, r1: float, count: int) -> list:
@@ -434,6 +434,7 @@ def _corners(chosen: list, r: float) -> list:
     return cutters
 
 
+@SO.told
 def apply(solid, values: dict):
     """Le volume avec ses congés ou chanfreins. `values` : kind ('fillet' ou 'chamfer'), radius,
     radius_end (0 : constant), picks (un point sur chaque arête)."""

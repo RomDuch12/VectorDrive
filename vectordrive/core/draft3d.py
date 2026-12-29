@@ -319,6 +319,7 @@ def self_crossing(out: np.ndarray, t: np.ndarray, moved: np.ndarray, real: np.nd
     return False
 
 
+@SO.told
 def finish(solid, out: np.ndarray, worst: float, face_of: np.ndarray, real: np.ndarray):
     """Le volume aux sommets déplacés, ou un refus.
 

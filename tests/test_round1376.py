@@ -36,7 +36,8 @@ DRIVE = 'Q:'                                             # lecteur réseau simul
 UNC = r'\\srv\part'                                      # son nom UNC (WNetGetConnectionW simulé)
 DELAY = 3.0                                              # s : une question au partage éteint (Windows : 20 à 60 s)
 SLOW = 1.2                                               # s : une question au partage vivant mais lent
-LAG = 1.5                                                # s : retard admis du minuteur de 50 ms (poste chargé)
+LAG = 2.3                                                # s : retard admis du minuteur de 50 ms, hors calcul (poste
+#                                                          chargé : 1,2 vu) — sous DELAY et sous deux fois SLOW
 TITLE_UNKNOWN = 'Fichier impossible à vérifier'
 TITLE_CHANGED = 'Fichier modifié par un autre programme'
 
@@ -201,12 +202,18 @@ class Vivant(_Share):
         return ps + [self._wrap(builtins, 'open'), self._wrap(io, 'open')]
 
 
+def idle() -> float:
+    """Horloge arrêtée pendant que ce fil calcule (une fenêtre construite sur un poste chargé) : seule l'attente compte,
+    celle d'une réponse du partage dure au moins DELAY."""
+    return time.perf_counter() - time.thread_time()
+
+
 def lag(fn):
-    """(retard max du minuteur de 50 ms pendant fn, résultat) : fn lancée depuis la boucle d'événements."""
-    gaps, last, done, res = [0.0], [time.perf_counter()], [], []
+    """(retard max du minuteur de 50 ms pendant fn, hors calcul, résultat) : fn lancée depuis la boucle d'événements."""
+    gaps, last, done, res = [0.0], [idle()], [], []
 
     def tick():
-        now = time.perf_counter()
+        now = idle()
         gaps.append(now - last[0])
         last[0] = now
     t = QTimer()
@@ -219,7 +226,7 @@ def lag(fn):
         except BaseException as ex:                      # noqa: BLE001 — rendue à l'essai
             res.append(ex)
         done.append(1)
-    last[0] = time.perf_counter()
+    last[0] = idle()
     t.start()
     QTimer.singleShot(0, lambda: go())
     loop = QEventLoop()
@@ -278,10 +285,13 @@ class Netguard(unittest.TestCase):
             if isinstance(outcome, BaseException):
                 raise outcome
             return outcome
+        others = set(threading.enumerate())              # des fils d'essais d'avant peuvent encore attendre
         self.assertIs(netguard.probe(slow, DRIVE + r'\x', netguard.UNKNOWN, wait=0.1), netguard.UNKNOWN)
         self.assertTrue(netguard.is_down(DRIVE + r'\x'))
+        asks = [t for t in threading.enumerate() if t.name == 'chemin-reseau' and t not in others]
+        self.assertEqual(len(asks), 1)
         gate.set()
-        time.sleep(0.3)
+        asks[0].join(10)                                 # la réponse est rangée avant la fin du fil
         return netguard.is_down(DRIVE + r'\x')
 
     def test_reponse_tardive_quelconque_rend_le_partage(self):

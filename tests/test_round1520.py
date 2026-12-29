@@ -19,10 +19,20 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CLICKS = """
 import gc, os, sys, time
 import tests
-from PySide6.QtCore import QEventLoop, Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QListWidget, QVBoxLayout
-app = QApplication([])
+class App(QApplication):
+    def notify(self, to, ev):                            # « pendant » : tant que Qt remet le double clic
+        if ev.type() != QEvent.Type.MouseButtonDblClick:
+            return super().notify(to, ev)
+        clicking[0] += 1
+        try:
+            return super().notify(to, ev)
+        finally:
+            clicking[0] -= 1
+
+app = App([])
 from vectordrive.ui import resources
 resources.collect_here()
 during, clicking, held, laps = [], [0], {}, []
@@ -48,10 +58,9 @@ def click():
     held['w'] = w = Window()
     w.show()
     at = w.list.viewport().mapTo(w, w.list.visualItemRect(w.list.item(1)).center())
-    handle, clicking[0] = w.windowHandle(), 1
+    handle = w.windowHandle()
     del w
     QTest.mouseDClick(handle, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
-    clicking[0] = 0
     QTimer.singleShot(50, click if len(laps) < 3 else app.quit)
 
 QTimer.singleShot(0, click)

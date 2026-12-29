@@ -2186,10 +2186,17 @@ class View3D(QOpenGLWidget):
         if ev.type() in (QEvent.Type.ShortcutOverride, QEvent.Type.KeyPress, QEvent.Type.KeyRelease) \
                 and ev.key() == Qt.Key.Key_E and self._rect_key(ev):
             return True
-        if ev.type() == QEvent.Type.ShortcutOverride and self._own_key(ev):
+        if ev.type() == QEvent.Type.ShortcutOverride and (self._own_key(ev) or self._own_escape(ev)):
             ev.accept()
             return True
         return super().event(ev)
+
+    def _own_escape(self, ev) -> bool:
+        """Échap avec un geste, une mesure ou un choix en cours : pour `keyPressEvent`, pas pour la commande « Sélection »
+        (même touche), qui la prenait depuis Qt 6.11."""
+        return ev.key() == Qt.Key.Key_Escape and (
+            self._rect is not None or self._grab is not None and self._press is not None or self.measure3d is not None
+            or bool(self.sel_faces or self.sel_loops or self.sel_items or self.picks))
 
     @staticmethod
     def _own_key(ev) -> bool:

@@ -25,10 +25,12 @@ def box():
 
 
 def wall_pick(solid, normal):
-    """La face dont la normale est celle-ci."""
+    """La face dont la normale est celle-ci ; plusieurs : la plus avancée (l'ordre des faces change avec Manifold)."""
     faces = DR._faces(solid)
     tris, face_of, nrm = faces
-    k = np.flatnonzero(nrm @ np.array(normal, dtype=float) > 0.999)[0]
+    way = np.array(normal, dtype=float)
+    ks = np.flatnonzero(nrm @ way > 0.999)
+    k = ks[np.argmax((tris[ks] @ way).max(axis=1).round(6))]
     return DR.pick_of(solid, int(face_of[k]), faces)
 
 

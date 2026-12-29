@@ -20,7 +20,10 @@ class FakeProc:
         pathlib.Path(env['TMP'], 'trace.txt').write_text('x')       # un essai qui laisse un fichier
         stdout.write('Ran 1 test in 0.001s\nOK\n')
 
-    def wait(self):
+    def poll(self):
+        return 0
+
+    def wait(self, timeout=None):
         return 0
 
 
@@ -29,7 +32,8 @@ class TestScratch(unittest.TestCase):
         FakeProc.seen = []
         with mock.patch.object(TP.subprocess, 'Popen', FakeProc):
             self.assertEqual(TP.main(['--processus', '2']), 0)
-        self.assertEqual(len(FakeProc.seen), 2)
+        self.assertEqual(len(FakeProc.seen), min(TP.PIECES, len(TP.modules())))       # un processus par morceau
+        self.assertEqual(len({env['TMP'] for env in FakeProc.seen}), len(FakeProc.seen))   # chacun son dossier
         tmp = FakeProc.seen[0]['TMP']
         self.assertEqual(FakeProc.seen[0]['TEMP'], tmp)
         self.assertIn('vd_essais_', tmp)

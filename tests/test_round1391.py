@@ -671,12 +671,13 @@ class DeleteWindow(Win):
         self.c.doc.layers[0].items.clear()
         big = smooth(random.Random(5), 300, 50, .05)
         self.put(big)
-        for n in (60, 150):
+        took = {60: [], 150: []}
+        for n, k0 in ((n, k0) for n in took for k0 in (10, 11, 12)):     # le meilleur de 3, jamais les mêmes points
             self.enter(self.shape())
-            self.pick({(0, k) for k in range(10, 10 + n)})
+            self.pick({(0, k) for k in range(k0, k0 + n)})
             t = time.perf_counter()
             self.suppr()
-            self.assertLess(time.perf_counter() - t, 0.5, n)
+            took[n].append(time.perf_counter() - t)
             self.assertEqual((N.node_count(self.cont()), set(offs(self.cont()))), (300 - n, set(offs(big))))
             after = self.shape().path
             self.w.undo()
@@ -684,6 +685,7 @@ class DeleteWindow(Win):
             self.w.redo()
             self.assertEqual(self.shape().path, after)
             self.w.undo()
+        self.assertLess(max(min(t) for t in took.values()), 0.5, took)   # seul : 0,02 s ; 12,7 s pour 150 points avant
 
     def test_open_end_says_its_off_curve_points_go(self):
         """Contre-vérification du 17/12 : au bout d'un contour ouvert, les points hors courbe du segment de bout

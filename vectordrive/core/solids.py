@@ -52,7 +52,23 @@ def _m():
         import manifold3d
     except ImportError as ex:                            # pragma: no cover — installé avec VectorDrive
         raise SolidError('module manifold3d absent : volumes 3D indisponibles') from ex
+    if not hasattr(manifold3d, 'ManifoldError'):         # avant la 4.0 : d'autres noms, d'autres règles
+        raise SolidError('module manifold3d trop ancien (4.0 au moins) : volumes 3D indisponibles')
     return manifold3d
+
+
+def told(fn):
+    """`fn`, dont une erreur de Manifold devient un `SolidError` : depuis la 4.0, un calcul impossible lève
+    `ManifoldError` au lieu de rendre un volume vide."""
+    @functools.wraps(fn)
+    def call(*args, **kw):
+        try:
+            return fn(*args, **kw)
+        except Exception as ex:                          # noqa: BLE001 — une autre erreur : telle quelle
+            if isinstance(ex, SolidError) or not isinstance(ex, _m().ManifoldError):
+                raise
+            raise SolidError(f'volume impossible : {ex}') from ex
+    return call
 
 
 def available() -> bool:
@@ -77,19 +93,24 @@ class Solid:
         M = _m()
         mesh = M.Mesh(vert_properties=np.asarray(self.verts, dtype=np.float32),
                       tri_verts=np.asarray(self.tris, dtype=np.uint32))
-        man = M.Manifold(mesh)
-        if man.status() != M.Error.NoError:
-            raise SolidError(f'maillage non fermé : {man.status()}')
+        try:
+            man = M.Manifold(mesh)
+        except M.ManifoldError as ex:
+            raise SolidError(f'maillage non fermé : {ex}') from ex
         # la relecture en simple précision fond parfois un éclat et déforme la pièce, sans erreur (26/12 : 58 mm³ d'un
         # chanfrein) : le volume des triangles rangés fait foi, la double précision le retrouve
         v = np.asarray(self.verts, dtype=np.float64)
         (ax, ay, az), (bx, by, bz), (cx, cy, cz) = ((v - v[:1])[np.asarray(self.tris)[:, k]].T for k in range(3))
         volume = float((ax * (by * cz - bz * cy) + ay * (bz * cx - bx * cz) + az * (bx * cy - by * cx)).sum()) / 6.0
         gap = abs(man.volume() - volume)
-        if gap > 1e-6 and gap > 2.0 * man.get_tolerance() * man.surface_area():
-            exact = M.Manifold(M.Mesh64(vert_properties=np.asarray(self.verts, dtype=np.float64),
-                                        tri_verts=np.asarray(self.tris, dtype=np.uint64)))
-            if exact.status() == M.Error.NoError and abs(exact.volume() - volume) < gap:
+        tol = man.get_precision() * float(np.abs(v).max(initial=0.0))    # la précision est relative à l'encombrement
+        if gap > 1e-6 and gap > 2.0 * tol * man.surface_area():
+            try:
+                exact = M.Manifold(M.Mesh64(vert_properties=np.asarray(self.verts, dtype=np.float64),
+                                            tri_verts=np.asarray(self.tris, dtype=np.uint64)))
+            except M.ManifoldError:
+                return man
+            if abs(exact.volume() - volume) < gap:
                 return exact
         return man
 
@@ -199,6 +220,7 @@ def _solid(man, name: str) -> Solid:
 
 
 # --- primitives -------------------------------------------------------------------------
+@told
 def box(x0: float, y0: float, z0: float, dx: float, dy: float, dz: float) -> Solid:
     """Pavé d'un coin (x0, y0, z0) et de ses côtés (signés)."""
     M = _m()
@@ -209,6 +231,7 @@ def box(x0: float, y0: float, z0: float, dx: float, dy: float, dz: float) -> Sol
     return _solid(man, 'Pavé')
 
 
+@told
 def wedge(x0: float, y0: float, z0: float, dx: float, dy: float, dz: float) -> Solid:
     """Coin : pavé coupé en biais, pleine hauteur sur le bord x0, nul sur
     le bord x0 + dx (comme WEDGE)."""
@@ -222,6 +245,7 @@ def wedge(x0: float, y0: float, z0: float, dx: float, dy: float, dz: float) -> S
     return _solid(man.translate((min(x0, x0 + dx), min(y0, y0 + dy), min(z0, z0 + dz))), 'Coin')
 
 
+@told
 def cylinder(cx: float, cy: float, z0: float, r: float, h: float, r_top: float | None = None,
              segments: int = SEGMENTS) -> Solid:
     """Cylindre (ou tronc de cône si `r_top` diffère) d'axe vertical."""
@@ -250,12 +274,14 @@ def _ball_at_zero(r: float, segments: int):
     return man
 
 
+@told
 def sphere(cx: float, cy: float, cz: float, r: float, segments: int = SEGMENTS) -> Solid:
     if r <= 0:
         raise SolidError('rayon nul')
     return _solid(_ball_at_zero(float(r), segments).translate((cx, cy, cz)), 'Sphère')
 
 
+@told
 def pyramid(cx: float, cy: float, z0: float, sides: int, r: float, h: float, r_top: float = 0.0,
             inscribed: bool = True, angle: float = 90.0) -> Solid:
     """Pyramide (ou tronc) à `sides` côtés ; `r` : rayon du cercle
@@ -274,6 +300,7 @@ def pyramid(cx: float, cy: float, z0: float, sides: int, r: float, h: float, r_t
     return _solid(man.translate((cx, cy, z0)), 'Pyramide')
 
 
+@told
 def torus(cx: float, cy: float, cz: float, R: float, r: float, segments: int = SEGMENTS) -> Solid:
     """Tore d'axe vertical : rayon `R` (centre du tube), rayon du tube `r`."""
     M = _m()
@@ -286,6 +313,7 @@ def torus(cx: float, cy: float, cz: float, R: float, r: float, segments: int = S
 
 
 # --- depuis la 2D -----------------------------------------------------------------------
+@told
 def region(path, tol: float = 0.02):
     """Contours fermés d'un tracé (core.geom.Path) → section Manifold
     (règle pair-impair : les trous restent des trous)."""
@@ -301,9 +329,10 @@ def region(path, tol: float = 0.02):
             polys.append(pts)
     if not polys:
         raise SolidError('aucun contour fermé')
-    return M.CrossSection(polys, M.FillRule.EvenOdd)
+    return M.CrossSection.even_odd(polys)
 
 
+@told
 def extrude(path, height: float, z0: float = 0.0, taper_deg: float = 0.0, tol: float = 0.02) -> Solid:
     """Les contours fermés de `path` tirés de `height` (négatif : vers le
     bas) ; `taper_deg` : angle de dépouille (positif : les flancs rentrent,
@@ -378,6 +407,7 @@ def extrude_between(path, lo: float, hi: float, z0: float = 0.0, taper_deg: floa
     return extrude(path, hi - lo, z0 + lo, 0.0, tol)
 
 
+@told
 def revolve(path, axis=((0.0, 0.0), (0.0, 1.0)), angle: float = 360.0, start: float = 0.0,
             segments: int = SEGMENTS, tol: float = 0.02) -> Solid:
     """Les contours fermés de `path` (dans le plan du dessin) tournés
@@ -404,7 +434,8 @@ def revolve(path, axis=((0.0, 0.0), (0.0, 1.0)), angle: float = 360.0, start: fl
     if abs(sweep) < 1e-6:
         raise SolidError('angle nul')
     n = max(3, int(round(segments * abs(sweep) / 360.0)))
-    man = M.Manifold.revolve(rot, n, abs(sweep))         # autour de Z local : (x, y) → (r, z)
+    # `n` divisions pour cet angle : un nombre seul vaudrait pour le tour complet (Manifold 4)
+    man = M.Manifold.revolve(rot, M.CircularQuality.for_divisions(n, abs(sweep)), abs(sweep))   # Z local : (r, z)
     if sweep < 0:
         man = man.mirror((0, 1, 0))
     if start:
@@ -422,6 +453,7 @@ def revolve(path, axis=((0.0, 0.0), (0.0, 1.0)), angle: float = 360.0, start: fl
 
 
 # --- booléens ---------------------------------------------------------------------------
+@told
 def boolean(op: str, solids: list) -> Solid:
     """'union' de tous, 'subtract' : le premier moins les autres,
     'intersect' : la partie commune à tous."""
@@ -466,13 +498,14 @@ KEY = 'solide'
 _decoded: dict = {}
 
 
+@told
 def silhouette(s: Solid):
     """Contour vu de dessus (core.geom.Path de segments droits)."""
     from .geom import Contour, Line, Path
     M = _m()
     if s.is_empty():
         return Path([])
-    cs = M.CrossSection(s.manifold().project().to_polygons(), M.FillRule.Positive)
+    cs = M.CrossSection(s.manifold().project().to_polygons())
     out = []
     for poly in cs.to_polygons():
         pts = [tuple(map(float, q)) for q in poly]
@@ -589,6 +622,7 @@ def to_model(solids: list, name: str = 'Volumes', edges: bool = True):
 
 
 # --- maillages, reliefs -----------------------------------------------------------------
+@told
 def from_triangles(T, name: str = 'Volume', tol: float = 1e-6) -> Solid:
     """Triangles (n, 3, 3) — un STL — en volume : sommets fusionnés ;
     SolidError si le maillage n'est pas fermé."""
@@ -742,6 +776,7 @@ def mirror_z(z: float = 0.0) -> np.ndarray:
     return m
 
 
+@told
 def split(s: Solid, normal, offset: float) -> tuple:
     """Coupe par le plan n·p = offset (SLICE) : (côté de la normale, autre
     côté), None pour un côté vide."""
@@ -768,6 +803,7 @@ def line_plane(a, b) -> tuple:
     return (nx, ny, 0.0), nx * float(a[0]) + ny * float(a[1])
 
 
+@told
 def section(s: Solid, z: float):
     """Section horizontale à la hauteur z (SECTION) : core.geom.Path."""
     from .geom import Contour, Line, Path
@@ -794,11 +830,13 @@ def flatshot(s: Solid, view: str = 'dessus'):
     return silhouette(s if view == 'dessus' else s.transformed(m))
 
 
+@told
 def components(s: Solid) -> list:
     """Corps disjoints d'un volume (SEPARATE)."""
     return [Solid.from_manifold(m, s.name, s.color) for m in s.manifold().decompose() if not m.is_empty()]
 
 
+@told
 def boundary_cells(solids: list, pieces: bool = True, cavities: bool = False) -> list:
     """Cellules délimitées par les volumes (BOUNDARY FILL, d'après
     SolidCraft) : chaque morceau d'un seul tenant dans certains volumes et
@@ -840,6 +878,7 @@ def boundary_cells(solids: list, pieces: bool = True, cavities: bool = False) ->
     return out
 
 
+@told
 def interference(solids: list) -> list:
     """Volumes communs à chaque paire (INTERFERE) : [(i, j, volume commun)]."""
     out = []
@@ -878,6 +917,7 @@ def _closest_vertices(a: Solid, b: Solid, chunk: int = 2048) -> tuple:
     return tuple(float(v) for v in pa), tuple(float(v) for v in pb)
 
 
+@told
 def clearance(solids: list, gap: float = 0.0, min_volume: float = 0.01, tolerance: float = 1e-6) -> dict:
     """Jeu entre volumes (SolidCraft : inspect.clearance) : paires qui se
     chevauchent (volume commun > `min_volume`), en contact, ou plus proches
@@ -1045,6 +1085,7 @@ def _deviation(points, weights, T, tol: float) -> dict:
             'beyond_area': float(weights[d > tol].sum()), 'area': float(weights.sum())}
 
 
+@told
 def compare(a: Solid, b: Solid, tolerance: float = 0.01, spacing: float = 0.5, max_points: int = 12_000) -> dict:
     """Deux versions d'une pièce posées l'une sur l'autre (SolidCraft :
     inspect.compare) : écarts de la surface de a à celle de b et l'inverse
@@ -1156,6 +1197,7 @@ def _stations(path_contour, tol: float):
     return pts[keep], closed
 
 
+@told
 def sweep(path_contour, profile, z: float = 0.0, twist: float = 0.0, scale_end: float = 1.0,
           base=None, tol: float = 0.05) -> Solid:
     """Balayage (SWEEP) : le profil (formes fermées, trous compris) dressé
@@ -1234,6 +1276,7 @@ def _resample(pts: np.ndarray, n: int) -> np.ndarray:
     return np.column_stack([np.interp(t, d, Q[:, 0]), np.interp(t, d, Q[:, 1])])
 
 
+@told
 def loft(contours: list, zs: list, smooth: bool = False, samples: int = 0, tol: float = 0.05) -> Solid:
     """Lissage entre sections (LOFT) : des contours fermés du plan, chacun
     posé à sa hauteur (zs), reliés dans l'ordre ; `smooth` : passage
@@ -1304,6 +1347,7 @@ def _shrink(man, r: float, segments: int = 16):
     return man - _grow(big - man, r, segments)
 
 
+@told
 def offset(s: Solid, d: float, segments: int = 16) -> Solid:
     """Volume décalé de d (positif : grossi, arêtes arrondies ; négatif :
     aminci)."""
@@ -1318,6 +1362,7 @@ def offset(s: Solid, d: float, segments: int = 16) -> Solid:
 SHELL_SIDES = ('+z', '-z', '-x', '+x', '-y', '+y')
 
 
+@told
 def shell(s: Solid, thickness: float, open_top: bool = False, segments: int = 16, open_sides=(),
           direction: str = 'inside') -> Solid:
     """Coque (SOLIDEDIT › Coque ; SolidCraft : solid.shell) : le volume
@@ -1353,6 +1398,7 @@ def shell(s: Solid, thickness: float, open_top: bool = False, segments: int = 16
     return r
 
 
+@told
 def round_edges(s: Solid, radius: float, concave: bool = False, segments: int = 16) -> Solid:
     """Arêtes vives arrondies au rayon donné (FILLETEDGE, toutes à la fois) :
     les arêtes saillantes (aminci puis regrossi) ; `concave` : les arêtes
@@ -1382,10 +1428,14 @@ def presspull(s: Solid, path, height: float, z0: float | None = None, tol: float
     return boolean('union' if height > 0 else 'subtract', [s, tool])
 
 
+@told
 def smooth(s: Solid, steps: int = 2, sharp_angle: float = 52.5) -> Solid:
     """Maillage lissé (MESHSMOOTH) : chaque arête coupée en `steps`, les
     arêtes plus vives que `sharp_angle` gardées."""
-    man = s.manifold().smooth_out(float(sharp_angle)).refine(max(1, int(steps)))
+    man = s.manifold()
+    if int(steps) > 1:
+        man = man.calculate_normals(float(sharp_angle)).smooth_by_normals().refine(int(steps))
+        man = man.set_properties(0, lambda at, old: ())  # les normales ôtées : un seul sommet par point
     r = _solid(man, s.name)
     r.color = s.color
     return r
@@ -1457,6 +1507,7 @@ def _helix(section, cx: float, cy: float, z0: float, pitch: float, turns: float,
     return _closed_solid(V, T, name)
 
 
+@told
 def coil(cx: float, cy: float, z0: float, diameter: float, pitch: float, turns: float, size: float,
          square: bool = False, position: int = 0, start: float = 0.0, left: bool = False) -> Solid:
     """Ressort (COIL) d'axe vertical en (cx, cy), posé sur Z0 : section ronde
@@ -1518,6 +1569,7 @@ def _thread_groove(cx: float, cy: float, d: float, p: float, z0: float, z1: floa
     return _helix(sec, cx, cy, s0, p, (s1 - s0) / p, per_turn, left, name='Filet')
 
 
+@told
 def threaded_rod(cx: float, cy: float, z0: float, length: float, designation: str = 'M8', left: bool = False,
                  chamfer: bool = True) -> Solid:
     """Tige filetée d'axe vertical en (cx, cy), de Z0 à Z0 + longueur :
@@ -1537,6 +1589,7 @@ def threaded_rod(cx: float, cy: float, z0: float, length: float, designation: st
     return _solid(blank - groove.manifold(), f'Tige filetée {format_metric(d, p)}')
 
 
+@told
 def tapped_hole(s: Solid, cx: float, cy: float, designation: str = 'M8', depth: float = 10.0,
                 through: bool = False, top: float | None = None, left: bool = False) -> Solid:
     """Taraudage d'axe vertical en (cx, cy) dans le volume `s`, depuis `top`
@@ -1602,6 +1655,7 @@ def _all_cut(s: Solid, jobs: list, tools, one) -> Solid:
     return out
 
 
+@told
 def tapped_holes(s: Solid, jobs: list) -> Solid:
     """`tapped_hole(s, cx, cy, designation, depth, through, None, left)` pour chaque travail
     (cx, cy, désignation, profondeur, débouchant, à gauche)."""
@@ -1609,6 +1663,7 @@ def tapped_holes(s: Solid, jobs: list) -> Solid:
                     lambda s, x, y, des, depth, through, left: tapped_hole(s, x, y, des, depth, through, None, left))
 
 
+@told
 def holes(s: Solid, jobs: list) -> Solid:
     """`hole(s, *job)` pour chaque travail."""
     return _all_cut(s, jobs, lambda zb, zt, *job: [_hole_tool(zb, zt, *job)], hole)
@@ -1629,6 +1684,7 @@ def _revolved(prof, cx: float, cy: float, z0: float, segments: int = SEGMENTS):
     return M.Manifold.revolve(M.CrossSection([P]), segments).translate((cx, cy, z0))
 
 
+@told
 def hole(s: Solid, cx: float, cy: float, diameter: float, depth: float | None = None, kind: str = 'simple',
          point: bool = False, tip_angle: float = 118.0, cb_diameter: float = 0.0, cb_depth: float = 0.0,
          cs_diameter: float = 0.0, cs_angle: float = 90.0, top: float | None = None) -> Solid:
@@ -1793,6 +1849,7 @@ def bounding(solids: list, margin: float = 0.0, shape: str = 'pave') -> Solid:
 
 
 # --- nervure, bossage (d'après SolidCraft) ----------------------------------------------
+@told
 def top_at(s: Solid, x: float, y: float, eps: float = 1e-3):
     """Z du dessus de la matière du volume au point (x, y) du plan (le
     premier point touché en descendant d'en haut), ou None s'il n'y a pas de
@@ -1806,6 +1863,7 @@ def top_at(s: Solid, x: float, y: float, eps: float = 1e-3):
     return float(hit.bounding_box()[5])
 
 
+@told
 def rib(s: Solid, path_contour, thickness: float, top: float | None = None, extend: bool = True,
         tol: float = 0.05) -> Solid:
     """Nervure (RIB, WEB) : mur d'épaisseur `thickness` centré sur un trait
@@ -1841,6 +1899,7 @@ def rib(s: Solid, path_contour, thickness: float, top: float | None = None, exte
     return out
 
 
+@told
 def boss(s: Solid, x: float, y: float, diameter: float, height: float, hole_diameter: float = 0.0,
          hole_depth: float = 0.0, draft: float = 0.0, ribs: int = 0, rib_thickness: float = 0.0,
          rib_length: float = 0.0, rib_offset: float = 0.0, z0: float | None = None) -> Solid:
@@ -1904,6 +1963,7 @@ def lying_cylinder(s: Solid, tol: float = 0.01):
     return None
 
 
+@told
 def wrap_emboss(s: Solid, path, depth: float, deboss: bool = False, axis: str = 'auto', radius: float = 0.0,
                 tol: float = 0.02) -> Solid:
     """Relief (EMBOSS) ou gravure des contours fermés de `path`, dessinés
@@ -2030,6 +2090,7 @@ def _plastic_bite(size: float) -> float:
     return min(max(size * 0.05, 1e-3), 0.5)
 
 
+@told
 def lip(s: Solid, width: float, height: float, groove: bool = False, gap: float = 0.0,
         outside: bool = False) -> Solid:
     """Lèvre (LIP : bande levée de `height`) ou rainure (GROOVE : bande
@@ -2078,6 +2139,7 @@ def lip(s: Solid, width: float, height: float, groove: bool = False, gap: float 
     return r
 
 
+@told
 def snap_fit(x: float, y: float, z0: float, length: float, thickness: float, width: float, catch_depth: float,
              catch_length: float, angle: float = 0.0, base_height: float = 0.0, join: bool = False) -> Solid:
     """Clip (SNAP FIT) : bras vertical en porte-à-faux de `length` au-dessus
@@ -2260,6 +2322,7 @@ def sheet_section(path_contour, thickness: float, radius: float, left: bool = Tr
     return ring
 
 
+@told
 def sheet(path_contour, thickness: float, height: float, radius: float, left: bool = True, z: float = 0.0,
           tol: float = 0.02, hems=(0.0, 0.0), gap: float = 0.0) -> Solid:
     """Tôle pliée (CONTOUR FLANGE) debout, haute de `height` à partir de Z,
@@ -2348,6 +2411,7 @@ def _tray_base(contour, thickness: float, height: float, radius: float):
     return Q
 
 
+@told
 def tray(contour, thickness: float, height: float, radius: float, z: float = 0.0, tol: float = 0.02) -> Solid:
     """Bac en tôle (SHEET BASE + EDGE FLANGE) : fond plat à Z dans le
     contour (convexe, traits droits) et, sur chaque côté, un bord tombé
@@ -2439,6 +2503,7 @@ def _fold_map(P, n, d, s0, ba, th, t, r, k, down):
     return np.column_stack([(s0 + X)[:, None] * n + v[:, None] * d, Z])
 
 
+@told
 def sheet_fold(path, lines, thickness: float, radius: float, angle: float = 90.0, k_factor: float = 0.44,
                position: str = 'axe', down: bool = False, z: float = 0.0, tol: float = 0.02) -> Solid:
     """Tôle plate pliée le long de traits (SHEET FOLD, d'après SolidCraft) :
@@ -2484,7 +2549,7 @@ def sheet_fold(path, lines, thickness: float, radius: float, angle: float = 90.0
     def strip(f, s0, w):
         n, d, vc = f['n'], f['d'], centre @ f['d']
         q = [s0 * n + (vc - R) * d, (s0 + w) * n + (vc - R) * d, (s0 + w) * n + (vc + R) * d, s0 * n + (vc + R) * d]
-        return M.CrossSection([np.array(q)], M.FillRule.EvenOdd)
+        return M.CrossSection.even_odd([np.array(q)])
 
     dl = min(0.01, ba / 10)
 

@@ -4039,6 +4039,11 @@ class Canvas(QWidget):
                 and self.tool_obj.wants_key(ev):
             ev.accept()
             return True
+        # Échap avec la flèche : pour `keyPressEvent` (marqueurs, geste en cours, sélection vidée) — depuis Qt 6.11,
+        # la commande « Sélection » (même touche) la prenait
+        if ev.type() == QEvent.Type.ShortcutOverride and ev.key() == Qt.Key.Key_Escape and self.tool == 'select':
+            ev.accept()
+            return True
         # Tab change le focus avant keyPressEvent : un outil qui le veut (type
         # de cote) le reçoit ici
         if ev.type() == QEvent.Type.KeyPress and ev.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab) \

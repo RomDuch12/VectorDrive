@@ -45,6 +45,15 @@ def _circle(a, m, b):
     return ux, uy
 
 
+def slice_sum(a: np.ndarray) -> float:
+    """La somme de `a` par tranches de 8192, comme numpy jusqu'à la 2.2 et comme le moteur natif : depuis la 2.3,
+    `sum()` ne découpe plus et peut différer au dernier chiffre."""
+    s = 0.0
+    for i in range(0, len(a), 8192):
+        s += float(a[i:i + 8192].sum())
+    return s
+
+
 def arc_of(P: np.ndarray, tol: float):
     """(cx, cy, horaire ?) de l'arc qui suit les points P (k, 2), ou None :
     cercle par le premier, le milieu et le dernier point ; tous les points à
@@ -65,7 +74,7 @@ def arc_of(P: np.ndarray, tol: float):
     da = (da + math.pi) % (2 * math.pi) - math.pi        # pas d'angle dans ]−π, π]
     if not ((da > 1e-12).all() or (da < -1e-12).all()):
         return None
-    if abs(float(da.sum())) > MAX_SWEEP:
+    if abs(slice_sum(da)) > MAX_SWEEP:
         return None
     e = np.abs(r - R)                                     # écart des sommets ; flèche de chaque segment
     if float((np.maximum(e[:-1], e[1:]) + R * (1.0 - np.cos(np.abs(da) / 2.0))).max()) > tol:

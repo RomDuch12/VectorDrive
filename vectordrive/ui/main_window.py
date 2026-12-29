@@ -147,12 +147,19 @@ class DimensionsPanel(QWidget):
         self._loading = False
         # Entrée (valeur appliquée) ou Échap : retour au plan de travail, pour que
         # les flèches et Ctrl+C / Ctrl+V agissent de nouveau sur le dessin
-        from PySide6.QtGui import QKeySequence, QShortcut
         for sb in list(self.fields.values()) + list(self.pct.values()) + [self.rot, self.scale]:
             sb.lineEdit().returnPressed.connect(win._back_to_canvas)
-            esc = QShortcut(QKeySequence('Esc'), sb)
-            esc.setContext(Qt.ShortcutContext.WidgetShortcut)
-            esc.activated.connect(win._back_to_canvas)
+            sb.installEventFilter(self)
+
+    def eventFilter(self, obj, ev) -> bool:                       # noqa: N802 — API Qt
+        """Échap dans un champ : retour au dessin (un raccourci du champ serait en conflit avec « Sélection »)."""
+        if ev.type() == QEvent.Type.ShortcutOverride and ev.key() == Qt.Key.Key_Escape:
+            ev.accept()
+            return True
+        if ev.type() == QEvent.Type.KeyPress and ev.key() == Qt.Key.Key_Escape:
+            self.win._back_to_canvas()
+            return True
+        return super().eventFilter(obj, ev)
 
     def showEvent(self, ev) -> None:
         """Montré : à jour (en Mode Point, le panneau caché ne suit pas chaque mouvement d'un point)."""
@@ -515,6 +522,37 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
         if self.settings.value('maj/auto', 'false') in (True, 'true'):
             QTimer.singleShot(4000, self, lambda: self._after_reopening(self._startup_update_check))
         QTimer.singleShot(1500, self, lambda: self._after_reopening(self._auto_news))     # (15/12) après la reprise
+
+    def tabifyDockWidget(self, first, second) -> None:           # noqa: N802 (API Qt)
+        """`second` mis en onglet avec `first`. Depuis PySide6 6.12, rien ne se passe s'il est déjà dans d'autres
+        onglets : il en est sorti d'abord, montré ou caché comme il était, sans que ses commandes réagissent."""
+        others = self.tabifiedDockWidgets(second)
+        if others and first not in others:
+            hidden, act = second.isHidden(), second.toggleViewAction()
+            was = second.blockSignals(True), act.blockSignals(True)
+            try:
+                self.removeDockWidget(second)
+                super().tabifyDockWidget(first, second)
+                second.setVisible(not hidden)
+            finally:
+                second.blockSignals(was[0])
+                act.blockSignals(was[1])
+            return
+        super().tabifyDockWidget(first, second)
+
+    def restoreState(self, state, version: int = 0) -> bool:     # noqa: N802 (API Qt)
+        """La disposition remise sans toucher aux panneaux rangés dans un groupe (`Columns`) : Qt garde leur nom à leur
+        ancienne place et, depuis PySide6 6.11, va les y chercher et les sort du groupe — leur nom lui est caché."""
+        cols = getattr(self, 'columns', None)
+        away = [(d, d.objectName()) for d in (cols.docks() if cols is not None else ())
+                if getattr(d, '_vd_in_group', None) is not None]
+        for d, name in away:
+            d.setObjectName('~' + name)
+        try:
+            return super().restoreState(state, version)
+        finally:
+            for d, name in away:
+                d.setObjectName(name)
 
     def _effect_probe(self) -> tuple:
         """Ce qu'une commande peut changer de visible : dessin et annulation,
