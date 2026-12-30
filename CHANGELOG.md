@@ -9888,3 +9888,21 @@ Sans orientation de sortie et sans panneaux, les programmes sont identiques.
 - **Session protégée** : fermer VectorDrive juste après l'avoir lancé, avant le retour des onglets, n'efface plus la session.
 - **Assistant** : l'image du dessin qu'il regarde montre toujours les parcours, même juste après un gros calcul.
 - **Volumes 3D** : quand le module manifold3d est installé mais trop ancien, le message le dit.
+
+### v1.382.0 — Formes qui se croisent, petites formes et reprises : calculs contrôlés
+
+- **Combiner, supprimer les intersections, surface** : sur quelques dessins aux contours qui se croisent (moins d'un sur deux cents, tirés au hasard), un morceau manquait ou restait en trop, jusqu'à 12 mm². Chaque résultat est maintenant contrôlé, et refait autrement s'il est faux.
+- **Décaler vers l'extérieur** : une forme minuscule devant la distance du décalage ne disparaît plus.
+- **Reprises et gammes** : la matière déjà enlevée par les outils d'avant était parfois sous-estimée là où l'outil repasse sur ses pas dans une petite zone, d'où des passages en trop.
+- **Trochoïdal** : une poche se calcule en moyenne 4 fois plus vite (jusqu'à 18 fois).
+- **Gomme** : un long gribouillage avec une grosse gomme s'applique en une demi-seconde au lieu de 23.
+- **« Pièce du dessin… »** sur des milliers de contours : 6 s au lieu de 41 pour 5 000 ronds.
+- **Répartir, Même taille** : un texte vide dans la sélection n'arrête plus la commande.
+- **Repères…** s'ouvre aussi quand le dessin n'a pas de plaque.
+
+### v1.383.0 — Gravures et reprises plus rapides, polices ouvertes sans attente
+
+- **Calcul des parcours** sur un dessin de plusieurs centaines de formes : prismatique jusqu'à 8 fois plus rapide, gravure en V 1,5 fois ; les grands décalages, les reprises et les retraits autour de centaines de trous ne s'éternisent plus (de 36 s à moins d'une).
+- **Trochoïdal** : une poche avec un passage juste à la taille de la fraise se calculait en minutes et donnait un programme de dizaines de milliers de mouvements minuscules ; elle prend une seconde.
+- **Textes** : la première utilisation d'une police riche (Calibri, Segoe UI, Times New Roman…) ne fait plus attendre ; le BAT, le devis et la date automatique s'ouvrent plus vite.
+- **« Pièce du dessin… »** s'ouvre deux fois plus vite sur des centaines de contours.

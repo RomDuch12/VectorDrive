@@ -674,7 +674,9 @@ class ReliefMixin:
         elif key == 'relief_border':
             w = max(0.0, float(params.get('width', 2.0)))
             ny, nx = H.shape
-            new = R.border(H, GB._inside(reg, x0, y1, nx, ny, res), GB._inside(reg.buffer(w), x0, y1, nx, ny, res),
+            from ...core.pathops import offset_region
+            wide = GB._inside(offset_region(reg, w), x0, y1, nx, ny, res)
+            new = R.border(H, GB._inside(reg, x0, y1, nx, ny, res), wide,
                            params.get('mode', 'continuite'), float(params.get('z', 0.0)))
             return R.apply_to_image(onto, new)
         else:

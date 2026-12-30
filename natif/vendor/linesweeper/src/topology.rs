@@ -2219,6 +2219,14 @@ pub struct Contours {
 }
 
 impl Contours {
+    /// VectorDrive : les mêmes contours, points transformés par `m`.
+    pub fn transformed(mut self, m: kurbo::Affine) -> Self {
+        for c in &mut self.contours {
+            c.path.apply_affine(m);
+        }
+        self
+    }
+
     /// Returns all of the contour indices, grouped by containment.
     ///
     /// For each of the inner vecs, the first element is an outer contour with

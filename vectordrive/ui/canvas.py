@@ -2462,9 +2462,10 @@ class Canvas(QWidget):
         """Objets de premier niveau que touche le lasso (polygone en
         coordonnées du dessin) : un de leurs tracés le croise ou y entre ; un
         objet sans tracé (image…) par son encombrement."""
-        from shapely.geometry import LineString, Polygon, box
-        try:
-            lasso = Polygon(pts).buffer(0)
+        import shapely
+        from shapely.geometry import LineString, box
+        try:                                             # tout ce que le trait entoure, même deux fois
+            lasso = shapely.union_all(shapely.polygonize([shapely.union_all(LineString([*pts, pts[0]]))]))
         except Exception:
             return []
         if lasso.is_empty:

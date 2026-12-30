@@ -23,6 +23,7 @@ import math
 from dataclasses import dataclass
 
 from . import galbe as GB
+from .pathops import offset_region
 
 KINDS = (('simple', 'Balayage simple'), ('tube', 'Tube'), ('deux_chemins', 'Entre deux chemins'))
 CORNERS = (('aigu', 'Aigus'), ('chanfrein', 'Chanfreinés'), ('arrondi', 'Arrondis'))
@@ -116,7 +117,7 @@ def _levels(base, xs, ys, idx, width: float, step: float, join: str, outward: bo
         if not todo.size:
             break
         lv = i * dl
-        off = base.buffer(lv if outward else -lv, join_style=join, mitre_limit=50.0)
+        off = offset_region(base, lv if outward else -lv, join_style=join, mitre_limit=50.0)
         if off.is_empty:
             hit = np.ones(todo.size, bool)
         elif outward:
@@ -160,7 +161,7 @@ def simple_distance(path_poly, X, Y, side: str, corners: str, width: float, step
         lv, dl = _levels(path_poly, xs, ys, idx, width, step, 'mitre', False)
         d[idx] = np.where(np.isnan(lv), np.nan, np.where(np.abs(lv - exact) <= dl, exact, lv))
     else:
-        core = path_poly.buffer(-width, join_style='mitre', mitre_limit=50.0)
+        core = offset_region(path_poly, -width, join_style='mitre', mitre_limit=50.0)
         if core.is_empty:
             d[idx] = exact
         else:

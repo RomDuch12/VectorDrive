@@ -250,6 +250,7 @@ class Memories(unittest.TestCase):
 #: (`from_wkb(to_wkb(g))`) ou un verrou, car un calcul annulé finit en arrière-plan.
 NEW = 'faite pour cet appel'
 KNOWN = {
+    ('core/pathops.py', 'bands'): (1, NEW),
     ('cam/advanced.py', '_vcarve'): (1, NEW),
     ('cam/advanced.py', '_shut_rings'): (1, NEW),
     ('cam/advanced.py', '_medial_axis'): (1, 'une partie par fil (`finish._axis_chains`)'),

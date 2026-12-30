@@ -150,6 +150,12 @@ def ring_from(pts, m):
     return NATIVE.post_ring(pts, m[0], m[1])
 
 
+def start_rank(pts, here):
+    """Le rang du sommet d'un contour fermé le plus proche de `here` (`strategies._start_nearest`), ou None."""
+    fn = getattr(NATIVE, 'post_start', None) if type(pts) is list and len(pts) > 8 else None
+    return fn(pts, here[0], here[1]) if fn is not None and ready() else None
+
+
 def heightmap(tris, x0: float, y0: float, nx: int, ny: int, res: float):
     """`advanced.heightmap_from_triangles`, ou None ; `tris` : tableau (n, 3, 3)."""
     import numpy as np

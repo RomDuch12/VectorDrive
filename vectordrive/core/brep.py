@@ -847,8 +847,8 @@ def _check_crossings(body: Body) -> set:
         a, b = tree.query(geoms, predicate='dwithin', distance=EPS)
         return any(i < j and (not same_ok or group[i][1] != group[j][1]) for i, j in zip(a.tolist(), b.tolist()))
     for k, s in enumerate(slabs):
-        for z in (s.z0, s.z1):
-            if crossing(rings(s, z), same_ok=False):        # dans une tranche, même deux boucles confondues
+        for z in (s.z0, s.z1) if any(lp.varies() for lp in s.loops) else (s.z0,):    # (section constante : une fois)
+            if len(s.loops) > 1 and crossing(rings(s, z), same_ok=False):        # dans une tranche, même deux boucles confondues
                 raise BrepError(f'{body.name} : boucles qui se coupent ou se confondent à Z = {z:g}')
         if k and abs(slabs[k - 1].z1 - s.z0) < Z_TOL:
             lo, hi = rings(slabs[k - 1], s.z0), rings(s, s.z0)
@@ -1004,13 +1004,14 @@ def _zipper(P: list, za: float, Q: list, zb: float) -> list:
          (t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[1][1] - t[0][1]) * (t[2][0] - t[0][0])))) > 1e-12]
 
 
-def mesh(body: Body, n_arc: int = 64, bands: int = 8):
+def mesh(body: Body, n_arc: int = 64, bands: int = 8, touch: set | None = None):
     """Triangles (n, 3, 3) du corps placé, fermés et tournés vers l'extérieur (aperçu, volume du dessin) :
-    parois en quadrilatères, faces horizontales triangulées sur les points mêmes des parois."""
+    parois en quadrilatères, faces horizontales triangulées sur les points mêmes des parois. `touch` : ce que `check`
+    a rendu de ce corps, s'il vient d'être contrôlé."""
     import numpy as np
-    import shapely
     from shapely.geometry import Polygon
-    touch = check(body)
+    if touch is None:
+        touch = check(body)
     slabs = sorted(body.slabs, key=lambda s: s.z0)
     n_arc = max(12, min(n_arc, 4096 // max(1, sum(len(s.loops) for s in slabs))))    # grilles : moins fin
     V = {z: _level_vertices(*_neighbours(slabs, z), z) for z in touch}
@@ -1039,6 +1040,15 @@ def mesh(body: Body, n_arc: int = 64, bands: int = 8):
                     if math.hypot(q1[0] - q0[0], q1[1] - q0[1]) > 1e-12:
                         tris.append((p0, q1, q0))
     levels = sorted({round(s.z0, 9) for s in slabs} | {round(s.z1, 9) for s in slabs})
+    if len(slabs) == 1 and not touch and not any(lp.varies() for lp in slabs[0].loops):
+        s = slabs[0]                                     # une plaque découpée : le dessus est le dessous, retourné
+        for poly in getattr(geom := _matter(s, levels[0], n_arc), 'geoms', [geom]):
+            if poly.geom_type == 'Polygon' and poly.area >= 1e-12:
+                under = _cap(poly, levels[0], False)
+                over = under[:, ::-1].copy()
+                over[:, :, 2] = levels[-1]
+                flat += [under, over]
+        levels = []
     for z in levels:
         below = next((s for s in slabs if abs(s.z1 - z) < 1e-9), None)
         above = next((s for s in slabs if abs(s.z0 - z) < 1e-9), None)
@@ -1048,20 +1058,7 @@ def mesh(body: Body, n_arc: int = 64, bands: int = 8):
                 for i, hs in _nest(pts):
                     flat.append(_cap(Polygon(pts[i], [pts[j] for j in hs]), z, up))
             continue
-
-        def region(slab):
-            """Matière de la tranche à la cote z : boucles d'une même profondeur réunies d'un coup (elles ne se
-            touchent pas), puis ajoutées (profondeur paire) ou retirées, de l'extérieur vers l'intérieur."""
-            if slab is None:
-                return Polygon()
-            depth = _depths(slab.loops, z, slab.z0, slab.z1)
-            reg = Polygon()
-            for d in sorted(set(depth)):
-                level = shapely.union_all([Polygon(_level_points(lp, z, slab.z0, slab.z1, n_arc))
-                                           for lp, dd in zip(slab.loops, depth) if dd == d])
-                reg = reg.union(level) if d % 2 == 0 else reg.difference(level)
-            return reg
-        rb, ra = region(below), region(above)
+        rb, ra = _matter(below, z, n_arc), _matter(above, z, n_arc)
         for geom, up in ((rb.difference(ra), True), (ra.difference(rb), False)):
             for poly in getattr(geom, 'geoms', [geom]):
                 if poly.geom_type != 'Polygon' or poly.area < 1e-12:
@@ -1072,6 +1069,22 @@ def mesh(body: Body, n_arc: int = 64, bands: int = 8):
         M = np.array(body.matrix, dtype=float)
         T = T @ M[:3, :3].T + M[:3, 3]
     return T
+
+
+def _matter(slab, z: float, n_arc: int):
+    """Matière de la tranche à la cote z : boucles d'une même profondeur réunies d'un coup (elles ne se
+    touchent pas), puis ajoutées (profondeur paire) ou retirées, de l'extérieur vers l'intérieur."""
+    import shapely
+    from shapely.geometry import Polygon
+    if slab is None:
+        return Polygon()
+    depth = _depths(slab.loops, z, slab.z0, slab.z1)
+    reg = Polygon()
+    for d in sorted(set(depth)):
+        level = shapely.union_all([Polygon(_level_points(lp, z, slab.z0, slab.z1, n_arc))
+                                   for lp, dd in zip(slab.loops, depth) if dd == d])
+        reg = level if reg.is_empty and d % 2 == 0 else reg.union(level) if d % 2 == 0 else reg.difference(level)
+    return reg
 
 
 def _cap(poly, z: float, up: bool):

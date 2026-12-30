@@ -10,6 +10,7 @@ from . import geom
 from .geom import Path
 from .pathops import FLATTEN, _from_shapely
 from .parallel import stroke_checked
+from .pathops import filled
 
 CORNERS = {'aigu': 'mitre', 'chanfrein': 'bevel', 'arrondi': 'round'}
 ENDS = {'plat': 'flat', 'arrondi': 'round'}
@@ -50,7 +51,7 @@ def concave(path: Path) -> object:
     from shapely.geometry import LineString, MultiPoint, Polygon
     from shapely.ops import unary_union
     flat = [p for p in path.flatten(FLATTEN) if len(p) > 1]
-    ink = unary_union([Polygon(p).buffer(0) if len(p) >= 4 and geom.dist(p[0], p[-1]) < 1e-9 else LineString(p) for p in flat])
+    ink = unary_union([filled(Polygon(p)) if len(p) >= 4 and geom.dist(p[0], p[-1]) < 1e-9 else LineString(p) for p in flat])
     x0, y0, x1, y1 = ink.bounds
     size = max(x1 - x0, y1 - y0, 1e-6)
     d = size / 64

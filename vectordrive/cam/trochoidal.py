@@ -29,7 +29,9 @@ from types import SimpleNamespace
 from ..core.numpy_tard import np
 
 from ..core import progress
+from ..core.pathops import offset_region
 from . import troch_native
+from .advanced import _voronoi_edges
 from .model import Move, Operation, Rate, op_feed, troch_auto
 
 #: géométries : ce qu'on usine
@@ -718,6 +720,7 @@ class Clearing:
         done, flat = 0.0, radius is None                 # (`flat` : toutes les boucles de même rayon)
         if flat:
             def radius(_x, _y): return s.loop
+        creep = 0
         for _guard in range(200000):
             progress.check()                             # Annuler : vu à chaque boucle, le calcul s'arrête vraiment
             if L - done < 1e-9:
@@ -751,6 +754,11 @@ class Clearing:
                 v = lo
             if v - done < 1e-7 * s.D:                    # plus de place pour avancer : le reste est dit à la fin
                 break
+            creep = creep + 1 if v - done < 2e-4 * s.D else 0
+            if creep > 100 and done + 0.01 * s.D < L and radius(*at(done + 0.01 * s.D)) < 1e-3 * s.D:
+                done += 0.01 * s.D                       # passage juste à la taille de l'outil : des milliers de
+                prev = self.loop(*at(done), 0.0, prev, slow is not None and slow(done))    # boucles pour rien, tout droit
+                continue
             x, y = at(v)
             r = max(0.0, min(radius(x, y), ra + 0.95 * math.hypot(x - ax, y - ay)))
             gain = math.hypot(x - ax, y - ay) + r - ra
@@ -1036,10 +1044,7 @@ def medial(poly, s) -> tuple:
     edge = poly.boundary
     h = max(edge.length / 4000, 0.04 * s.D)
     pts = shapely.get_coordinates(shapely.segmentize(edge, h))
-    lines = shapely.get_parts(shapely.voronoi_polygons(shapely.multipoints(np.unique(pts.round(9), axis=0)),
-                                                       only_edges=True))
-    xy, idx = shapely.get_coordinates(lines, return_index=True)
-    a, b = xy[:-1][idx[:-1] == idx[1:]], xy[1:][idx[:-1] == idx[1:]]
+    a, b = _voronoi_edges(np.unique(pts.round(9), axis=0))     # (`shapely.voronoi_polygons` : 2,5 s par poche, 30/12)
     shapely.prepare(poly)
     ok = shapely.contains_xy(poly, a) & shapely.contains_xy(poly, b)
     a, b = a[ok], b[ok]
@@ -1331,8 +1336,8 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
             tp.warnings.append('usinage trochoïdal : un détourage passe dehors ou dedans, pas sur le tracé — fait '
                                'dehors (« Rainure » passe sur le tracé)')
         sign = 1.0 if out else -1.0
-        path = reg.buffer(sign * axis_at, quad_segs=qs)
-        wall = reg.buffer(sign * edge, quad_segs=qs)
+        path = offset_region(reg, sign * axis_at, quad_segs=qs)
+        wall = offset_region(reg, sign * edge, quad_segs=qs)
         if path.is_empty:
             tp.warnings.append('usinage trochoïdal : pas la place d’une boucle dans la forme — rainure plus étroite, '
                                'ou outil plus petit')
@@ -1365,7 +1370,7 @@ def _slots(doc, setup, op, tool, tp, em, here, s, geoms, lines, tol, S) -> None:
                     from shapely.geometry import LinearRing, Polygon
                     ccw = LinearRing(pts).is_ccw
                     sign = -1.0 if ccw == left else 1.0
-                    poly = Polygon(pts).buffer(0)
+                    poly = Polygon(pts).buffer(0)        # (d'un huit, la seule boucle qui tourne comme `ccw`)
                     lost = [f for f, _t in S.crossed_faces(pts) if f.area > s.D ** 2
                             and poly.intersection(f).area < 0.5 * f.area] or \
                         S.crossed_trouble(pts, s.D ** 2, tol)     # (ou la boucle qu'il refait en lui-même)
@@ -1735,7 +1740,7 @@ def _finish(w, s, fin, runs, z, keep, climb, qs, S, pts) -> None:
             rings = [(r, True) for r in S.rings_of(area, not climb)]
         elif kind == 'mur':
             _k, reg, sign, right, split = fin
-            area = reg.buffer(sign * (s.R + s.stock + more), quad_segs=qs)
+            area = offset_region(reg, sign * (s.R + s.stock + more), quad_segs=qs)
             along = [(r, True) for r in S.rings_of(area, right)
                      if LineString(r).distance(axis) < s.loop + s.left + 1e-3]
             rings = [(r, c) for r, c in along
@@ -1922,12 +1927,12 @@ def _pocket(doc, setup, op, tool, tp, em, here, s, geoms, tol, S) -> None:
                     finish_ring(w, r, c, z, climb, 0.4 * s.R, free, r)
     got = [shapely.buffer(shapely.points(cl.C[:cl.n, :2]), cl.C[:cl.n, 2] + s.R + 1e-3, quad_segs=24)
            for _p, cl in done]
-    miss = whole.buffer(s.R - s.left - 0.01 * s.D, quad_segs=24)
+    miss = offset_region(whole, s.R - s.left - 0.01 * s.D, quad_segs=24)
     miss = miss.difference(shapely.union_all(np.concatenate(got))) if got else miss
     miss = [m for m in _polys(miss.buffer(-0.01 * s.D)) if m.area > (0.01 * s.D) ** 2]
     miss = [m.buffer(0.02 * s.D) for m in miss]
     if done:                                             # … et les goulets où aucune passe ne va
-        left = whole.buffer(s.R, quad_segs=qs).difference(shapely.union_all([p for p, _cl in done]).buffer(
+        left = offset_region(whole, s.R, quad_segs=qs).difference(shapely.union_all([p for p, _cl in done]).buffer(
             s.R + 1e-3, quad_segs=qs))
         miss += [m.buffer(0.0025 * s.D) for m in _polys(left.buffer(-0.0025 * s.D))]
         miss = _polys(shapely.union_all(miss).intersection(reg)) if miss else []

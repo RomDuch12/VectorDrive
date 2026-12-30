@@ -16,6 +16,7 @@ from .post_native import feed_along, ring_from
 from . import post_native as _PN
 from . import vite_native
 from ..core import progress
+from ..core.pathops import offset_region
 from ..core import memory as _memory
 from ..core import surface2d as _S2
 
@@ -292,7 +293,7 @@ def buffer_checked(geom, d: float, quad_segs: int = 8, **kw):
     anneaux deviennent un parcours. Relevé : la finition d'un détourage, le chanfrein d'arête et la découpe 3D gardaient l'anneau retourné
     d'une forme trop petite pour l'outil, et l'usinaient à 0,4 mm dans la paroi."""
     progress.check()
-    return drop_splinters(geom.buffer(d, quad_segs=quad_segs, **kw), geom, d, quad_segs)
+    return drop_splinters(offset_region(geom, d, quad_segs=quad_segs, **kw), geom, d, quad_segs)
 
 
 def erode(geom, d: float, quad_segs: int = 8):
@@ -559,17 +560,10 @@ def ring_polygon(pts: list, tol: float = 0.01):
 
 
 def widened(lines, r: float, quad_segs: int = 16):
-    """`shapely.buffer(lignes, r)`, ligne par ligne (tableau de polygones). GEOS perd une partie de la surface d'une
-    ligne FERMÉE qui se croise, quand elle est petite devant `r` : celles-là sont d'abord coupées à leurs croisements
-    (`unary_union`). Les autres : le même appel, au bit près."""
-    import numpy as np
-    import shapely
-    arr = np.empty(len(lines), dtype=object)
-    arr[:] = lines
-    for k in np.nonzero(shapely.is_closed(arr))[0].tolist():
-        if not shapely.is_simple(arr[k]):
-            arr[k] = shapely.unary_union(arr[k])
-    return shapely.buffer(arr, r, quad_segs=quad_segs)
+    """`shapely.buffer(lignes, r)`, ligne par ligne (tableau de polygones), sans les pertes de GEOS sur une ligne qui se
+    recoupe ou revient sur elle-même (`pathops.bands`). Les autres : le même appel, au bit près."""
+    from ..core import pathops
+    return pathops.bands(lines, r, quad_segs)
 
 
 def crossed_faces(pts: list) -> list:
@@ -2035,7 +2029,9 @@ def _start_nearest(pts: list, closed: bool, here) -> list:
         return pts
     if closed:
         ring = pts[:-1]
-        i = min(range(len(ring)), key=lambda k: math.dist(ring[k][:2], here[:2]))
+        i = _PN.start_rank(pts, here)
+        if i is None:
+            i = min(range(len(ring)), key=lambda k: math.dist(ring[k][:2], here[:2]))
         ring = ring[i:] + ring[:i]
         return ring + [ring[0]]
     if math.dist(pts[-1][:2], here[:2]) < math.dist(pts[0][:2], here[:2]):
@@ -3071,11 +3067,11 @@ def _contour(doc, setup, op, tool, tp, em, here, zs=None) -> None:
         and not getattr(op, 'common_line', False)
     if ra > 0:                                           # angles de la pièce arrondis en plus de l'outil
         base = round_corners(tp, reg, ra, ext, qs, tol)
-        path_geom = drop_splinters(base.buffer(d, quad_segs=qs), base, d, qs)
+        path_geom = drop_splinters(offset_region(base, d, quad_segs=qs), base, d, qs)
     elif loops:                                          # angles vifs : décalage à onglet, boucles ensuite
-        path_geom = drop_splinters(reg.buffer(d, join_style=2, mitre_limit=5.0), reg, d, qs)
+        path_geom = drop_splinters(offset_region(reg, d, join_style='mitre', mitre_limit=5.0), reg, d, qs)
     else:
-        path_geom = drop_splinters(reg.buffer(d, quad_segs=qs), reg, d, qs)
+        path_geom = drop_splinters(offset_region(reg, d, quad_segs=qs), reg, d, qs)
     if path_geom.is_empty:
         tp.warnings.append('détourage intérieur : outil trop gros pour la forme')
         return
@@ -3312,7 +3308,7 @@ def _trochoidal_contour(op, tool, tp, em, reg, r, region_right, here, zs, tol, t
         tp.warnings.append('détourage trochoïdal : pontets ignorés')
     dd = abs(r) + rl
     qs_c = _quad_segs(max(dd, tol), tol)
-    geom_c = drop_splinters(reg.buffer(dd if op.side == 'exterieur' else -dd, quad_segs=qs_c), reg, dd if op.side == 'exterieur' else -dd, qs_c)
+    geom_c = buffer_checked(reg, dd if op.side == 'exterieur' else -dd, qs_c)
     if geom_c.is_empty:
         tp.warnings.append('détourage trochoïdal : rainure trop large pour la forme')
         return
@@ -4590,22 +4586,22 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
         core, done = None, G.cut_of(tps, setup, -depth, tol)   # leurs poches entières (relief7)
     else:
         core = erode(reg, R + op.stock, qs)              # les centres de l'outil d'avant
-        done = core.buffer(R, quad_segs=qs)              # vidé par l'outil d'avant
+        done = offset_region(core, R, quad_segs=qs)              # vidé par l'outil d'avant
     rest = without_slivers(reg.buffer(-op.stock, quad_segs=qs).difference(done))
     band = None
     if relief is not None:                               # la plus large des bandes des outils d'avant (relief7)
         reach = max([R + op.stock] + G.earlier_lines(setup, op, 0.0, op.stock)) + 1e-6
-        band = relief[2].buffer(reach, quad_segs=qs)     # (une fois : la reprise et la règle du disque)
+        band = offset_region(relief[2], reach, quad_segs=qs)     # (une fois : la reprise et la règle du disque)
         rest = relief_rest(rest, relief, reach, reach if tps else op.stock, tol, qs, band)   # (derrière ce qu'un
     allowed = erode(reg, r + op.stock, qs)               # outil a coupé, le reste touche sa coupe, plus les formes)
     if relief is not None:                               # relief : le disque de l'outil tient dans la bande des outils
         if tps:                                          # d'avant, ou dans ce qu'ils ont coupé
             swept = done
         else:                                            # (hors gamme : le passage de l'outil d'avant le long des
-            along = core.intersection(relief[2].buffer(R + op.stock + tol, quad_segs=qs))   # formes)
-            swept = along.buffer(R, quad_segs=qs)
+            along = core.intersection(offset_region(relief[2], R + op.stock + tol, quad_segs=qs))   # formes)
+            swept = offset_region(along, R, quad_segs=qs)
         allowed = relief_inside(allowed, relief, relief_room(band, swept), r, qs)
-    centers = allowed.intersection(rest.buffer(r, quad_segs=qs))
+    centers = allowed.intersection(offset_region(rest, r, quad_segs=qs))
     if rest.is_empty or centers.is_empty:
         tp.warnings.append('reste matière : rien à reprendre (ou outil trop gros pour les restes)')
         return
@@ -4638,7 +4634,7 @@ def _rest(doc, setup, op, tool, tp, em, here) -> None:
     else:
         order = [pts for s in reversed(shells) for pts in rings_of(s, region_right)]
         mill_rings(em, order, op_levels(op, tool), allowed.buffer(1e-6), ramp_angle_of(op) if op.ramp else None)
-    left = area_outside(rest, centers.buffer(r))
+    left = area_outside(rest, offset_region(centers, r))
     if left > 0.01:
         tp.warnings.append(f'reste matière : {left:.2f} mm² hors de portée de cet outil (coins à son rayon)')
 
@@ -5400,8 +5396,8 @@ def spiral_leftover(groups: list, centers, R: float, region_right: bool, qs: int
     thin = max(0.01, 2 * tol)
     # chaque tour élargi puis réunis (élargir d'un coup la réunion des lignes est cent fois plus long quand les tours
     # se touchent, au pas de 2R) ; élargi de `thin` en plus, et le reste regonflé d'autant : sans les lamelles
-    swept = shapely.union_all(shapely.buffer(lines, R + thin, quad_segs=qs))
-    left = centers.buffer(R, quad_segs=qs).difference(swept)
+    swept = shapely.union_all(widened(lines, R + thin, qs))
+    left = offset_region(centers, R, quad_segs=qs).difference(swept)
     left = left.buffer(thin, quad_segs=qs).intersection(centers)
     loops = [pts for pts in rings_of(simplify_parts(left, tol / 2), region_right) if len(pts) >= 3]
     if not loops:
@@ -5442,8 +5438,8 @@ def cleared_by(doc, op, tool, tol: float, setup=None):
         left = 0.0 if (op.finish and op.stock > 0) else max(0.0, float(op.stock or 0.0))
         width = gamme.band_reach(setup, op) if setup is not None else None
         width = 2 * R + max(0.0, float(op.stock or 0.0)) if width is None else width
-        swept = erode(framed, R + left, qs).buffer(R, quad_segs=qs).intersection(
-            framed.intersection(edges.buffer(width, quad_segs=qs)))
+        swept = offset_region(erode(framed, R + left, qs), R, quad_segs=qs).intersection(
+            framed.intersection(offset_region(edges, width, quad_segs=qs)))
     band: dict = {}
     if getattr(op, 'kind', 'poche') == 'poche' and relief is None:   # nombre de passes limité : la bande seulement
         reg = limit_band(op, reg, R, pocket_step(op, tool, R), qs, out=band)
@@ -5451,9 +5447,9 @@ def cleared_by(doc, op, tool, tol: float, setup=None):
     centers = erode(reg, R + stock, qs)
     if band and op.finish and op.stock > 0:             # poche limitée : sa finition suit les formes, pas le bord de
         rough = erode(reg, R + float(op.stock), qs)      # la bande, où la surépaisseur reste (demande du 24/11)
-        centers = rough.union(centers.intersection(band['edges'].buffer(band['width'] / 2, quad_segs=qs)))
+        centers = rough.union(centers.intersection(offset_region(band['edges'], band['width'] / 2, quad_segs=qs)))
     fr = 0.0 if tool.kind == 'boule' else floor_radius(op, tool)
-    out = None if centers.is_empty else centers.buffer(max(fr, 1e-3), quad_segs=qs)
+    out = None if centers.is_empty else offset_region(centers, max(fr, 1e-3), quad_segs=qs)
     if swept is not None and not swept.is_empty:
         out = swept if out is None else out.union(swept)
     return out
@@ -5523,12 +5519,12 @@ def split_shut(fin: list, shut, reg, reach: float, stock: float, seg: float, qs:
     if core.is_empty:                                    # rien d'épais nulle part (le cas courant) : rien à chercher
         return [], list(fin)
     shut = shut.intersection(core.buffer(thick, quad_segs=qs))   # seul ce qui est épais peut l'être dans le balayage
-    shut = shut.intersection(shapely.union_all(shapely.buffer(lines, reach, quad_segs=qs)))
+    shut = shut.intersection(shapely.union_all(widened(lines, reach, qs)))
     shut = shut.buffer(-thick, quad_segs=qs).buffer(thick, quad_segs=qs)
     if shut.is_empty:
         return [], list(fin)
     near = shut.buffer(reach + 2 * seg, quad_segs=qs)    # là, l'outil touche cette matière
-    away = reg.buffer(reach, quad_segs=qs).difference(near)
+    away = offset_region(reg, reach, quad_segs=qs).difference(near)
     shapely.prepare(near)
     shapely.prepare(away)
     deep, flat = [], []
@@ -5593,7 +5589,7 @@ def _swept_by(moves: list, z: float, r: float, qs: int):
         runs.append(cur)
     if not runs:
         return np.array([], dtype=object)
-    return shapely.buffer(np.array([shapely.LineString(c) for c in runs], dtype=object), r, quad_segs=qs)
+    return widened([shapely.LineString(c) for c in runs], r, qs)
 
 
 def finish_pass(em, op, tool, tp, reg, region_right: bool, zs: list, qs: int, ramp: bool = False) -> None:
@@ -5688,7 +5684,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
         left = without_slivers(left, quad_segs=qs)       # sans les lamelles des arcs
         if left.is_empty:
             return 0
-        keep = left.buffer(max(max(r, rf) - m, rf / 2), quad_segs=qs)
+        keep = offset_region(left, max(max(r, rf) - m, rf / 2), quad_segs=qs)
         walls = band_walls(r)
         if walls is not None:                            # poche limitée : le long des formes seulement, pas de la bande
             keep = keep.intersection(walls)
@@ -5725,7 +5721,7 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     from ..core import workers
     wall, floor = max(max(r, rf) - m, rf / 2), max(rf - m, rf / 2)
     grown = dict(zip(dict.fromkeys((wall, floor, max(r, rf) + step)), workers.pmap(
-        lambda d: rest.buffer(d, quad_segs=qs), dict.fromkeys((wall, floor, max(r, rf) + step)))))
+        lambda d: offset_region(rest, d, quad_segs=qs), dict.fromkeys((wall, floor, max(r, rf) + step)))))
     near_wall = grown[wall]                              # passe du bord : son flanc touche le reste
     near_floor = grown[floor]                            # les autres : leur pointe (le fond) le touche
     shapely.prepare(near_wall)
@@ -5781,8 +5777,8 @@ def _pocket_rest(doc, setup, op, tool, tp, em, here, reg, r, step, qs, tol) -> b
     for zi, gi, g in _pass_plan(op, zs, groups):
         with progress.span(gi / len(groups), (gi + 1) / len(groups)):
             mill_chains(em, g, zs, inside, angle, helix, only=zi, max_link=max_link)
-    tell_ridges(tp, op, tool, em.moves, first.buffer(r, quad_segs=qs).intersection(rest), step, zs[-1], r, qs)
-    left = area_outside(rest, first.buffer(max(r, rf), quad_segs=qs))
+    tell_ridges(tp, op, tool, em.moves, offset_region(first, r, quad_segs=qs).intersection(rest), step, zs[-1], r, qs)
+    left = area_outside(rest, offset_region(first, max(r, rf), quad_segs=qs))
     if left > 0.01:
         tp.warnings.append(f'poche, seulement le reste : {left:.2f} mm² hors de portée de cet outil '
                            '(coins plus fins que son rayon)')
@@ -5880,7 +5876,7 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
         else:
             _sweep_pocket(op, tool, tp, em, here, reg, first, allowed, step, tol, qs)
         if not getattr(op, 'sweep_texture', False):
-            tell_ridges(tp, op, tool, em.moves, first.buffer(r, quad_segs=qs), step, op_levels(op, tool)[-1], r, qs)
+            tell_ridges(tp, op, tool, em.moves, offset_region(first, r, quad_segs=qs), step, op_levels(op, tool)[-1], r, qs)
         return
     # anneaux concentriques, du bord vers le centre ; chacun décalé depuis
     # la région d'origine (décaler un décalage accumule les sommets)
@@ -5961,7 +5957,7 @@ def _pocket_body(doc, setup, op, tool, tp, em, here) -> None:
             with progress.span(gi / len(groups), (gi + 1) / len(groups)):
                 mill_rings(em, order, zs, allowed, ramp_angle_of(op) if op.ramp else None, inside=inside,
                            helix=float(getattr(op, 'ramp_helix', 0.0) or 0.0), only=zi, link_angle=link)
-    tell_ridges(tp, op, tool, em.moves, first.buffer(r, quad_segs=qs), step, zs[-1], r, qs)
+    tell_ridges(tp, op, tool, em.moves, offset_region(first, r, quad_segs=qs), step, zs[-1], r, qs)
     tp.cycles = [] if limited or not cycle_faithful(op, tool, 'poche') else shape_cycles(
         doc, op, 'poche', abs(op.depth), op.step_down or tool.step_down, int(round((tool.stepover or 0.4) * 100)),
         tool.diameter)
@@ -8087,6 +8083,6 @@ def rest_zones(reg, tool, depth: float = 0.0, stock: float = 0.0, tol: float = 0
     if r <= 0 or reg.is_empty:
         return reg.buffer(0).difference(reg), r
     qs = _quad_segs(max(r, tol), tol)
-    reach = erode(reg, r, qs).buffer(r, quad_segs=qs)
+    reach = offset_region(erode(reg, r, qs), r, quad_segs=qs)
     rest = reg.difference(reach)
     return opening(rest, tol / 4), r                                # liserés numériques ôtés

@@ -12,6 +12,7 @@ use linesweeper::topology::{ContourIdx, Contours, Topology, WindingNumber};
 use vectorcraft_geom::{Anchor, FillRule, PathData, SubPath};
 
 use crate::PathOpsError;
+use crate::check;
 use crate::fit::{end_tangent, fit_single, is_straight, sample, start_tangent};
 
 /// Default curve-refit tolerance (document points) used to merge split curve pieces back together.
@@ -351,15 +352,29 @@ impl Arrangement {
 pub(crate) fn contours_to_path(c: &Contours, idx: impl IntoIterator<Item = ContourIdx>, tidy: &Tidy) -> PathData {
     let mut subpaths = Vec::new();
     for i in idx {
-        let path = tidy.repair(&c[i].path);
-        if is_sliver(&path, tidy.precision) {
+        let raw = &c[i].path;
+        let path = tidy.repair(raw);
+        let made = if is_sliver(&path, tidy.precision) { None } else { tidy_bezpath(&path, tidy) };
+        if faithful(raw, made.as_ref()) {
+            subpaths.extend(made);
             continue;
         }
-        if let Some(sp) = tidy_bezpath(&path, tidy) {
-            subpaths.push(sp);
+        // VectorDrive : une courbe qui se recoupe passe deux fois au même point, et `repair` prenait l'autre boucle
+        let plain = tidy_bezpath(raw, tidy);
+        if faithful(raw, plain.as_ref()) {
+            subpaths.extend(plain);
+        } else {
+            subpaths.extend(segs_to_subpath(&raw.segments().map(to_seg).collect::<Vec<_>>(), true));
         }
     }
     PathData::new(subpaths)
+}
+
+/// VectorDrive : le contour recollé `made` est-il encore le contour `raw` du balayage ? L'aire d'abord (sans coût) ; un
+/// écart au-delà de l'ajustement courant est jugé par des droites de sondage.
+fn faithful(raw: &BezPath, made: Option<&SubPath>) -> bool {
+    let out = made.map(|sp| PathData::new(vec![sp.clone()]).to_bezpath()).unwrap_or_default();
+    (raw.area() - out.area()).abs() <= 1e-3 * raw.perimeter(1e-3) || check::holds(&[(raw, FillRule::EvenOdd)], |m| m[0], &[&out])
 }
 
 pub(crate) fn all_contours_to_path(c: &Contours, tidy: &Tidy) -> PathData {
@@ -648,7 +663,25 @@ pub fn try_normalize(path: &PathData, rule: FillRule) -> Result<PathData, PathOp
     Ok(all_contours_to_path(&c, &Tidy::keeping(DEFAULT_PRECISION, [&bp])))
 }
 
+/// VectorDrive : le résultat du balayage est contrôlé (`check::holds`) ; faux, le calcul est refait tourné.
 pub(crate) fn normalize_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
+    let good = |c: &Contours| check::holds(&[(bp, rule)], |m| m[0], &c.contours().map(|ct| &ct.path).collect::<Vec<_>>());
+    let first = sweep_bez(bp, rule);
+    if matches!(&first, Ok(c) if good(c)) || matches!(first, Err(PathOpsError::NonFinite)) {
+        return first;
+    }
+    for angle in check::TURNS {
+        let (to, back) = check::turn(&[bp], angle);
+        if let Ok(c) = sweep_bez(&(to * bp), rule).map(|c| c.transformed(back)) {
+            if good(&c) {
+                return Ok(c);
+            }
+        }
+    }
+    first
+}
+
+fn sweep_bez(bp: &BezPath, rule: FillRule) -> Result<Contours, PathOpsError> {
     let eps = eps_for([bp])?;
     let mut bp = bp.clone();
     snap_horizontals(&mut [&mut bp], eps);
@@ -663,10 +696,26 @@ pub fn boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, o
 
 /// Boolean operation with an explicit refit `precision`; errors on non-finite input.
 pub fn try_boolean(a: &PathData, a_rule: FillRule, b: &PathData, b_rule: FillRule, op: BoolOp, precision: f64) -> Result<PathData, PathOpsError> {
-    let arr = Arrangement::new(vec![(fill_bezpath(a), a_rule), (fill_bezpath(b), b_rule)])?;
-    let c = arr.contours(|m| op.apply(m[0], m[1]));
-    let tidy = Tidy { precision, ..arr.tidy };
-    Ok(all_contours_to_path(&c, &tidy))
+    // VectorDrive : contrôlé et, faux, refait tourné, comme `normalize_bez`
+    let (pa, pb) = (fill_bezpath(a), fill_bezpath(b));
+    let run = |m: Option<(kurbo::Affine, kurbo::Affine)>| -> Result<Contours, PathOpsError> {
+        let (qa, qb) = m.map_or_else(|| (pa.clone(), pb.clone()), |(to, _)| (to * &pa, to * &pb));
+        let c = Arrangement::new(vec![(qa, a_rule), (qb, b_rule)])?.contours(|m| op.apply(m[0], m[1]));
+        Ok(m.map_or(c.clone(), |(_, back)| c.transformed(back)))
+    };
+    let good = |c: &Contours| {
+        let made = c.contours().map(|ct| &ct.path).collect::<Vec<_>>();
+        check::holds(&[(&pa, a_rule), (&pb, b_rule)], |m| op.apply(m[0], m[1]), &made)
+    };
+    let mut c = run(None);
+    if !matches!(&c, Ok(k) if good(k)) && !matches!(c, Err(PathOpsError::NonFinite)) {
+        let again = check::TURNS.iter().filter_map(|&t| run(Some(check::turn(&[&pa, &pb], t))).ok()).find(|k| good(k));
+        if let Some(k) = again {
+            c = Ok(k);
+        }
+    }
+    let tidy = Tidy { precision, ..Tidy::keeping(DEFAULT_PRECISION, [&pa, &pb]) };
+    Ok(all_contours_to_path(&c?, &tidy))
 }
 
 /// N-ary boolean: the area where `pred(inside_flags)` holds, `inside_flags[i]` telling whether a

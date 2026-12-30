@@ -28,6 +28,7 @@ from . import usin_native, vite_native
 from .post_native import feed_along
 from . import strategies as S
 from ..core import progress
+from ..core.pathops import SPLIT_HOLES, offset_region
 
 
 # --- gravure 2,5D à l'outil conique ------------------------------------------------
@@ -88,7 +89,7 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             return
         stock = max(0.0, float(op.stock or 0.0))
         if stock > 0.0:                                   # la matière laissée le long des bords : ils se rapprochent
-            reg = reg.buffer(-stock, join_style='mitre').buffer(0)
+            reg = offset_region(reg, -stock, join_style='mitre').buffer(0)
             if reg.is_empty:
                 tp.warnings.append(f'gravure 2,5D : surépaisseur de {stock:g} mm trop grande pour ces formes')
                 return
@@ -201,9 +202,9 @@ def _vcarve(doc, setup, op, tool, tp, em, here, z_from: float = 0.0, zone=None, 
             # gamme : l'ébauche (poche laissant d_flat le long des bords) a vidé
             # `done` ; la pointe ne reprend que le fond hors de sa portée
             R = rough.radius_at(depth_max)
-            done = S.erode(reg, R + d_flat, qs).buffer(R, quad_segs=qs)
+            done = offset_region(S.erode(reg, R + d_flat, qs), R, quad_segs=qs)
             todo = base.buffer(rt, quad_segs=qs).difference(done).buffer(-0.005).buffer(0.005)
-            base = base.intersection(todo.buffer(rt + 1e-3, quad_segs=qs))
+            base = base.intersection(offset_region(todo, rt + 1e-3, quad_segs=qs))
         flat = _floor_shells(base, flat_step, qs, tol) if not base.is_empty else []
         if len(flat) > 400:
             tp.warnings.append(f'gravure 2,5D : fond plat en {len(flat)} passes à la pointe — '
@@ -471,7 +472,7 @@ def _vanishes(pa, pb, gap: float) -> bool:
         return False
     if gb is None or gb.is_empty:
         return True
-    return not gb.buffer(pb[0] - pa[0] + 0.25 * gap, quad_segs=8, join_style='mitre').covers(ga)
+    return not offset_region(gb, pb[0] - pa[0] + 0.25 * gap, quad_segs=8, join_style='mitre').covers(ga)
 
 
 def axis_layers(pts: list, cotes: list) -> list:
@@ -611,7 +612,7 @@ def _linked_floor(doc, setup, op, tool, tp, em) -> None:
     reg = S.region([g for it in S.source_items(doc, op) if (g := S.item_geometry(it))], tol)
     stock = max(0.0, float(op.stock or 0.0))
     if stock > 0.0 and not reg.is_empty:                 # comme `_vcarve`
-        reg = reg.buffer(-stock, join_style='mitre').buffer(0)
+        reg = offset_region(reg, -stock, join_style='mitre').buffer(0)
     if reg.is_empty:
         return
     tan_h = math.tan(math.radians(tool.angle) / 2)
@@ -824,9 +825,12 @@ def _floor_shells(base, fs: float, qs: int, tol: float) -> list:
     ses côtés les couvrent (à 0,75 pas du suivant, la diagonale d'un angle droit ; plus aigus, sur 2,5 pas de long)."""
     import numpy as np
     import shapely
+    from ..core import workers
     shells = S.concentric(base, fs, tol)
     every = [shapely.get_parts(g) for g in shells] + [np.array([], dtype=object)]
-    for k in range(len(shells)):
+
+    def missed(k: int) -> list:                          # les bandes que le retrait k + 1 laisse dans le retrait k
+        progress.check()
         parts, after = every[k], every[k + 1]
         # une partie sans retrait suivant, ou dont l'aire perdue n'est pas celle d'un tour régulier (pas × longueur
         # moyenne des deux bords) : une bande y a disparu — les autres ne coûtent rien
@@ -836,16 +840,24 @@ def _floor_shells(base, fs: float, qs: int, tol: float) -> list:
         lost = shapely.area(parts) - area - fs * (shapely.length(parts) + edge) / 2
         some = (inner > 0) & (np.abs(lost) > 0.1 * fs * fs)
         bands = [shapely.get_parts(S.erode(S._polys(parts[inner == 0]), 0.5 * fs, qs))] if (inner == 0).any() else []
-        if some.any():
-            near = S._polys(after[at[some[own]]])
-            half = S.erode(S._polys(parts[some]), 0.5 * fs, qs)
-            g = shapely.get_parts(half.difference(near.buffer(0.75 * fs, quad_segs=qs)))
+        if some.any():                                   # partie par partie : le retrait suivant d'une autre partie est
+            rank = np.cumsum(some) - 1                   # toujours plus loin (à 1,5 pas au moins)
+            mine = some[own]
+            order = np.argsort(own[mine], kind='stable')
+            near = shapely.multipolygons(after[at[mine][order]], indices=rank[own[mine][order]])
+            half = shapely.get_parts(S.erode(S._polys(parts[some]), 0.5 * fs, qs))
+            who, home = shapely.STRtree(parts[some]).query(shapely.point_on_surface(half), 'intersects')
+            g, src = shapely.get_parts(shapely.difference(half[who], shapely.buffer(near, 0.75 * fs, quad_segs=qs)[home]),
+                                       return_index=True)
             x0, y0, x1, y1 = shapely.bounds(g).T
             long = x1 - x0 + y1 - y0 > 2.5 * fs
-            long[~long] = shapely.distance(g[~long], near) > 0.76 * fs
+            long[~long] = shapely.distance(g[~long], near[home[src[~long]]]) > 0.76 * fs
             bands.append(g[long])
+        return bands
+
+    for k, bands in reversed(list(enumerate(workers.pmap(missed, range(len(shells)))))):
         if sum(map(len, bands)):                         # disjointes du retrait suivant : mises avec lui, sans réunion
-            shells[k + 1:k + 2] = [S._polys(np.concatenate([after, *bands]))]
+            shells[k + 1:k + 2] = [S._polys(np.concatenate([every[k + 1], *bands]))]
     return [g for g in shells if not g.is_empty]
 
 
@@ -1467,7 +1479,10 @@ def _prismatic_te(setup, op, tool, tp, em, here, geoms, reg, tan_h, base=None) -
             if d <= 1e-9:
                 cache[key] = parts
             else:
-                raw = shapely.buffer(parts, -d, join_style='mitre', mitre_limit=20.0)
+                raw = np.empty(len(parts), dtype=object)
+                heavy = shapely.get_num_interior_rings(parts) >= SPLIT_HOLES      # (une plaque percée : `offset_region`)
+                raw[~heavy] = shapely.buffer(parts[~heavy], -d, join_style='mitre', mitre_limit=20.0)
+                raw[heavy] = [offset_region(p, -d, 8, 'mitre', 20.0) for p in parts[heavy]]
                 whole = shapely.geometrycollections(shapely.get_parts(raw))
                 if S.drop_splinters(whole, sources, -d) is not whole:      # un seul contrôle pour toutes les formes, et forme par forme s'il y a quelque chose à retirer
                     raw = np.array([S.drop_splinters(g, parts[k], -d) for k, g in enumerate(raw)], dtype=object)
@@ -1643,7 +1658,7 @@ class _PrismRest:
         self.closed = done.union(reg).buffer(w, quad_segs=self.qs).buffer(-w, quad_segs=self.qs)
         band = self.closed.difference(done.buffer(-1e-4)).difference(reg)
         band = band.intersection(reg.buffer(w, quad_segs=self.qs)).buffer(-1e-3).buffer(1e-3)
-        touch = done.buffer(self.pitch, quad_segs=self.qs)   # seulement ce qui touche au passage de l'outil d'avant
+        touch = offset_region(done, self.pitch, self.qs)   # seulement ce qui touche au passage de l'outil d'avant
         band = unary_union([g for g in getattr(band, 'geoms', [band]) if g.geom_type == 'Polygon' and g.intersects(touch)])
         if band.is_empty:
             tp.warnings.append('lettres prismatiques : reste jusqu\'à l\'outil d\'avant — rien de laissé près des '
@@ -1668,7 +1683,7 @@ class _PrismRest:
         free = self.band.intersection(self.closed.buffer(-(self.tip / 2 - z * self.tan_h), quad_segs=self.qs))
         flank = self.tip / 2 - z * self.tan_h        # hors des formes : le centre jamais plus près de la lettre
         if self.outside and flank > 1e-9:            # que le flanc à cette cote
-            free = free.difference(self.reg.buffer(flank - 1e-4, quad_segs=self.qs))
+            free = free.difference(offset_region(self.reg, flank - 1e-4, quad_segs=self.qs))
         if free.is_empty:
             return
         done = []
@@ -1688,7 +1703,7 @@ class _PrismRest:
             grown = S.buffer_checked(self.reg, flank, self.qs, join_style='mitre', mitre_limit=20.0)
             edge = [(pts, True) for pts in S.rings_of(grown, self.region_right)
                     if self.near.intersects(LineString([p[:2] for p in pts]))]
-        centers = free.difference(self.reg.buffer(safe, quad_segs=self.qs))
+        centers = free.difference(offset_region(self.reg, safe, quad_segs=self.qs))
         if centers.is_empty:
             return
         for pts in S.spiral_leftover([done + edge], centers, self.pitch / 2, self.region_right, self.qs,
@@ -2343,10 +2358,11 @@ def _left_by_first(reg, d0: float, rt: float, step: float, qs: int):
         opened = eroded(d0).buffer(d0, quad_segs=qs)
         # zone de la pointe moins l'ouverture (et pas la région moins l'ouverture : leurs bords se
         # confondent presque partout, la différence en devenait très lente)
-        uncut = fit.difference(opened).buffer(-1e-4).buffer(1e-4)
+        uncut = S.opening(fit.difference(opened), 1e-4, 2)   # (des milliers de lamelles, partie par partie ; 16 côtés
+        # par quart de tour, à 0,1 µm, en faisaient dix fois plus de points)
         if uncut.is_empty:
             return None
-        return uncut.area, g.intersection(uncut.buffer(d0 + step, quad_segs=qs)), uncut.buffer(1e-3)
+        return uncut.area, g.intersection(offset_region(uncut, d0 + step)), uncut.buffer(1e-3, quad_segs=4)
     if not many:
         got = [one(reg)]
     else:

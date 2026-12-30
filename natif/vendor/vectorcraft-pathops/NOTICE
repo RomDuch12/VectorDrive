@@ -3,4 +3,4 @@ Copyright (c) 2026 ArtCraft Team and the VectorCraft contributors.
 Licensed under the MIT License or the Apache License, Version 2.0, at your option
 (LICENSE-MIT, LICENSE-APACHE).
 
-Copie modifiée pour VectorDrive : src/offset.rs (point profond d'un contour pris hors de ses trous, sur le contour aplati à 1 µm au plus ; un retrait retire aussi la bande des tracés ouverts), signalé par le commentaire « VectorDrive : ». Les autres fichiers sont ceux de vectorcraft-pathops 0.11.0.
+Copie modifiée pour VectorDrive : src/offset.rs (point profond d'un contour pris hors de ses trous, sur le contour aplati à 1 µm au plus ; un retrait retire aussi la bande des tracés ouverts) ; src/check.rs et src/boolean.rs (région rendue par le balayage contrôlée, calcul refait tourné si elle est fausse), signalé par le commentaire « VectorDrive : ». Les autres fichiers sont ceux de vectorcraft-pathops 0.11.0.

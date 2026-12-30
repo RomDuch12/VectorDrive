@@ -19,6 +19,7 @@ import threading
 from dataclasses import dataclass
 
 from .model import Operation
+from ..core.pathops import bands, offset_region
 
 #: écart toléré entre les angles des outils coniques (°)
 ANGLE_TOL = 1e-3
@@ -321,7 +322,7 @@ def _level_cuts(tp, r: float, tol: float, qs: int) -> dict:
         prev = here
     out = {}
     for zm in set(runs) | set(dots):
-        parts = list(shapely.buffer([LineString(run) for run in runs.get(zm, [])], r, quad_segs=qs))
+        parts = list(bands([LineString(run) for run in runs.get(zm, [])], r, qs))
         if zm in dots:
             parts.append(MultiPoint(dots[zm]).buffer(r, quad_segs=qs))
         out[zm] = shapely.union_all(parts)
@@ -397,7 +398,7 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
         if prev is not None:                             # (fraise : r + surépaisseur ; cône : son tour au fond), au
             line = max(cmax, prev_r + (prev_depth * slope + stock + prev_leave if prev_is_cone else prev_stock),
                        *earlier_lines(setup, op, slope, stock))   # moins au tour final ; la plus large des bandes
-        band = relief[2].buffer(line + 1e-6, quad_segs=qs)   # des outils d'avant (une Ø 1 qui n'entre pas où la
+        band = offset_region(relief[2], line + 1e-6, quad_segs=qs)   # des outils d'avant (une Ø 1 qui n'entre pas où la
         beyond = relief[0].difference(band)              # Ø 2 n'est pas passée ne la rétrécit pas : relief6)
         shapely.prepare(relief[2])
     ramp = bool(op.ramp)
@@ -421,9 +422,9 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
                 real[z] = cut_of(tps, setup, z, tol, memo)
             return real[z]
         if prev_is_cone:                                  # son contour au fond, et son flanc à cette cote
-            return prev_core.buffer(prev_r + max(0.0, prev_depth + z) * slope, quad_segs=qs)
+            return offset_region(prev_core, prev_r + max(0.0, prev_depth + z) * slope, quad_segs=qs)
         # relevé dans TE13 : un cône plus profond que la fraise ne reprend pas le fond entre les deux
-        return prev_core.buffer(prev_r, quad_segs=qs)
+        return offset_region(prev_core, prev_r, quad_segs=qs)
 
     room = None                                          # relief : la bande des outils d'avant et ce qu'ils ont coupé,
     if beyond is not None and prev is not None:          # où l'emprise du cône peut déborder (règle du disque)
@@ -453,7 +454,7 @@ def cone_step(doc, setup, op, tool, tp, em, here) -> None:
             # plus que prévu, sa surépaisseur montée à la main, et l'anneau restait plein, sans un mot : 26/12)
             arm = prev_stock - (off + rt)
             if arm > 0 and z > cotes[-1] + 1e-9:
-                done = done.buffer(arm, quad_segs=qs)
+                done = offset_region(done, arm, quad_segs=qs)
         todo = inner if done is None or inner.is_empty else _overlay('difference', inner, done)
         todo = todo.buffer(-0.005).buffer(0.005)
         if relief is not None and cmax is not None:      # relief : dans les régions d'un cadre (pair-impair), ce que

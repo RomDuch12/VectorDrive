@@ -15,6 +15,7 @@ from . import fonts
 from . import text as TX
 from .document import Group, Shape, Text
 from .geom import Affine, Path, polyline
+from .pathops import filled
 
 ALIGNS = ('left', 'center', 'right', 'justify')
 KEY = 'text_flow'
@@ -68,7 +69,7 @@ def region_of(path: Path, margin: float = 0.0):
         pts = c.flatten(0.01)
         if len(pts) < 3:
             continue
-        poly = Polygon(pts).buffer(0)
+        poly = filled(Polygon(pts))
         zone = poly if zone is None else zone.symmetric_difference(poly)
     if zone is None or zone.is_empty or zone.area <= 0:
         raise ValueError('forme')

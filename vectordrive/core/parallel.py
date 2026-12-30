@@ -765,8 +765,8 @@ def _rescued(ref: Path, path: Path, d: float, filled: bool, new: Path | None = N
             return ref, False
         arc = math.acos(1 - min(0.5, RESCUE_FLAT / r))   # demi-angle d'une corde à RESCUE_FLAT de l'arc
         # (réunis d'abord : le tampon d'une ligne qui se croise, prise telle quelle, est parfois faux)
-        true = shapely.unary_union([shapely.LineString(p) for p in flat]).buffer(
-            r, quad_segs=max(8, min(256, math.ceil(math.pi / 4 / arc))))
+        true = pathops.wide_line(shapely.unary_union([shapely.LineString(p) for p in flat]), r,
+                                 max(8, min(256, math.ceil(math.pi / 4 / arc))))
         if filled:
             inside = pathops._to_shapely(pathops.normalize(path))
             true = inside.union(true) if d > 0 else inside.difference(true)
@@ -779,11 +779,14 @@ def _rescued(ref: Path, path: Path, d: float, filled: bool, new: Path | None = N
         was = _gap(ref, segs, r)
         if abs(pathops.area(ref) - true.area) > min(0.012, 0.25 * r) * per + 0.01:       # un morceau perdu, ou de trop
             was = math.inf
+        lost = not ref.contours and not true.is_empty and (d > 0 or not filled)     # forme minuscule disparue : son
+        if lost:                                         # aire entière tient dans l'écart permis (30/12)
+            was = math.inf
         if not was > limit:                              # presque toujours : juste, rendu tel quel
             return ref, False
         progress.check()                                 # Annuler
         # un aller-retour sans épaisseur à côté d'une autre forme : ignoré ou non selon le calcul, laissé tel quel
-        if filled and (not all(c.closed for c in lines.contours) or len(lines.contours) > 1 and any(
+        if filled and not (lost and new is None) and (not all(c.closed for c in lines.contours) or len(lines.contours) > 1 and any(
                 2 * pathops.area(Path([c])) <= 0.001 * c.length() for c in lines.contours)):
             return (ref if new is None else new), new is not None
         if true.is_empty or shapely.get_num_coordinates(true) > RESCUE_POINTS:

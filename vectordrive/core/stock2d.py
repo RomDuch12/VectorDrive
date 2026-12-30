@@ -125,7 +125,8 @@ def resolve(stock: Stock2D, doc) -> StockArea | None:
     if g is None:
         return None
     if side > 0:
-        g = g.buffer(side)
+        from .pathops import offset_region
+        g = offset_region(g, side)
     x0, y0, x1, y1 = g.bounds
     key = 'contour ' + hashlib.blake2b(g.wkb, digest_size=12).hexdigest()
     return StockArea(x0, y0, x1, y1, top, -t, poly=g, key=key)

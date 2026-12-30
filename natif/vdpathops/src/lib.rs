@@ -32,6 +32,7 @@ mod geom;
 mod vif;
 mod reste;
 mod decal;
+mod police;
 mod post;
 mod texte;
 mod vol;
@@ -215,5 +216,6 @@ fn vdpathops(m: &Bound<'_, PyModule>) -> PyResult<()> {
     dxf::register(m)?;
     scene::register(m)?;
     vrap::register(m)?;
+    police::register(m)?;
     Ok(())
 }

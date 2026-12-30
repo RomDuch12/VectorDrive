@@ -117,20 +117,25 @@ def _polygon(lp):
 def _simple(lp) -> bool:
     """La boucle ne se recoupe ni ne se touche, et a une surface."""
     from shapely.geometry import LinearRing
+    if isinstance(lp, B.Circle):
+        return math.pi * lp.r ** 2 > B.EPS
     pts = _points(lp)
     return len(pts) >= 3 and abs(B._area(pts)) > B.EPS and LinearRing(pts).is_simple
 
 
 def nesting(lps: list) -> list:
     """Pour chaque boucle, (profondeur, boucle qui la contient directement ou None) : 0 pour le bord."""
-    from shapely.geometry import Point
-    from shapely.prepared import prep
+    import shapely
     polys = [_polygon(lp) for lp in lps]
-    pp = [prep(p) for p in polys]
+    inside: list = [[] for _p in polys]                 # un point du contour, dans ceux qui le contiennent
+    if polys:
+        pts = shapely.points([p.exterior.coords[0] for p in polys])
+        for i, j in shapely.STRtree(polys).query(pts, predicate='within').T.tolist():
+            if i != j:
+                inside[i].append(j)
     out = []
-    for i, p in enumerate(polys):
-        pt = Point(p.exterior.coords[0])                # un point du contour, dans ceux qui le contiennent
-        holders = [j for j in range(len(polys)) if j != i and pp[j].contains(pt)]
+    for i in range(len(polys)):
+        holders = sorted(inside[i])
         parent = min(holders, key=lambda j: polys[j].area) if holders else None
         out.append((len(holders), parent))
     return out
@@ -179,10 +184,11 @@ def bodies(path, thickness: float, mode: str = 'trous', pocket: float = 0.0, nam
             floor = float(thickness - pocket)              # bord et trous débouchants (jusque dans un îlot)
             slabs = [B.Slab(0.0, floor, below), B.Slab(floor, float(thickness), own)]
         b = B.Body(label, slabs)
-        try:
-            B.check(b)
-        except B.BrepError as ex:
-            raise DrawError(str(ex).split(' : ', 1)[-1]) from None
+        if len(slabs) > 1:                             # (d'une seule tranche : ses boucles viennent d'être contrôlées)
+            try:
+                B.check(b)
+            except B.BrepError as ex:
+                raise DrawError(str(ex).split(' : ', 1)[-1]) from None
         out.append(b)
     return out
 

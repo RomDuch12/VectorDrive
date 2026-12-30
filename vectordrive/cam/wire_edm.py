@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 
 from ..core import progress
+from ..core.pathops import bands, filled
 
 KIND = 'fil_edm'
 LABEL = 'Électroérosion à fil (contours, fil incliné, chutes)'
@@ -565,7 +566,7 @@ def find_pieces(stock, steps: list, kerf_w: float, held_point=None, min_area: fl
             history.append(_Held(base, removed, len(removed.polys)))
         rk = max(float(st.get('kerf') or kerf_w), 1e-3) / 2   # une étape peut avoir sa saignée (autre opération)
         lines = [[_xy(p) for p in ln] for ln in st.get('lines', ()) if len(ln) >= 2]
-        geoms = [LineString(ln).buffer(rk, quad_segs=4) for ln in lines if length(ln) > 1e-9]
+        geoms = list(bands([LineString(ln) for ln in lines if length(ln) > 1e-9], rk, 4))
         if not geoms:
             continue
         cut = unary_union(geoms)
@@ -1085,7 +1086,7 @@ def compute(doc, setup, op, tp, here=(0.0, 0.0)):
     if not cuts:
         tp.warnings += [n for n in notes if n] + ['aucun contour à couper']
         return tp
-    polys = [Polygon([_xy(q) for q in c['geo']]).buffer(0) if c['closed'] else None for c in cuts]
+    polys = [filled(Polygon([_xy(q) for q in c['geo']])) if c['closed'] else None for c in cuts]
     from shapely import STRtree
     from shapely.ops import unary_union
     from .strategies import crossed_faces, crossed_trouble

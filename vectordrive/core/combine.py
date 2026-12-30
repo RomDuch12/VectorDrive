@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import functools
 from typing import NamedTuple
 
 import numpy as np
@@ -284,6 +285,22 @@ def combine_nested(items: list[Item]) -> list[Shape]:
 
 # --- répartir ------------------------------------------------------------------
 
+def _sized(move):
+    """Sans les objets vides (un texte fait d'espaces, un tracé sans segment) : ils n'ont pas de place, ils reviennent
+    tels quels à leur rang (30/12 : Répartir et Même taille échouaient)."""
+    @functools.wraps(move)
+    def run(items, *args, **kw):
+        full = [i for i, it in enumerate(items) if it.bbox() is not None]
+        if len(full) == len(items):
+            return move(items, *args, **kw)
+        out = list(items)
+        for i, it in zip(full, move([items[i] for i in full], *args, **kw) if full else ()):
+            out[i] = it
+        return out
+    return run
+
+
+@_sized
 def distribute(items: list[Item], axis: str = 'x', mode: str = 'gaps') -> list[Item]:
     """Copies translatées de `items` (même ordre) : espaces égaux entre
     bords (`gaps`) ou entre centres (`centers`) le long de `axis`."""
@@ -316,6 +333,7 @@ def distribute(items: list[Item], axis: str = 'x', mode: str = 'gaps') -> list[I
     return out
 
 
+@_sized
 def space_fixed(items: list[Item], axis: str = 'x', gap: float = 1.0) -> list[Item]:
     """Copies translatées (même ordre) : les objets se suivent le long de
     `axis` avec un écart imposé entre bords ; le premier (le plus à gauche
@@ -338,11 +356,16 @@ def same_size(items: list[Item], which: str = 'both', ref: int = -1, keep_ratio:
     """Copies mises à la largeur (`w`), à la hauteur (`h`) ou aux deux
     (`both`) de l'objet de référence `ref`, chacune autour de son centre ;
     `keep_ratio` : proportions gardées (seule la dimension demandée compte)."""
-    rb = items[ref].bbox()
+    rb = items[ref].bbox() or next((b for b in (it.bbox() for it in items) if b), None)     # (référence vide : la suivante)
+    if rb is None:
+        return list(items)
     rw, rh = rb[2] - rb[0], rb[3] - rb[1]
     out = []
     for it in items:
         b = it.bbox()
+        if b is None:                                    # un texte fait d'espaces : rien à étirer
+            out.append(it)
+            continue
         w, h = b[2] - b[0], b[3] - b[1]
         sx = rw / w if which in ('w', 'both') and w > 1e-12 else 1.0
         sy = rh / h if which in ('h', 'both') and h > 1e-12 else 1.0

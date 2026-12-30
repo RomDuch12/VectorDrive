@@ -185,7 +185,11 @@ class DrawingStepDialog(QDialog):
         meshes = []
         if self.bodies:
             try:
-                meshes = [(B.mesh(b), b.color) for b in self.bodies]
+                loops = sum(len(s.loops) for b in self.bodies for s in b.slabs)
+                fine = max(12, min(64, 4096 // max(1, loops)))     # beaucoup de pièces : ronds moins fins à l'aperçu
+                # (d'une seule tranche : contrôlées ensemble par `D.bodies`, sans parois alignées)
+                meshes = [(B.mesh(b, fine, touch=set() if len(b.slabs) == 1 and not turned else None), b.color)
+                          for b in self.bodies]
             except Exception as ex:                             # noqa: BLE001
                 self.bodies, self.error = [], str(ex) or type(ex).__name__
         ok = bool(self.bodies)

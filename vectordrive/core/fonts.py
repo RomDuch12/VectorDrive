@@ -1205,7 +1205,52 @@ def kerning(path: str, index: int = 0):
     if fn is not None:
         return fn
     f = load(path, index)
-    subs = _gpos_kern_subtables(f)
+    fn = _native_kerning(f)
+    if fn is not None:
+        _KERN_CACHE[key] = fn
+        return fn
+    _KERN_CACHE[key] = fn = _python_kerning(f)
+    return fn
+
+
+def _native_kerning(f):
+    """`kerning` d'une police qui a des paires dans sa table GPOS, lues dans les octets par le moteur natif : décoder
+    toute la table en Python bloquait jusqu'à une seconde au premier texte de la police (30/12). None : au code Python."""
+    try:
+        from .. import vdpathops as native       # type: ignore[attr-defined]
+    except ImportError:                          # pragma: no cover
+        return None
+    if getattr(native, 'POLICE_API', 0) != 1 or 'GPOS' not in f or f.isLoaded('GPOS'):
+        return None
+    try:
+        table = f.getTableData('GPOS')
+        subs = native.gpos_kern(table)
+    except Exception:                                    # noqa: BLE001 — table inhabituelle ou abîmée
+        return None
+    if not subs:                                         # rien pour « kern » : la table « kern » classique
+        return _python_kerning(f, gpos=False)
+    cache: dict = {}
+    slow: list = []
+
+    def fn(a: str, b: str) -> float:
+        k = (a, b)
+        v = cache.get(k)
+        if v is None:
+            if not slow:
+                try:
+                    v = native.gpos_pair(table, subs, f.getGlyphID(a), f.getGlyphID(b))
+                except Exception:                        # noqa: BLE001 — la suite au code Python
+                    slow.append(_python_kerning(f))
+            if v is None:
+                v = slow[0](a, b)
+            cache[k] = v
+        return v
+    return fn
+
+
+def _python_kerning(f, gpos: bool = True):
+    """`kerning`, la table GPOS décodée par fontTools, ou la table « kern »."""
+    subs = _gpos_kern_subtables(f) if gpos else []
     cache: dict = {}
     if subs:
         def fn(a: str, b: str) -> float:
@@ -1240,5 +1285,4 @@ def kerning(path: str, index: int = 0):
     else:
         def fn(a: str, b: str) -> float:
             return 0.0
-    _KERN_CACHE[key] = fn
     return fn

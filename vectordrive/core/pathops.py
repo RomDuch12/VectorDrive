@@ -11,10 +11,11 @@ moteur ne connaît pas les coniques rationnelles.
 """
 from __future__ import annotations
 
+import math
 import os
 import threading
 
-from . import geom_native
+from . import geom_native, progress
 from .geom import Conic, Contour, Cubic, Line, Path, dist
 
 try:
@@ -182,6 +183,18 @@ def from_ops(ops) -> Path:
 THREADED = 400
 
 
+def filled(poly):
+    """La surface pair-impair d'un polygone. `buffer(0)` d'un contour qui se croise jetait des boucles entières (30/12 :
+    un dessin au hasard sur cinq) ; juste pour un contour simple, il reste employé là : même résultat qu'avant."""
+    if poly.is_valid:
+        return poly.buffer(0)
+    import shapely
+    try:
+        return shapely.make_valid(poly).buffer(0)        # (les traits sans surface qu'il rend partent au tampon)
+    except shapely.GEOSException:                        # coordonnée infinie ou absente : rien, comme avant
+        return shapely.Polygon()
+
+
 def _xor_threads(lines: list):
     """L'arbre d'exclusions de `_to_shapely`, chaque étage partagé entre des fils : les mêmes opérations sur
     les mêmes couples, donc le même polygone, au bit près."""
@@ -199,7 +212,13 @@ def _xor_threads(lines: list):
             m = min(size, 4 * k)
             at = [size * i // m for i in range(m + 1)]
             return np.concatenate(list(pool.map(lambda i: fn(*(x[at[i]:at[i + 1]] for x in arrays)), range(m))))
-        polys = share(lambda r: shapely.buffer(shapely.polygons(r), 0, quad_segs=16), rings)
+        def surfaces(r):
+            p = shapely.polygons(r)
+            wrong = ~shapely.is_valid(p)                 # (`filled` du module)
+            if wrong.any():
+                p[wrong] = shapely.make_valid(p[wrong])
+            return shapely.buffer(p, 0, quad_segs=16)
+        polys = share(surfaces, rings)
         while len(polys) > 1:
             m = len(polys) // 2 * 2
             polys = np.concatenate([share(shapely.symmetric_difference, polys[0:m:2], polys[1:m:2]), polys[m:]])
@@ -211,7 +230,7 @@ def _to_shapely(path: Path):
     lines = [pts for pts in path.flatten(FLATTEN) if len(pts) >= 4]
     if len(lines) >= THREADED:
         return _xor_threads(lines)
-    polys = [Polygon(pts).buffer(0) for pts in lines]
+    polys = [filled(Polygon(pts)) for pts in lines]
     if not polys:
         return Polygon()
     # pair-impair : xor deux à deux en arbre (n log n au lieu de n² : les
@@ -511,10 +530,115 @@ def offset(path: Path, delta: float, join: str = 'round', miter_limit: float = 4
             return from_ops(_call('offset', to_ops(path), delta, join, miter_limit))
         except _NativeFailed:
             pass
-    from shapely import BufferJoinStyle
-    js = {'round': BufferJoinStyle.round, 'miter': BufferJoinStyle.mitre,
-          'bevel': BufferJoinStyle.bevel}[join]
-    return _from_shapely(_to_shapely(path).buffer(delta, join_style=js, mitre_limit=miter_limit))
+    return _from_shapely(offset_region(_to_shapely(path), delta, join_style={'miter': 'mitre'}.get(join, join),
+                                       mitre_limit=miter_limit))
+
+
+#: un décalage porte sur au moins autant de formes, ou de trous dans une pièce : il est fait forme par forme (`offset_region`)
+SPLIT_PARTS = 32
+SPLIT_HOLES = 16
+
+
+def offset_region(geom, d: float, quad_segs: int = 16, join_style: str = 'round', mitre_limit: float = 5.0):
+    """`geom.buffer(d, …)` d'une région (d < 0 : vers l'intérieur). Beaucoup de formes : chacune agrandie seule, puis
+    réunies ; une plaque percée : son contour et ses trous à part. C'est la même région, mais le tampon GEOS d'un seul
+    tenant croise d'un coup tous les bords agrandis : 1 100 lettres à angles vifs prenaient 8 s (0,2 s), une plaque
+    autour d'elles 36 s (0,3 s) (30/12). Seul écart : une très longue pointe d'onglet ne traverse plus la plaque jusque
+    dans un trou voisin. Une région non valide, ou un petit décalage arrondi (déjà rapide) : d'un tenant."""
+    import shapely
+    kw = {'quad_segs': quad_segs, 'join_style': join_style, 'mitre_limit': mitre_limit}
+    if not d or geom.geom_type not in ('Polygon', 'MultiPolygon') or geom.is_empty:
+        return geom.buffer(d, **kw)
+    parts = shapely.get_parts(geom)
+    heavy = shapely.get_num_interior_rings(parts) >= SPLIT_HOLES
+    if len(parts) < SPLIT_PARTS and not heavy.any():
+        return geom.buffer(d, **kw)
+    if join_style == 'round' and abs(d) * shapely.get_num_coordinates(geom) < 2 * geom.length:
+        return geom.buffer(d, **kw)                      # (moins de deux segments de long)
+    if not geom.is_valid:
+        return geom.buffer(d, **kw)
+    progress.check()
+    try:
+        return _by_forms(parts, heavy, d, kw)
+    except shapely.errors.GEOSException:                 # (rare : des bords agrandis presque confondus)
+        return geom.buffer(d, **kw)
+
+
+def _by_forms(parts, heavy, d: float, kw: dict):
+    """`offset_region` : chaque forme décalée seule (`heavy` : contour et trous à part), puis réunies."""
+    import numpy as np
+    import shapely
+    out = [shapely.buffer(parts[~heavy], d, **kw)]
+    for part in parts[heavy]:
+        progress.check()
+        shell = shapely.Polygon(part.exterior).buffer(d, **kw)
+        holes = shapely.buffer(shapely.polygons(shapely.get_rings(part)[1:]), -d, **kw)
+        holes = holes[~shapely.is_empty(holes)]
+        if len(holes) and not shell.is_empty:
+            shell = shell.difference(shapely.union_all(holes))
+        out.append(np.array([shell], dtype=object))
+    bits = np.concatenate(out)
+    bits = bits[~shapely.is_empty(bits)]
+    progress.check()
+    if not len(bits):
+        return shapely.Polygon()
+    return bits[0] if len(bits) == 1 else shapely.union_all(bits)
+
+
+def wide_line(lines, r: float, quad_segs: int = 16):
+    """La bande à `r` autour de `lines` (géométrie shapely de lignes), bouts et raccords ronds. Une ligne qui ne se
+    recoupe pas : d'un trait, contrôlée (`bands`). Les autres : `_by_segments`."""
+    import numpy as np
+    import shapely
+    lines = shapely.get_parts(lines)
+    if not len(lines) or not r > 0:
+        return shapely.Polygon()
+    plain = shapely.is_simple(lines)
+    parts = list(bands(lines[plain], r, quad_segs))
+    if not plain.all():
+        parts.append(_by_segments(shapely.multilinestrings(lines[np.nonzero(~plain)[0]]), r, quad_segs))
+    return shapely.union_all(parts) if len(parts) > 1 else parts[0]
+
+
+def _by_segments(lines, r: float, quad_segs: int = 16):
+    """`wide_line` segment par segment, puis réunis. Le tampon de la ligne entière (`lines.buffer(r)`) se trompe quand elle
+    revient sur elle-même ou se referme sous un grand rayon (jusqu'à 95 % de la bande perdue), et met jusqu'à 7 s pour
+    90 points très repliés (30/12)."""
+    import numpy as np
+    import shapely
+    lines = shapely.get_parts(lines)
+    if not len(lines) or not r > 0:
+        return shapely.Polygon()
+    pts, of = shapely.get_coordinates(lines, return_index=True)
+    k = np.nonzero(of[1:] == of[:-1])[0]
+    ends = np.stack([pts[k], pts[k + 1]], axis=1)
+    long = (ends[:, 0] != ends[:, 1]).any(axis=1)
+    dots = np.unique(ends[~long][:, 0], axis=0)          # (une ligne sans longueur : son rond)
+    ends = ends[long]
+    back = (ends[:, 0, 0] > ends[:, 1, 0]) | ((ends[:, 0, 0] == ends[:, 1, 0]) & (ends[:, 0, 1] > ends[:, 1, 1]))
+    ends[back] = ends[back][:, ::-1]
+    ends = np.unique(ends, axis=0)                       # (un segment repassé, à chaque passe d'un usinage : une fois)
+    return shapely.union_all(np.concatenate([shapely.buffer(shapely.linestrings(ends), r, quad_segs=quad_segs),
+                                             shapely.buffer(shapely.points(dots), r, quad_segs=quad_segs)]))
+
+
+def bands(lines, r: float, quad_segs: int = 16):
+    """`shapely.buffer(lignes, r)` (tableau, une surface par ligne), chaque surface contrôlée : le bord d'une bande juste
+    n'est nulle part à moins de `r` de sa ligne. Fausse, elle est refaite segment par segment."""
+    import numpy as np
+    import shapely
+    arr = np.empty(len(lines), dtype=object)
+    arr[:] = lines
+    out = shapely.buffer(arr, r, quad_segs=quad_segs)
+    if not r > 0 or not len(arr):
+        return out
+    near = r * (math.cos(math.pi / (4 * quad_segs)) - 0.015)     # (la flèche des cordes ; GEOS lisse à 1 % de `r`)
+    edge = shapely.boundary(out)
+    shapely.prepare(edge)
+    wrong = shapely.dwithin(edge, arr, near) | ~shapely.is_valid(out) | shapely.is_empty(out)
+    for k in np.nonzero(wrong & ~shapely.is_empty(arr))[0].tolist():
+        out[k] = _by_segments(arr[k], r, quad_segs)
+    return out
 
 
 def outline_stroke(path: Path, width: float, join: str = 'round', cap: str = 'round') -> Path:
@@ -526,7 +650,7 @@ def outline_stroke(path: Path, width: float, join: str = 'round', cap: str = 'ro
     from shapely.geometry import LineString
     from shapely.ops import unary_union
     lines = [LineString(p) for p in path.flatten(FLATTEN) if len(p) > 1]
-    return _from_shapely(unary_union([ln.buffer(width / 2) for ln in lines]))
+    return _from_shapely(unary_union([wide_line(ln, width / 2) for ln in lines]))
 
 
 def normalize(path: Path, evenodd: bool = True) -> Path:

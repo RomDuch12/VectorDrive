@@ -77,6 +77,7 @@ def eraser_region(points, radius, angle: float = 0.0, roundness: float = 100.0):
     stylet, round rtab) — chaque pas va alors d'un rond à l'autre (leur enveloppe convexe). `roundness` < 100 : bout
     elliptique (`tip`)."""
     from shapely.geometry import LineString, Point
+    from .pathops import wide_line
     pts = [tuple(p[:2]) for p in points]
     if float(roundness) < 100.0:
         r = _fixed(radius)
@@ -85,7 +86,7 @@ def eraser_region(points, radius, angle: float = 0.0, roundness: float = 100.0):
         fwd, inv = _tip_maps(angle, roundness)           # l'ellipse est l'image d'un rond : le passage d'un rond, mappé
         from shapely import affinity
         q = [_apply(inv, p) for p in pts]
-        g = Point(q[0]).buffer(r) if len(set(q)) == 1 else LineString(q).buffer(r)
+        g = Point(q[0]).buffer(r) if len(set(q)) == 1 else wide_line(LineString(q), r)
         return affinity.affine_transform(g, [fwd[0], fwd[2], fwd[1], fwd[3], 0.0, 0.0])
     if not isinstance(radius, (int, float)):
         rs = [float(r) for r in radius]
@@ -99,7 +100,7 @@ def eraser_region(points, radius, angle: float = 0.0, roundness: float = 100.0):
         radius = rs[0]
     if len(pts) == 1 or all(p == pts[0] for p in pts):
         return Point(pts[0]).buffer(radius)
-    return LineString(pts).buffer(radius)
+    return wide_line(LineString(pts), radius)
 
 
 def paint(paths: list[Path], region) -> Path:

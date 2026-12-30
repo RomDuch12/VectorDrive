@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from .document import Item, Plate
 from .geom import Affine
 from . import progress
+from .pathops import filled
 
 #: écart entre deux plaques suivantes (mm)
 PLATE_GAP = 10.0
@@ -220,7 +221,7 @@ def _islands(path) -> list:
         pts = c.flatten(0.05) if c.closed and c.segments else []
         if len(pts) < 3:
             continue
-        poly = Polygon(pts).buffer(0)
+        poly = filled(Polygon(pts))
         if poly.area > 0:
             rings.append((c, poly, Point(pts[0])))
     around = [[j for j, (_c, poly, _p) in enumerate(rings) if j != i and poly.area > rings[i][1].area and poly.contains(pt)]

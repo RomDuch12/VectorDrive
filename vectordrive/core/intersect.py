@@ -34,6 +34,7 @@ import numpy as np
 
 from . import decal_native
 from .geom import Contour, Path
+from .pathops import filled
 
 KINDS = {'self': 'Boucle (contour qui se recoupe)', 'contours': 'Entre contours d\'un objet',
          'objets': 'Entre objets', 'doublon': 'Contours en double (superposés)'}
@@ -476,7 +477,7 @@ def _touching_groups(shapes: list) -> list[list]:
     from shapely.ops import unary_union
     geo = []
     for s in shapes:
-        polys = [Polygon(p).buffer(0) for p in s.path.flatten(0.05) if len(p) >= 4]
+        polys = [filled(Polygon(p)) for p in s.path.flatten(0.05) if len(p) >= 4]
         geo.append(unary_union(polys) if polys else None)
     parent = list(range(len(shapes)))
 

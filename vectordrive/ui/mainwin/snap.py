@@ -113,7 +113,8 @@ class SnapMixin:
         if values is None:
             from ..guides_dialog import GuidesDialog
             p = c.doc.plate
-            dlg = GuidesDialog(self, c.guides, c.oblique_guides, (p.x, p.y, p.x + p.width, p.y + p.height))
+            box = (p.x, p.y, p.x + p.width, p.y + p.height) if p is not None else c.doc.bbox()     # (sans plaque : 30/12)
+            dlg = GuidesDialog(self, c.guides, c.oblique_guides, box or (0.0, 0.0, 100.0, 100.0))
             if not dlg.exec():
                 return False
             values = dlg.values()

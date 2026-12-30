@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod boolean;
+mod check;
 mod edit;
 mod fit;
 mod offset;

@@ -73,12 +73,12 @@ class Same(unittest.TestCase):
         'paliers, passe par passe': {'vcarve_walls': False, 'vcarve_step': 0.2, 'pass_order': 'global'},
     }
     WANT = {                                             # (mouvements, somme de leurs cotes) : v1.360.0, et les fonds
-        'passes': (4285, 178674.94),                     # plats sans crête au milieu (`advanced._floor_shells`)
-        'finition': (1138, 57851.0),
+        'passes': (4284, 178657.61),                     # plats sans crête au milieu (`advanced._floor_shells`) ; relevés
+        'finition': (1138, 57851.0),                     # au round 1528 : un ou deux points d'arc de moins
         'ligne médiane': (4612, 183553.29),
         'fer à dorer': (8634, 353541.94),
-        'paliers, forme par forme': (13992, 604930.98),
-        'paliers, passe par passe': (14158, 603428.31),
+        'paliers, forme par forme': (13990, 604984.69),
+        'paliers, passe par passe': (14156, 603482.03),
     }
 
     def setUp(self):

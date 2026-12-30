@@ -1069,6 +1069,41 @@ fn post_ramp<'py>(
     }))
 }
 
+/// `strategies._start_nearest` : le rang du sommet le plus proche de (hx, hy), le premier à égalité, sans le dernier point
+/// (le retour au départ). None : au code Python.
+#[pyfunction]
+fn post_start(pts: &Bound<'_, PyList>, hx: &Bound<'_, PyAny>, hy: &Bound<'_, PyAny>) -> PyResult<Option<usize>> {
+    let (Some(hx), Some(hy)) = (num(hx), num(hy)) else { return Ok(None) };
+    let n = pts.len().saturating_sub(1);
+    let mut v: Vec<[f64; 2]> = Vec::with_capacity(n);
+    let mut low = f64::INFINITY;
+    for p in pts.iter().take(n) {
+        let Ok(p) = p.downcast_exact::<PyTuple>() else { return Ok(None) };
+        if p.len() < 2 {
+            return Ok(None);
+        }
+        let (Some(x), Some(y)) = (num(&p.get_item(0)?), num(&p.get_item(1)?)) else { return Ok(None) };
+        let d = [x - hx, y - hy];
+        let d2 = d[0] * d[0] + d[1] * d[1];
+        if !d2.is_finite() || (d2 < 1e-280 && d2 > 0.0) {
+            return Ok(None);
+        }
+        low = low.min(d2);
+        v.push(d);
+    }
+    let mut best: Option<(f64, usize)> = None;           // `math.dist` pour les seuls sommets qui peuvent l'être
+    for (i, d) in v.iter().enumerate() {
+        if d[0] * d[0] + d[1] * d[1] > low * (1.0 + 1e-12) {
+            continue;
+        }
+        let Some(r) = fao::py_hypot(d[0], d[1]) else { return Ok(None) };
+        if best.is_none_or(|b| r < b.0) {
+            best = Some((r, i));
+        }
+    }
+    Ok(best.map(|b| b.1))
+}
+
 /// `strategies.begin_at` : l'anneau fermé `pts`, qui part du point le plus près de (mx, my), ajouté s'il tombe au
 /// milieu d'un côté. None : au code Python.
 #[pyfunction]
@@ -1515,5 +1550,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(post_cum, m)?)?;
     m.add_function(wrap_pyfunction!(post_ramp, m)?)?;
     m.add_function(wrap_pyfunction!(post_ring, m)?)?;
+    m.add_function(wrap_pyfunction!(post_start, m)?)?;
     Ok(())
 }

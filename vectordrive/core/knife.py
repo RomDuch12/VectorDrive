@@ -17,6 +17,7 @@ from .geom import Conic, Contour, Cubic, Line, Path
 from .pathops import FLATTEN, _from_shapely, _to_shapely
 from .portion import point_at
 from .trim import cut_params, nearest_param, piece
+from .pathops import filled
 
 
 def cut(path: Path, knife: Path) -> list[Path]:
@@ -99,7 +100,7 @@ def _exact(closed: Path, blade: Contour, region, areas: list) -> list | None:
     from shapely.geometry import Point, Polygon
 
     def poly(c):
-        return Polygon(c.flatten(FLATTEN)).buffer(0)
+        return filled(Polygon(c.flatten(FLATTEN)))
     shapes = [poly(c) for c in closed.contours]
     oriented = []                                       # l'intérieur à gauche de chaque contour
     depths = []

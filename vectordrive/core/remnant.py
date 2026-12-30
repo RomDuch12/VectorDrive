@@ -17,6 +17,7 @@ import numpy as np
 
 from .geom import Path, polyline, rect
 from .nesting_shape import _leaf_contours
+from .pathops import filled, offset_region
 
 MODES = ('simple', 'standard', 'optimise')
 TOL = 0.02                                               # écart de corde des courbes (mm)
@@ -48,7 +49,7 @@ def _plate_shape(plate):
     from shapely.geometry import Polygon, box
     if plate.corner_radius > 0:
         c = rect(plate.x, plate.y, plate.width, plate.height, plate.corner_radius)
-        return Polygon(c.flatten(TOL)).buffer(0)
+        return filled(Polygon(c.flatten(TOL)))
     return box(plate.x, plate.y, plate.x + plate.width, plate.y + plate.height)
 
 
@@ -60,7 +61,7 @@ def _footprint(item, gap: float):
     for leaf in _leaf_contours(item, TOL):
         for pts, closed in leaf:
             if closed and len(pts) >= 4:
-                poly = Polygon(pts).buffer(0)
+                poly = filled(Polygon(pts))
                 if poly.area > 0:
                     parts.append(poly)
                     continue
@@ -69,7 +70,7 @@ def _footprint(item, gap: float):
     if not parts:
         return None
     whole = unary_union(parts)
-    return whole.buffer(gap) if gap > 0 else whole
+    return offset_region(whole, gap) if gap > 0 else whole
 
 
 def _box_of(item, gap: float):

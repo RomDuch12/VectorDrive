@@ -759,12 +759,10 @@ def _join(moves: list, pos, a, op, tool, H, x0, y0, res, reach, goal=None, retra
 
 def _swath(run: list, r: float, quad_segs: int) -> list:
     """L'empreinte (rayon `r`) d'un trait. D'un trait qui se recoupe, GEOS rend parfois une surface qui se croise
-    elle-même : fausse, et la réunion la refuse (tout le calcul s'arrêtait, 25/12) ; segment par segment."""
+    elle-même (la réunion la refuse : tout le calcul s'arrêtait, 25/12) ou à laquelle il manque un morceau (30/12)."""
     from shapely.geometry import LineString
-    whole = LineString(run).buffer(r, quad_segs=quad_segs)
-    if whole.is_valid:
-        return [whole]
-    return [LineString(ab).buffer(r, quad_segs=quad_segs) for ab in zip(run, run[1:])]
+    from ..core.pathops import bands
+    return list(bands([LineString(run)], r, quad_segs))
 
 
 def cleared(previous, setup, z: float, tol: float, quad_segs: int = 8, shifts=(), posed=()):
