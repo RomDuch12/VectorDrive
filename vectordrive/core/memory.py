@@ -349,6 +349,10 @@ def bulk(grown: int | None = None, plain: bool = False):
 #: plus une collecte complète tous les ~20 millions d'objets suivis créés, borne si un très long calcul laissait des
 #: cycles
 HELD = 1000
+#: objets neufs restés d'un calcul de parcours à partir desquels ils sont gelés à sa sortie (`_keep`), comme ceux d'un
+#: gros dessin ouvert : la collecte complète qui suivait les parcourait tous, sans rien libérer (30/12 : 6 millions de
+#: mouvements, 1,1 à 1,8 s sans réponse)
+MANY = 1_000_000
 #: calculs de parcours en cours (`computing`, imbriqués ou dans plusieurs fils) ; (seuils d'avant, seuils posés)
 _HELD = [0, None]
 _HELD_LOCK = threading.Lock()
@@ -386,3 +390,7 @@ def computing():
                 _HELD[1] = None
                 if gc.get_threshold() == new:            # changés entre-temps par un autre : les leurs restent
                     gc.set_threshold(*old)
+                w = _WATCH
+                if w is not None and w.on and w.young >= MANY:
+                    many, w.young = w.young, 0
+                    _keep(many)

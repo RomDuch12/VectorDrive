@@ -10,6 +10,7 @@
 
 use pyo3::marker::Ungil;
 use pyo3::prelude::*;
+use pyo3::sync::GILOnceCell;
 
 /// Version de cette règle (lue par les essais : un moteur plus ancien relâche le verrou à chaque appel).
 pub const CONVOY_API: i32 = 1;
@@ -22,6 +23,21 @@ pub(crate) fn run<T: Ungil, F: Ungil + FnOnce() -> T>(py: Python<'_>, free: bool
     } else {
         f()
     }
+}
+
+/// Au milieu d'un long travail qui garde le verrou (lire des centaines de milliers de mouvements) : le cède un instant,
+/// et passe par `core.progress.check` — attendre que la fenêtre finisse de se peindre, s'arrêter si l'on a annulé
+/// (`Cancelled`). Sans ce passage, l'interface reprenait et reperdait le verrou à chaque tracé (30/12).
+pub(crate) fn breathe(py: Python<'_>) -> PyResult<()> {
+    static CHECK: GILOnceCell<Option<Py<PyAny>>> = GILOnceCell::new();
+    py.allow_threads(|| {});
+    let check = CHECK.get_or_init(py, || {
+        py.import("vectordrive.core.progress").and_then(|m| m.getattr("check")).ok().map(Bound::unbind)
+    });
+    if let Some(check) = check {
+        check.call0(py)?;
+    }
+    Ok(())
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

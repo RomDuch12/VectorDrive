@@ -21,7 +21,7 @@ import contextvars
 import threading
 import time
 
-from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer
+from PySide6.QtCore import QAbstractEventDispatcher, QEvent, QEventLoop, QObject, Qt, QTimer
 from PySide6.QtGui import QWindow
 from PySide6.QtWidgets import QApplication, QProgressDialog
 
@@ -157,6 +157,42 @@ class _InputGuard(QObject):
         return False
 
 
+class _Turn:
+    """Pendant un calcul suivi, chacun son tour : tant que la boucle d'événements a quelque chose à faire (mise en page,
+    listes, avancement à montrer), le calcul attend à son prochain `check` ; elle s'endort, il repart. Sinon chacun des
+    milliers d'événements d'une fenêtre qui se refait attendait le verrou de Python, 0,5 à 5 ms à chaque fois : 3 à 6 s
+    sans réponse à la fin d'un gros calcul (30/12)."""
+
+    def __init__(self):
+        self.held = None                             # la peinture (`P.painting`) en cours, None : le calcul a la main
+        self.loop = None
+
+    def busy(self) -> None:
+        if self.held is None:
+            self.held = P.painting()
+            self.held.__enter__()
+
+    def idle(self) -> None:
+        held, self.held = self.held, None
+        if held is not None:
+            held.__exit__(None, None, None)
+
+    def follow(self) -> None:
+        self.loop = QAbstractEventDispatcher.instance()
+        if self.loop is None:
+            self.idle()
+            return
+        self.loop.awake.connect(self.busy)
+        self.loop.aboutToBlock.connect(self.idle)
+
+    def end(self) -> None:
+        loop, self.loop = self.loop, None
+        if loop is not None:
+            loop.awake.disconnect(self.busy)
+            loop.aboutToBlock.disconnect(self.idle)
+        self.idle()
+
+
 def run(parent, title: str, fn, *args, **kwargs):
     """Exécute fn(*args, **kwargs) avec avancement et Annuler ; rend son
     résultat, lève `Cancelled` si l'utilisateur annule, ou l'exception du
@@ -187,9 +223,11 @@ def run(parent, title: str, fn, *args, **kwargs):
     if low:
         _set_low_priority(True)
     _fast_switch(True)                               # avant le départ du calcul : dès son premier instant
+    turn = _Turn()
     try:
         th.start()
     except BaseException:                            # le fil ne part pas : l'intervalle est rendu
+        turn.end()
         _fast_switch(False)
         raise
     dlg = None
@@ -237,10 +275,12 @@ def run(parent, title: str, fn, *args, **kwargs):
     timer.start()
     RUNNING += 1
     try:
+        turn.follow()
         if not box.get('done'):
             loop.exec()
     finally:
         RUNNING -= 1
+        turn.end()
         _fast_switch(False)
         timer.stop()
         if host is not None:

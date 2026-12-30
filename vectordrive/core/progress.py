@@ -13,6 +13,7 @@ fonctions restent utilisables telles quelles (tests, ligne de commande).
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
@@ -31,6 +32,7 @@ class Task:
         self.text = ''
         self.cancelled = threading.Event()
         self.started = time.monotonic()
+        self.waited = 0.0                   # temps passé à laisser la fenêtre finir (`check`)
         self._span = (0.0, 1.0)             # sous-tâche : part de la barre qui lui revient
 
     def cancel(self) -> None:
@@ -59,10 +61,41 @@ def detach(token) -> None:
     _current.reset(token)
 
 
+#: baissé pendant que la fenêtre travaille (`painting`) : les calculs suivis attendent à leur prochain `check` ou `step`
+_FREE = threading.Event()
+_FREE.set()
+_PAINTERS = [0]
+#: attente d'un calcul au plus, à chaque passage (s) : une peinture qui n'en finit pas ne l'arrête jamais
+PAINT_WAIT_S = 1.0
+
+
+@contextlib.contextmanager
+def painting():
+    """`with painting():` autour d'une peinture lourde (ou de tout travail de la fenêtre), dans le fil de l'interface : les calculs suivis s'arrêtent le
+    temps qu'elle dure. Qt rend le verrou de Python à chaque tracé et doit l'attendre pour le reprendre, 0,4 ms tant
+    qu'un calcul tourne : 7,9 s sans réponse pour repeindre 20 000 formes pendant un calcul, 0,1 s sans lui (30/12)."""
+    _PAINTERS[0] += 1
+    _FREE.clear()
+    try:
+        yield
+    finally:
+        _PAINTERS[0] -= 1
+        if _PAINTERS[0] <= 0:
+            _PAINTERS[0] = 0
+            _FREE.set()
+
+
 def check() -> None:
     """Lève `Cancelled` si l'utilisateur a annulé."""
     t = _current.get()
-    if t is not None and t.cancelled.is_set():
+    if t is None:
+        return
+    if not _FREE.is_set() and threading.current_thread() is not threading.main_thread():
+        now = time.monotonic()
+        if t.waited < 0.25 + (now - t.started) / 2:      # la moitié du temps au plus : une fenêtre toujours occupée
+            _FREE.wait(PAINT_WAIT_S)                     # ralentit le calcul, sans l'arrêter
+            t.waited += time.monotonic() - now
+    if t.cancelled.is_set():
         raise Cancelled()
 
 
@@ -71,8 +104,7 @@ def step(i: float, n: float, text: str = '') -> None:
     t = _current.get()
     if t is None:
         return
-    if t.cancelled.is_set():
-        raise Cancelled()
+    check()
     if text:
         from ..i18n import tr
         text = tr(text).format(int(i) + 1, int(n))

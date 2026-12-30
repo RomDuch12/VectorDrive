@@ -3447,6 +3447,7 @@
  "Volume, aire, centre de gravité, encombrement et masse des volumes choisis": "Volume, area, centre of gravity, bounding box and mass of the chosen solids",
  "Volumes": "Solids",
  "Volumes 3D": "3D solids",
+ "Le module manifold3d est trop ancien (4.0 au moins) : volumes 3D indisponibles.": "The manifold3d module is too old (4.0 or later needed): 3D solids unavailable.",
  "Le module manifold3d manque : volumes 3D indisponibles.": "The manifold3d module is missing: 3D solids unavailable.",
  "Longueur X (mm)": "Length X (mm)",
  "Hauteur Z (mm, négatif : vers le bas)": "Height Z (mm, negative: downwards)",

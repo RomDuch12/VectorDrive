@@ -9880,3 +9880,11 @@ Sans orientation de sortie et sans panneaux, les programmes sont identiques.
 
 - **Affichage (Qt 6.12), calcul et volumes 3D (Manifold 4)** : VectorDrive embarque les dernières versions de ses composants. Il n'y a rien à refaire : dessins, programmes et réglages se rouvrent comme avant.
 - **Volumes 3D** : une opération impossible (maillage ouvert, rayon trop grand) est toujours refusée avec sa raison, au lieu de laisser un volume vide.
+
+### v1.381.0 — La fenêtre répond pendant les gros calculs d'usinage
+
+- **Gros calculs FAO sans gel** : sur une plaque de 14 000 formes, la fenêtre restait figée 4 à 8 s d'affilée pendant et après « Calculer les parcours » ; le plus long arrêt mesuré est maintenant de 0,4 s environ.
+- **Calcul plus court** : les descentes en rampe passent dans le moteur Rust, et l'ordre des pièces ne ralentit plus avec leur nombre. La même plaque se calcule en 17 s au lieu de 29. Les parcours sont identiques.
+- **Session protégée** : fermer VectorDrive juste après l'avoir lancé, avant le retour des onglets, n'efface plus la session.
+- **Assistant** : l'image du dessin qu'il regarde montre toujours les parcours, même juste après un gros calcul.
+- **Volumes 3D** : quand le module manifold3d est installé mais trop ancien, le message le dit.

@@ -71,6 +71,14 @@ def told(fn):
     return call
 
 
+def why_not() -> str:
+    """Pourquoi les volumes 3D manquent (texte à traduire), quand `available()` est faux."""
+    import importlib.util
+    if importlib.util.find_spec('manifold3d') is None:
+        return 'Le module manifold3d manque : volumes 3D indisponibles.'
+    return 'Le module manifold3d est trop ancien (4.0 au moins) : volumes 3D indisponibles.'
+
+
 def available() -> bool:
     try:
         _m()

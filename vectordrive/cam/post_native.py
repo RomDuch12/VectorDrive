@@ -120,6 +120,29 @@ def feed_along(em, pts, z: float, start: int = 1) -> None:
         em.feed(p[0], p[1], z)
 
 
+def cum(pts):
+    """`strategies._cum`, ou None."""
+    fn = getattr(NATIVE, 'post_cum', None) if type(pts) is list else None
+    return fn(pts) if fn is not None and ready() else None
+
+
+def ramp_lap(em, spts, sabs, z_from: float, z: float, run: float, turns: int, rest: float, clean: bool) -> bool:
+    """`strategies._ramp_lap` à fond plat, l'outil déjà à `z_from` au départ : ses mouvements ajoutés ; faux : rien
+    d'ajouté, au code Python."""
+    fn = getattr(NATIVE, 'post_ramp', None) if type(spts) is list and type(sabs) is list else None
+    if fn is None or not ready():
+        return False
+    from .model import Move
+    from .strategies import Emitter
+    if type(em) is not Emitter:
+        return False
+    got = fn(Move, em.moves, em.pos, spts, sabs, z_from, z, run, turns, rest, bool(clean), bool(em.fin))
+    if got is None:
+        return False
+    em.pos = got
+    return True
+
+
 def ring_from(pts, m):
     """`strategies.begin_at`, ou None."""
     if type(pts) is not list or len(m) < 2 or not ready():

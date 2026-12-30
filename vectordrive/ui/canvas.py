@@ -8,7 +8,10 @@ un moteur GPU (QRhi) prendra le relais pour les très gros fichiers.
 """
 from __future__ import annotations
 
+import collections
 import math
+import threading
+import time
 import weakref
 
 from PySide6.QtCore import QByteArray, QDataStream, QEvent, QPointF, QRectF, Qt, Signal
@@ -341,6 +344,100 @@ def touches_rect(item: Item, rect, tol: float = 0.01) -> bool:
     return False
 
 
+class _Traces:
+    """Les tracés de parcours bâtis hors du fil de l'interface (`Canvas._toolpath_bands_later`) : un seul fil, les prend
+    l'un après l'autre ; un seul minuteur les range dans le canevas et le repeint, `SHOW_S` au plus souvent (cinq cents
+    parcours moyens : un fil et un repeint chacun coûtaient plus que les tracer sur place, 30/12)."""
+    SHOW_S = 0.25
+
+    def __init__(self, canvas):
+        from PySide6.QtCore import QTimer
+        self.canvas = weakref.ref(canvas)
+        self.todo, self.made = collections.deque(), collections.deque()
+        self.left = 0                                    # donnés et pas encore rangés
+        self.running = self.fast = False
+        self.lock = threading.Lock()
+        self.shown = 0.0
+        self.timer = QTimer(canvas)
+        self.timer.setInterval(40)
+        self.timer.timeout.connect(self.poll)
+        self.timer.destroyed.connect(lambda _o=None, me=weakref.ref(self): me() and me().release())
+
+    def add(self, job: dict) -> None:
+        from . import progress
+        self.left += 1
+        if not self.fast:
+            self.fast = True
+            progress._fast_switch(True)                  # le fil de l'interface reprend vite la main
+            self.shown = time.monotonic()
+            self.timer.start()
+        with self.lock:
+            self.todo.append(job)
+            if self.running:
+                return
+            self.running = True
+        threading.Thread(target=self.work, name='vd-trace-parcours', daemon=True).start()
+
+    def release(self) -> None:
+        from . import progress
+        with self.lock:
+            self.todo.clear()
+        if self.fast:
+            self.fast = False
+            progress._fast_switch(False)
+
+    def work(self) -> None:
+        from ..core import progress as P
+        P.attach(P.Task())                               # il laisse passer la peinture, comme un calcul suivi
+        while True:
+            with self.lock:
+                if not self.todo:
+                    self.running = False
+                    return
+                job = self.todo.popleft()
+            try:
+                P.check()
+                job['got'] = _bands_of(job['tp'], job['tol'], Canvas.DEPTH_BANDS, job['top'], job['air'], job['danger'])
+            except Exception:                            # noqa: BLE001 (refait dans le fil de l'interface)
+                pass
+            finally:
+                job['done'] = True
+                self.made.append(job)
+
+    def poll(self) -> None:
+        c = self.canvas()
+        if c is None:
+            return
+        end = len(self.made) >= self.left
+        if not end and time.monotonic() - self.shown < self.SHOW_S:
+            return
+        some = bool(self.made)
+        while self.made:
+            self.left -= 1
+            self.put(c, self.made.popleft())
+        self.shown = time.monotonic()
+        if self.left <= 0:
+            self.timer.stop()
+            self.release()
+        if some:
+            c.update()
+
+    @staticmethod
+    def put(c, job: dict) -> None:
+        tp, moves, key = job['tp'], job['moves'], id(job['tp'])
+        if c._tp_pending.get(key) is not job:
+            return                                       # remplacé par un calcul plus récent
+        del c._tp_pending[key]
+        if key in c._tp_cache or tp.moves is not moves or len(moves) != job['count'] \
+                or not any(t is tp for t, _c in c.toolpaths):
+            return
+        got = job.get('got')
+        if got is None:                                  # en faute : ici, comme avant (l'erreur se voit)
+            job['air'], job['danger'] = QPainterPath(), QPainterPath()
+            got = _bands_of(tp, job['tol'], c.DEPTH_BANDS, job['top'], job['air'], job['danger'])
+        c._tp_cache[key] = (tp, got[0], got[1], moves, job['count'], job['tol'], job['air'], job['top'], job['danger'])
+
+
 class Canvas(QWidget):
     cursorMoved = Signal(float, float)
     snapMoved = Signal(float, float, str)   # point accroché (sinon le pointeur) et sa nature ('' : aucune)
@@ -432,6 +529,7 @@ class Canvas(QWidget):
         self.toolpath_tops: dict = {}      # id(parcours) → haut de son brut (`cam.travel`), s'il est connu
         self._tp_cache: dict = {}
         self._tp_old: dict = {}        # tracés mis de côté par `set_toolpaths`, repris s'ils valent encore
+        self._tp_batch, self._tp_heavy = None, False     # le fil des tracés (`_Traces`), beaucoup à tracer ?
         self._tp_pending: dict = {}    # id(parcours) → tracés en cours dans un fil de travail (`_toolpath_bands`)
         #: id(tracé) → (tracé, QPainterPath, rectangle). Les tracés ne sont
         #: jamais modifiés en place (un objet modifié reçoit un nouveau
@@ -1018,7 +1116,9 @@ class Canvas(QWidget):
             sp = QPainter(pm)
             import time as _t
             t0 = _t.perf_counter()
-            self._paint_scene(sp)
+            from ..core.progress import painting
+            with painting():                             # un calcul en cours attend : 80 × plus court (30/12)
+                self._paint_scene(sp)
             sp.end()
             self._render_ms = (_t.perf_counter() - t0) * 1000.0
             self._force_render = False
@@ -1314,17 +1414,26 @@ class Canvas(QWidget):
             if e is not None and type(tp) is type(e[0]):
                 self._tp_old.setdefault(id(tp), (tp,) + e[1:])
         self._tp_cache = {}
+        # beaucoup à tracer, même en parcours moyens : hors de la peinture (30/12 : dix de 180 000 mouvements d'affilée)
+        tol, kept = self._tp_tol(), self._tp_old
+        self._tp_heavy = sum(len(tp.moves) for tp, _c in self.toolpaths if getattr(tp, 'moves', None) and
+                             (id(tp) not in kept or kept[id(tp)][3] is not tp.moves or kept[id(tp)][5] != tol)) \
+            > self.TP_THREAD_MOVES
         self.invalidate()
 
     #: tranches de profondeur des trajectoires en 2.5D (de la surface au plus profond)
     DEPTH_BANDS = 4
+
+    def _tp_tol(self) -> float:
+        """Finesse des arcs des parcours à l'échelle du moment (mm)."""
+        return max(0.005, 0.5 / max(self.scale, 1e-6))
 
     def _toolpath_bands(self, tp, sync: bool = False):
         """Trajectoire en 2.5D : avances rangées par tranche de profondeur
         (une teinte par tranche, de la surface au fond), rapides à part."""
         key = id(tp)
         if key not in self._tp_cache:
-            tol = max(0.005, 0.5 / max(self.scale, 1e-6))
+            tol = self._tp_tol()
             moves = getattr(tp, 'moves', None)
             count = len(moves) if moves is not None else -1
             e = self._tp_old.pop(key, None)
@@ -1335,7 +1444,7 @@ class Canvas(QWidget):
             if e is not None and e[0] is tp and e[3] is moves and e[4] == count and e[5] == tol and e[7] == top:
                 self._tp_cache[key] = e
                 return e[1:3]
-            if not sync and count > self.TP_THREAD_MOVES:
+            if not sync and (count > self.TP_THREAD_MOVES or self._tp_heavy):
                 return self._toolpath_bands_later(tp, moves, count, tol, top)
             air, danger = QPainterPath(), QPainterPath()
             bands, rapid = _bands_of(tp, tol, self.DEPTH_BANDS, top, air, danger)
@@ -1346,14 +1455,17 @@ class Canvas(QWidget):
     #: prêt (4,2 millions de mouvements : 8,5 s de gel de la fenêtre après « Calculer les parcours »)
     TP_THREAD_MOVES = 200_000
 
+    def finish_toolpaths(self) -> None:
+        """Les tracés encore en cours, faits ici tout de suite : pour une image du canevas (`grab`), complète."""
+        for tp, _c in self.toolpaths:
+            self._toolpath_bands(tp, sync=True)
+        self.invalidate()
+
     def _toolpath_bands_later(self, tp, moves, count: int, tol: float, top=None):
         """`_toolpath_bands` d'un gros parcours : les mêmes tracés (`_bands_of`), bâtis dans un fil de travail
         (QPainterPath : permis hors du fil de l'interface), puis gardés et le canevas repeint ; d'ici là, des tracés
         vides (rien n'est montré pour ce parcours). Gardés seulement si le parcours est encore montré, avec la même
         liste de mouvements et la même finesse ; sinon le prochain rendu les redemande."""
-        import threading
-        from PySide6.QtCore import QTimer
-        from . import progress
         key = id(tp)
         job = self._tp_pending.get(key)
         if job is None or job['tp'] is not tp or job['moves'] is not moves or job['count'] != count \
@@ -1361,46 +1473,9 @@ class Canvas(QWidget):
             job = {'tp': tp, 'moves': moves, 'count': count, 'tol': tol, 'top': top, 'air': QPainterPath(),
                    'danger': QPainterPath(), 'done': False}
             self._tp_pending[key] = job
-            n = self.DEPTH_BANDS
-
-            def work():
-                try:
-                    job['got'] = _bands_of(tp, tol, n, top, job['air'], job['danger'])
-                except Exception:                        # noqa: BLE001 (refait dans le fil de l'interface)
-                    pass
-                finally:
-                    job['done'] = True
-
-            timer = QTimer(self)
-            timer.setInterval(40)
-
-            def release():                               # une fois : à la fin, ou le canevas détruit avant
-                if not job.get('released'):
-                    job['released'] = True
-                    progress._fast_switch(False)
-
-            def poll():
-                if not job['done']:
-                    return
-                timer.stop()
-                timer.deleteLater()
-                release()
-                if self._tp_pending.get(key) is not job:
-                    return                               # remplacé par un calcul plus récent
-                del self._tp_pending[key]
-                got = job.get('got')
-                shown = any(t is tp for t, _c in self.toolpaths)
-                if shown and key not in self._tp_cache and tp.moves is moves and len(moves) == count:
-                    if got is None:                      # en faute : ici, comme avant (l'erreur se voit)
-                        job['air'], job['danger'] = QPainterPath(), QPainterPath()
-                        got = _bands_of(tp, tol, n, top, job['air'], job['danger'])
-                    self._tp_cache[key] = (tp, got[0], got[1], moves, count, tol, job['air'], top, job['danger'])
-                self.update()
-            timer.timeout.connect(lambda: poll())
-            timer.destroyed.connect(lambda _o=None: release())
-            progress._fast_switch(True)                  # le fil de l'interface reprend vite la main
-            timer.start()
-            threading.Thread(target=work, name='vd-trace-parcours', daemon=True).start()
+            if self._tp_batch is None:
+                self._tp_batch = _Traces(self)
+            self._tp_batch.add(job)
         return [QPainterPath() for _ in range(self.DEPTH_BANDS)], QPainterPath()
 
     def _toolpath_paths(self, tp):

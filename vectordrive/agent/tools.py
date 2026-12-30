@@ -847,6 +847,7 @@ class ToolSet:
         import base64
         from PySide6.QtCore import QBuffer, QIODevice, Qt
         width = _int(args, 'width', 1024, 64, 2048)
+        self.win.canvas.finish_toolpaths()               # des parcours encore en cours de tracé y manquaient
         pm = self.win.canvas.grab()
         if pm.isNull():
             raise ToolError('nothing to capture')

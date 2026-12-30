@@ -149,7 +149,7 @@ impl<'py> Reader<'_, 'py> {
         let mut out = Vec::with_capacity(moves.len());
         for (k, m) in moves.clone().iter().enumerate() {
             if k % YIELD_MOVES == YIELD_MOVES - 1 {
-                m.py().allow_threads(|| {});
+                crate::gil::breathe(m.py())?;
             }
             let Some(m) = self.read(&m)? else { return Ok(None) };
             out.push(m);
@@ -909,6 +909,166 @@ fn post_feeds<'py>(
     }))
 }
 
+/// Les points (x, y…) d'une liste de tuples : leurs nombres, et leurs objets Python ; None : au code Python.
+type Points<'py> = (Vec<[f64; 2]>, Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>);
+
+fn points<'py>(pts: &Bound<'py, PyList>) -> PyResult<Option<Points<'py>>> {
+    let (mut v, mut own) = (Vec::with_capacity(pts.len()), Vec::with_capacity(pts.len()));
+    for p in pts.iter() {
+        let Ok(p) = p.downcast_exact::<PyTuple>() else { return Ok(None) };
+        if p.len() < 2 {
+            return Ok(None);
+        }
+        let (x, y) = (p.get_item(0)?, p.get_item(1)?);
+        let (Some(xv), Some(yv)) = (num(&x), num(&y)) else { return Ok(None) };
+        v.push([xv, yv]);
+        own.push((x, y));
+    }
+    Ok(Some((v, own)))
+}
+
+/// `strategies._cum` : l'abscisse de chaque point d'une polyligne. None : au code Python.
+#[pyfunction]
+fn post_cum(pts: &Bound<'_, PyList>) -> PyResult<Option<Vec<f64>>> {
+    let mut out = Vec::with_capacity(pts.len());
+    let mut s = 0.0;
+    let mut from: Option<[f64; 2]> = None;
+    for p in pts.iter() {
+        let Ok(p) = p.downcast_exact::<PyTuple>() else { return Ok(None) };
+        if p.len() < 2 {
+            return Ok(None);
+        }
+        let (Some(x), Some(y)) = (num(&p.get_item(0)?), num(&p.get_item(1)?)) else { return Ok(None) };
+        if let Some(a) = from {
+            let Some(d) = fao::py_norm([a[0] - x, a[1] - y]) else { return Ok(None) };
+            s += d;
+        }
+        out.push(s);
+        from = Some([x, y]);
+    }
+    Ok(if out.is_empty() { None } else { Some(out) })
+}
+
+/// `strategies._ramp_lap` d'un anneau à fond plat, sans pontet, après la descente à `z_from` : la pente (`turns` tours
+/// entiers et `rest` mm), le reste du tour à la cote, et avec `clean` le retour à la cote sur la partie en pente.
+/// Rend la nouvelle position ; None : rien d'ajouté, au code Python.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn post_ramp<'py>(
+    cls: &Bound<'py, PyAny>,
+    moves: &Bound<'py, PyList>,
+    pos: &Bound<'py, PyAny>,
+    spts: &Bound<'py, PyList>,
+    sabs: Vec<f64>,
+    z_from: f64,
+    z: &Bound<'py, PyAny>,
+    run: f64,
+    turns: usize,
+    rest: f64,
+    clean: bool,
+    fin: bool,
+) -> PyResult<Option<Bound<'py, PyAny>>> {
+    let py = moves.py();
+    let Ok(at) = pos.downcast_exact::<PyTuple>() else { return Ok(None) };
+    let Some(zv) = num(z) else { return Ok(None) };
+    if at.len() != 3 || spts.len() != sabs.len() || sabs.len() < 2 || !(run > 0.0 && run.is_finite()) {
+        return Ok(None);
+    }
+    let mut from = [0.0; 3];
+    for (k, v) in from.iter_mut().enumerate() {
+        let Some(x) = num(&at.get_item(k)?) else { return Ok(None) };
+        *v = x;
+    }
+    let Some((mut v, mut own)) = points(spts)? else { return Ok(None) };
+    let whole = sabs[sabs.len() - 1];
+    // (rang du point, cote ; None : celle du fond, l'objet d'origine)
+    let mut new: Vec<(usize, Option<f64>)> = Vec::with_capacity((turns + 2) * v.len() + 2);
+    let mut feed = |v: &[[f64; 2]], k: usize, h: Option<f64>| -> Option<()> {
+        let to = [v[k][0], v[k][1], h.unwrap_or(zv)];
+        if dist3(&from, &to)? >= 1e-9 {
+            new.push((k, h));
+            from = to;
+        }
+        Some(())
+    };
+    let depth = |gone: f64| {
+        let t = gone / run;
+        let h = z_from + (zv - z_from) * if t < 1.0 { t } else { 1.0 };
+        if zv > h { None } else { Some(h) }
+    };
+    let n = v.len();
+    for turn in 0..turns {
+        for k in 1..n {
+            if feed(&v, k, depth(turn as f64 * whole + sabs[k])).is_none() {
+                return Ok(None);
+            }
+        }
+    }
+    // la suite passe par le bout de la pente : un point ajouté (rang n) s'il tombe au milieu d'un côté (`_split_at`)
+    let mut order: Vec<(usize, f64)> = Vec::with_capacity(n + 1);
+    let mut end = 0;
+    if rest > 1e-9 {
+        order.push((0, 0.0));
+        let mut cut = if rest < whole { Some(rest) } else { None };
+        for k in 1..n {
+            if let Some(c) = cut.filter(|c| *c < sabs[k] - 1e-9) {
+                if c > order[order.len() - 1].1 + 1e-9 {
+                    let Some(j) = (1..n).find(|j| sabs[*j] >= c - 1e-12) else { return Ok(None) };
+                    let (a, b, l) = (v[j - 1], v[j], sabs[j] - sabs[j - 1]);
+                    let t = if l <= 0.0 { 0.0 } else { (c - sabs[j - 1]) / l };
+                    let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    v.push(p);
+                    own.push((p[0].into_pyobject(py)?.into_any(), p[1].into_pyobject(py)?.into_any()));
+                    order.push((n, c));
+                }
+                cut = None;
+            }
+            order.push((k, sabs[k]));
+        }
+        let Some(k) = order.iter().position(|(_, s)| *s >= rest - 1e-9) else { return Ok(None) };
+        end = k;
+        for (i, s) in &order[1..=k] {
+            if feed(&v, *i, depth(turns as f64 * whole + s)).is_none() {
+                return Ok(None);
+            }
+        }
+        for (i, _) in &order[k + 1..] {
+            if feed(&v, *i, None).is_none() {
+                return Ok(None);
+            }
+        }
+    }
+    if clean && turns > 0 {
+        for k in 1..n {
+            if feed(&v, k, None).is_none() {
+                return Ok(None);
+            }
+        }
+    } else if clean && end > 0 {
+        for (i, _) in &order[1..=end] {
+            if feed(&v, *i, None).is_none() {
+                return Ok(None);
+            }
+        }
+    }
+    let kind = intern!(py, "feed");
+    let mut last = None;
+    for (k, h) in new {
+        let (x, y) = &own[k];
+        let h = match h {
+            Some(h) => h.into_pyobject(py)?.into_any(),
+            None => z.clone(),
+        };
+        let m = if fin { cls.call1((kind, x, y, &h, 0.0, 0.0, true))? } else { cls.call1((kind, x, y, &h))? };
+        moves.append(m)?;
+        last = Some((k, h));
+    }
+    Ok(Some(match last {
+        Some((k, h)) => PyTuple::new(py, [&own[k].0, &own[k].1, &h])?.into_any(),
+        None => pos.clone(),
+    }))
+}
+
 /// `strategies.begin_at` : l'anneau fermé `pts`, qui part du point le plus près de (mx, my), ajouté s'il tombe au
 /// milieu d'un côté. None : au code Python.
 #[pyfunction]
@@ -1352,6 +1512,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(post_iso, m)?)?;
     m.add_function(wrap_pyfunction!(post_iso_check, m)?)?;
     m.add_function(wrap_pyfunction!(post_feeds, m)?)?;
+    m.add_function(wrap_pyfunction!(post_cum, m)?)?;
+    m.add_function(wrap_pyfunction!(post_ramp, m)?)?;
     m.add_function(wrap_pyfunction!(post_ring, m)?)?;
     Ok(())
 }

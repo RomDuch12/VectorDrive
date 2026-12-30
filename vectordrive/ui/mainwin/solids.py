@@ -36,7 +36,7 @@ class SolidsMixin:
     def _solids_ready(self) -> bool:
         from ...core import solids as SO
         if not SO.available():
-            QMessageBox.warning(self, tr('Volumes 3D'), tr('Le module manifold3d manque : volumes 3D indisponibles.'))
+            QMessageBox.warning(self, tr('Volumes 3D'), tr(SO.why_not()))
             return False
         return True
 

@@ -806,6 +806,10 @@ class MainWindow(*mainwin.MIXINS, QMainWindow):
 
     def closeEvent(self, ev) -> None:
         from . import progress
+        if getattr(self, '_session_due', False):         # les onglets de la session d'abord : fermée juste après
+            self._close_due = True
+            ev.ignore()
+            return
         if progress.busy() and getattr(self, '_reopening', None) is None:    # l'écriture en cours s'arrêtait là
             ev.ignore()
             if not getattr(self, '_close_waits', False):

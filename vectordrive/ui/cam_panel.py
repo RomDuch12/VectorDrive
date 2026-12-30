@@ -9281,7 +9281,7 @@ class CamPanel(QWidget):
         """Les temps pas encore gardés de ces parcours, s'il y a beaucoup de mouvements à parcourir : faits dans le fil
         de calcul (`timing.path_seconds`, qui ne lit que les mouvements et les réglages) et gardés comme
         `_path_seconds` le ferait (15/12 : 14,5 s dans le fil de l'interface après le calcul de 10 000 objets).
-        Annulé : faits ensuite dans le fil de l'interface, comme avant."""
+        Annulé : faits ensuite dans le fil de l'interface, comme avant. Leurs longueurs avec (30/12 : 0,1 s chacune)."""
         from ..cam import timing as TM
         todo = []
         for tp in tps:
@@ -9297,7 +9297,7 @@ class CamPanel(QWidget):
             out = []
             for k, (tp, _m, _e) in enumerate(todo):
                 P.step(k, len(todo))
-                out.append(TM.path_seconds(tp, s, spec))
+                out.append((TM.path_seconds(tp, s, spec), tp.lengths()))
             return out
         from .progress import Cancelled, run
         was, self._computing = getattr(self, '_computing', False), True   # (l'aperçu en direct attend)
@@ -9307,9 +9307,10 @@ class CamPanel(QWidget):
             return
         finally:
             self._computing = was
-        for (tp, moves, extra), sec in zip(todo, secs):
+        for (tp, moves, extra), (sec, both) in zip(todo, secs):
             if tp.moves is moves:
                 self._moves_kept(tp, 'temps', lambda sec=sec: sec, extra)
+                self._moves_kept(tp, 'longueurs', lambda both=both: both)      # (30/12) les longueurs aussi
 
     def _path_seconds(self, tp, s, spec) -> float:
         """`timing.path_seconds`, gardé (`_moves_kept`) tant que les mouvements du parcours, son opération, son outil

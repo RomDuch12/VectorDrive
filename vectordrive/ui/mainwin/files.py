@@ -1023,6 +1023,8 @@ class FilesMixin:
         th = getattr(self, '_autosave_thread', None)
         if th is not None and th.is_alive():
             return
+        if getattr(self, '_session_due', False):         # onglets pas encore revenus
+            return
         if getattr(self, '_reopening', None) is not None:     # (15/12) session en cours de reprise : rien d'écrit
             return                                           # (les dessins pas encore rouverts seraient effacés)
         self._store_current()
@@ -1619,7 +1621,21 @@ class FilesMixin:
             pathlib.Path(parent).mkdir(parents=True, exist_ok=True)
             self.start_session(tempfile.mkdtemp(prefix='session_', dir=parent))
 
+    def await_session(self) -> None:
+        """Lanceur : les onglets de la session vont revenir (`restore_session`). D'ici là, rien n'est écrit dans la
+        session, et une fermeture attend leur retour : elle enregistrait une session vide à leur place (30/12)."""
+        self._session_due = True
+
     def restore_session(self) -> int:
+        """`_restore_session`, puis la fermeture demandée avant le retour des onglets (`await_session`)."""
+        self._session_due = False
+        try:
+            return self._restore_session()
+        finally:
+            if self.__dict__.pop('_close_due', False):
+                QTimer.singleShot(0, self, self.close)
+
+    def _restore_session(self) -> int:
         """Onglets de la dernière session, rendus sans question ; rend leur nombre. Fenêtre montrée (le lanceur) : pas
         à pas, l'onglet actif d'abord, la fenêtre vivante entre deux (`session.Reopen.run_steps`, 15/12)."""
         if self.session_dir is None:
@@ -1685,7 +1701,7 @@ class FilesMixin:
             cols.sync()
 
     def save_session(self) -> pathlib.Path | None:
-        if self.session_dir is None:
+        if self.session_dir is None or getattr(self, '_session_due', False):
             return None
         from .. import session
         job = getattr(self, '_reopening', None)

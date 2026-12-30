@@ -13,6 +13,7 @@ from ..core.document import Document, Group, Shape, Text
 from ..core.geom import Path
 from .model import CamSetup, CamTool, Move, Operation, Toolpath
 from .post_native import feed_along, ring_from
+from . import post_native as _PN
 from . import vite_native
 from ..core import progress
 from ..core import memory as _memory
@@ -1536,6 +1537,12 @@ def band_walls(r: float):
     return keep
 
 
+def ring_points(ring) -> list:
+    """`list(ring.coords)`, lu d'un trait : les mêmes nombres, les mêmes tuples."""
+    import shapely
+    return list(map(tuple, shapely.get_coordinates(ring, include_z=ring.has_z).tolist()))
+
+
 def rings_of(geom, region_on_right: bool, *, exteriors=True) -> list[list]:
     """Anneaux d'une région shapely, orientés pour avoir la région à
     droite (sens horaire autour d'un extérieur) ou à gauche ; `exteriors`
@@ -1551,7 +1558,7 @@ def rings_of(geom, region_on_right: bool, *, exteriors=True) -> list[list]:
         rings = ([(poly.exterior, True)] if outer else []) + [(h, False) for h in poly.interiors]
         for ring, outer in rings:
             ccw = ring.is_ccw if isinstance(ring, LinearRing) else LinearRing(ring.coords).is_ccw
-            pts = list(ring.coords)
+            pts = ring_points(ring)
             # extérieur : région à gauche si anti-horaire ; trou : l'inverse
             left = ccw if outer else not ccw
             if left == region_on_right:
@@ -2275,6 +2282,9 @@ def _order_grid(chains: list, here) -> list:
 
 
 def _cum(pts) -> list[float]:
+    got = _PN.cum(pts) if len(pts) > 6 else None         # moteur natif : les mêmes abscisses, au bit près
+    if got is not None:
+        return got
     s = [0.0]
     for a, b in zip(pts, pts[1:]):
         s.append(s[-1] + math.dist(a[:2], b[:2]))
@@ -2393,6 +2403,8 @@ def _ramp_lap(em: Emitter, spts: list, sabs: list, zf, z_from: float, z: float, 
     run = (z_from - z) / math.tan(math.radians(angle))
     turns = int((run + 1e-9) // L)
     rest = run - turns * L
+    if edges is None and getattr(zf, 'flat', False) and _PN.ramp_lap(em, spts, sabs, z_from, z, run, turns, rest, clean):
+        return                                           # moteur natif : les mêmes mouvements, au bit près
     ends = [b for _a, b in edges or ()]
 
     def down(p, s, gone):
@@ -2427,7 +2439,11 @@ def _ramp_closed(em: Emitter, pts: list, z_from: float, z: float, angle: float) 
     if 0 < _RAMP_LIMIT.get() < L - 1e-9:                 # distance maxi : en allers-retours sur le début de l'anneau
         _ramp_open(em, spts, sabs, z_from, z, angle)
         return
-    _ramp_lap(em, spts, sabs, lambda s: z, z_from, z, angle)
+
+    def level(_s):
+        return z
+    level.flat = True
+    _ramp_lap(em, spts, sabs, level, z_from, z, angle)
 
 
 def cut_chain(em: Emitter, pts: list, closed: bool, zs: list[float], *, ramp: bool = False,
@@ -3756,11 +3772,30 @@ def _nearest_first(polys, here=(0.0, 0.0)) -> list:
     """Polygones au plus proche : de `here`, le bord extérieur le plus
     proche, puis du centre de celui-ci, et ainsi de suite. Distances
     calculées d'un coup par shapely (un dessin de 400 pièces : 80 000 points
-    créés un à un auparavant)."""
+    créés un à un auparavant), et seulement pour les pièces dont l'encombrement
+    est assez près : le même choix, à égalité la première (30/12 : 1 200 pièces, 0,6 s → 0,1 s)."""
     import numpy as np
     import shapely
     rest, out, pos = list(polys), [], tuple(here[:2])
     rings = [p.exterior for p in rest]
+    boxes = shapely.bounds(np.asarray(rings, dtype=object)) if len(rings) > 48 else None
+    if boxes is not None and np.isfinite(boxes).all():
+        rings, (x0, y0, x1, y1) = np.asarray(rings, dtype=object), boxes.T
+        gone = np.zeros(len(rest), dtype=bool)
+        for _ in rest:
+            progress.check()
+            at = _shp_point(pos)
+            low = np.hypot(np.maximum(np.maximum(x0 - pos[0], pos[0] - x1), 0.0),
+                           np.maximum(np.maximum(y0 - pos[1], pos[1] - y1), 0.0))
+            low[gone] = np.inf                           # au plus près possible, d'après l'encombrement
+            most = float(shapely.distance(rings[int(np.argmin(low))], at))
+            near = np.flatnonzero(low <= most * (1 + 1e-9) + 1e-9)
+            k = int(near[np.argmin(shapely.distance(rings[near], at))])
+            gone[k] = True
+            out.append(rest[k])
+            c = rest[k].centroid
+            pos = (c.x, c.y)
+        return out
     while rest:
         progress.check()
         k = int(np.argmin(shapely.distance(np.asarray(rings, dtype=object), _shp_point(pos))))

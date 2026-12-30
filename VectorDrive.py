@@ -1742,6 +1742,8 @@ def main(argv=None) -> int:
     w.hold_received(True)                                # (13/12) fichiers d'autres lancements : après la restauration
     from vectordrive.ui.options import value as option
     session_on = not args.new_window and option(st, 'options/session') and w.start_session()
+    if session_on:
+        w.await_session()                                # fermée d'ici là : ses onglets ne sont pas effacés (30/12)
     w.show_at_start(bool(session_on))                    # plein écran d'office, sinon la fenêtre de la dernière fois
     if not args.new_window:
         held = False
@@ -1779,7 +1781,7 @@ def main(argv=None) -> int:
 
         def done():
             print(f'fenêtre prête en {time.perf_counter() - _T0:.2f} s', flush=True)
-            w.modified = False
+            w.modified = w._session_due = False
             app.quit()
         QTimer.singleShot(0, done)
         return app.exec()
